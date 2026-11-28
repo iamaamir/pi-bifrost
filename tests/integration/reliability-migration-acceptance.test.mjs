@@ -239,6 +239,45 @@ describe("reliability migration acceptance against pinned Pi", { timeout: 300_00
     }
   });
 
+  it("does not promote a diagnostic-only v1 reason into provider allowance authority", async () => {
+    const { home, work } = freshDirs();
+    try {
+      mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+      writeModels(home, [
+        { provider: "fake-a", id: "paused", reasoning: false },
+        { provider: "fake-a", id: "healthy", reasoning: false },
+        { provider: "fake-b", id: "alternate", reasoning: false },
+      ]);
+      writeConfig(work, 1);
+      const now = Date.now();
+      const sourceBytes = Buffer.from(JSON.stringify({
+        version: 1,
+        models: {
+          "fake-a/paused": {
+            failures: [now - 1_000], openUntil: now + 3_600_000, lastFailureAt: now - 1_000,
+            lastFailureReason: "provider request failed: HTTP 500 The usage limit has been reached.",
+          },
+        },
+      }));
+      writeFileSync(paths(work).source, sourceBytes);
+      const migrated = await runPi({ home, work, model: "fake-a/healthy", messages: ["/bifrost reliability migrate"] });
+      assert.equal(migrated.code, 0, migrated.stderr);
+      const sidecar = JSON.parse(readFileSync(paths(work).sidecar, "utf8"));
+      assert.ok(Object.keys(sidecar.scopes ?? {}).some((key) => key.endsWith("fake-a/paused")),
+        "the ordinary model circuit is preserved");
+      assert.ok(Object.keys(sidecar.scopes ?? {}).every((key) => !key.startsWith("provider:")),
+        "a diagnostic reason is not promoted into a provider allowance scope");
+      assert.equal(existsSync(join(work, ".pi", "bifrost-provider-reliability.json")), false,
+        "no provider allowance sidecar is created by migration");
+      assert.doesNotMatch(`${migrated.stdout}\n${migrated.stderr}`, /paused until|allowance/i,
+        "migration does not report an applied allowance pause");
+      assert.deepEqual(readFileSync(paths(work).backup), sourceBytes, "the diagnostic source is preserved byte-for-byte");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("rejects a corrupt v2 sidecar before creating or changing any migration file", async () => {
     const { home, work } = freshDirs();
     try {

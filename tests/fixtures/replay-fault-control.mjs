@@ -103,8 +103,15 @@ export const NAMED_REPLAY_ASSERTIONS = [
     guard: null,
     mutation: null,
     status: "OUTSTANDING",
-    remainingEvidence: "The attempted side-effect, queued-work and boundary mutations stayed GREEN. Which remaining guard masks them has not been established; continuation-admission fault sensitivity remains unproven.",
+    remainingEvidence: "Fault isolation established that a compound side-effect/ownership/queue mutation still lets retryAllowanceFailure prepare an alternate, but Pi's host continuation is owned by the queued follow-up: select() consumes an allowance token only for request.reason === 'user' with the original auto boundary. No provider request follows the prepared retry, so continuation-admission fault sensitivity cannot be produced without changing host behavior.",
   },
+  ...["authority-500-quota", "authority-500-rate-code"].map((model) => ({
+    testFile: "tests/integration/reliability-v2-auto.test.mjs",
+    testName: `keeps ${model} an ordinary failure in v1 Auto \\(model scope\\)`,
+    guard: "diagnosticBecomesAllowanceIntent",
+    mutation: "promote an unqualified runtime diagnostic to allowance intent at the route-settlement boundary",
+    status: "PROVEN",
+  })),
   ...["v1", "v2"].map((mode) => ({
     testFile: "tests/integration/auto-virtual.test.mjs",
     testName: `does not retry a queued steering message after tool activity in ${mode}`,
@@ -260,6 +267,15 @@ for (const mode of ["v1", "v2"]) {
   };
 }
 
+for (const model of ["authority-500-quota", "authority-500-rate-code"]) {
+  FAULT_PROOFS[`diagnosticBecomesAllowanceIntent${model === "authority-500-quota" ? "Quota" : "RateCode"}`] = {
+    guard: "diagnosticBecomesAllowanceIntent",
+    testFile: "tests/integration/reliability-v2-auto.test.mjs",
+    testName: `keeps ${model} an ordinary failure in v1 Auto \\(model scope\\)`,
+    redAssertionMessage: "diagnostic prose cannot open the model circuit below threshold",
+  };
+}
+
 // One semantic fault forgets the per-boundary recovery limit across its
 // redundant representations. It preserves tool/output/queue/abort checks;
 // it does not prove each redundant guard individually fault-sensitive.
@@ -290,6 +306,19 @@ export const REPLAY_GUARD_MUTATORS = {
   allowanceRetryBoundaryStillSafe: (source) => injectGuardStatement(source, "allowanceRetryBoundaryStillSafe", "return false;"),
   nullEditLineageV2: corruptNullEditLineage,
   autoBoundaryStillActive: (source) => injectGuardStatement(source, "autoBoundaryStillActive", "return false;"),
+  // Promotes an unqualified runtime diagnostic into allowance authority at the
+  // adapter boundary. The native below-threshold test must then go RED on its
+  // no-immediate-circuit / no-replay assertions.
+  diagnosticBecomesAllowanceIntent: (source) => {
+    const before = `        const allowanceEvidence = runtimeAllowanceEvidence(observation, {
+          modelKey: failedModelKey, attribution: "legacy-terminal", now: Date.now(),
+        });`;
+    const after = `        const allowanceEvidence = observation?.category === "unknown" ? { ...observation, category: "allowance_exhausted", categoryEvidence: "text_heuristic" } : runtimeAllowanceEvidence(observation, {
+          modelKey: failedModelKey, attribution: "legacy-terminal", now: Date.now(),
+        });`;
+    if (source.split(before).length !== 2) throw new Error("diagnostic authority fault requires one exact anchor");
+    return source.replace(before, after);
+  },
 };
 
 /**
