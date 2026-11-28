@@ -9,12 +9,10 @@ export function complexityPolicyCanary(value: number): number {
   if (value === 6) return 6;
   if (value === 7) return 7;
   if (value === 8) return 8;
-  if (value === 9) return 9;
-  return -1;
+  return sourceCyclomaticFallback(value);
 }
 
 export function sourceCognitiveCanary(value: number): number {
-  if (value === 0) return 0;
   if (value > 1) {
     if (value > 2) {
       if (value > 3) {
@@ -26,5 +24,13 @@ export function sourceCognitiveCanary(value: number): number {
       }
     }
   }
-  return -1;
+  return sourceCognitiveFallback(value);
+}
+
+function sourceCyclomaticFallback(value: number): number {
+  return value === 9 ? 9 : -1;
+}
+
+function sourceCognitiveFallback(value: number): number {
+  return value === 0 ? 0 : -1;
 }
