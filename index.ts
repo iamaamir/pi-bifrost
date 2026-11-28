@@ -2984,9 +2984,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       }
       let routeFailure: { tier: string; pool: string | string[] | undefined; reason?: RoutedModelResolution["fallbackReason"]; skipped?: readonly SkippedCandidate[]; reserveExcluded?: ReserveExclusionSummary; explicitBoundary?: boolean; message?: string } | undefined;
       const ownership = createDispatchOwnership({
-        claimTrial: (key) => isImportedLegacyV1AllowanceBlock(key)
-          ? { allowed: true, claimed: false }
-          : state.reliabilityStore.tryClaimTrial(key),
+        claimTrial: (key) => state.reliabilityStore.tryClaimTrial(key),
         abandonTrial: (key) => state.reliabilityStore.abandonTrial(key),
         begin: (key) => trackerFor(ctx).begin(key),
         release: (key) => trackerFor(ctx).release(key),
@@ -4363,9 +4361,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
         }
         const selectedKey = modelKey(model);
-        const trial = isImportedLegacyV1AllowanceBlock(selectedKey)
-          ? { allowed: true, claimed: false }
-          : state.reliabilityStore.tryClaimTrial(selectedKey);
+        const trial = state.reliabilityStore.tryClaimTrial(selectedKey);
         if (!trial.allowed) {
           debug("input", "trial_unavailable", { model: modelKey(model) });
           log(ctx, `Bifrost: ${modelKey(model)} already has a half-open trial in progress`, "warning");
