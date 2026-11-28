@@ -12,3 +12,19 @@ export function complexityPolicyCanary(value: number): number {
   if (value === 9) return 9;
   return -1;
 }
+
+export function sourceCognitiveCanary(value: number): number {
+  if (value === 0) return 0;
+  if (value > 1) {
+    if (value > 2) {
+      if (value > 3) {
+        if (value > 4) {
+          if (value > 5) {
+            return 100;
+          }
+        }
+      }
+    }
+  }
+  return -1;
+}
