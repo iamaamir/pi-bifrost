@@ -5,7 +5,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { classifyWithLLM as invokeClassifier } from "./classifier.ts";
 import { classifierCacheEnabled, classifierCacheKey, boundedClassifierPrompt, directStagePlan } from "./classifier-semantics.ts";
 import { ClassifierMetricsStore, classifierMetricsEnabled } from "./classifier-metrics.ts";
@@ -74,14 +74,12 @@ import {
   createReliabilityV2Store,
   createProviderCooldownStore,
   reliabilityV2Config,
-  reliabilityV2Path,
   serializeReceiptOperation,
   V2_LEASE_TTL_MS,
   V2_RENEW_INTERVAL_MS,
   V2_MAX_DISPATCH_LIFETIME_MS,
   type AutoDispatchReceipt,
 } from "./runtime-reliability-v2.ts";
-import { ReliabilityV2Store } from "./reliability-v2-store.ts";
 import { loadRuntimeState, resolveClassifierEnablement, runtimeStatePath, saveRuntimeState, isPassiveModelSelection, createSelfSelectTracker } from "./runtime-state.ts";
 import { createCommandRouter, getBifrostCommandCompletions, reloadBifrostConfig, runBifrostCommand, log, uiBusy, uiDone, syncBifrostModeStatus, clearBifrostWidgets, type BifrostState } from "./commands.ts";
 import { configAgentConfigDigest, createBifrostConfigTool, resolveProviderAuth } from "./config-agent.ts";
@@ -693,14 +691,6 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   const providerCooldownStore = config.reliability?.enabled === false
     || configIssues.some((issue) => issue.severity === "error" && issue.code?.startsWith("config.reliability_"))
     ? undefined : createProviderCooldownStore(process.cwd(), config.reliability);
-  const legacyV2Reader = new ReliabilityV2Store({
-    path: reliabilityV2Path(process.cwd()),
-    // This reader only validates and imports bounded legacy markers. Use a
-    // stable internal store policy so otherwise-valid v1 thresholds cannot
-    // make extension startup throw through v2-only limits.
-    config: reliabilityV2Config(),
-    requireInitialized: false,
-  });
   let providerCooldownWriteFailed = false;
   const classifierMetricsStore = new ClassifierMetricsStore({
     cwd: process.cwd(),
@@ -1147,33 +1137,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             openUntil: record.openUntil!, lastFailureAt: record.lastFailureAt, reason: record.lastFailureReason!,
           });
         }
-        const v2PathExists = existsSync(reliabilityV2Path(process.cwd()));
-        if (v2PathExists) {
-          const v2 = (state.reliabilityV2Store ?? legacyV2Reader).readSnapshot();
-          const activeObservations = Object.values(v2.settledOutcomes)
-            .filter((outcome) => outcome.expiresAt > now && outcome.observation?.source === "runtime"
-              && (outcome.observation.category === "allowance_exhausted" || outcome.observation.category === "billing_denied"));
-          for (const [scopeKey, scope] of Object.entries(v2.scopes)) {
-            const match = /^model:(\d+):(.+)$/.exec(scopeKey);
-            const model = match?.[2];
-            if (!model || Number(match?.[1]) !== model.length || !scope.openUntil || scope.openUntil <= now) continue;
-            const observation = activeObservations
-              .map((item) => item.observation!)
-              .filter((item) => item.modelKey === model)
-              .sort((left, right) => right.observedAt - left.observedAt)[0];
-            if (!observation) continue;
-            const separator = model.indexOf("/");
-            if (separator <= 0) continue;
-            markers.push({
-              providerId: model.slice(0, separator), modelKey: model,
-              sourceId: `v2|${model}|${observation.observedAt}|${scope.openUntil}`,
-              openUntil: scope.openUntil,
-            });
-            legacyV2AllowanceMarkers.set(model, {
-              openUntil: scope.openUntil, generation: scope.generation, observedAt: observation.observedAt,
-            });
-          }
-        }
+        // V2 settled observations are diagnostic summaries: they never encode
+        // whether an active model circuit was opened by allowance intent or by
+        // the ordinary threshold. Exporting one would promote an ambiguous
+        // diagnostic to a provider-wide pause, so V2 history stays model-scoped.
         for (const marker of markers) {
           await providerStore.importLegacyAllowance(marker, now);
           legacyAllowanceModelKeys.add(marker.modelKey);

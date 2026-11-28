@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { reliabilitySourceFencePath } from "../../reliability-v1-fence.ts";
+import { providerScopeModelKey } from "../../provider-cooldowns.ts";
+import { modelScopeKey } from "../../reliability-v2.ts";
 import { FAULT_PROOFS, NAMED_REPLAY_ASSERTIONS, runReplayGuardFaultProof } from "../fixtures/replay-fault-control.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -716,18 +718,21 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
             const providerState = existsSync(providerFile) ? JSON.parse(readFileSync(providerFile, "utf8")) : { scopes: {} };
             const outcome = JSON.parse(readFileSync(observer.output, "utf8"));
             assertNoBlockedNetwork(home);
-            assert.equal(record?.failures.length, 1, "one ordinary model failure must be accounted");
-            assert.equal(record.openUntil, undefined, "diagnostic prose cannot open the model circuit below threshold");
-            assert.ok(Object.values(providerState.scopes).every(entry => entry.openUntil === undefined),
-              "a server error must not immediately pause a provider");
+            // Recovery-authorization evidence is checked first: a fault must
+            // fail on an unauthorized alternate or context edit, not only on
+            // an earlier circuit state change.
             assert.deepEqual(generation.map(entry => [entry.provider, entry.model]), [["fake", model]],
               "neither allowance opt-in nor diagnostic quota prose authorizes another generation");
-            assert.notEqual(result.code, 0, "the initial server rejection remains terminal");
             assert.equal(outcome.userCount, 1, "the original user message is not re-enqueued");
             assert.equal(outcome.assistants.length, 1, "no allowance continuation or alternate response");
             assert.equal(outcome.assistants[0].contentLength, 0);
             assert.equal(outcome.contextEdits.length, 0);
             assert.doesNotMatch(result.stderr, /paused until|retrying once with/);
+            assert.equal(record?.failures.length, 1, "one ordinary model failure must be accounted");
+            assert.equal(record.openUntil, undefined, "diagnostic prose cannot open the model circuit below threshold");
+            assert.ok(Object.values(providerState.scopes).every(entry => entry.openUntil === undefined),
+              "a server error must not immediately pause a provider");
+            assert.notEqual(result.code, 0, "the initial server rejection remains terminal");
           } finally {
             rmSync(home, { recursive: true, force: true });
             rmSync(work, { recursive: true, force: true });
@@ -1140,6 +1145,69 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
         assert.match(result.stderr, /no retry was sent|no automatic retry was sent/);
         assert.equal(readFileSync(join(work, ".pi", "bifrost-provider-reliability.json"), "utf8").includes("fake"), true,
           "the provider pause is persisted in the shared sidecar");
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+        rmSync(work, { recursive: true, force: true });
+      }
+    });
+
+    it("keeps a V2 diagnostic-only model circuit model-scoped and preserves authoritative provider pauses", async () => {
+      const home = mkdtempSync(join(tmpdir(), "bifrost-v2-diagnostic-import-home-"));
+      const work = mkdtempSync(join(tmpdir(), "bifrost-v2-diagnostic-import-work-"));
+      try {
+        const now = Date.now();
+        const openUntil = now + 60 * 60 * 1000;
+        const modelKey = "fake/model";
+        const scopeKey = `model:${modelKey.length}:${modelKey}`;
+        writeFixture({
+          home, work, port: server.port,
+          models: [{ id: "model", reasoning: false }, { provider: "fake-backup", id: "healthy", reasoning: false }],
+          bifrost: {
+            schemaVersion: 2,
+            enabled: true, default: "quick", strategy: "first", classifier: { enabled: false },
+            models: { quick: [modelKey, "fake-backup/healthy"] },
+            reliability: {
+              enabled: true, failureThreshold: 3, windowMinutes: 5, cooldownMinutes: 60,
+              allowanceCooldownScope: "provider", stateVersion: 2,
+            },
+            debug: { enabled: true, path: ".pi/bifrost-debug.jsonl" },
+          },
+          retry: { enabled: false },
+        });
+        writeFileSync(join(work, ".pi", "bifrost-reliability-v2.json"), JSON.stringify({
+          version: 2, revision: 0,
+          scopes: { [scopeKey]: { generation: 2, failures: [now - 3_000, now - 2_000, now - 1_000], openUntil } },
+          dispatches: {},
+          settledOutcomes: {
+            "diagnostic-outcome": {
+              expiresAt: openUntil,
+              observation: {
+                modelKey, category: "allowance_exhausted", categoryEvidence: "text_heuristic",
+                observedAt: now - 1_000, source: "runtime",
+              },
+            },
+          },
+        }));
+        const authoritativeKey = modelScopeKey(providerScopeModelKey("usage", "fake-other"));
+        writeFileSync(join(work, ".pi", "bifrost-provider-reliability.json"), JSON.stringify({
+          version: 2, revision: 0,
+          scopes: { [authoritativeKey]: { generation: 1, failures: [], openUntil: now + 2 * 60 * 60 * 1000 } },
+          dispatches: {}, settledOutcomes: {},
+        }));
+        const before = await fakeStats(server.port);
+        const result = await runPi({ home, work, messages: ["respond with one word"] });
+        const after = await fakeStats(server.port);
+        assert.equal(result.timedOut, false, result.stderr);
+        const generation = after.stats.slice(before.stats.length).filter((entry) => entry.kind === "generation");
+        assert.deepEqual(generation.map((entry) => [entry.provider, entry.model]), [["fake-backup", "healthy"]],
+          `the blocked model stays blocked while the healthy sibling remains eligible; stderr=${result.stderr}; trace=${readFileSync(join(work, ".pi", "bifrost-debug.jsonl"), "utf8").slice(-3000)}`);
+        const v2 = JSON.parse(readFileSync(join(work, ".pi", "bifrost-reliability-v2.json"), "utf8"));
+        assert.equal(v2.scopes[scopeKey]?.openUntil, openUntil, "the historical model circuit and expiry are preserved");
+        const providerState = JSON.parse(readFileSync(join(work, ".pi", "bifrost-provider-reliability.json"), "utf8"));
+        assert.equal(providerState.scopes[authoritativeKey]?.openUntil, now + 2 * 60 * 60 * 1000,
+          "an existing authoritative provider pause remains effective");
+        assert.ok(!Object.keys(providerState.scopes).some((key) => key.endsWith(":bifrost-provider-usage/fake")),
+          "an ambiguous diagnostic must not create a new provider-wide pause");
       } finally {
         rmSync(home, { recursive: true, force: true });
         rmSync(work, { recursive: true, force: true });
@@ -1739,7 +1807,7 @@ describe("G03 remaining zero-effect allowance proof", () => {
     });
   }
 
-  for (const [label, proof] of Object.entries(FAULT_PROOFS).filter(([key]) => key.startsWith("diagnosticBecomesAllowanceIntent"))) {
+  for (const [label, proof] of Object.entries(FAULT_PROOFS).filter(([key]) => key.startsWith("diagnosticBecomesRetryAuthority"))) {
     it(`proves diagnostic-only and contradictory failures cannot authorize replay (${label})`, async () => {
       const receipt = await runReplayGuardFaultProof({ root: ROOT, proof, log: (message) => process.stderr.write(`${message}\n`) });
       assert.equal(receipt.guard, proof.guard);

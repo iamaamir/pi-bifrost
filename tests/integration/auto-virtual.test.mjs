@@ -1045,6 +1045,16 @@ describe("auto virtual production path", { timeout: 240_000, concurrency: 1 }, (
           })),
         };
         emitAcceptanceObservation(event);
+        const queuedDebugLog = join(work, ".pi", "bifrost-debug.jsonl");
+        const queuedDebug = existsSync(queuedDebugLog)
+          ? readFileSync(queuedDebugLog, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
+          : [];
+        assert.ok(!queuedDebug.some((row) => row.event === "allowance_retry_prepared" || row.event === "allowance_retry_consumed"),
+          "the unsafe tool turn must not prepare or consume a retry token");
+        assert.ok(!event.protocol.some((row) => row.assistantEvent === "context_edit"),
+          "no null context edit may follow the queued user's execution");
+        assert.equal(new Set(toolRows.map((row) => row.marker)).size, toolRows.length,
+          "the synthetic tool effect must not be duplicated");
         assert.equal(originalBoundaryRequestCount, 2,
           "the original boundary reached one tool call and one post-tool allowance response only");
         assert.equal(queuedBoundaryRequestCount, 1,
