@@ -737,6 +737,66 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
     }
   }
 
+  // The same server-error fixtures must still count as ordinary failures and
+  // open the circuit at the configured threshold; only allowance intent acts earlier.
+  for (const mode of ["v1", "v2"]) {
+    for (const model of ["authority-500-quota", "authority-503-quota", "authority-500-rate-code", "authority-503-rate-code", "authority-500-ambiguous"]) {
+      it(`opens an ordinary ${model} circuit at threshold 3 in ${mode} Auto`, async () => {
+        const home = mkdtempSync(join(tmpdir(), "bifrost-authority-threshold-home-"));
+        const work = mkdtempSync(join(tmpdir(), "bifrost-authority-threshold-work-"));
+        try {
+          const failedKey = `fake/${model}`;
+          writeFixture({
+            home, work, port: server.port,
+            models: [{ id: model, reasoning: false }, { provider: "fake-backup", id: "healthy", reasoning: false }],
+            bifrost: {
+              ...(mode === "v2" ? { schemaVersion: 2 } : {}),
+              enabled: true, default: "quick", strategy: "first", classifier: { enabled: false },
+              models: { quick: [failedKey, "fake-backup/healthy"] },
+              reliability: {
+                enabled: true, failureThreshold: 3, windowMinutes: 5, cooldownMinutes: 1,
+                cooldownOnAllowanceExhausted: true, allowanceCooldownScope: "model", retryOnAllowanceExhausted: true,
+                ...(mode === "v2" ? { stateVersion: 2, observations: { enabled: true } } : {}),
+              },
+            },
+            retry: { enabled: false, provider: { maxRetries: 0 } },
+          });
+          const observer = writeOutcomeObserver(work);
+          const before = await fakeStats(server.port);
+          const result = await runPi({ home, work, extraExtensions: [observer.extension],
+            messages: [
+              ...(mode === "v2" ? ["/bifrost reliability migrate --fresh"] : []),
+              "first ordinary failure", "second ordinary failure", "third ordinary failure",
+            ] });
+          const after = await fakeStats(server.port);
+          assert.equal(result.timedOut, false, result.stderr);
+          const generation = after.stats.slice(before.stats.length).filter(entry => entry.kind === "generation");
+          assert.deepEqual(generation.map(entry => [entry.provider, entry.model]),
+            Array.from({ length: 3 }, () => ["fake", model]),
+            "each failure is one ordinary generation, never an allowance replay");
+          const stateFile = mode === "v2" ? "bifrost-reliability-v2.json" : "bifrost-reliability.json";
+          const state = JSON.parse(readFileSync(join(work, ".pi", stateFile), "utf8"));
+          const record = mode === "v2" ? state.scopes[`model:${failedKey.length}:${failedKey}`] : state.models[failedKey];
+          assert.equal(record?.failures.length, 3, "all three failures are accounted in the ordinary circuit");
+          assert.ok(record.openUntil > Date.now(), "the third failure opens the circuit at threshold 3");
+          const providerFile = join(work, ".pi", "bifrost-provider-reliability.json");
+          const providerState = existsSync(providerFile) ? JSON.parse(readFileSync(providerFile, "utf8")) : { scopes: {} };
+          assert.ok(Object.values(providerState.scopes).every(entry => entry.openUntil === undefined),
+            "no provider allowance pause at any point");
+          const outcome = JSON.parse(readFileSync(observer.output, "utf8"));
+          assert.equal(outcome.userCount, 3, "each user message is sent once and never re-enqueued");
+          assert.equal(outcome.assistants.length, 3);
+          assert.ok(outcome.assistants.every(entry => entry.contentLength === 0));
+          assert.equal(outcome.contextEdits.length, 0, "no allowance replay context edit");
+          assert.doesNotMatch(result.stderr, /paused until|retrying once with/);
+        } finally {
+          rmSync(home, { recursive: true, force: true });
+          rmSync(work, { recursive: true, force: true });
+        }
+      });
+    }
+  }
+
   for (const mode of ["v1", "v2"]) {
     it(`retries one zero-effect allowance failure with a configured alternate in ${mode} Auto`, async () => {
       const home = mkdtempSync(join(tmpdir(), `bifrost-allowance-retry-${mode}-home-`));
@@ -1027,6 +1087,8 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
         const state = JSON.parse(readFileSync(join(work, statePath), "utf8"));
         const record = mode === "v2" ? state.scopes["model:20:fake/usage-exhausted"] : state.models["fake/usage-exhausted"];
         assert.ok(record.openUntil > Date.now() + 59 * 60_000, "default cooldown remains active for the next turn");
+        assert.ok(result.stderr.includes(`paused until ${new Date(record.openUntil).toISOString()}`),
+          "the applied notice must report the persisted effective expiry");
         if (mode === "v1") {
           assert.equal(record.lastFailureReason, "allowance_exhausted:text_heuristic:model-only");
         } else {
@@ -1156,6 +1218,7 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
           enabled: true, default: "quick", strategy: "first", categoryStrategies: { quick: "first" }, classifier: { enabled: false },
           models: { quick: ["fake/usage-exhausted", "fake/healthy"] },
           reliability: { enabled: true, failureThreshold: 3, cooldownMinutes: 60 },
+          debug: { enabled: true, path: ".pi/bifrost-debug.jsonl" },
         },
       });
       const lockPath = reliabilitySourceFencePath(join(work, ".pi", "bifrost-reliability.json"));
@@ -1167,6 +1230,13 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
       assert.equal((after.attempts["usage-exhausted"] ?? 0) - (before.attempts["usage-exhausted"] ?? 0), 1);
       assert.equal((after.attempts.healthy ?? 0) - (before.attempts.healthy ?? 0), 0);
       assert.match(result.stderr, /cooldown could not be confirmed as saved, so no retry was sent/);
+      assert.doesNotMatch(result.stderr, /paused until|is paused/, "a failed write must not claim an applied pause");
+      assert.equal(existsSync(join(work, ".pi", "bifrost-reliability.json")), false,
+        "a failed write must not persist state that would support a pause claim");
+      const failedWriteTrace = readFileSync(join(work, ".pi", "bifrost-debug.jsonl"), "utf8")
+        .trim().split("\n").map((line) => JSON.parse(line));
+      assert.ok(failedWriteTrace.some((event) => event.event === "allowance_retry_unavailable"
+        && event.reason === "cooldown_persistence_unconfirmed"), "the rejected write must be logged distinctly from an applied write");
     } finally {
       rmSync(home, { recursive: true, force: true });
       rmSync(work, { recursive: true, force: true });
@@ -1663,6 +1733,18 @@ describe("G03 remaining zero-effect allowance proof", () => {
       const receipt = await runReplayGuardFaultProof({ root: ROOT, proof, log: (message) => process.stderr.write(`${message}\n`) });
       assert.equal(receipt.baselineSha256, candidateIndexSha256());
       assert.notEqual(receipt.mutantSha256, receipt.baselineSha256);
+      assert.equal(receipt.restoredSha256, candidateIndexSha256());
+      assert.equal(receipt.redAssertionMessage, proof.redAssertionMessage);
+      assert.deepEqual(receipt.phases, { copy: "ok", green: 0, red: 1, restoredGreen: 0 });
+    });
+  }
+
+  for (const [label, proof] of Object.entries(FAULT_PROOFS).filter(([key]) => key.startsWith("diagnosticBecomesAllowanceIntent"))) {
+    it(`proves diagnostic-only and contradictory failures cannot authorize replay (${label})`, async () => {
+      const receipt = await runReplayGuardFaultProof({ root: ROOT, proof, log: (message) => process.stderr.write(`${message}\n`) });
+      assert.equal(receipt.guard, proof.guard);
+      assert.equal(receipt.baselineSha256, candidateIndexSha256());
+      assert.notEqual(receipt.mutantSha256, receipt.baselineSha256, "the diagnostic-promotion fault must change the source hash");
       assert.equal(receipt.restoredSha256, candidateIndexSha256());
       assert.equal(receipt.redAssertionMessage, proof.redAssertionMessage);
       assert.deepEqual(receipt.phases, { copy: "ok", green: 0, red: 1, restoredGreen: 0 });
