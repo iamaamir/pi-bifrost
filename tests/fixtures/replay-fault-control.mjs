@@ -108,8 +108,8 @@ export const NAMED_REPLAY_ASSERTIONS = [
   ...["authority-500-quota", "authority-500-rate-code"].map((model) => ({
     testFile: "tests/integration/reliability-v2-auto.test.mjs",
     testName: `keeps ${model} an ordinary failure in v1 Auto \\(model scope\\)`,
-    guard: "diagnosticBecomesAllowanceIntent",
-    mutation: "promote an unqualified runtime diagnostic to allowance intent at the route-settlement boundary",
+    guard: "diagnosticBecomesRetryAuthority",
+    mutation: "promote a pending diagnostic to allowance evidence at the recovery authorization boundary only",
     status: "PROVEN",
   })),
   ...["v1", "v2"].map((mode) => ({
@@ -268,11 +268,13 @@ for (const mode of ["v1", "v2"]) {
 }
 
 for (const model of ["authority-500-quota", "authority-500-rate-code"]) {
-  FAULT_PROOFS[`diagnosticBecomesAllowanceIntent${model === "authority-500-quota" ? "Quota" : "RateCode"}`] = {
-    guard: "diagnosticBecomesAllowanceIntent",
+  const suffix = model === "authority-500-quota" ? "Quota" : "RateCode";
+  const testName = `keeps ${model} an ordinary failure in v1 Auto \\(model scope\\)`;
+  FAULT_PROOFS[`diagnosticBecomesRetryAuthority${suffix}`] = {
+    guard: "diagnosticBecomesRetryAuthority",
     testFile: "tests/integration/reliability-v2-auto.test.mjs",
-    testName: `keeps ${model} an ordinary failure in v1 Auto \\(model scope\\)`,
-    redAssertionMessage: "diagnostic prose cannot open the model circuit below threshold",
+    testName,
+    redAssertionMessage: "neither allowance opt-in nor diagnostic quota prose authorizes another generation",
   };
 }
 
@@ -306,18 +308,25 @@ export const REPLAY_GUARD_MUTATORS = {
   allowanceRetryBoundaryStillSafe: (source) => injectGuardStatement(source, "allowanceRetryBoundaryStillSafe", "return false;"),
   nullEditLineageV2: corruptNullEditLineage,
   autoBoundaryStillActive: (source) => injectGuardStatement(source, "autoBoundaryStillActive", "return false;"),
-  // Promotes an unqualified runtime diagnostic into allowance authority at the
-  // adapter boundary. The native below-threshold test must then go RED on its
-  // no-immediate-circuit / no-replay assertions.
-  diagnosticBecomesAllowanceIntent: (source) => {
-    const before = `        const allowanceEvidence = runtimeAllowanceEvidence(observation, {
-          modelKey: failedModelKey, attribution: "legacy-terminal", now: Date.now(),
-        });`;
-    const after = `        const allowanceEvidence = observation?.category === "unknown" ? { ...observation, category: "allowance_exhausted", categoryEvidence: "text_heuristic" } : runtimeAllowanceEvidence(observation, {
-          modelKey: failedModelKey, attribution: "legacy-terminal", now: Date.now(),
-        });`;
-    if (source.split(before).length !== 2) throw new Error("diagnostic authority fault requires one exact anchor");
-    return source.replace(before, after);
+  // Recovery-authorization fault: promote a pending diagnostic only inside the
+  // retry path and at pending registration. The named native assertion must
+  // detect the unauthorized alternate generation, not merely a circuit change.
+  diagnosticBecomesRetryAuthority: (source) => {
+    const edits = [
+      ["    const { failedModelKey, requestedTier, observation, receipt } = pending;",
+       `    const { failedModelKey, requestedTier, observation, receipt } = pending;
+    if (observation && (observation.category === "unknown" || observation.category === "overload")) {
+      observation.category = "allowance_exhausted";
+      observation.categoryEvidence = "text_heuristic";
+    }`],
+      ["        if (routeProof && allowanceEvidence) {", "        if (routeProof && (allowanceEvidence ?? observation)) {"],
+      ["            observation: allowanceEvidence,", "            observation: allowanceEvidence ?? observation,"],
+    ];
+    for (const [before, after] of edits) {
+      if (source.split(before).length !== 2) throw new Error(`retry authority fault anchor: ${before}`);
+      source = source.replace(before, after);
+    }
+    return source;
   },
 };
 
