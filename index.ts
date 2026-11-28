@@ -62,10 +62,9 @@ import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
 import { reconcileEconomicSnapshot } from "./economic-config.ts";
 import { emptyEconomicSnapshot, hasHardEconomicAdmission } from "./economic-signals.ts";
 import { ReliabilityStore } from "./reliability-store.ts";
-import { getCircuitState, hasActiveAllowanceCooldown, type ReliabilityState } from "./reliability.ts";
+import { getCircuitState, hasActiveAllowanceCooldown } from "./reliability.ts";
 import { projectReliabilityV2ForRouting } from "./reliability-v2-routing.ts";
-import type { ReliabilityV2LegacyAllowanceMarker } from "./reliability-v2.ts";
-import { projectProviderCooldownsForRouting, type LegacyAllowanceMarker, type ProviderTrialClaim } from "./provider-cooldowns.ts";
+import { projectProviderCooldownsForRouting, type ProviderTrialClaim } from "./provider-cooldowns.ts";
 import { hasExplicit429StatusText, normalizeFailureObservation, providerPauseIntent, runtimeAllowanceEvidence, type ProviderPauseIntent } from "./failure-observations.ts";
 import { createRuntimeAffinityStore, type RuntimeAffinitySuccessProof, type RuntimeAffinityStore } from "./runtime-affinity.ts";
 import { resolvePiAffinityMode, type AffinityAnchor } from "./affinity.ts";
@@ -1109,81 +1108,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     forceRegistryRefresh: false,
   };
 
-  const legacyAllowanceModelKeys = new Set<string>();
-  const legacyV1AllowanceMarkers = new Map<string, { openUntil: number; lastFailureAt?: number; reason: string }>();
-  const legacyV2AllowanceMarkers = new Map<string, { openUntil: number; generation: number; observedAt: number }>();
-  let providerAllowanceImportPromise: Promise<void> | undefined;
-  function ensureProviderAllowanceImports(): Promise<void> {
-    if (!providerCooldownsEnabled()
-      || state.config.reliability?.cooldownOnAllowanceExhausted === false
-      || state.config.reliability?.allowanceCooldownScope === "model") return Promise.resolve();
-    if (!providerAllowanceImportPromise) {
-      providerAllowanceImportPromise = (async () => {
-        const providerStore = state.providerCooldownStore;
-        if (!providerStore) throw new Error("Bifrost provider cooldown state is unavailable.");
-        const now = Date.now();
-        const markers: LegacyAllowanceMarker[] = [];
-        const v1 = state.reliabilityStore.getState();
-        for (const [key, record] of Object.entries(v1.models)) {
-          if (!hasActiveAllowanceCooldown(v1, key, now)) continue;
-          const separator = key.indexOf("/");
-          if (separator <= 0) continue;
-          markers.push({
-            providerId: key.slice(0, separator), modelKey: key,
-            sourceId: `v1|${key}|${record.lastFailureAt ?? record.openUntil}|${record.openUntil}`,
-            openUntil: record.openUntil!,
-          });
-          legacyV1AllowanceMarkers.set(key, {
-            openUntil: record.openUntil!, lastFailureAt: record.lastFailureAt, reason: record.lastFailureReason!,
-          });
-        }
-        // V2 settled observations are diagnostic summaries: they never encode
-        // whether an active model circuit was opened by allowance intent or by
-        // the ordinary threshold. Exporting one would promote an ambiguous
-        // diagnostic to a provider-wide pause, so V2 history stays model-scoped.
-        for (const marker of markers) {
-          await providerStore.importLegacyAllowance(marker, now);
-          legacyAllowanceModelKeys.add(marker.modelKey);
-        }
-      })().catch((error) => {
-        providerAllowanceImportPromise = undefined;
-        throw error;
-      });
-    }
-    return providerAllowanceImportPromise;
-  }
-  function isImportedLegacyV1AllowanceBlock(model: string): boolean {
-    const marker = legacyV1AllowanceMarkers.get(model);
-    const current = state.reliabilityStore.getState().models[model];
-    return !!marker && !!current
-      && current.openUntil === marker.openUntil
-      && current.lastFailureAt === marker.lastFailureAt
-      && current.lastFailureReason === marker.reason;
-  }
-  function importedLegacyV2AllowanceBlock(model: string): ReliabilityV2LegacyAllowanceMarker | undefined {
-    const marker = legacyV2AllowanceMarkers.get(model);
-    const store = state.reliabilityV2Store;
-    if (!marker || !store) return undefined;
-    const snapshot = store.readSnapshot();
-    const scopeKey = `model:${model.length}:${model}`;
-    const current = snapshot.scopes[scopeKey];
-    const activeSource = !!current && current.generation === marker.generation && current.openUntil === marker.openUntil
-      && Object.values(snapshot.settledOutcomes).some((outcome) => outcome.expiresAt > Date.now()
-        && outcome.observation?.modelKey === model
-        && outcome.observation.observedAt === marker.observedAt
-        && (outcome.observation.category === "allowance_exhausted" || outcome.observation.category === "billing_denied")
-        && outcome.observation.source === "runtime");
-    return activeSource ? { modelKey: model, ...marker } : undefined;
-  }
-
   state.onConfigInstalled = (nextConfig, previousConfig, validatedReload = false, ctx) => {
     for (const record of autoBootstrapRecords) cancelAutoBootstrap(record.session, record.session === ctx?.sessionManager ? ctx : undefined);
     if (ctx && ctx.mode === "tui" && ctx.hasUI) ctx.ui.setWidget("bifrost-probe", []);
     void cleanupAllProviderTrials();
-    providerAllowanceImportPromise = undefined;
-    legacyAllowanceModelKeys.clear();
-    legacyV1AllowanceMarkers.clear();
-    legacyV2AllowanceMarkers.clear();
     state.bootstrapModelsInMemory = false;
     const previousReliability = previousConfig.reliability;
     const nextReliability = nextConfig.reliability;
@@ -2736,18 +2664,6 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     if (providerCooldownsEnabled()) {
       if (providerCooldownWriteFailed) throw new Error("Bifrost provider cooldown state could not be saved; routing is blocked.");
       if (!state.providerCooldownStore) throw new Error("Bifrost provider cooldown state is unavailable; routing is blocked.");
-      if (state.config.reliability?.cooldownOnAllowanceExhausted !== false
-        && state.config.reliability?.allowanceCooldownScope !== "model"
-        && legacyAllowanceModelKeys.size > 0) {
-        const models: ReliabilityState["models"] = Object.assign(Object.create(null), reliabilityState.models);
-        for (const key of legacyAllowanceModelKeys) {
-          if (!isImportedLegacyV1AllowanceBlock(key) && !importedLegacyV2AllowanceBlock(key)) continue;
-          const current = models[key];
-          if (!current) continue;
-          models[key] = { ...current, failures: [], openUntil: undefined, trialActive: false, cooldownMultiplier: undefined };
-        }
-        reliabilityState = { version: 1, models };
-      }
       const registryModels = typeof ctx.modelRegistry.getAll === "function"
         ? ctx.modelRegistry.getAll() : ctx.modelRegistry.getAvailable();
       reliabilityState = projectProviderCooldownsForRouting(
@@ -3471,13 +3387,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
               tier: receipt.tier,
               reason: requestReason,
             });
-            const legacyQuotaMarker = state.config.reliability?.cooldownOnAllowanceExhausted !== false
-              && state.config.reliability?.allowanceCooldownScope !== "model"
-              ? importedLegacyV2AllowanceBlock(key) : undefined;
             const admission = await store.admit({
               ownerToken: receipt.ownerToken, dispatchId: receipt.dispatchId, outcomeId: receipt.outcomeId,
               modelKeys: [key],
-              ...(legacyQuotaMarker ? { legacyAllowanceMarkers: [legacyQuotaMarker] } : {}),
             });
             if (admission.status !== "admitted") {
               terminalRouteCategory = "admission_rejected";
@@ -4215,13 +4127,6 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       debug("input", "bypass", { enabled: state.enabled, pinned: state.pinned, reason: "subagent_child_host" });
       syncBifrostModeStatus(ctx, state);
       return { action: "continue" };
-    }
-    if (providerCooldownsEnabled()) {
-      try { await ensureProviderAllowanceImports(); }
-      catch {
-        return strictInputHandled(ctx, state, originalText, editorTextAtInput,
-          "Bifrost could not verify saved provider allowance cooldowns; the turn was not sent.");
-      }
     }
     if (state.enabled && reliabilityV2Enabled() && !isBifrostAuto(ctx.model)) {
       return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost reliability stateVersion 2 supports Auto turns only; select bifrost/auto or use reliability stateVersion 1. The turn was not sent.");

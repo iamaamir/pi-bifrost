@@ -10,6 +10,7 @@ import { reliabilitySourceFencePath } from "../../reliability-v1-fence.ts";
 import { providerScopeModelKey } from "../../provider-cooldowns.ts";
 import { modelScopeKey } from "../../reliability-v2.ts";
 import { FAULT_PROOFS, NAMED_REPLAY_ASSERTIONS, runReplayGuardFaultProof } from "../fixtures/replay-fault-control.mjs";
+import { writeOutcomeObserver } from "../fixtures/allowance-outcome-observer.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..", "..");
@@ -103,36 +104,6 @@ function writeFixture({ home, work, port, models, bifrost, retry = { enabled: fa
   writeFileSync(join(agent, "models.json"), JSON.stringify({ providers }));
   writeFileSync(join(agent, "settings.json"), JSON.stringify({ retry }));
   writeFileSync(join(work, ".pi", "bifrost.json"), JSON.stringify(configuredBifrost));
-}
-
-function writeOutcomeObserver(work) {
-  const extension = join(work, "allowance-outcome-observer.mjs");
-  const output = join(work, "allowance-outcome-observer.json");
-  writeFileSync(extension, `import { createHash } from "node:crypto";
-import { writeFileSync } from "node:fs";
-export default function(pi) {
-  pi.on("session_shutdown", (_event, ctx) => {
-    const branch = ctx.sessionManager.getBranch();
-    const messages = branch.filter((entry) => entry.type === "message");
-    const users = messages.filter((entry) => entry.message.role === "user").map((entry) => {
-      const content = entry.message.content;
-      const text = typeof content === "string" ? content : Array.isArray(content)
-        ? content.filter((part) => part.type === "text").map((part) => part.text).join("") : "";
-      return { id: entry.id, digest: createHash("sha256").update(text).digest("hex") };
-    });
-    const assistants = messages.filter((entry) => entry.message.role === "assistant").map((entry) => ({
-      id: entry.id, parentId: entry.parentId, provider: entry.message.provider, model: entry.message.model,
-      stopReason: entry.message.stopReason,
-      contentLength: Array.isArray(entry.message.content) ? entry.message.content.length : -1,
-    }));
-    const contextEdits = branch.filter((entry) => entry.type === "context_edit").map((entry) => ({
-      targetId: entry.targetId, isNull: entry.replacement === null,
-    }));
-    const entries = branch.map((entry) => ({ type: entry.type, id: entry.id, parentId: entry.parentId, targetId: entry.targetId }));
-    writeFileSync(${JSON.stringify(output)}, JSON.stringify({ userCount: users.length, users, assistants, contextEdits, entries }));
-  });
-}`);
-  return { extension, output };
 }
 
 function startAllowanceBarrierRpc({ home, work, observer, userPrompt = "allowance boundary request" }) {
@@ -1161,11 +1132,12 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
         const scopeKey = `model:${modelKey.length}:${modelKey}`;
         writeFixture({
           home, work, port: server.port,
-          models: [{ id: "model", reasoning: false }, { provider: "fake-backup", id: "healthy", reasoning: false }],
+          models: [{ id: "model", reasoning: false }, { provider: "fake-other", id: "other", reasoning: false },
+            { id: "healthy", reasoning: false }, { provider: "fake-backup", id: "fallback", reasoning: false }],
           bifrost: {
             schemaVersion: 2,
             enabled: true, default: "quick", strategy: "first", classifier: { enabled: false },
-            models: { quick: [modelKey, "fake-backup/healthy"] },
+            models: { quick: [modelKey, "fake-other/other", "fake/healthy", "fake-backup/fallback"] },
             reliability: {
               enabled: true, failureThreshold: 3, windowMinutes: 5, cooldownMinutes: 60,
               allowanceCooldownScope: "provider", stateVersion: 2,
@@ -1198,9 +1170,10 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
         const result = await runPi({ home, work, messages: ["respond with one word"] });
         const after = await fakeStats(server.port);
         assert.equal(result.timedOut, false, result.stderr);
+        assert.equal(result.code, 0, result.stderr);
         const generation = after.stats.slice(before.stats.length).filter((entry) => entry.kind === "generation");
-        assert.deepEqual(generation.map((entry) => [entry.provider, entry.model]), [["fake-backup", "healthy"]],
-          `the blocked model stays blocked while the healthy sibling remains eligible; stderr=${result.stderr}; trace=${readFileSync(join(work, ".pi", "bifrost-debug.jsonl"), "utf8").slice(-3000)}`);
+        assert.deepEqual(generation.map((entry) => [entry.provider, entry.model]), [["fake", "healthy"]],
+          `the blocked model and paused provider stay blocked while the same-provider sibling remains eligible; stderr=${result.stderr}; trace=${readFileSync(join(work, ".pi", "bifrost-debug.jsonl"), "utf8").slice(-3000)}`);
         const v2 = JSON.parse(readFileSync(join(work, ".pi", "bifrost-reliability-v2.json"), "utf8"));
         assert.equal(v2.scopes[scopeKey]?.openUntil, openUntil, "the historical model circuit and expiry are preserved");
         const providerState = JSON.parse(readFileSync(join(work, ".pi", "bifrost-provider-reliability.json"), "utf8"));
@@ -1214,7 +1187,7 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
       }
     });
 
-    it(`imports an active legacy model-only allowance pause into provider scope in ${mode}`, async () => {
+    it(`preserves an active legacy model-only allowance pause without provider promotion in ${mode}`, async () => {
       const home = mkdtempSync(join(tmpdir(), `bifrost-provider-upgrade-${mode}-home-`));
       const work = mkdtempSync(join(tmpdir(), `bifrost-provider-upgrade-${mode}-work-`));
       try {
@@ -1247,26 +1220,38 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
         }));
         const before = await fakeStats(server.port);
         const result = await runPi({ home, work,
-          messages: [...(mode === "v2" ? ["/bifrost reliability migrate --fresh"] : []), "respond with one word"] });
+          messages: [...(mode === "v2" ? ["/bifrost reliability migrate"] : []), "respond with one word"] });
         const after = await fakeStats(server.port);
-        assert.notEqual(result.code, 0, result.stderr);
-        assert.equal((after.attempts["usage-exhausted"] ?? 0) - (before.attempts["usage-exhausted"] ?? 0), 0,
-          "the legacy allowance marker is imported before routing");
-        assert.equal((after.attempts.healthy ?? 0) - (before.attempts.healthy ?? 0), 0,
-          "provider scope blocks the same-provider sibling");
-        const providerState = JSON.parse(readFileSync(join(work, ".pi", "bifrost-provider-reliability.json"), "utf8"));
-        const usageKey = Object.keys(providerState.scopes).find((key) => key.endsWith(":bifrost-provider-usage/fake"));
-        assert.ok(usageKey, "the old marker creates a shared provider pause");
-        assert.equal(providerState.scopes[usageKey].openUntil, openUntil,
-          "migration preserves the original remaining cooldown");
-        assert.ok(Object.keys(providerState.scopes).some((key) => key.includes("bifrost-provider-import/")),
-          "the import watermark is persisted to prevent reset from resurrecting the old pause");
+        assert.equal(result.timedOut, false, result.stderr);
+        const generation = after.stats.slice(before.stats.length).filter(entry => entry.kind === "generation");
+        assert.deepEqual(generation.map(entry => [entry.provider, entry.model]), [["fake", "healthy"]],
+          "historical model-only allowance cannot block the same-provider sibling");
+        assert.equal(result.code, 0, result.stderr);
+        const modelKey = "fake/usage-exhausted";
+        const modelFile = join(work, ".pi", mode === "v2" ? "bifrost-reliability-v2.json" : "bifrost-reliability.json");
+        const modelState = JSON.parse(readFileSync(modelFile, "utf8"));
+        const record = mode === "v2" ? modelState.scopes[modelScopeKey(modelKey)] : modelState.models[modelKey];
+        assert.equal(record.openUntil, openUntil, "the historical model circuit keeps its original expiry");
+        const providerFile = join(work, ".pi", "bifrost-provider-reliability.json");
+        const providerState = existsSync(providerFile) ? JSON.parse(readFileSync(providerFile, "utf8")) : { scopes: {} };
+        const usageKey = modelScopeKey(providerScopeModelKey("usage", "fake"));
+        assert.equal(providerState.scopes[usageKey], undefined, "no new provider pause may be imported from a model-only marker");
+        assert.ok(Object.keys(providerState.scopes).every(key => !key.includes("bifrost-provider-import/")));
         if (mode === "v1") {
+          writeFileSync(providerFile, JSON.stringify({
+            version: 2, revision: 0,
+            scopes: { [usageKey]: { generation: 1, failures: [], openUntil } },
+            dispatches: {}, settledOutcomes: {},
+          }));
           const resetBefore = await fakeStats(server.port);
           const resetResult = await runPi({ home, work, messages: ["/bifrost reliability reset --provider fake", "respond with one word"] });
           const resetAfter = await fakeStats(server.port);
-          assert.equal((resetAfter.attempts["usage-exhausted"] ?? 0) - (resetBefore.attempts["usage-exhausted"] ?? 0), 1,
-            `after explicit reset and restart, the same historical marker does not block the model again: ${resetResult.stderr}`);
+          assert.equal(resetResult.code, 0, resetResult.stderr);
+          const resetGeneration = resetAfter.stats.slice(resetBefore.stats.length).filter(entry => entry.kind === "generation");
+          assert.deepEqual(resetGeneration.map(entry => [entry.provider, entry.model]), [["fake", "healthy"]],
+            "provider reset must not clear the independent model circuit or reimport its marker");
+          assert.equal(JSON.parse(readFileSync(modelFile, "utf8")).models[modelKey].openUntil, openUntil);
+          assert.equal(JSON.parse(readFileSync(providerFile, "utf8")).scopes[usageKey]?.openUntil, undefined);
         }
       } finally {
         rmSync(home, { recursive: true, force: true });

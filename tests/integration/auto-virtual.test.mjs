@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { REPLAY_GUARD_FUNCTIONS, FAULT_PROOFS, runReplayGuardFaultProof } from "../fixtures/replay-fault-control.mjs";
+import { writeOutcomeObserver } from "../fixtures/allowance-outcome-observer.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..", "..");
@@ -978,8 +979,9 @@ describe("auto virtual production path", { timeout: 240_000, concurrency: 1 }, (
       });
       await generationGate(server.port, "hold", model);
       const before = await fakeStats(server.port);
+      const observer = writeOutcomeObserver(work);
       const rpc = startRpc({
-        home, work, noTools: false, extraExtensions: [createAcceptanceTool(extensionDir)],
+        home, work, noTools: false, extraExtensions: [createAcceptanceTool(extensionDir), observer.extension],
         extraEnv: { BIFROST_TEST_TOOL_COUNTER: counterPath },
       });
       try {
@@ -1010,6 +1012,10 @@ describe("auto virtual production path", { timeout: 240_000, concurrency: 1 }, (
         const after = await fakeStats(server.port);
         const requests = after.stats.slice(before.stats.length).filter((item) => item.kind === "generation");
         await rpc.close();
+        const outcome = JSON.parse(readFileSync(observer.output, "utf8"));
+        const failedEntries = outcome.assistants.filter(entry => entry.provider === "fake" && entry.model === model && entry.stopReason === "error");
+        assert.equal(failedEntries.length, 1, "the observer must find the original failed assistant entry");
+        assert.deepEqual(outcome.contextEdits, [], "the unsafe tool turn must not edit the actual session context");
         const routeDecisions = readAcceptanceRouteDecisions(work);
         const firstDigest = createHash("sha256").update(firstPrompt).digest("hex");
         const queuedDigest = createHash("sha256").update(queuedPrompt).digest("hex");
@@ -1023,6 +1029,8 @@ describe("auto virtual production path", { timeout: 240_000, concurrency: 1 }, (
           originalBoundaryRequestCount,
           queuedBoundaryRequestCount,
           toolCalls: toolRows.length,
+          contextEdits: outcome.contextEdits,
+          failedAssistantEntryId: failedEntries[0].id,
           assistantStopReason: assistantError?.message?.stopReason ?? null,
           assistantErrorObserved: Boolean(assistantError),
           agentSettled: settled,
@@ -1046,13 +1054,9 @@ describe("auto virtual production path", { timeout: 240_000, concurrency: 1 }, (
         };
         emitAcceptanceObservation(event);
         const queuedDebugLog = join(work, ".pi", "bifrost-debug.jsonl");
-        const queuedDebug = existsSync(queuedDebugLog)
-          ? readFileSync(queuedDebugLog, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
-          : [];
+        const queuedDebug = readFileSync(queuedDebugLog, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
         assert.ok(!queuedDebug.some((row) => row.event === "allowance_retry_prepared" || row.event === "allowance_retry_consumed"),
           "the unsafe tool turn must not prepare or consume a retry token");
-        assert.ok(!event.protocol.some((row) => row.assistantEvent === "context_edit"),
-          "no null context edit may follow the queued user's execution");
         assert.equal(new Set(toolRows.map((row) => row.marker)).size, toolRows.length,
           "the synthetic tool effect must not be duplicated");
         assert.equal(originalBoundaryRequestCount, 2,
