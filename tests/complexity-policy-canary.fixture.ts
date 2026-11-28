@@ -14,12 +14,10 @@ export function testCyclomaticCanary(value: number): number {
   if (value === 11) return 11;
   if (value === 12) return 12;
   if (value === 13) return 13;
-  if (value === 14) return 14;
-  return 100;
+  return testCyclomaticFallback(value);
 }
 
 export function testCognitiveCanary(value: number): number {
-  if (value === 0) return 0;
   if (value === 1) return 1;
   if (value === 2) return 2;
   if (value === 3) return 3;
@@ -36,5 +34,13 @@ export function testCognitiveCanary(value: number): number {
       }
     }
   }
-  return -1;
+  return testCognitiveFallback(value);
+}
+
+function testCyclomaticFallback(value: number): number {
+  return value === 14 ? 14 : 100;
+}
+
+function testCognitiveFallback(value: number): number {
+  return value === 0 ? 0 : -1;
 }
