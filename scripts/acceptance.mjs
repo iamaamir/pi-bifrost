@@ -352,12 +352,25 @@ async function executeVerificationGate({ root, script, testEvents, artifactDir }
   return enforceGateNetworkBoundary(result, gateEnvironment.violationPath);
 }
 
-async function runDeterministic({ root, artifactDir }) {
+function proposedMergeIdentity(options, env = process.env) {
+  if (!options.proposedMerge) return undefined;
+  return {
+    eventName: env.GITHUB_EVENT_NAME,
+    eventSha: env.BIFROST_PROPOSED_MERGE_SHA,
+    baseSha: env.BIFROST_PROPOSED_BASE_SHA,
+    headSha: env.BIFROST_PROPOSED_HEAD_SHA,
+    runId: env.GITHUB_RUN_ID,
+    runAttempt: env.GITHUB_RUN_ATTEMPT,
+  };
+}
+
+async function runDeterministic({ root, artifactDir, options }) {
   const { runVerification } = await import("./verify-release.mjs");
   const runStartedMs = Date.now();
   const testEvents = [];
   const verification = await runVerification({
     root,
+    proposedMerge: proposedMergeIdentity(options),
     execute: ({ script }) => executeVerificationGate({ root, script, testEvents, artifactDir }),
   });
   const testEventsArtifact = writeNodeTestEventsArtifact({ root, artifactDir, testEvents });

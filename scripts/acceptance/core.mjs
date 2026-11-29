@@ -7,10 +7,10 @@ import { delimiter, join, resolve, sep } from "node:path";
 const PROFILES = new Set(["deterministic", "contract", "live"]);
 
 export function parseArgs(argv) {
-  const values = { profile: "deterministic", allowLive: false, allowModels: [], maxRequestsPerModel: 4, deadlineSeconds: 300 };
+  const values = { profile: "deterministic", allowLive: false, proposedMerge: false, allowModels: [], maxRequestsPerModel: 4, deadlineSeconds: 300 };
   const present = new Set();
   const valueFlags = new Set(["--profile", "--allow-model", "--max-requests-per-model", "--deadline-seconds"]);
-  const booleanFlags = new Set(["--allow-live"]);
+  const booleanFlags = new Set(["--allow-live", "--proposed-merge"]);
   for (let i = 0; i < argv.length; i++) {
     const raw = argv[i];
     if (raw === "--help" || raw === "-h") return { help: true };
@@ -21,7 +21,8 @@ export function parseArgs(argv) {
       if (equals >= 0) throw new Error(flag + " does not take a value");
       if (present.has(flag)) throw new Error(flag + " may only be specified once");
       present.add(flag);
-      values.allowLive = true;
+      if (flag === "--allow-live") values.allowLive = true;
+      else values.proposedMerge = true;
       continue;
     }
     const value = equals < 0 ? argv[++i] : raw.slice(equals + 1);
@@ -45,6 +46,9 @@ export function parseArgs(argv) {
     if (values.deadlineSeconds > 300) throw new Error("--deadline-seconds may not exceed 300");
   } else if (present.has("--allow-live") || present.has("--allow-model") || present.has("--max-requests-per-model") || present.has("--deadline-seconds")) {
     throw new Error("Live-only flags require --profile live");
+  }
+  if (values.proposedMerge && values.profile !== "deterministic") {
+    throw new Error("--proposed-merge requires --profile deterministic");
   }
   return { help: false, ...values };
 }

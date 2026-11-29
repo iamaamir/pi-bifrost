@@ -16,6 +16,8 @@ from tui_server_process import server_port, stop_server
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('ui_smoke', ROOT / 'scripts/ui-smoke.py')
+if spec is None or spec.loader is None:
+    raise ImportError('cannot load UI smoke helpers')
 ui = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = ui
 spec.loader.exec_module(ui)
@@ -29,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix='bifrost-probe-cancel-') as tmp:
     report = work / '.pi/bifrost-probe.json'
     original = b'{"fixture":"preexisting bytes"}\n'
     report.write_bytes(original)
-    server = subprocess.Popen(['node', str(ROOT / 'scripts/fake-provider-server.mjs')], stdout=subprocess.PIPE, text=True)
+    server = subprocess.Popen(['node', str(ROOT / 'scripts/fake-provider-server.mjs')], stdout=subprocess.PIPE)
     child = None
     master = None
     stop = threading.Event()
@@ -64,7 +66,7 @@ with tempfile.TemporaryDirectory(prefix='bifrost-probe-cancel-') as tmp:
                         (ui.OUT / f'{capture}.txt').write_text('\n'.join(rendered.lines()) + '\n')
                         rendered.draw(ui.OUT / f'{capture}.png')
                     return text
-                if child.poll() is not None:
+                if child is not None and child.poll() is not None:
                     raise AssertionError(f'Pi exited {child.returncode}: {text}')
                 time.sleep(.05)
             raise AssertionError(f"Timeout waiting for {needle}: {' '.join(screen().lines())}")
@@ -92,7 +94,7 @@ with tempfile.TemporaryDirectory(prefix='bifrost-probe-cancel-') as tmp:
         print('PROGRESS SCREEN:\n' + progress + '\nCANCEL SCREEN:\n' + cancelled)
     finally:
         stop.set()
-        if child:
+        if child is not None:
             child.terminate()
             try: child.wait(timeout=5)
             except subprocess.TimeoutExpired: child.kill(); child.wait()

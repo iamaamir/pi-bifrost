@@ -99,6 +99,8 @@ function writeProjectionFixture(directory) {
 describe("acceptance runner boundary", () => {
   it("defaults to deterministic and rejects unknown flags before profile loading", () => {
     assert.equal(parseArgs([]).profile, "deterministic");
+    assert.equal(parseArgs(["--proposed-merge"]).proposedMerge, true);
+    assert.throws(() => parseArgs(["--profile", "contract", "--proposed-merge"]), /requires --profile deterministic/);
     assert.throws(() => parseArgs(["--profil", "live"]), /Unknown acceptance flag/);
   });
 
