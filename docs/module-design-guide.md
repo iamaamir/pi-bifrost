@@ -46,7 +46,7 @@ Reusable capabilities MAY own intrinsic state, I/O, storage or bounded subproces
 
 Extraction MUST NOT grant new authority. Keep decision-making, execution, credential ownership, persistence, settlement, cancellation and dispatch with their established owners unless an authorized change establishes a different contract. Check the transitive call graph and observable effects, not only direct imports.
 
-For example, the [resolve-only Router SDK](router-api.md) evaluates explicit snapshots and returns advisory decisions. It does not autonomously load configuration, credentials or environment data, persist state, dispatch requests, reserve capacity or update sessions. External classification requires an explicitly supplied and granted classifier port and the applicable configuration. Reusing a stateful host-neutral capability MUST NOT introduce unauthorized effects into this path. Preserve the existing authoritative routing resolver and host-owned execution and revalidation.
+For example, the [resolve-only Router SDK](router-api.md) evaluates explicit snapshots and returns advisory decisions. It does not autonomously load routing configuration or provider credentials, persist state, dispatch requests, reserve capacity or update sessions. Its documented local rule-safety verification may read environment data and spawn subprocesses with per-invocation timeouts; it is not an effect-free sandbox. External classification requires an explicitly supplied and granted classifier port and the applicable configuration. Reusing a stateful host-neutral capability MUST NOT introduce unauthorized effects into this path. Preserve the existing authoritative routing resolver and host-owned execution and revalidation.
 
 ## Documentation and local instructions
 

@@ -20,7 +20,7 @@ test("governance roles declare independent file-reading tools and project contex
 });
 
 test("governance documentation resolves local links", () => {
-  for (const path of ["AGENTS.md", "docs/agent-governance.md"]) {
+  for (const path of ["AGENTS.md", "docs/agent-governance.md", ...roles.map(role => `.agents/${role}.md`)]) {
     const base = new URL(`../${path}`, import.meta.url);
     for (const [, link] of read(path).matchAll(/\]\(([^)]+)\)/g)) {
       if (/^https?:/.test(link)) continue;
@@ -41,6 +41,9 @@ test("readiness, adjudication and review remain distinct from authorization", ()
   assert.match(guide, /Do not reopen Crux for an in-scope Axiom correction/);
   assert.match(guide, /never present an old verdict as current/);
   assert.match(guide, /Never waive a required gate or restart roles to evade the bound/);
+  assert.match(guide, /Reviewers must not edit files\/issues, implement, run commands, delegate, call paid providers or merge/);
+  assert.match(guide, /never claim unexecuted checks or inaccessible captures/);
+  for (const role of roles) assert.match(read(`.agents/${role}.md`), /\[agent governance\]\(\.\.\/docs\/agent-governance\.md\)/);
   assert.match(challenger, /READY \/ NEEDS_REVISION \/ BLOCKED \/ ALREADY_SATISFIED \/ DEFERRED/);
   assert.match(challenger, /DEFERRED cannot waive mandatory criteria/);
   assert.match(axiom, /APPROVED \/ CHANGES REQUIRED \/ REVIEW INCOMPLETE/);

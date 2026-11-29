@@ -151,6 +151,15 @@ function workingTreeClean(root) {
   return git(root, ["status", "--porcelain=v1", "--untracked-files=all"]).length === 0;
 }
 
+/** Guard the lane partition at its owner: every required id must appear once. */
+export function validateGateLanes(lanes = GATE_LANES, required = REQUIRED_GATES) {
+  const ids = lanes.flat();
+  const unique = new Set(ids);
+  if (ids.length !== required.length || unique.size !== ids.length || !required.every(([id]) => unique.has(id))) {
+    throw new Error("GATE_LANES must partition REQUIRED_GATES exactly once");
+  }
+}
+
 export async function runVerification({
   root = resolve(dirname(fileURLToPath(import.meta.url)), ".."),
   execute = ({ script }) => executeGate(root, script),
@@ -196,10 +205,7 @@ export async function runVerification({
 
   try {
     if (missingGates.length) throw new Error(`Required verification scripts are missing: ${missingGates.join(", ")}`);
-    const laneIds = new Set(GATE_LANES.flat());
-    if (laneIds.size !== REQUIRED_GATES.length || !REQUIRED_GATES.every(([id]) => laneIds.has(id))) {
-      throw new Error("GATE_LANES must partition REQUIRED_GATES exactly once");
-    }
+    validateGateLanes();
     if (!(await record("preflight", null, -1))) throw new Error("Verification preflight failed; see its log.");
     const laneOf = new Map(GATE_LANES.flatMap((lane, laneIndex) => lane.map((id) => [id, laneIndex])));
     await Promise.all(GATE_LANES.map((_, laneIndex) => (async () => {
