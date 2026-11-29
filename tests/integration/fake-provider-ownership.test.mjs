@@ -53,15 +53,22 @@ async function waitFor(predicate, boundMs, describeFailure) {
 }
 
 const BASELINE_WORKER = `
-import { writeFileSync } from "node:fs";
+import { writeFileSync, renameSync } from "node:fs";
 import { startFakeProviderServer } from ${JSON.stringify(SHARED_OWNER)};
 
 const server = await startFakeProviderServer();
-writeFileSync(process.argv[2], JSON.stringify({
+// Publish the creation receipt atomically: write to a sibling temporary
+// file, then rename into place. A reader that waits for existence therefore
+// never observes an empty or partial receipt. Rename is atomic on the same
+// filesystem (the temp lives beside the destination).
+const receiptPath = process.argv[2];
+const tempPath = receiptPath + ".tmp";
+writeFileSync(tempPath, JSON.stringify({
   ownerPid: process.pid,
   serverPid: server.child.pid,
   owner: "shared",
 }));
+renameSync(tempPath, receiptPath);
 setInterval(() => {}, 1000);
 `;
 
@@ -69,7 +76,7 @@ setInterval(() => {}, 1000);
 // never imported by a suite under test.
 const BYPASS_WORKER = `
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { writeFileSync, renameSync } from "node:fs";
 
 const child = spawn(process.execPath, [${JSON.stringify(FAKE_SERVER)}], {
   stdio: ["ignore", "pipe", "ignore"],
@@ -91,14 +98,33 @@ const ready = await new Promise((resolve, reject) => {
   child.once("error", (error) => { clearTimeout(timer); reject(error); });
   child.once("close", () => { clearTimeout(timer); reject(new Error("bypass provider exited before startup")); });
 });
-writeFileSync(process.argv[2], JSON.stringify({
+// Publish the creation receipt atomically (see BASELINE_WORKER).
+const bypassReceiptPath = process.argv[2];
+const bypassTempPath = bypassReceiptPath + ".tmp";
+writeFileSync(bypassTempPath, JSON.stringify({
   ownerPid: process.pid,
   serverPid: child.pid,
   port: ready.port,
   owner: "bypass",
 }));
+renameSync(bypassTempPath, bypassReceiptPath);
 setInterval(() => {}, 1000);
 `;
+
+// Read a creation receipt from its destination or the deterministic sibling temp
+// file used by atomic publication. Guarded: an interrupted/partial file yields
+// undefined rather than throwing.
+function readPublicationReceipt(owned) {
+  if (owned.receipt) return owned.receipt;
+  for (const candidate of [owned.receiptPath, owned.receiptPath + ".tmp"]) {
+    if (!existsSync(candidate)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(candidate, "utf8"));
+      if (parsed && typeof parsed === "object") return parsed;
+    } catch { /* partial/interrupted file: ignore */ }
+  }
+  return undefined;
+}
 
 function ownedProviderAbsent(receipt, label) {
   assert.equal(processGroupExists(receipt.ownerPid), false,
@@ -123,7 +149,7 @@ async function runCancelledOwner({ scratch, runs, label, source, hard = true, di
     closeObserved = true;
     resolve({ code, signal });
   }));
-  const owned = { worker, closed, receiptPath, receipt: undefined, isClosed: () => closeObserved };
+  const owned = { worker, closed, receiptPath, receipt: undefined, isClosed: () => closeObserved, isBypass: source === BYPASS_WORKER };
   runs.push(owned);
   try {
     await waitFor(() => existsSync(receiptPath), 15_000,
@@ -223,9 +249,18 @@ it("owns the fake provider across owner cancellation (baseline GREEN, bypass RED
           assert.equal(await terminateProcessGroup(owned.worker, { graceMs: 100, cleanupTimeoutMs: 2_000 }), true);
         }
         await Promise.race([owned.closed, delay(2_000)]);
-        const receipt = owned.receipt ?? (existsSync(owned.receiptPath)
-          ? JSON.parse(readFileSync(owned.receiptPath, "utf8")) : undefined);
-        assert.equal(receipt?.ownerPid, owned.worker.pid, "cleanup requires the actual owner receipt");
+        const receipt = readPublicationReceipt(owned);
+        // A missing receipt cannot be treated as successful cleanup. For the
+        // shared (non-detached) owner the provider dies with the owner group, so
+        // verify group absence. For the detached bypass owner there is no PID to
+        // reclaim; absence of a receipt is a hard failure (retained scratch).
+        if (!receipt) {
+          if (owned.isBypass) throw new Error("cleanup requires the actual owner receipt (bypass)");
+          assert.equal(processGroupExists(owned.worker.pid), false,
+            "owner process group must be absent when no receipt exists");
+          throw new Error("cleanup requires the actual owner receipt");
+        }
+        assert.equal(receipt.ownerPid, owned.worker.pid, "cleanup requires the actual owner receipt");
         assert.ok(Number.isInteger(receipt.serverPid) && receipt.serverPid > 0);
         if (isProcessAlive(receipt.serverPid)) {
           if (receipt.owner === "bypass") {
