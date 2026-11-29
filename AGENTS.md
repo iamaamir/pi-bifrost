@@ -28,15 +28,15 @@ Before non-trivial work, read [PRODUCT.md](PRODUCT.md), [product philosophy](doc
 - **Design:** Write readable, cohesive, maintainable and extensible code. Find the existing owner and callers before adding behavior. Separate concerns, keep dependencies explicit and avoid duplicate policy or state ownership. Apply DRY and SOLID proportionately; do not force patterns or speculative abstractions.
 - **Simplicity:** Prefer the smallest sufficient change and suitable native or existing mechanisms. Consider removal or no change. Validate specifications against running code; use clearly marked throwaway prototypes for unresolved assumptions, not production shortcuts.
 - **Bounds:** Bound critical work, retries and retained resources. Preserve cancellation, cleanup and effect authority.
-- **Clarity:** Use self-documenting names and structure. Explain non-obvious intent, invariants and trade-offs in comments; keep public-contract JSDoc. Remove stale, redundant, narrating and commented-out code.
+- **Clarity:** Use self-documenting names and structure. Explain non-obvious intent, invariants and trade-offs in comments; keep public-contract JSDoc. Remove stale, redundant or narrating comments and commented-out code.
 
 ## Product boundary
 
 Bifrost is a configuration-first router, not a general policy engine. Apply the [feature gate and intelligence ladder](docs/product-philosophy.md) before policy changes: configuration, observable signal, advisory recommendation, explicit opt-in, bounded automation.
 
 - Select Pi's actual active model before generation by default; explicit `bifrost/auto` may dispatch physical models per request with visible selection and dispatch. Keep model, source, exclusions, fallback and override inspectable.
-- Never replay arbitrary failed user work. The configurable, tested [ADR 0023](docs/adr/0023-bounded-allowance-recovery.md) exception permits one alternate configured model in Auto only when pinned Pi proves every failed attempt from the original user boundary was empty, from the same model and exactly omitted from projection, without tools, tool results, queued work or other activity. Every other failed turn ends without Bifrost failover.
-- Persist circuits across restart with controlled half-open recovery. Keep defaults model-agnostic; preserve Pi's footer and use `setStatus("bifrost-state", ...)`. Treat normalized prompt cache data as sensitive; no default response caching or prompt replay.
+- Never automatically replay arbitrary failed user work. The configurable, tested [ADR 0023](docs/adr/0023-bounded-allowance-recovery.md) exception permits one retry on an alternate configured model in Auto only when pinned Pi proves every failed attempt from the original user boundary was empty, from the same model and exactly omitted from projection, without tools, tool results, queued work or other activity. Every other failed turn ends without Bifrost failover.
+- Persist circuits across restart with controlled half-open recovery. Keep defaults model-agnostic; keep Pi's default footer intact and use `setStatus("bifrost-state", ...)`. Treat normalized prompt cache data as sensitive; no default response caching or prompt replay.
 - Separate reusable policy from Pi host effects; no default proxy or runtime multi-agent orchestration.
 
 ## Change discipline
