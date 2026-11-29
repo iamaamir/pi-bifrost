@@ -18,7 +18,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,23 +52,25 @@ async function waitFor(predicate, boundMs, describeFailure) {
   throw new Error(typeof describeFailure === "function" ? describeFailure() : describeFailure);
 }
 
+// One publisher is used by both workers. Inject the write only to observe the
+// visibility boundary deterministically without spawning another process.
+function publishCreationReceipt(receiptPath, receipt, write = writeFileSync) {
+  const tempPath = receiptPath + ".tmp";
+  write(tempPath, JSON.stringify(receipt));
+  renameSync(tempPath, receiptPath);
+}
+
 const BASELINE_WORKER = `
 import { writeFileSync, renameSync } from "node:fs";
 import { startFakeProviderServer } from ${JSON.stringify(SHARED_OWNER)};
 
+${publishCreationReceipt.toString()}
 const server = await startFakeProviderServer();
-// Publish the creation receipt atomically: write to a sibling temporary
-// file, then rename into place. A reader that waits for existence therefore
-// never observes an empty or partial receipt. Rename is atomic on the same
-// filesystem (the temp lives beside the destination).
-const receiptPath = process.argv[2];
-const tempPath = receiptPath + ".tmp";
-writeFileSync(tempPath, JSON.stringify({
+publishCreationReceipt(process.argv[2], {
   ownerPid: process.pid,
   serverPid: server.child.pid,
   owner: "shared",
-}));
-renameSync(tempPath, receiptPath);
+});
 setInterval(() => {}, 1000);
 `;
 
@@ -98,16 +100,13 @@ const ready = await new Promise((resolve, reject) => {
   child.once("error", (error) => { clearTimeout(timer); reject(error); });
   child.once("close", () => { clearTimeout(timer); reject(new Error("bypass provider exited before startup")); });
 });
-// Publish the creation receipt atomically (see BASELINE_WORKER).
-const bypassReceiptPath = process.argv[2];
-const bypassTempPath = bypassReceiptPath + ".tmp";
-writeFileSync(bypassTempPath, JSON.stringify({
+${publishCreationReceipt.toString()}
+publishCreationReceipt(process.argv[2], {
   ownerPid: process.pid,
   serverPid: child.pid,
   port: ready.port,
   owner: "bypass",
-}));
-renameSync(bypassTempPath, bypassReceiptPath);
+});
 setInterval(() => {}, 1000);
 `;
 
@@ -124,6 +123,14 @@ function readPublicationReceipt(owned) {
     } catch { /* partial/interrupted file: ignore */ }
   }
   return undefined;
+}
+
+function validateReceipt(receipt, ownerPid, expectedOwner) {
+  assert.ok(Number.isInteger(ownerPid) && ownerPid > 0, "actual owner pid must be recorded");
+  assert.equal(receipt?.ownerPid, ownerPid, "receipt must identify the actual spawned owner");
+  assert.ok(Number.isInteger(receipt.serverPid) && receipt.serverPid > 0,
+    "creation-time provider pid must be recorded");
+  assert.equal(receipt.owner, expectedOwner, "receipt ownership kind must match the actual worker");
 }
 
 // Terminate one owned provider recorded in a validated receipt, then verify death.
@@ -147,12 +154,11 @@ async function reclaimOwnedProvider(owned) {
   if (!receipt) {
     // The shared owner's provider dies with its group; verify that. The detached
     // bypass owner has no PID to reclaim, so an absent receipt fails outright.
-    if (owned.isBypass) throw new Error("cleanup requires the actual owner receipt (bypass)");
+    if (owned.expectedOwner === "bypass") throw new Error("cleanup requires the actual owner receipt (bypass)");
     assert.equal(processGroupExists(owned.worker.pid), false, "owner process group must be absent when no receipt exists");
     throw new Error("cleanup requires the actual owner receipt");
   }
-  assert.equal(receipt.ownerPid, owned.worker.pid, "cleanup requires the actual owner receipt");
-  assert.ok(Number.isInteger(receipt.serverPid) && receipt.serverPid > 0);
+  validateReceipt(receipt, owned.worker.pid, owned.expectedOwner);
   if (isProcessAlive(receipt.serverPid)) await killOwnedProvider(receipt);
   assert.equal(owned.isClosed(), true, "owner close must be observed before reclaim");
   ownedProviderAbsent(receipt, "cleanup");
@@ -177,7 +183,7 @@ function ownedProviderAbsent(receipt, label) {
     `${label}: owned fake provider must be absent after owner cancellation`);
 }
 
-async function runCancelledOwner({ scratch, runs, label, source, hard = true, direct = false, observeGroup = processGroupExists }) {
+async function runCancelledOwner({ scratch, runs, label, source, expectedOwner, hard = true, direct = false, observeGroup = processGroupExists }) {
   const workerPath = join(scratch, `${label}.mjs`);
   const receiptPath = join(scratch, `${label}.json`);
   writeFileSync(workerPath, source);
@@ -193,18 +199,13 @@ async function runCancelledOwner({ scratch, runs, label, source, hard = true, di
     closeObserved = true;
     resolve({ code, signal });
   }));
-  const owned = { worker, closed, receiptPath, receipt: undefined, isClosed: () => closeObserved, isBypass: source === BYPASS_WORKER };
+  const owned = { worker, closed, receiptPath, receipt: undefined, isClosed: () => closeObserved, expectedOwner };
   runs.push(owned);
   try {
     await waitFor(() => existsSync(receiptPath), 15_000,
       () => `${label}: worker did not publish its creation receipt (stderr=${stderr.trim()})`);
     const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
-    assert.ok(Number.isInteger(receipt.ownerPid) && receipt.ownerPid > 0,
-      `${label}: creation-time owner pid must be recorded`);
-    assert.ok(Number.isInteger(receipt.serverPid) && receipt.serverPid > 0,
-      `${label}: creation-time provider pid must be recorded`);
-    assert.equal(receipt.ownerPid, worker.pid,
-      `${label}: receipt must identify the actual spawned owner`);
+    validateReceipt(receipt, worker.pid, expectedOwner);
 
     owned.receipt = receipt;
 
@@ -255,14 +256,14 @@ it("owns the fake provider across owner cancellation (baseline GREEN, bypass RED
       if (!exists && ++absentObservations === 1) return true;
       return exists;
     };
-    const baseline = await runCancelledOwner({ scratch, runs, label: "baseline", source: BASELINE_WORKER,
+    const baseline = await runCancelledOwner({ scratch, runs, label: "baseline", source: BASELINE_WORKER, expectedOwner: "shared",
       observeGroup: observeDelayedAbsence });
     assert.ok(absentObservations >= 2, "hard cancellation must observe group absence after the delayed observation");
     assert.doesNotThrow(() => ownedProviderAbsent(baseline, "baseline"),
       "the shared owner must tear its provider down with the cancelled owner group");
 
     // 2. Ownership bypass RED: same assertion, old detached+unref shape.
-    const bypassReceipt = await runCancelledOwner({ scratch, runs, label: "bypass", source: BYPASS_WORKER });
+    const bypassReceipt = await runCancelledOwner({ scratch, runs, label: "bypass", source: BYPASS_WORKER, expectedOwner: "bypass" });
     assert.throws(
       () => ownedProviderAbsent(bypassReceipt, "ownership bypass"),
       /owned fake provider must be absent after owner cancellation/,
@@ -275,10 +276,10 @@ it("owns the fake provider across owner cancellation (baseline GREEN, bypass RED
       "the bypass provider group must be absent after receipt-based reclamation");
 
     // 3. Restored GREEN: the shared owner still passes after the fault.
-    const restored = await runCancelledOwner({ scratch, runs, label: "restored", source: BASELINE_WORKER, hard: false });
+    const restored = await runCancelledOwner({ scratch, runs, label: "restored", source: BASELINE_WORKER, expectedOwner: "shared", hard: false });
     assert.doesNotThrow(() => ownedProviderAbsent(restored, "restored"),
       "restoring the shared owner must restore cancellation-safe teardown");
-    const direct = await runCancelledOwner({ scratch, runs, label: "direct", source: BASELINE_WORKER, direct: true });
+    const direct = await runCancelledOwner({ scratch, runs, label: "direct", source: BASELINE_WORKER, expectedOwner: "shared", direct: true });
     ownedProviderAbsent(direct, "direct owner signal");
   } catch (error) {
     pendingError = error;
@@ -299,38 +300,45 @@ it("owns the fake provider across owner cancellation (baseline GREEN, bypass RED
   }
 });
 
-// Discriminating regression for the #374 race: a reader using the affected
-// existence-then-parse predicate must never observe an empty/partial receipt.
-// Atomic publication makes the destination absent until complete, then whole.
-it("publishes the creation receipt atomically so readers never see partial JSON", { skip: WIN32, timeout: 15_000 }, async () => {
+it("publishes a whole creation receipt only after the shared publisher completes its write", () => {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-receipt-atomic-"));
   const receiptPath = join(scratch, "receipt.json");
-  const workerPath = join(scratch, "worker.mjs");
-  const tempPath = receiptPath + ".tmp";
-  writeFileSync(workerPath, `
-import { openSync, writeSync, closeSync, renameSync } from "node:fs";
-const fd = openSync(${JSON.stringify(tempPath)}, "w");
-process.stdout.write("opened\\n");
-let buf = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (c) => { buf += c; if (buf.includes("finish")) {
-  writeSync(fd, JSON.stringify({ ownerPid: process.pid, serverPid: 1, owner: "shared" }));
-  closeSync(fd); renameSync(${JSON.stringify(tempPath)}, ${JSON.stringify(receiptPath)}); process.exit(0);
-} });
-`);
-  const worker = spawn(process.execPath, [workerPath], { stdio: ["pipe", "pipe", "ignore"] });
+  const receipt = { ownerPid: 101, serverPid: 102, owner: "shared" };
   try {
-    await new Promise((resolve) => worker.stdout.on("data", (c) => { if (c.includes("opened")) resolve(); }));
-    // Destination is absent during the held interval (temp holds nothing public).
-    assert.equal(existsSync(receiptPath), false, "destination must be absent until atomic rename");
-    // Reader waits for existence; must never see a partial file.
-    worker.stdin.write("finish\n");
-    await new Promise((resolve) => worker.once("close", resolve));
-    const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
-    assert.equal(receipt.ownerPid, worker.pid, "complete receipt identifies the actual owner");
-    assert.ok(Number.isInteger(receipt.serverPid) && receipt.serverPid > 0);
+    publishCreationReceipt(receiptPath, receipt, (path, json) => {
+      // Expose the original race deterministically inside the actual write seam.
+      writeFileSync(path, "");
+      assert.equal(existsSync(receiptPath), false, "destination must be absent during publication");
+      writeFileSync(path, json);
+      assert.equal(existsSync(receiptPath), false, "destination must be absent until rename");
+    });
+    assert.deepEqual(JSON.parse(readFileSync(receiptPath, "utf8")), receipt);
+    assert.equal(existsSync(receiptPath + ".tmp"), false);
   } finally {
-    try { worker.kill("SIGKILL"); } catch { /* already gone */ }
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+it("recovers interrupted publication only with a usable matching receipt", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "bifrost-receipt-recovery-"));
+  const receiptPath = join(scratch, "receipt.json");
+  const owned = { receiptPath };
+  const receipt = { ownerPid: 101, serverPid: 102, owner: "bypass" };
+  try {
+    assert.equal(readPublicationReceipt(owned), undefined);
+    writeFileSync(receiptPath + ".tmp", "{");
+    assert.equal(readPublicationReceipt(owned), undefined);
+    writeFileSync(receiptPath + ".tmp", JSON.stringify(receipt));
+    const recovered = readPublicationReceipt(owned);
+    assert.deepEqual(recovered, receipt);
+    assert.doesNotThrow(() => validateReceipt(recovered, 101, "bypass"));
+    assert.throws(() => validateReceipt(recovered, 101, "shared"), /ownership kind/);
+    assert.throws(() => validateReceipt(recovered, 103, "bypass"), /actual spawned owner/);
+    assert.throws(() => validateReceipt({ ...recovered, serverPid: 0 }, 101, "bypass"), /provider pid/);
+    const published = { ...receipt, serverPid: 104 };
+    writeFileSync(receiptPath, JSON.stringify(published));
+    assert.deepEqual(readPublicationReceipt(owned), published);
+  } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 });
