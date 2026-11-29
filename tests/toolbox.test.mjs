@@ -283,16 +283,19 @@ function jscpdReport(percentage) {
   return JSON.stringify({ statistics: { total: { percentage, duplicatedLines: 29, lines: 1000, clones: 3 } } });
 }
 
-test("real wrapper CLI rejects jscpd evidence that cannot prove a clean result", () => {
+test("real wrapper CLI rejects jscpd evidence that cannot prove a clean result", { skip: process.platform === "win32" ? "POSIX-only: fake jscpd is a PATH-resolved executable shim" : false }, () => {
   const cases = [
     ["absent report", undefined, {}],
     ["unreadable report", undefined, { unreadable: true }],
     ["malformed report", "not json", {}],
     ["empty report", "[]", {}],
+    ["empty object", "{}", {}],
     ["null report", "null", {}],
     ["missing percentage", JSON.stringify({ statistics: { total: {} } }), {}],
     ["null percentage", JSON.stringify({ statistics: { total: { percentage: null } } }), {}],
-    ["string percentage", JSON.stringify({ statistics: { total: { percentage: "3.5" } } }), {}],
+    ["below-threshold string", JSON.stringify({ statistics: { total: { percentage: "0" } } }), {}],
+    ["nonnumeric string", JSON.stringify({ statistics: { total: { percentage: "invalid" } } }), {}],
+    ["above-threshold string", JSON.stringify({ statistics: { total: { percentage: "3.5" } } }), {}],
     ["boolean percentage", JSON.stringify({ statistics: { total: { percentage: true } } }), {}],
     ["negative percentage", JSON.stringify({ statistics: { total: { percentage: -1 } } }), {}],
     ["percentage above 100", JSON.stringify({ statistics: { total: { percentage: 101 } } }), {}],
@@ -307,7 +310,7 @@ test("real wrapper CLI rejects jscpd evidence that cannot prove a clean result",
   }
 });
 
-test("real wrapper CLI keeps clean thresholds, findings and nonzero tool exits", () => {
+test("real wrapper CLI keeps clean thresholds, findings and nonzero tool exits", { skip: process.platform === "win32" ? "POSIX-only: fake jscpd is a PATH-resolved executable shim" : false }, () => {
   for (const [percentage, expected] of [[0, 0], [3.29, 0], [3.3, 0], [3.31, 1]]) {
     const run = runDuplicationCli(jscpdReport(percentage));
     assert.equal(run.status, expected, `${percentage}% process exit`);
@@ -322,7 +325,7 @@ test("real wrapper CLI keeps clean thresholds, findings and nonzero tool exits",
   assert.deepEqual(crashed.body.findings, []);
 });
 
-test("real wrapper CLI prints a useful human diagnostic for false-clean evidence", () => {
+test("real wrapper CLI prints a useful human diagnostic for false-clean evidence", { skip: process.platform === "win32" ? "POSIX-only: fake jscpd is a PATH-resolved executable shim" : false }, () => {
   const run = runDuplicationCliText("[]");
   assert.equal(run.status, 1);
   assert.match(run.stderr, /FAIL duplication: 0 finding\(s\)/u);
