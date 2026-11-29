@@ -447,6 +447,57 @@ it("rejects a pre-recorded network guard violation without an uncaught close err
   }
 });
 
+function registerNativeToolCases(getPort) {
+  // Exercise the real host's tool continuation on either side of a native
+  // model transition. Only the initial empty failed generation may switch.
+  for (const stateVersion of [1, 2]) {
+    for (const switchBeforeTool of [false, true]) {
+      it(`native failover v${stateVersion}: ${switchBeforeTool ? "keeps continuation on successful alternate" : "does not switch after committed tool result"}`, async () => {
+        const home = mkdtempSync(join(tmpdir(), "bifrost-native-tool-home-"));
+        const work = mkdtempSync(join(tmpdir(), "bifrost-native-tool-work-"));
+        const extensionDir = mkdtempSync(join(tmpdir(), "bifrost-native-tool-extension-"));
+        const counterPath = join(work, "native-tool-counter.jsonl");
+        const first = switchBeforeTool ? "tpm-request-too-large" : "native-tool-then-tpm";
+        const alternate = switchBeforeTool ? "native-tool-then-stop" : "healthy";
+        try {
+          writeFixture({ home, work, port: getPort(),
+            models: [{ id: first, reasoning: false }, { provider: "backup", id: alternate, reasoning: false }],
+            bifrost: {
+              schemaVersion: 2, enabled: true, default: "quick", strategy: "first",
+              classifier: { enabled: false }, models: { quick: [`fake/${first}`, `backup/${alternate}`] },
+              reliability: { stateVersion, failover: true, failureThreshold: 3, retryOnAllowanceExhausted: false },
+            },
+          });
+          writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({
+            retry: { enabled: true, maxRetries: 1, baseDelayMs: 1, provider: { maxRetries: 0 } },
+          }));
+          const rpc = startRpc({ home, work, noTools: false,
+            extraExtensions: [createAcceptanceTool(extensionDir)],
+            extraEnv: { BIFROST_TEST_TOOL_COUNTER: counterPath },
+          });
+          try {
+            if (stateVersion === 2) {
+              const migration = await rpc.request({ type: "prompt", message: "/bifrost reliability migrate --fresh" });
+              assert.equal(migration.data?.disposition, "handled");
+            }
+            const before = await fakeStats(getPort());
+            const start = rpc.records.length;
+            await rpc.userTurn("native tool composition; call acceptance_counter once");
+            const after = await fakeStats(getPort());
+            const generations = after.stats.slice(before.stats.length).filter(entry => entry.kind === "generation");
+            assertNativeToolOutcome({ generations, counterPath, records: rpc.records.slice(start), first, alternate, switchBeforeTool });
+            assertNoNetworkViolations(home);
+          } finally { await rpc.close(); }
+        } finally {
+          rmSync(home, { recursive: true, force: true });
+          rmSync(work, { recursive: true, force: true });
+          rmSync(extensionDir, { recursive: true, force: true });
+        }
+      });
+    }
+  }
+}
+
 describe("auto virtual production path", { timeout: 240_000, concurrency: 1 }, () => {
   let server;
   before(async () => {
@@ -835,54 +886,7 @@ describe("auto virtual production path", { timeout: 240_000, concurrency: 1 }, (
     }
   });
 
-  // Exercise the real host's tool continuation on either side of a native
-  // model transition. Only the initial empty failed generation may switch.
-  for (const stateVersion of [1, 2]) {
-    for (const switchBeforeTool of [false, true]) {
-      it(`native failover v${stateVersion}: ${switchBeforeTool ? "keeps continuation on successful alternate" : "does not switch after committed tool result"}`, async () => {
-        const home = mkdtempSync(join(tmpdir(), "bifrost-native-tool-home-"));
-        const work = mkdtempSync(join(tmpdir(), "bifrost-native-tool-work-"));
-        const extensionDir = mkdtempSync(join(tmpdir(), "bifrost-native-tool-extension-"));
-        const counterPath = join(work, "native-tool-counter.jsonl");
-        const first = switchBeforeTool ? "tpm-request-too-large" : "native-tool-then-tpm";
-        const alternate = switchBeforeTool ? "native-tool-then-stop" : "healthy";
-        try {
-          writeFixture({ home, work, port: server.port,
-            models: [{ id: first, reasoning: false }, { provider: "backup", id: alternate, reasoning: false }],
-            bifrost: {
-              schemaVersion: 2, enabled: true, default: "quick", strategy: "first",
-              classifier: { enabled: false }, models: { quick: [`fake/${first}`, `backup/${alternate}`] },
-              reliability: { stateVersion, failover: true, failureThreshold: 3, retryOnAllowanceExhausted: false },
-            },
-          });
-          writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({
-            retry: { enabled: true, maxRetries: 1, baseDelayMs: 1, provider: { maxRetries: 0 } },
-          }));
-          const rpc = startRpc({ home, work, noTools: false,
-            extraExtensions: [createAcceptanceTool(extensionDir)],
-            extraEnv: { BIFROST_TEST_TOOL_COUNTER: counterPath },
-          });
-          try {
-            if (stateVersion === 2) {
-              const migration = await rpc.request({ type: "prompt", message: "/bifrost reliability migrate --fresh" });
-              assert.equal(migration.data?.disposition, "handled");
-            }
-            const before = await fakeStats(server.port);
-            const start = rpc.records.length;
-            await rpc.userTurn("native tool composition; call acceptance_counter once");
-            const after = await fakeStats(server.port);
-            const generations = after.stats.slice(before.stats.length).filter(entry => entry.kind === "generation");
-            assertNativeToolOutcome({ generations, counterPath, records: rpc.records.slice(start), first, alternate, switchBeforeTool });
-            assertNoNetworkViolations(home);
-          } finally { await rpc.close(); }
-        } finally {
-          rmSync(home, { recursive: true, force: true });
-          rmSync(work, { recursive: true, force: true });
-          rmSync(extensionDir, { recursive: true, force: true });
-        }
-      });
-    }
-  }
+  registerNativeToolCases(() => server.port);
 
   it("does not replay an allowance failure after a synthetic tool side effect", async () => {
     const home = mkdtempSync(join(tmpdir(), "bifrost-tool-effect-home-"));
