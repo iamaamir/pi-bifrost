@@ -163,26 +163,43 @@ test("a failed release stage turns the required release-gates check red", () => 
 
 test("exactly one release-gates job exists per run", () => {
   assert.equal([...workflow.matchAll(/^ {2}release-gates:$/gmu)].length, 1,
-    "merge-controller binds exactly one release-gates job per run and attempt");
+    "the required status context must have one producer");
 });
 
 test("the proposed-merge acceptance runs beside release-gates", () => {
   const block = jobs["acceptance-merge"];
   assert.ok(block, "acceptance-merge job must exist");
   assert.equal(jobCondition(block), "${{ !cancelled() && github.event_name == 'pull_request' }}");
-  assert.match(block, /ref: \$\{\{ github\.ref \}\}/u, "the merge job must check out the proposed merge ref");
+  assert.match(block, /ref: \$\{\{ github\.sha \}\}/u, "the merge job must check out the immutable event SHA");
+  assert.match(block, /BIFROST_PROPOSED_MERGE_SHA: \$\{\{ github\.sha \}\}/u);
+  assert.match(block, /BIFROST_PROPOSED_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/u);
+  assert.match(block, /BIFROST_PROPOSED_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/u);
   assert.match(block, /id: merge-acceptance\n/u);
-  assert.match(block, /run: npm run acceptance:deterministic\n/u);
+  assert.match(block, /run: npm run acceptance:deterministic -- --proposed-merge\n/u);
+  assert.match(block, /name: Upload exact proposed-merge manifest/u);
+  assert.match(block, /name: merge-manifest-\$\{\{ github\.run_id \}\}-a\$\{\{ github\.run_attempt \}\}/u);
+  assert.match(block, /path: \$\{\{ steps\.merge-acceptance\.outputs\.manifest \}\}/u);
+  assert.match(block, /if-no-files-found: error/u);
   assert.match(block, /name: merge-result-evidence-\$\{\{ github\.sha \}\}/u);
-  // The merge controller binds the artifact to exactly one successful upload
-  // step by name across the run; the names must stay unique workflow-wide.
+  assert.match(block, /path: \|\n            screenshots\/verification\/\*\*\/result\.json[\s\S]*?if-no-files-found: error/u);
+  // Keep evidence upload names unique across the workflow.
   assert.equal([...workflow.matchAll(/^ {6}- name: Upload acceptance evidence$/gmu)].length, 1);
   assert.equal([...workflow.matchAll(/^ {6}- name: Upload merge-result evidence$/gmu)].length, 1);
+  assert.equal([...workflow.matchAll(/^ {6}- name: Upload exact proposed-merge manifest$/gmu)].length, 1);
+  const missingManifestUpload = block.replace(/      - name: Upload exact proposed-merge manifest[\s\S]*?          retention-days: 7\n/u, "");
+  assert.notEqual(missingManifestUpload, block, "the fault must remove the exact manifest upload");
+  assert.throws(() => assert.match(missingManifestUpload, /name: Upload exact proposed-merge manifest/u),
+    "the exact manifest upload must remain required");
 
-  const weakened = block.replace("run: npm run acceptance:deterministic", "run: npm run acceptance");
+  const weakened = block.replace("run: npm run acceptance:deterministic -- --proposed-merge", "run: npm run acceptance");
   assert.notEqual(weakened, block, "the fault must rewrite the merge acceptance command");
-  assert.throws(() => assert.match(weakened, /run: npm run acceptance:deterministic\n/u),
-    "the merge acceptance must stay on the deterministic profile");
+  assert.throws(() => assert.match(weakened, /run: npm run acceptance:deterministic -- --proposed-merge\n/u),
+    "the merge acceptance must stay on deterministic proposed-merge qualification");
+  const mutableCheckout = block.replace("ref: ${{ github.sha }}", "ref: ${{ github.ref }}");
+  assert.equal(mutableCheckout.includes("ref: ${{ github.sha }}"), false,
+    "the fault must rewrite the checkout to the mutable PR ref");
+  assert.throws(() => assert.ok(mutableCheckout.includes("ref: ${{ github.sha }}")),
+    "the merge checkout must not regress to the mutable PR ref");
 });
 
 test("the CRAP trend refresh runs beside the gates", () => {

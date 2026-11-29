@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { resolveTestBinary } from "./resolve-test-binary.mjs";
 import { withPackLock } from "../tests/fixtures/pack-lock.mjs";
 
-const REQUIRED_GATES = [
+export const REQUIRED_GATES = [
   ["unit", "test"],
   ["typecheck", "typecheck"],
   ["router-build", "build:router"],
@@ -160,10 +160,68 @@ export function validateGateLanes(lanes = GATE_LANES, required = REQUIRED_GATES)
   }
 }
 
+function qualificationInputErrors(expected) {
+  const errors = [];
+  const sha = /^[a-f0-9]{40}$/u;
+  for (const field of ["eventSha", "baseSha", "headSha"]) {
+    if (typeof expected?.[field] !== "string" || !sha.test(expected[field])) errors.push(`${field} must be a full commit SHA`);
+  }
+  if (expected?.eventName !== "pull_request") errors.push("event must be pull_request");
+  if (typeof expected?.runId !== "string" || !/^[1-9][0-9]*$/u.test(expected.runId)) errors.push("runId must be a positive decimal ID");
+  if (typeof expected?.runAttempt !== "string" || !/^[1-9][0-9]*$/u.test(expected.runAttempt)) errors.push("runAttempt must be a positive decimal ID");
+  return errors;
+}
+
+function checkoutIdentity(root) {
+  try {
+    return {
+      checkoutSha: git(root, ["rev-parse", "HEAD"]),
+      parents: git(root, ["show", "-s", "--format=%P", "HEAD"]).split(" ").filter(Boolean),
+    };
+  } catch {
+    return { checkoutSha: null, parents: [], error: "checked-out commit identity is unavailable" };
+  }
+}
+
+function qualifyProposedMergeIfRequested(root, expected) {
+  if (expected === undefined) return undefined;
+  return qualifyProposedMerge(root, expected);
+}
+
+function assertProposedMergePreflight(qualification) {
+  if (qualification?.status === "failed") throw new Error(qualification.errors.join("; "));
+}
+
+function proposedMergeManifest(qualification) {
+  return qualification ? { proposedMerge: qualification } : {};
+}
+
+function qualifyProposedMerge(root, expected) {
+  const errors = qualificationInputErrors(expected);
+  const actual = checkoutIdentity(root);
+  if (actual.error) errors.push(actual.error);
+  if (expected?.eventSha !== actual.checkoutSha) errors.push("checked-out commit does not match the event SHA");
+  if (actual.parents.length !== 2 || actual.parents[0] !== expected?.baseSha || actual.parents[1] !== expected?.headSha) {
+    errors.push("checked-out commit parents do not match the event base and head");
+  }
+  return {
+    eventName: expected?.eventName ?? null,
+    eventSha: expected?.eventSha ?? null,
+    baseSha: expected?.baseSha ?? null,
+    headSha: expected?.headSha ?? null,
+    ...actual,
+    runId: expected?.runId ?? null,
+    runAttempt: expected?.runAttempt ?? null,
+    status: errors.length === 0 ? "passed" : "failed",
+    errors,
+  };
+}
+
 export async function runVerification({
   root = resolve(dirname(fileURLToPath(import.meta.url)), ".."),
   execute = ({ script }) => executeGate(root, script),
   checkPreflight = () => preflight(root),
+  proposedMerge,
 } = {}) {
   root = resolve(root);
   const runId = new Date().toISOString().replace(/[:.]/g, "-");
@@ -175,6 +233,12 @@ export async function runVerification({
   const headSha = git(root, ["rev-parse", "HEAD"]);
   const workingTreeCleanAtStart = workingTreeClean(root);
   const sourceHashAtStart = sourceHash(root);
+  const qualification = qualifyProposedMergeIfRequested(root, proposedMerge);
+  const runPreflight = () => {
+    const output = checkPreflight();
+    assertProposedMergePreflight(qualification);
+    return output;
+  };
   const results = [];
   let error;
   let packageJson;
@@ -191,7 +255,7 @@ export async function runVerification({
     let outcome;
     try {
       outcome = script === null
-        ? { status: 0, stdout: checkPreflight(), stderr: "" }
+        ? { status: 0, stdout: runPreflight(), stderr: "" }
         : await execute({ root, script, index });
     } catch (cause) {
       outcome = { status: 1, stdout: "", stderr: cause instanceof Error ? cause.message : String(cause) };
@@ -236,6 +300,7 @@ export async function runVerification({
     sourceHashAtStart,
     sourceHashAtEnd,
     sourceChangedDuringRun: sourceHashAtStart !== sourceHashAtEnd,
+    ...proposedMergeManifest(qualification),
     startedAt,
     endedAt: new Date().toISOString(),
     exitCode: error || !workingTreeCleanAtStart || !workingTreeCleanAtEnd

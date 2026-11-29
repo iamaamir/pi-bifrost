@@ -25,6 +25,21 @@ function passingGates() {
   return async () => ({ status: 0, stdout: "ok", stderr: "" });
 }
 
+function proposedMergeFixture(root) {
+  const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, env: fixtureGitEnv(), encoding: "utf8" }).trim();
+  const tree = execFileSync("git", ["rev-parse", `${commit}^{tree}`], { cwd: root, env: fixtureGitEnv(), encoding: "utf8" }).trim();
+  const makeCommit = (message, ...parents) => execFileSync("git", [
+    "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit-tree", tree,
+    ...parents.flatMap((parent) => ["-p", parent]), "-m", message,
+  ], { cwd: root, env: fixtureGitEnv(), encoding: "utf8" }).trim();
+  const baseSha = makeCommit("base", commit);
+  const headSha = makeCommit("head", commit);
+  const eventSha = makeCommit("merge", baseSha, headSha);
+  execFileSync("git", ["update-ref", "refs/heads/proposed-merge", eventSha], { cwd: root, env: fixtureGitEnv() });
+  execFileSync("git", ["checkout", "-q", "proposed-merge"], { cwd: root, env: fixtureGitEnv() });
+  return { eventName: "pull_request", eventSha, baseSha, headSha, runId: "12345", runAttempt: "2", commonSha: commit, makeCommit };
+}
+
 async function verify(root, options = {}) {
   return withFixtureEnv(() => runVerification({ root, checkPreflight: () => "fixture preflight passed", execute: passingGates(), ...options }));
 }
@@ -76,6 +91,76 @@ test("clean passing verification records a successful candidate", async () => {
     assert.equal(result.workingTreeCleanAtStart, true);
     assert.equal(result.workingTreeCleanAtEnd, true);
     assert.equal(result.sourceHashAtStart, result.sourceHashAtEnd);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("proposed-merge qualification binds event SHA, exact parents, and workflow attempt", async () => {
+  const root = repository();
+  const foreign = repository();
+  try {
+    await withFixtureEnv(async () => {
+      process.env.GIT_DIR = join(foreign, ".git");
+      const proposedMerge = proposedMergeFixture(root);
+      const result = await verify(root, { proposedMerge });
+      assert.equal(result.exitCode, 0);
+      assert.equal(result.proposedMerge.status, "passed");
+      assert.equal(result.proposedMerge.checkoutSha, proposedMerge.eventSha);
+      assert.deepEqual(result.proposedMerge.parents, [proposedMerge.baseSha, proposedMerge.headSha]);
+      assert.equal(result.proposedMerge.runId, "12345");
+      assert.equal(result.proposedMerge.runAttempt, "2");
+      assert.equal(result.workingTreeCleanAtStart, true);
+      assert.equal(result.workingTreeCleanAtEnd, true);
+      assert.equal(JSON.parse(readFileSync(join(root, result.manifestPath), "utf8")).proposedMerge.status, "passed");
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(foreign, { recursive: true, force: true });
+  }
+});
+
+async function assertRejectedParentCount(root, fixture, eventSha) {
+  execFileSync("git", ["checkout", "-q", eventSha], { cwd: root, env: fixtureGitEnv() });
+  const result = await verify(root, { proposedMerge: { ...fixture, eventSha } });
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.proposedMerge.status, "failed");
+  assert.equal(result.gates.length, 1);
+  assert.equal(result.gates[0].id, "preflight");
+  assert.equal(result.gates[0].exitCode, 1);
+}
+
+test("proposed-merge qualification rejects single and extra parents", async () => {
+  const root = repository();
+  try {
+    const fixture = proposedMergeFixture(root);
+    await assertRejectedParentCount(root, fixture, fixture.makeCommit("single-parent", fixture.baseSha));
+    await assertRejectedParentCount(root, fixture, fixture.makeCommit("extra-parent", fixture.baseSha, fixture.headSha, fixture.commonSha));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("proposed-merge qualification fails closed on wrong revision, parents, or attempt", async () => {
+  const root = repository();
+  try {
+    const valid = proposedMergeFixture(root);
+    const cases = [
+      { ...valid, eventSha: valid.baseSha },
+      { ...valid, eventSha: undefined },
+      { ...valid, baseSha: undefined },
+      { ...valid, headSha: undefined },
+      { ...valid, baseSha: valid.headSha, headSha: valid.baseSha },
+      { ...valid, eventName: "push" },
+      { ...valid, runId: undefined },
+      { ...valid, runAttempt: undefined },
+    ];
+    for (const proposedMerge of cases) {
+      let executed = false;
+      const result = await verify(root, { proposedMerge, execute: async () => { executed = true; return { status: 0, stdout: "ok", stderr: "" }; } });
+      assert.equal(result.exitCode, 1);
+      assert.equal(result.proposedMerge.status, "failed");
+      assert.equal(result.gates.length, 1);
+      assert.equal(result.gates[0].id, "preflight");
+      assert.equal(result.gates[0].exitCode, 1);
+      assert.equal(executed, false);
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
