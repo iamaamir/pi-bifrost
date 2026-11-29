@@ -39,7 +39,7 @@ let receivedSignal;
 // awaited independently. The single-child path is unchanged.
 const childStates = new Map();
 const SUPPORTING_TESTS = [
-  { id: "support:push-revision", requirement: "R16", file: "tests/acceptance-runner.test.mjs", name: "actual acceptance CLI binds push after to HEAD across a multi-commit event", boundary: "actual push CLI; event.before predates HEAD^; exact after SHA and checked-out HEAD binding with a red mutation" },
+  { id: "support:push-revision", requirement: "R16", file: "tests/acceptance-runner.test.mjs", name: "actual acceptance CLI binds proposed-merge identity through manifest and upload", boundary: "actual acceptance CLI binds multi-commit push after SHA and proposed-merge event/base/head/run/attempt through exact manifest upload" },
   { id: "support:controller:final-authorization", requirement: "R16", file: "tests/merge-controller.test.mjs", name: "source fault controls exercise server protection, final authorization, and saved intent", boundary: "actual fake-gh CLI; private source faults hit each named assertion and exact restoration passes" },
   {"id": "support:g07:campaign", "requirement": "R08", "file": "tests/reliability-v2-state-machine.test.ts", "name": "matches the independent model with the campaign default seed", "boundary": "single-scope/no-observation independent model; campaign FC_SEED varies this sample, pinned replays retained"},
   {"id": "support:g02:01", "requirement": "R06", "file": "tests/integration/activation-cancellation-acceptance.test.mjs", "name": "handles false and throwing physical activation without late dispatch", "boundary": "registered handler with fake pi/ctx; physical activation failure and cancellation"},
