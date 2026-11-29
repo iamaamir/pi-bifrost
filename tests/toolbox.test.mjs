@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -223,6 +223,110 @@ test("wires the duplication check to a deterministic jscpd report path and failu
   assert.equal(findings.length, 1);
   assert.equal(findings[0].rule, "duplication-threshold");
   assert.match(findings[0].message, /7\.25%/);
+});
+
+// The wrapper resolves its tool through ROOT/node_modules/.bin, where ROOT is
+// derived from the toolbox script's own path. Copying the wrapper into an
+// isolated tree with a fake jscpd there exercises the real CLI and spawn path
+// without a production test switch.
+const FAKE_JSCPD = `#!/usr/bin/env node
+const { mkdirSync, writeFileSync } = require("node:fs");
+const { join } = require("node:path");
+const args = process.argv.slice(2);
+const output = args[args.indexOf("--output") + 1];
+const target = join(output, "jscpd-report.json");
+if (process.env.FAKE_JSCPD_UNREADABLE === "1") mkdirSync(target, { recursive: true });
+else if (process.env.FAKE_JSCPD_REPORT !== undefined) writeFileSync(target, process.env.FAKE_JSCPD_REPORT);
+process.exit(Number(process.env.FAKE_JSCPD_EXIT ?? 0));
+`;
+
+function jscpdFixture() {
+  const dir = mkdtempSync(join(tmpdir(), "bifrost-jscpd-cli-"));
+  mkdirSync(join(dir, "scripts"), { recursive: true });
+  mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+  copyFileSync(join(root, "scripts", "toolbox.mjs"), join(dir, "scripts", "toolbox.mjs"));
+  copyFileSync(join(root, "scripts", "module-tests.mjs"), join(dir, "scripts", "module-tests.mjs"));
+  copyFileSync(join(root, ".jscpd.json"), join(dir, ".jscpd.json"));
+  writeFileSync(join(dir, "node_modules", ".bin", "jscpd"), FAKE_JSCPD, { mode: 0o755 });
+  // macOS resolves /var to /private/var; the CLI's main guard compares the
+  // real import URL with process.argv[1], so spawn through the real path.
+  return { dir, script: realpathSync(join(dir, "scripts", "toolbox.mjs")) };
+}
+
+function runDuplicationCli(report, { exit = 0, unreadable = false } = {}) {
+  const { dir, script } = jscpdFixture();
+  try {
+    const env = { ...process.env, FAKE_JSCPD_EXIT: String(exit) };
+    if (report !== undefined) env.FAKE_JSCPD_REPORT = report;
+    if (unreadable) env.FAKE_JSCPD_UNREADABLE = "1";
+    const run = spawnSync(process.execPath, [script, "duplication", "--json", "--root", dir], { cwd: dir, encoding: "utf8", env });
+    assert.equal(run.error, undefined, String(run.error));
+    return { status: run.status, stderr: run.stderr, body: JSON.parse(run.stdout) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function runDuplicationCliText(report) {
+  const { dir, script } = jscpdFixture();
+  try {
+    const env = { ...process.env, FAKE_JSCPD_EXIT: "0", FAKE_JSCPD_REPORT: report };
+    const run = spawnSync(process.execPath, [script, "duplication", "--root", dir], { cwd: dir, encoding: "utf8", env });
+    assert.equal(run.error, undefined, String(run.error));
+    return { status: run.status, stderr: run.stderr };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function jscpdReport(percentage) {
+  return JSON.stringify({ statistics: { total: { percentage, duplicatedLines: 29, lines: 1000, clones: 3 } } });
+}
+
+test("real wrapper CLI rejects jscpd evidence that cannot prove a clean result", () => {
+  const cases = [
+    ["absent report", undefined, {}],
+    ["unreadable report", undefined, { unreadable: true }],
+    ["malformed report", "not json", {}],
+    ["empty report", "[]", {}],
+    ["null report", "null", {}],
+    ["missing percentage", JSON.stringify({ statistics: { total: {} } }), {}],
+    ["null percentage", JSON.stringify({ statistics: { total: { percentage: null } } }), {}],
+    ["string percentage", JSON.stringify({ statistics: { total: { percentage: "3.5" } } }), {}],
+    ["boolean percentage", JSON.stringify({ statistics: { total: { percentage: true } } }), {}],
+    ["negative percentage", JSON.stringify({ statistics: { total: { percentage: -1 } } }), {}],
+    ["percentage above 100", JSON.stringify({ statistics: { total: { percentage: 101 } } }), {}],
+    ["nonfinite percentage", '{"statistics":{"total":{"percentage":1e400}}}', {}],
+  ];
+  for (const [name, report, options] of cases) {
+    const run = runDuplicationCli(report, options);
+    assert.equal(run.status, 1, `${name}: process exit`);
+    assert.equal(run.body.status, "failed", `${name}: JSON status`);
+    assert.equal(run.body.exitCode, 1, `${name}: JSON exit code`);
+    assert.match(run.body.error, /could not parse jscpd output/u, `${name}: diagnostic`);
+  }
+});
+
+test("real wrapper CLI keeps clean thresholds, findings and nonzero tool exits", () => {
+  for (const [percentage, expected] of [[0, 0], [3.29, 0], [3.3, 0], [3.31, 1]]) {
+    const run = runDuplicationCli(jscpdReport(percentage));
+    assert.equal(run.status, expected, `${percentage}% process exit`);
+    assert.equal(run.body.status, expected ? "failed" : "passed", `${percentage}% JSON status`);
+  }
+  const above = runDuplicationCli(jscpdReport(3.31));
+  assert.equal(above.body.findings[0].rule, "duplication-threshold");
+  assert.match(above.body.findings[0].message, /3\.31% duplicated lines \(29\/1000\) over 3\.3% threshold; clones=3/u);
+  const crashed = runDuplicationCli(jscpdReport(0), { exit: 1 });
+  assert.equal(crashed.status, 1);
+  assert.equal(crashed.body.status, "failed");
+  assert.deepEqual(crashed.body.findings, []);
+});
+
+test("real wrapper CLI prints a useful human diagnostic for false-clean evidence", () => {
+  const run = runDuplicationCliText("[]");
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /FAIL duplication: 0 finding\(s\)/u);
+  assert.match(run.stderr, /could not parse jscpd output: invalid jscpd report/u);
 });
 
 test("the committed ast-grep rules pass their own valid and invalid fixtures", () => {
