@@ -269,30 +269,43 @@ export async function runProbe(
 
   const { onProgress, promptWithSession = promptWithMinimalSession, sessionFallback = true, persist = true, timeoutMs = PROBE_TIMEOUT_MS, concurrency = DEFAULT_PROBE_CONCURRENCY, signal, shouldProbe } = options;
 
+  const failureController = new AbortController();
+  const workerSignal = signal
+    ? AbortSignal.any([signal, failureController.signal])
+    : failureController.signal;
+
   async function worker() {
-    while (cursor < total && !signal?.aborted) {
+    while (cursor < total && !workerSignal.aborted) {
       const i = cursor++;
       const model = available[i];
       let eligible = true;
       try { eligible = shouldProbe?.(model) ?? true; }
       catch { eligible = false; }
-      results[i] = eligible
-        ? await probeOne(ctx, model, promptWithSession, timeoutMs, signal, sessionFallback)
+      const result: ProbeResult = eligible
+        ? await probeOne(ctx, model, promptWithSession, timeoutMs, workerSignal, sessionFallback)
         : { provider: model.provider, model: model.id, cost_input: model.cost?.input ?? 0, cost_output: model.cost?.output ?? 0, status: "skipped", duration_ms: 0, error: "model is no longer eligible" };
+      // Failed runs no longer own progress, even if a transport settles late.
+      if (failureController.signal.aborted) return;
+      results[i] = result;
       completed++;
-      reportProbeResult(runId, results[i]);
-      onProgress?.(completed, total, results[i]);
+      reportProbeResult(runId, result);
+      onProgress?.(completed, total, result);
     }
   }
 
   // Use minimum of requested concurrency and total models, but at least 1
   const effectiveConcurrency = Math.max(1, Math.min(concurrency, total));
-  const workers = Array.from({ length: effectiveConcurrency }, () => worker());
+  const workers = Array.from({ length: effectiveConcurrency }, () => worker().catch((error: unknown) => {
+    // Revoke sibling work before the aggregate publishes terminal failure.
+    if (!failureController.signal.aborted) failureController.abort(error);
+    throw error;
+  }));
   try {
     await Promise.all(workers);
   } catch (error) {
     const partial = results.filter((result): result is ProbeResult => result !== undefined);
     reportProbeCompletion(runId, partial, catalog.length, { cache: "not_written", cacheReason: "worker_failed" });
+    // A noncooperative transport may settle later; its worker cannot publish effects.
     throw error;
   }
 
@@ -374,6 +387,10 @@ async function probeOne(
         stream.result(),
         new Promise<never>((_, reject) => { removeAbortListener = rejectOnAbort(reject); }),
       ]);
+      if (controller.signal.aborted) {
+        base.status = signal?.aborted ? "skipped" : "timeout";
+        return base;
+      }
       if (response.stopReason === "error") {
         base.status = "error";
         base.error = boundProbeError(response.errorMessage ?? "model error");
