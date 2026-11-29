@@ -313,6 +313,91 @@ export default function(pi) {
   }
 }
 
+// Native host policy cases share the same isolated Pi process and observer.
+const nativeA = "fake/tpm-request-too-large";
+const nativeB = "fake-backup/healthy";
+const nativeC = "fake-middle/fail";
+const nativePolicyCases = [
+  { name: "disabled host retry", models: { quick: [nativeA, nativeB] }, retryEnabled: false,
+    expected: [nativeA], success: false },
+  { name: "host budget exhausted with eligible candidate", models: { quick: [nativeA, nativeC, nativeB] },
+    expected: [nativeA, nativeC], success: false },
+  { name: "explicit model stays exact", models: { quick: [nativeA, nativeB] },
+    rules: [{ pattern: "native-policy", model: nativeA }], expected: [nativeA, nativeA], success: false },
+  { name: "explicit tier cannot cross configured fallback", models: { quick: [nativeB], frontier: [nativeA] },
+    tierPolicies: { frontier: { fallbackTiers: ["quick"] } }, prompts: ["frontier native-policy request"],
+    expected: [nativeA], success: false },
+  { name: "explicit tier permits same-tier alternate", models: { quick: [nativeA, nativeB] },
+    prompts: ["quick native-policy request"], expected: [nativeA, nativeB], success: true },
+  { name: "automatic strict fallback cannot widen", models: { quick: [nativeA], general: [nativeB] },
+    tierPolicies: { quick: { fallbackTiers: [] } }, expected: [nativeA], success: false },
+  { name: "successful alternate becomes next-turn affinity anchor", models: { quick: [nativeA, nativeB] },
+    affinity: { mode: "retain-within-tier" }, prompts: ["native-policy first", "native-policy second"],
+    expected: [nativeA, nativeB, nativeB], success: true },
+  { name: "new turn receives fresh host retry budget without affinity", models: { quick: [nativeA, nativeB] },
+    affinity: { mode: "off" }, prompts: ["native-policy first", "native-policy second"],
+    expected: [nativeA, nativeB, nativeA, nativeB], success: true },
+];
+
+function writeNativePolicyFixture(home, work, port, mode, scenario) {
+  const v2 = mode === "v2";
+  const models = [...new Set(Object.values(scenario.models).flat())].map(key => {
+    const [provider, id] = key.split("/");
+    return { provider, id, reasoning: false };
+  });
+  const { models: tiers, rules, tierPolicies, affinity } = scenario;
+  const bifrost = {
+    ...(v2 ? { schemaVersion: 2 } : {}),
+    enabled: true, default: "quick", strategy: "first", classifier: { enabled: false },
+    models: tiers, rules, tierPolicies, affinity,
+    reliability: { enabled: true, failureThreshold: 3, failover: true, retryOnAllowanceExhausted: false,
+      ...(v2 ? { stateVersion: 2 } : {}) },
+  };
+  writeFixture({ home, work, port, models, bifrost,
+    retry: { enabled: scenario.retryEnabled ?? true, maxRetries: 1, baseDelayMs: 1, provider: { maxRetries: 0 } } });
+}
+
+function assertNativePolicyOutcome(work, mode, scenario, result, generations, outcome, prompts) {
+  assert.equal(result.timedOut, false, result.stderr);
+  assert.deepEqual(generations.map(e => `${e.provider}/${e.model}`), scenario.expected,
+    `native policy must preserve exact generation sequence: ${scenario.name}`);
+  assert.equal(result.code === 0, scenario.success, result.stderr);
+  assert.equal(outcome.userCount, prompts.length, "native retry must never enqueue another user message");
+  if (mode === "v2") {
+    const state = JSON.parse(readFileSync(join(work, ".pi", "bifrost-reliability-v2.json"), "utf8"));
+    const receipts = Object.values(state.dispatches);
+    assert.ok(receipts.every(r => r.settledKind !== undefined), "all owned receipts must settle");
+    assert.ok(Object.values(state.scopes).every(scope => scope.lease === undefined), "no model lease may survive settlement");
+  }
+}
+
+function registerNativePolicyCases(getPort) {
+  for (const mode of ["v1", "v2"]) {
+    for (const scenario of nativePolicyCases) {
+      it(`registered ${mode} native policy: ${scenario.name}`, async () => {
+        const home = mkdtempSync(join(tmpdir(), "bifrost-native-policy-home-"));
+        const work = mkdtempSync(join(tmpdir(), "bifrost-native-policy-work-"));
+        try {
+          writeNativePolicyFixture(home, work, getPort(), mode, scenario);
+          const prompts = scenario.prompts ?? ["native-policy request"];
+          const observer = writeOutcomeObserver(work);
+          const before = await fakeStats(getPort());
+          const result = await runPi({ home, work, extraExtensions: [observer.extension],
+            messages: [...(mode === "v2" ? ["/bifrost reliability migrate --fresh"] : []), ...prompts] });
+          const after = await fakeStats(getPort());
+          const generations = after.stats.slice(before.stats.length).filter(e => e.kind === "generation");
+          const outcome = JSON.parse(readFileSync(observer.output, "utf8"));
+          assertNativePolicyOutcome(work, mode, scenario, result, generations, outcome, prompts);
+          assertNoBlockedNetwork(home);
+        } finally {
+          rmSync(home, { recursive: true, force: true });
+          rmSync(work, { recursive: true, force: true });
+        }
+      });
+    }
+  }
+}
+
 // Register native retry cases separately from the allowance-authority matrix.
 function registerNativeFailoverCases(getPort) {
   for (const mode of ["v1", "v2"]) {
@@ -406,7 +491,11 @@ function registerNativeFailoverCases(getPort) {
         const physical = outcome.assistants.filter(e => expected.some(([provider, model]) => e.provider === provider && e.model === model));
         assert.deepEqual(physical.map(e => [e.provider, e.model, e.stopReason]), expected.map(([provider, model]) => [provider, model, model === "healthy" ? "stop" : "error"]));
         assert.equal(outcome.assistants[0].contentLength, 0);
-        assert.ok(outcome.contextEdits.some(e => e.targetId === outcome.assistants[0].id && e.isNull));
+        for (const attempt of physical.slice(0, -1)) {
+          assert.equal(outcome.contextEdits.filter(e => e.targetId === attempt.id && e.isNull).length, 1,
+            "each retried physical failure must have exactly one matching null omission");
+        }
+        if (pool === "exhausted") assert.ok(outcome.contextEdits.some(e => e.targetId === physical[0].id && e.isNull));
         if (mode === "v2") {
           const durable = JSON.parse(readFileSync(join(work, ".pi", "bifrost-reliability-v2.json"), "utf8"));
           const receipts = Object.values(durable.dispatches);
@@ -815,6 +904,7 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
   });
 
   registerNativeFailoverCases(() => server.port);
+  registerNativePolicyCases(() => server.port);
   registerNativeSettlementFailureCases(() => server.port);
 
   // The threshold is deliberately greater than one: an immediate pause or
