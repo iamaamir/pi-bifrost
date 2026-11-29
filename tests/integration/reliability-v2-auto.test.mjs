@@ -458,10 +458,11 @@ function registerNativeCompactionCases(getPort) {
         const before = await fakeStats(getPort());
         const result = await runPi({ home, work, extraExtensions: [observer.extension, compaction.extension],
           messages: [...(mode === "v2" ? ["/bifrost reliability migrate --fresh"] : []),
-            "warmup " + "synthetic history ".repeat(512), "native overflow trigger"] });
+            "warmup " + "synthetic history ".repeat(512), "native overflow trigger " + "synthetic recent context ".repeat(128)] });
         const after = await fakeStats(getPort());
         const outcome = JSON.parse(readFileSync(observer.output, "utf8"));
         assert.equal(result.timedOut, false, result.stderr);
+        assert.ok(existsSync(compaction.trace), `Pi did not enter overflow recovery: code=${result.code}; stderr=${result.stderr}; outcome=${JSON.stringify(outcome)}; generations=${JSON.stringify(after.stats.slice(before.stats.length).filter(e => e.kind === "generation").map(e => [e.provider, e.model]))}`);
         assert.deepEqual(JSON.parse(readFileSync(compaction.trace, "utf8")), { reason: "overflow", willRetry: true });
         assert.ok(outcome.entries.some(e => e.type === "compaction"), "Pi must persist a real recovery compaction");
         assert.deepEqual(after.stats.slice(before.stats.length).filter(e => e.kind === "generation").map(e => [e.provider, e.model]),

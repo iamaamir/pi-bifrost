@@ -128,7 +128,7 @@ function failureAuthorityFixture(response, model) {
 function nativeOverflowFixture(response, payload) {
   const context = JSON.stringify(payload.messages ?? []);
   if (context.includes("native overflow trigger") && !context.includes("synthetic overflow summary")) {
-    return json(response, 400, { error: { code: "context_length_exceeded", message: "This model's maximum context length is exceeded." } });
+    return json(response, 400, { error: { code: "context_length_exceeded", message: "Your input exceeds the context window of this model" } });
   }
   return sse(response, "synthetic response");
 }
