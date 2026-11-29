@@ -42,12 +42,10 @@ concurrency:
 
 jobs:
   # Head acceptance runs the seven release gates against the PR head (or the
-  # pushed revision). It publishes the head evidence uploads; merge-controller
-  # binds exactly one of each upload-step name across the run for both
-  # pull_request and push events. The proposed-merge acceptance and the CRAP
-  # trend refresh run in parallel jobs; finalize-report joins them and renders
-  # the candidate report, and the required release-gates check below waits
-  # for every required stage.
+  # pushed revision) and publishes its evidence. The proposed-merge acceptance
+  # and CRAP trend refresh run in parallel jobs; finalize-report joins them and
+  # renders the candidate report, and release-gates waits for every required
+  # stage.
   head-acceptance:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -124,9 +122,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The proposed-merge acceptance runs beside the head acceptance instead of
-  # after it. It binds its evidence to the exact merge SHA as before; the
-  # merge-controller provenance search covers every job of the run.
+  # The proposed-merge acceptance pins checkout to the event SHA and verifies
+  # its expected base/head parents before running release gates. Its manifest
+  # also records workflow run and attempt identity.
   acceptance-merge:
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
@@ -135,7 +133,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
       # v7.1.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
@@ -150,7 +148,11 @@ jobs:
       - run: npm ci
       - name: Run acceptance on the proposed merge
         id: merge-acceptance
-        run: npm run acceptance:deterministic
+        env:
+          BIFROST_PROPOSED_MERGE_SHA: ${{ github.sha }}
+          BIFROST_PROPOSED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BIFROST_PROPOSED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: npm run acceptance:deterministic -- --proposed-merge
       - name: Upload merge failure logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -166,7 +168,7 @@ jobs:
           path: |
             screenshots/verification/**/result.json
             screenshots/acceptance/**
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   # The CRAP trend refresh runs beside the acceptance jobs; finalize-report
   # attaches the history to the report data before publishing it.
@@ -382,7 +384,7 @@ jobs:
   # complexity ratchet, and the final report. The release ruleset requires this
   # exact check context, so this job waits for all of them and fails closed when
   # any stage fails (skipped stages only occur on non-PR events, where the stage
-  # does not apply). merge-controller binds exactly one release-gates job per run.
+  # does not apply).
   release-gates:
     needs: [head-acceptance, acceptance-merge, crap-trend, complexity, finalize-report]
     if: ${{ !cancelled() }}
