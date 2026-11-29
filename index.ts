@@ -62,6 +62,7 @@ import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
 import { reconcileEconomicSnapshot } from "./economic-config.ts";
 import { emptyEconomicSnapshot, hasHardEconomicAdmission } from "./economic-signals.ts";
 import { ReliabilityStore } from "./reliability-store.ts";
+import type { ReliabilityV2Store } from "./reliability-v2-store.ts";
 import { getCircuitState, hasActiveAllowanceCooldown } from "./reliability.ts";
 import { projectReliabilityV2ForRouting } from "./reliability-v2-routing.ts";
 import { projectProviderCooldownsForRouting, type ProviderTrialClaim } from "./provider-cooldowns.ts";
