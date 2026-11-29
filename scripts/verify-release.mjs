@@ -183,6 +183,19 @@ function checkoutIdentity(root) {
   }
 }
 
+function qualifyProposedMergeIfRequested(root, expected) {
+  if (expected === undefined) return undefined;
+  return qualifyProposedMerge(root, expected);
+}
+
+function assertProposedMergePreflight(qualification) {
+  if (qualification?.status === "failed") throw new Error(qualification.errors.join("; "));
+}
+
+function proposedMergeManifest(qualification) {
+  return qualification ? { proposedMerge: qualification } : {};
+}
+
 function qualifyProposedMerge(root, expected) {
   const errors = qualificationInputErrors(expected);
   const actual = checkoutIdentity(root);
@@ -220,10 +233,10 @@ export async function runVerification({
   const headSha = git(root, ["rev-parse", "HEAD"]);
   const workingTreeCleanAtStart = workingTreeClean(root);
   const sourceHashAtStart = sourceHash(root);
-  const qualification = proposedMerge === undefined ? undefined : qualifyProposedMerge(root, proposedMerge);
+  const qualification = qualifyProposedMergeIfRequested(root, proposedMerge);
   const runPreflight = () => {
     const output = checkPreflight();
-    if (qualification?.status === "failed") throw new Error(qualification.errors.join("; "));
+    assertProposedMergePreflight(qualification);
     return output;
   };
   const results = [];
@@ -287,7 +300,7 @@ export async function runVerification({
     sourceHashAtStart,
     sourceHashAtEnd,
     sourceChangedDuringRun: sourceHashAtStart !== sourceHashAtEnd,
-    ...(qualification ? { proposedMerge: qualification } : {}),
+    ...proposedMergeManifest(qualification),
     startedAt,
     endedAt: new Date().toISOString(),
     exitCode: error || !workingTreeCleanAtStart || !workingTreeCleanAtEnd
