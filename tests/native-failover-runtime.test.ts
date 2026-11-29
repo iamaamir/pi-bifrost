@@ -1,18 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionContext, ModelRouteRequest, SessionMessageEntry, VirtualModelDefinition } from "@earendil-works/pi-coding-agent";
 import bifrostExtension from "../index.ts";
 import { ReliabilityV2Store } from "../reliability-v2-store.ts";
-import { reliabilityV2Config, reliabilityV2Path } from "../runtime-reliability-v2.ts";
+import { createProviderCooldownStore, providerReliabilityPath, reliabilityV2Config, reliabilityV2Path } from "../runtime-reliability-v2.ts";
+import { ProviderCooldownStore, providerScopeModelKey } from "../provider-cooldowns.ts";
+import { modelScopeKey } from "../reliability-v2.ts";
+import { reliabilityPath, type ReliabilityState } from "../reliability.ts";
+import { reliabilitySourceFencePath } from "../reliability-v1-fence.ts";
+import { ReliabilityStore } from "../reliability-store.ts";
 import { BIFROST_AUTO_ID, BIFROST_AUTO_PROVIDER } from "../virtual-model.ts";
 import { errorMessage, makeModel, makeRegistry } from "./helpers.ts";
 
 // Drive the actual registered adapter with an exact simulated Pi retry callback.
 // The pinned-Pi integration suite separately establishes the host callback shape.
-async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<void>) {
+async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<void>, stateVersion: 1 | 2 = 2) {
   const cwd = mkdtempSync(join(tmpdir(), "bifrost-native-runtime-"));
   const previousCwd = process.cwd();
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -21,11 +26,13 @@ async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<voi
   mkdirSync(join(cwd, ".pi"));
   const a = makeModel("fixture-a", "failed");
   const b = makeModel("fixture-b", "healthy");
-  const reliability = { stateVersion: 2, failureThreshold: 3, failover: true, retryOnAllowanceExhausted: false } as const;
-  writeFileSync(join(cwd, ".pi", "bifrost.json"), JSON.stringify({
-    schemaVersion: 2, enabled: true, default: "quick", strategy: "first",
+  const reliability = { stateVersion, failureThreshold: 3, failover: true, retryOnAllowanceExhausted: false } as const;
+  const configPath = join(cwd, ".pi", "bifrost.json");
+  const config = {
+    ...(stateVersion === 2 ? { schemaVersion: 2 } : {}), enabled: true, default: "quick", strategy: "first",
     classifier: { enabled: false }, models: { quick: ["fixture-a/failed", "fixture-b/healthy"] }, reliability,
-  }));
+  };
+  writeFileSync(configPath, JSON.stringify(config));
   const user = { role: "user", content: [{ type: "text", text: "native retry fixture" }] };
   const branch: SessionMessageEntry[] = [
     { type: "message", id: "user", parentId: "root", timestamp: new Date().toISOString(), message: user as never },
@@ -35,12 +42,13 @@ async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<voi
   let command: ((args: string, ctx: ExtensionContext) => Promise<void>) | undefined;
   const abort = new AbortController();
   let queued = false;
+  let sessionId = "native-fixture";
   const ctx = {
     cwd, mode: "rpc", hasUI: false, signal: abort.signal,
     hasPendingMessages: () => queued,
     model: { ...makeModel(BIFROST_AUTO_PROVIDER, BIFROST_AUTO_ID), api: "pi-virtual" },
     modelRegistry: { ...makeRegistry([a, b]), refresh: async () => ({ refreshed: [], errors: [] }) },
-    sessionManager: { getHeader: () => ({ id: "native-fixture" }), getBranch: () => branch },
+    sessionManager: { getHeader: () => ({ id: sessionId }), getBranch: () => branch },
     ui: { notify: () => {}, setStatus: () => {}, setWorkingMessage: () => {}, setWorkingVisible: () => {} },
   } as unknown as ExtensionContext;
   const pi = {
@@ -54,7 +62,7 @@ async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<voi
     process.env.PI_CODING_AGENT_DIR = agentDir;
     bifrostExtension(pi);
     assert.ok(definition?.route && command);
-    await command("reliability migrate --fresh", ctx);
+    if (stateVersion === 2) await command("reliability migrate --fresh", ctx);
     await handlers.get("agent_start")?.({ type: "agent_start" } as never, ctx);
     await handlers.get("message_start")?.({ type: "message_start", message: user } as never, ctx);
     const route = definition.route as (request: ModelRouteRequest, ctx: ExtensionContext) => Promise<{ model: unknown }>;
@@ -63,10 +71,14 @@ async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<voi
     const failed = errorMessage({ provider: a.provider, model: a.id, errorMessage: "temporary retryable failure" });
     branch.push({ type: "message", id: "failure", parentId: "user", timestamp: new Date().toISOString(), message: failed });
     await handlers.get("turn_end")?.({ messageEntryId: "failure", message: failed, toolResults: [], toolResultEntryIds: [] } as never, ctx);
+    // V1 records failed attempts through the host agent_end observer before native retry.
+    await handlers.get("agent_end")?.({ messages: [user, failed] } as never, ctx);
     branch.push({ type: "context_edit", targetId: "failure", replacement: null } as never);
     const store = new ReliabilityV2Store({ path: reliabilityV2Path(cwd), config: reliabilityV2Config(reliability), requireInitialized: true });
     await run({
-      b, store, abort, queue: () => { queued = true; }, changeBranch: () => { branch.push({ type: "custom" } as never); },
+      b, store, cwd, abort, queue: () => { queued = true; }, changeBranch: () => { branch.push({ type: "custom" } as never); },
+      changeSession: () => { sessionId = "replacement-session"; },
+      settle: async () => { await handlers.get("agent_settled")?.({} as never, ctx); },
       retry: () => route({ ...request, reason: "retry", failed: { model: a, thinkingLevel: "low", message: failed } } as unknown as ModelRouteRequest, ctx),
     });
   } finally {
@@ -83,6 +95,9 @@ async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<voi
 interface NativeRetryFixture {
   b: ReturnType<typeof makeModel>;
   store: ReliabilityV2Store;
+  cwd: string;
+  changeSession: () => void;
+  settle: () => Promise<void>;
   abort: AbortController;
   queue: () => void;
   changeBranch: () => void;
@@ -149,6 +164,7 @@ const invalidations = {
   cancellation: (fixture: NativeRetryFixture) => fixture.abort.abort(),
   queuedActivity: (fixture: NativeRetryFixture) => fixture.queue(),
   projectionChange: (fixture: NativeRetryFixture) => fixture.changeBranch(),
+  sessionIdentityChange: (fixture: NativeRetryFixture) => fixture.changeSession(),
 };
 
 for (const [name, invalidate] of Object.entries(invalidations)) {
@@ -181,5 +197,105 @@ test("native adapter abandons its newly admitted B receipt when cancellation rac
     assert.equal(fault.mock.callCount(), 1);
     assert.deepEqual(receipts(store), [["fixture-a/failed", "failure"], ["fixture-b/healthy", "cancelled"]]);
     assert.ok(Object.values(store.readSnapshot().scopes).every(scope => scope.lease === undefined));
+  });
+});
+
+function v1Failures(cwd: string) {
+  const path = reliabilityPath(cwd);
+  if (!existsSync(path)) return 0;
+  const state = JSON.parse(readFileSync(path, "utf8")) as ReliabilityState;
+  return state.models["fixture-a/failed"]?.failures.length ?? 0;
+}
+
+test("native V1 adapter settles A exactly once before admitting B", async () => {
+  await withNativeRetry(async ({ b, cwd, retry, settle }) => {
+    assert.equal((await retry()).model, b);
+    assert.equal(v1Failures(cwd), 1);
+    await settle();
+    assert.equal(v1Failures(cwd), 1, "agent settlement cannot count A twice");
+  }, 1);
+});
+
+test("native V1 adapter stops on a failed A write and does not double count", async t => {
+  await withNativeRetry(async ({ cwd, retry, settle }) => {
+    const lock = reliabilitySourceFencePath(reliabilityPath(cwd));
+    const record = ReliabilityStore.prototype.recordFailure;
+    const fault = t.mock.method(ReliabilityStore.prototype, "recordFailure", function (this: ReliabilityStore, ...args: Parameters<typeof record>) {
+      const saved = record.apply(this, args);
+      assert.equal(saved, false, "the actual V1 persistence must reject the held lock");
+      return saved;
+    });
+    writeFileSync(lock, "held by fixture");
+    try {
+      await assert.rejects(retry, settlementRejected);
+      assert.equal(readFileSync(lock, "utf8"), "held by fixture");
+      assert.equal(v1Failures(cwd), 0);
+    } finally { rmSync(lock); }
+    await settle();
+    assert.equal(fault.mock.callCount(), 1, "agent settlement must not retry the failed model accounting");
+    assert.equal(v1Failures(cwd), 0);
+  }, 1);
+});
+
+async function seedProviderTrial(cwd: string, provider: string) {
+  const seedTime = Date.now() - 120_000;
+  const store = new ReliabilityV2Store({
+    path: providerReliabilityPath(cwd), config: reliabilityV2Config({ cooldownMinutes: 1 }), now: () => seedTime,
+  });
+  await new ProviderCooldownStore(store, 60_000).pauseUsage(provider, seedTime);
+  return createProviderCooldownStore(cwd);
+}
+
+function providerLease(store: ProviderCooldownStore, provider: string) {
+  return store.store.readSnapshot().scopes[modelScopeKey(providerScopeModelKey("trial", provider))]?.lease;
+}
+
+test("native adapter releases only its acquired provider trial when cancellation races claim", async t => {
+  await withNativeRetry(async ({ cwd, retry, store, abort }) => {
+    const provider = await seedProviderTrial(cwd, "fixture-b");
+    await seedProviderTrial(cwd, "fixture-other");
+    const foreign = await provider.claimTrial("fixture-other");
+    assert.ok(foreign.allowed && foreign.claim);
+    const foreignLease = providerLease(provider, "fixture-other");
+    assert.ok(foreignLease);
+    const claim = ProviderCooldownStore.prototype.claimTrial;
+    const fault = t.mock.method(ProviderCooldownStore.prototype, "claimTrial", async function (this: ProviderCooldownStore, ...args: Parameters<typeof claim>) {
+      const result = await claim.apply(this, args);
+      assert.equal(args[0], "fixture-b");
+      assert.ok(result.allowed && result.claim);
+      assert.ok(providerLease(provider, "fixture-b"), "the alternate must actually acquire its trial");
+      abort.abort();
+      return result;
+    });
+    try {
+      await assert.rejects(retry, /provider admission became stale/);
+      assert.equal(fault.mock.callCount(), 1);
+      assert.equal(providerLease(provider, "fixture-b"), undefined);
+      assert.deepEqual(providerLease(provider, "fixture-other"), foreignLease);
+      assert.deepEqual(receipts(store), [["fixture-a/failed", "failure"], ["fixture-b/healthy", "cancelled"]]);
+    } finally { await provider.releaseTrial(foreign.claim); }
+  });
+});
+
+test("native adapter does not dispatch B or release another owner's provider trial after contention", async t => {
+  await withNativeRetry(async ({ cwd, retry, store }) => {
+    const provider = await seedProviderTrial(cwd, "fixture-b");
+    const claim = ProviderCooldownStore.prototype.claimTrial;
+    let foreignClaim: Awaited<ReturnType<typeof claim>> | undefined;
+    const fault = t.mock.method(ProviderCooldownStore.prototype, "claimTrial", async function (this: ProviderCooldownStore, ...args: Parameters<typeof claim>) {
+      assert.equal(args[0], "fixture-b");
+      foreignClaim = await claim.call(provider, "fixture-b");
+      assert.ok(foreignClaim.allowed && foreignClaim.claim);
+      return claim.apply(this, args);
+    });
+    try {
+      await assert.rejects(retry, /paused or already has a recovery trial/);
+      assert.equal(fault.mock.callCount(), 1);
+      assert.ok(foreignClaim?.allowed && foreignClaim.claim);
+      assert.equal(providerLease(provider, "fixture-b")?.ownerToken, foreignClaim.claim.ownerToken);
+      assert.deepEqual(receipts(store), [["fixture-a/failed", "failure"], ["fixture-b/healthy", "cancelled"]]);
+    } finally {
+      if (foreignClaim?.allowed && foreignClaim.claim) await provider.releaseTrial(foreignClaim.claim);
+    }
   });
 });
