@@ -46,9 +46,26 @@ function assertHealthyRequest(requests) {
     "incorrect provider request identity or completion");
 }
 
+function assertValidState(state) {
+  assert.equal(state?.version, 1, "invalid reliability state version");
+  assert.ok(state.models && typeof state.models === "object" && !Array.isArray(state.models),
+    "invalid reliability state models");
+  for (const [model, record] of Object.entries(state.models)) {
+    assert.ok(record && typeof record === "object" && !Array.isArray(record), `invalid reliability record for ${model}`);
+    if (record.openUntil !== undefined) {
+      assert.equal(typeof record.openUntil, "number", `invalid openUntil for ${model}`);
+      assert.ok(Number.isFinite(record.openUntil), `invalid openUntil for ${model}`);
+    }
+    if (record.trialActive !== undefined) {
+      assert.equal(typeof record.trialActive, "boolean", `invalid trialActive for ${model}`);
+    }
+  }
+}
+
 function assertNoCircuit(state) {
-  for (const [model, record] of Object.entries(state.models ?? {})) {
-    assert.notEqual(record.openUntil !== undefined && record.openUntil > 0, true,
+  assertValidState(state);
+  for (const [model, record] of Object.entries(state.models)) {
+    assert.equal(record.openUntil !== undefined && record.openUntil > 0, false,
       `circuit opened for ${model}`);
     assert.notEqual(record.trialActive, true, `trial active for ${model}`);
   }
@@ -67,9 +84,9 @@ export function assertPendingHealthy(evidence) {
   assert.ok(evidence.events.every((event) => event.run === 1), "held request is in another run");
   assert.equal(evidence.requests.length, 1, "expected exactly one dispatched request");
   const [request] = evidence.requests;
-  assert.deepEqual([request.provider, request.model, request.kind, request.userMessageDigest, request.completed],
-    ["fake", MODEL, "generation", digest(PROMPT), false],
-    "held request must be dispatched but incomplete");
+  assert.deepEqual([request.provider, request.model, request.kind, request.userMessageDigest, request.completed, Boolean(request.clientClosed)],
+    ["fake", MODEL, "generation", digest(PROMPT), false, false],
+    "held request must be dispatched, incomplete, and not client-closed");
   assert.throws(() => assertHealthyNoCircuit(evidence), /incorrect run boundaries or turn count/,
     "an unfinished healthy request must not pass");
 }
@@ -79,7 +96,7 @@ export function loadEvidence(work, beforePath, afterPath) {
   const after = JSON.parse(readFileSync(afterPath, "utf8"));
   assert.deepEqual(after.stats.slice(0, before.stats.length), before.stats, "provider baseline changed");
   const statePath = join(work, ".pi", "bifrost-reliability.json");
-  let state = { models: {} };
+  let state = { version: 1, models: {} };
   try {
     state = JSON.parse(readFileSync(statePath, "utf8"));
   } catch (error) {

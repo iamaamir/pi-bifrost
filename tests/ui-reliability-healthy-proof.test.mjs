@@ -20,16 +20,31 @@ function evidence() {
       ]},
     ],
     requests: [{ provider: "fake", model: MODEL, kind: "generation", userMessageDigest: digest(PROMPT), completed: true, clientClosed: false }],
-    state: { models: {} },
+    state: { version: 1, models: {} },
   };
 }
 
-test("accepts a real successful healthy request with no circuit state", () => assertHealthyNoCircuit(evidence()));
+test("accepts healthy completion evidence with no circuit", () => assertHealthyNoCircuit(evidence()));
 
-test("accepts healthy completion when reliability state file is absent-equivalent", () => {
+test("accepts healthy completion with valid empty v1 reliability state", () => {
   const value = evidence();
-  value.state = {};
+  value.state = { version: 1, models: {} };
   assertHealthyNoCircuit(value);
+});
+
+test("accepts real absence of reliability state file as no circuit", () => {
+  const dir = mkdtempSync(join(tmpdir(), "healthy-proof-"));
+  try {
+    mkdirSync(join(dir, ".pi"), { recursive: true });
+    const value = evidence();
+    writeFileSync(join(dir, ".pi", "ui-run.jsonl"), value.events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+    writeFileSync(join(dir, "before.json"), JSON.stringify({ stats: [] }));
+    writeFileSync(join(dir, "after.json"), JSON.stringify({ stats: value.requests }));
+    const loaded = loadEvidence(dir, join(dir, "before.json"), join(dir, "after.json"));
+    assertHealthyNoCircuit(loaded);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("rejects missing dispatch", () => {
@@ -101,13 +116,13 @@ test("rejects wrong model", () => {
 
 test("rejects open circuit despite healthy-looking request", () => {
   const value = evidence();
-  value.state = { models: { "fake/healthy": { failures: [1], openUntil: Date.now() + 60_000 } } };
+  value.state = { version: 1, models: { "fake/healthy": { failures: [1], openUntil: Date.now() + 60_000 } } };
   assert.throws(() => assertHealthyNoCircuit(value), /circuit opened/);
 });
 
 test("rejects active trial despite healthy-looking request", () => {
   const value = evidence();
-  value.state = { models: { "fake/healthy": { failures: [1], trialActive: true } } };
+  value.state = { version: 1, models: { "fake/healthy": { failures: [1], trialActive: true } } };
   assert.throws(() => assertHealthyNoCircuit(value), /trial active/);
 });
 
@@ -123,4 +138,36 @@ test("rejects stale provider baseline from another scenario", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("rejects malformed reliability state missing version", () => {
+  const value = evidence();
+  value.state = { models: {} };
+  assert.throws(() => assertHealthyNoCircuit(value), /invalid reliability state version/);
+});
+
+test("rejects malformed reliability state with array models", () => {
+  const value = evidence();
+  value.state = { version: 1, models: [] };
+  assert.throws(() => assertHealthyNoCircuit(value), /invalid reliability state models/);
+});
+
+test("rejects nonnumeric openUntil in present state", () => {
+  const value = evidence();
+  value.state = { version: 1, models: { "fake/healthy": { openUntil: "invalid" } } };
+  assert.throws(() => assertHealthyNoCircuit(value), /invalid openUntil/);
+});
+
+test("rejects invalid trialActive in present state", () => {
+  const value = evidence();
+  value.state = { version: 1, models: { "fake/healthy": { trialActive: "true" } } };
+  assert.throws(() => assertHealthyNoCircuit(value), /invalid trialActive/);
+});
+
+test("rejects pending request that was client-closed instead of held", () => {
+  const value = evidence();
+  value.events = [{ type: "start", session: "s1", run: 1, at: 10 }];
+  value.requests[0].completed = false;
+  value.requests[0].clientClosed = true;
+  assert.throws(() => assertPendingHealthy(value), /dispatched, incomplete, and not client-closed/);
 });
