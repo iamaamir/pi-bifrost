@@ -35,7 +35,7 @@ Pair color with text or a visible state marker. Keep supporting sentences in the
 
 Use for a short result or preview that users can read without navigating. The panel contains a title, labeled rows or short paragraphs, and an optional message. Use a single theme-provided background with no outer frame. If the theme does not distinguish the background, keep the title and spacing sufficient to identify the panel.
 
-Keep the panel passive. Put a native Pi confirmation next to the preview when an action requires consent. If users need to browse or expand a substantial amount of information, use an interactive view instead.
+Keep the panel passive. Put a native Pi confirmation next to the preview for a simple consent decision. Preserve stronger approval contracts where required; do not replace complete proposal review with a simple confirmation. If users need to browse or expand a substantial amount of information, use an interactive view instead.
 
 ### Interactive view
 
@@ -62,6 +62,8 @@ Show the effective value next to its source when the source matters. Keep other 
 ### Review and confirm a change
 
 Before asking for confirmation, show what will change, where it will change, and any important side effects. Show the same decision-critical facts in non-TUI confirmations. Do not put those facts only in a widget or in collapsed content. Cancel without applying the proposed change. Report success only after the action succeeds.
+
+The config-agent apply path requires complete proposal review in Pi TUI (see [patch safety](config-agent-patch-safety.md)). Preserve rendered sequential pages, explicit Apply, resize invalidation and cancellation. RPC and headless hosts may inspect or check a proposal but must not apply it without the required approval contract.
 
 ### Recover from a problem
 
