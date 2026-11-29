@@ -30,12 +30,17 @@ test("governance documentation resolves local links", () => {
 });
 
 test("readiness, adjudication and review remain distinct from authorization", () => {
-  const guide = read("AGENTS.md");
+  const guide = read("docs/agent-governance.md");
   const challenger = read(".agents/crux.md");
   const axiom = read(".agents/axiom.md");
+  assert.match(read("AGENTS.md"), /\[agent governance\]\(docs\/agent-governance\.md\), the authoritative decision contract/);
   assert.match(guide, /challenge → adjudication → implementation → independent review/);
   assert.match(guide, /ACCEPT \/ REJECT \/ DEFER \/ NEEDS EVIDENCE/);
   assert.match(guide, /at most two substantive correction rounds/);
+  assert.match(guide, /Independent Axiom review is required, including standalone trivial PRs/);
+  assert.match(guide, /Do not reopen Crux for an in-scope Axiom correction/);
+  assert.match(guide, /never present an old verdict as current/);
+  assert.match(guide, /Never waive a required gate or restart roles to evade the bound/);
   assert.match(challenger, /READY \/ NEEDS_REVISION \/ BLOCKED \/ ALREADY_SATISFIED \/ DEFERRED/);
   assert.match(challenger, /DEFERRED cannot waive mandatory criteria/);
   assert.match(axiom, /APPROVED \/ CHANGES REQUIRED \/ REVIEW INCOMPLETE/);
@@ -58,7 +63,9 @@ test("conditional product review is independent and does not grant merge authori
   const specialist = read(".agents/prism.md");
   const guide = read("docs/agent-governance.md");
   assert.match(axiom, /Product & UX Review: REQUIRED \/ NOT REQUIRED/);
-  assert.match(specialist, /A user or Axiom can request your review/);
+  assert.match(axiom, /report the need to the implementation owner, who requests an independent/);
+  assert.match(specialist, /A human user can request your review directly/);
+  assert.match(specialist, /Axiom identifies required referrals and the implementation owner requests them/);
   assert.match(specialist, /Include no change as an option/);
   assert.match(guide, /Axiom cannot approve when a required review is missing or stale/);
   assert.match(specialist, /does not approve code or authorize merge/);
