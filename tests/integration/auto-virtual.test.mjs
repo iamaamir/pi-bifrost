@@ -367,6 +367,19 @@ async function generationGate(port, action, model) {
   assert.equal(response.ok, true, `generation gate ${action} failed for ${model}`);
 }
 
+function assertNativeToolOutcome({ generations, counterPath, records, first, alternate, switchBeforeTool }) {
+  const expected = switchBeforeTool
+    ? [`fake/${first}`, `backup/${alternate}`, `backup/${alternate}`]
+    : Array(3).fill(`fake/${first}`);
+  assert.deepEqual(generations.map(e => `${e.provider}/${e.model}`), expected,
+    "native retry and tool continuation must preserve the authorized physical model sequence");
+  const effects = readFileSync(counterPath, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(effects, [{ marker: "synthetic" }], "the committed tool effect must occur exactly once");
+  const assistants = records.filter(r => r.type === "message_end" && r.message?.role === "assistant");
+  assert.ok(assistants.some(r => r.message.stopReason === "toolUse"));
+  assert.equal(assistants.at(-1)?.message.stopReason, switchBeforeTool ? "stop" : "error");
+}
+
 function installAutoSafetyConfig({ home, work, port, models, quick, general, healthy = "fake/healthy", stateVersion, debug = false }) {
   writePiModels({ home, port, models });
   writeFileSync(join(work, "bifrost.json"), JSON.stringify({
@@ -859,16 +872,7 @@ describe("auto virtual production path", { timeout: 240_000, concurrency: 1 }, (
             await rpc.userTurn("native tool composition; call acceptance_counter once");
             const after = await fakeStats(server.port);
             const generations = after.stats.slice(before.stats.length).filter(entry => entry.kind === "generation");
-            const expected = switchBeforeTool
-              ? [`fake/${first}`, `backup/${alternate}`, `backup/${alternate}`]
-              : Array(3).fill(`fake/${first}`);
-            assert.deepEqual(generations.map(e => `${e.provider}/${e.model}`), expected,
-              "native retry and tool continuation must preserve the authorized physical model sequence");
-            const effects = readFileSync(counterPath, "utf8").trim().split("\n").map(line => JSON.parse(line));
-            assert.deepEqual(effects, [{ marker: "synthetic" }], "the committed tool effect must occur exactly once");
-            const assistants = rpc.records.slice(start).filter(r => r.type === "message_end" && r.message?.role === "assistant");
-            assert.ok(assistants.some(r => r.message.stopReason === "toolUse"));
-            assert.equal(assistants.at(-1)?.message.stopReason, switchBeforeTool ? "stop" : "error");
+            assertNativeToolOutcome({ generations, counterPath, records: rpc.records.slice(start), first, alternate, switchBeforeTool });
             assertNoNetworkViolations(home);
           } finally { await rpc.close(); }
         } finally {

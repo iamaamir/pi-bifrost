@@ -125,7 +125,15 @@ function failureAuthorityFixture(response, model) {
   return true;
 }
 
-function simpleFixture(response, model) {
+function simpleFixture(response, model, payload) {
+  if (model === "native-tool-then-tpm" || model === "native-tool-then-stop") {
+    // Use the actual tool result, not a shared generation counter.
+    const hasToolResult = (payload.messages ?? []).some(message => message.role === "tool");
+    if (!hasToolResult) toolCallSse(response);
+    else if (model === "native-tool-then-tpm") simpleFixture(response, "tpm-request-too-large", payload);
+    else sse(response, "synthetic continuation complete");
+    return true;
+  }
   if (model === "tpm-request-too-large") {
     json(response, 429, {
       error: {
@@ -241,14 +249,6 @@ const server = http.createServer((request, response) => {
       return;
     }
     if (model === "partial-allowance") { stat.syntheticOutcome = "partial_output_then_usage_limit_reached"; return partialAllowanceSse(response); }
-    if (model === "native-tool-then-tpm" || model === "native-tool-then-stop") {
-      // Derive the phase from the actual tool result in this request, not a
-      // global attempt counter shared by unrelated fixture sessions.
-      const hasToolResult = (payload.messages ?? []).some(message => message.role === "tool");
-      if (!hasToolResult) return toolCallSse(response);
-      if (model === "native-tool-then-tpm") return simpleFixture(response, "tpm-request-too-large");
-      return sse(response, "synthetic continuation complete");
-    }
     if (["tool-then-fail", "queue-tool-then-fail"].includes(model) && generationAttempt === 1) return toolCallSse(response);
     if (["tool-then-fail", "queue-tool-then-fail"].includes(model) && generationAttempt > 1) return json(response, 402, { error: { message: "You have no remaining credits; synthetic allowance failure after tool result." } });
     if (model === "credits-exhausted") return json(response, 402, {
@@ -305,7 +305,7 @@ const server = http.createServer((request, response) => {
     if (model === "registered-inaccessible") return json(response, 403, {
       error: { message: "synthetic fixture model is registered but inaccessible" },
     });
-    if (simpleFixture(response, model)) return;
+    if (simpleFixture(response, model, payload)) return;
     return sse(response, "healthy");
   });
 });
