@@ -26,8 +26,8 @@ function passingGates() {
 }
 
 function proposedMergeFixture(root) {
-  const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
-  const tree = execFileSync("git", ["rev-parse", `${commit}^{tree}`], { cwd: root, encoding: "utf8" }).trim();
+  const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, env: fixtureGitEnv(), encoding: "utf8" }).trim();
+  const tree = execFileSync("git", ["rev-parse", `${commit}^{tree}`], { cwd: root, env: fixtureGitEnv(), encoding: "utf8" }).trim();
   const makeCommit = (message, ...parents) => execFileSync("git", [
     "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit-tree", tree,
     ...parents.flatMap((parent) => ["-p", parent]), "-m", message,
@@ -37,7 +37,7 @@ function proposedMergeFixture(root) {
   const eventSha = makeCommit("merge", baseSha, headSha);
   execFileSync("git", ["update-ref", "refs/heads/proposed-merge", eventSha], { cwd: root, env: fixtureGitEnv() });
   execFileSync("git", ["checkout", "-q", "proposed-merge"], { cwd: root, env: fixtureGitEnv() });
-  return { eventName: "pull_request", eventSha, baseSha, headSha, runId: "12345", runAttempt: "2" };
+  return { eventName: "pull_request", eventSha, baseSha, headSha, runId: "12345", runAttempt: "2", commonSha: commit, makeCommit };
 }
 
 async function verify(root, options = {}) {
@@ -96,6 +96,9 @@ test("clean passing verification records a successful candidate", async () => {
 
 test("proposed-merge qualification binds event SHA, exact parents, and workflow attempt", async () => {
   const root = repository();
+  const foreign = repository();
+  const oldGitDir = process.env.GIT_DIR;
+  process.env.GIT_DIR = join(foreign, ".git");
   try {
     const proposedMerge = proposedMergeFixture(root);
     const result = await verify(root, { proposedMerge });
@@ -108,6 +111,31 @@ test("proposed-merge qualification binds event SHA, exact parents, and workflow 
     assert.equal(result.workingTreeCleanAtStart, true);
     assert.equal(result.workingTreeCleanAtEnd, true);
     assert.equal(JSON.parse(readFileSync(join(root, result.manifestPath), "utf8")).proposedMerge.status, "passed");
+  } finally {
+    if (oldGitDir === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = oldGitDir;
+    rmSync(root, { recursive: true, force: true });
+    rmSync(foreign, { recursive: true, force: true });
+  }
+});
+
+test("proposed-merge qualification rejects single and extra parents", async () => {
+  const root = repository();
+  try {
+    const fixture = proposedMergeFixture(root);
+    const invalidCommits = [
+      fixture.makeCommit("single-parent", fixture.baseSha),
+      fixture.makeCommit("extra-parent", fixture.baseSha, fixture.headSha, fixture.commonSha),
+    ];
+    for (const eventSha of invalidCommits) {
+      execFileSync("git", ["checkout", "-q", eventSha], { cwd: root, env: fixtureGitEnv() });
+      const result = await verify(root, { proposedMerge: { ...fixture, eventSha } });
+      assert.equal(result.exitCode, 1);
+      assert.equal(result.proposedMerge.status, "failed");
+      assert.equal(result.gates.length, 1);
+      assert.equal(result.gates[0].id, "preflight");
+      assert.equal(result.gates[0].exitCode, 1);
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -122,6 +150,7 @@ test("proposed-merge qualification fails closed on wrong revision, parents, or a
       { ...valid, headSha: undefined },
       { ...valid, baseSha: valid.headSha, headSha: valid.baseSha },
       { ...valid, eventName: "push" },
+      { ...valid, runId: undefined },
       { ...valid, runAttempt: undefined },
     ];
     for (const proposedMerge of cases) {

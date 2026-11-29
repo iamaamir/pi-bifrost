@@ -30,8 +30,6 @@ class ServerProcessTests(unittest.TestCase):
     def test_partial_startup_line_times_out(self):
         server = subprocess.Popen([sys.executable, '-u', '-c',
             'import sys,time; sys.stdout.write("{"); sys.stdout.flush(); time.sleep(30)'], stdout=subprocess.PIPE)
-        stdout = server.stdout
-        assert stdout is not None
         try:
             start = time.monotonic()
             with self.assertRaisesRegex(AssertionError, 'startup timed out'):
@@ -39,15 +37,13 @@ class ServerProcessTests(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 2)
         finally:
             stop_server(server, timeout=2)
-            stdout.close()
+            server.stdout.close()
 
     def test_termination_escalates_to_kill(self):
         server = subprocess.Popen([sys.executable, '-u', '-c',
             'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print("ready", flush=True); time.sleep(30)'], stdout=subprocess.PIPE)
-        stdout = server.stdout
-        assert stdout is not None
         try:
-            self.assertEqual(stdout.readline(), b'ready\n')
+            self.assertEqual(server.stdout.readline(), b'ready\n')
             start = time.monotonic()
             stop_server(server, timeout=.2)
             self.assertLess(time.monotonic() - start, 2)
@@ -56,7 +52,7 @@ class ServerProcessTests(unittest.TestCase):
             if server.poll() is None:
                 server.kill()
                 server.wait(timeout=2)
-            stdout.close()
+            server.stdout.close()
 
 
 if __name__ == '__main__':

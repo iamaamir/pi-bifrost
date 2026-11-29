@@ -6,17 +6,14 @@ import subprocess
 import time
 
 
-def server_port(server: subprocess.Popen[bytes], timeout: float = 10) -> int:
-    stdout = server.stdout
-    if stdout is None:
-        raise AssertionError('fake provider stdout is unavailable')
+def server_port(server, timeout=10):
     deadline = time.monotonic() + timeout
     data = bytearray()
     while b'\n' not in data:
         remaining = deadline - time.monotonic()
-        if remaining <= 0 or not select.select([stdout], [], [], remaining)[0]:
+        if remaining <= 0 or not select.select([server.stdout], [], [], remaining)[0]:
             raise AssertionError('fake provider startup timed out')
-        chunk = os.read(stdout.fileno(), 4096)
+        chunk = os.read(server.stdout.fileno(), 4096)
         if not chunk:
             raise AssertionError('fake provider exited before announcing its port')
         data.extend(chunk)
@@ -25,7 +22,7 @@ def server_port(server: subprocess.Popen[bytes], timeout: float = 10) -> int:
     return json.loads(data.split(b'\n', 1)[0])['port']
 
 
-def stop_server(server: subprocess.Popen[bytes], timeout: float = 5) -> None:
+def stop_server(server, timeout=5):
     server.terminate()
     try:
         server.wait(timeout=timeout)

@@ -8,7 +8,8 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createServer } from "node:http";
 import { gateDirectory, gitTruth, installedToolVersions, matchNamedTestEvent, parseArgs, sourceFingerprint, summarizeCases } from "../scripts/acceptance/core.mjs";
-import { buildGateEvidenceCases, runChild, supportingTestCase, terminateProcessGroup, verificationGateEnvironment, writeNodeTestEventsArtifact } from "../scripts/acceptance.mjs";
+import { buildGateEvidenceCases, runChild, supportingTestCase, terminateProcessGroup, validateProposedMergeManifest, verificationGateEnvironment, writeNodeTestEventsArtifact } from "../scripts/acceptance.mjs";
+import { REQUIRED_GATES } from "../scripts/verify-release.mjs";
 import { fixtureGitEnv, withFixtureEnv } from "./fixtures/git-env.mjs";
 
 const temporary = [];
@@ -33,6 +34,51 @@ const OFFCHANNEL_CANARY = "CANARY_OFFCHANNEL_diagnostic_9a4f";
 const DIAGNOSTIC_CANARY = "CANARY_DIAGNOSTIC_2c7b";
 const SECRET_CANARY = "sk-CANARY_ACCEPTANCE_7d1e";
 const OVERSIZE_TAIL_SENTINEL = "TAIL_SENTINEL_NEVER_PROJECTED_6f2a";
+const MERGE_EXPECTED = {
+  eventName: "pull_request",
+  eventSha: "a".repeat(40),
+  baseSha: "b".repeat(40),
+  headSha: "c".repeat(40),
+  runId: "12345",
+  runAttempt: "2",
+};
+
+function proposedMergeManifest(expected = MERGE_EXPECTED) {
+  const timestamp = "2026-11-29T00:00:00.000Z";
+  const hash = "d".repeat(64);
+  return {
+    version: 1,
+    headSha: expected.eventSha,
+    headShaAtEnd: expected.eventSha,
+    workingTreeCleanAtStart: true,
+    workingTreeCleanAtEnd: true,
+    revisionChangedDuringRun: false,
+    sourceHashAtStart: hash,
+    sourceHashAtEnd: hash,
+    sourceChangedDuringRun: false,
+    proposedMerge: {
+      ...expected,
+      checkoutSha: expected.eventSha,
+      parents: [expected.baseSha, expected.headSha],
+      status: "passed",
+      errors: [],
+    },
+    startedAt: timestamp,
+    endedAt: timestamp,
+    exitCode: 0,
+    gates: [
+      { id: "preflight", script: null, startedAt: timestamp, endedAt: timestamp, exitCode: 0, logPath: "preflight.log" },
+      ...REQUIRED_GATES.map(([id, script]) => ({ id, script, startedAt: timestamp, endedAt: timestamp, exitCode: 0, logPath: `${id}.log` })),
+    ],
+  };
+}
+
+function writeProposedMergeManifest(root, manifestPath, manifest) {
+  const fullPath = join(root, manifestPath);
+  mkdirSync(dirname(fullPath), { recursive: true });
+  writeFileSync(fullPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  return { ...manifest, manifestPath };
+}
 
 function sha256Text(text) {
   return createHash("sha256").update(text).digest("hex");
@@ -97,6 +143,67 @@ function writeProjectionFixture(directory) {
 }
 
 describe("acceptance runner boundary", () => {
+  it("requires the exact current proposed-merge manifest for independent artifact upload", () => {
+    const root = mkdtempSync(join(tmpdir(), "bifrost-merge-manifest-"));
+    temporary.push(root);
+    const manifestPath = "screenshots/verification/run-12345/result.json";
+    const output = join(root, "github-output");
+    writeFileSync(output, "");
+    const manifest = proposedMergeManifest();
+    const verification = writeProposedMergeManifest(root, manifestPath, manifest);
+    const valid = validateProposedMergeManifest({ root, verification, expected: MERGE_EXPECTED, requiredGates: REQUIRED_GATES, env: { GITHUB_OUTPUT: output } });
+    assert.equal(valid.status, "passed", JSON.stringify(valid.errors));
+    assert.equal(valid.manifestPath, manifestPath);
+    assert.equal(readFileSync(output, "utf8"), `manifest=${manifestPath}\n`);
+
+    const stale = proposedMergeManifest({ ...MERGE_EXPECTED, runAttempt: "1" });
+    writeProposedMergeManifest(root, manifestPath, stale);
+    writeFileSync(output, "");
+    const rejected = validateProposedMergeManifest({ root, verification, expected: MERGE_EXPECTED, requiredGates: REQUIRED_GATES, env: { GITHUB_OUTPUT: output } });
+    assert.equal(rejected.status, "failed");
+    assert.match(rejected.errors.join(" "), /differs from verifier result/u);
+    assert.match(rejected.errors.join(" "), /event and workflow attempt/u);
+    assert.equal(readFileSync(output, "utf8"), `manifest=${manifestPath}\n`);
+
+    const missing = validateProposedMergeManifest({
+      root,
+      verification: { ...verification, manifestPath: "screenshots/verification/missing/result.json" },
+      expected: MERGE_EXPECTED,
+      requiredGates: REQUIRED_GATES,
+      env: { GITHUB_OUTPUT: output },
+    });
+    assert.equal(missing.status, "failed");
+    assert.match(missing.errors.join(" "), /missing or unreadable/u);
+
+    const outside = mkdtempSync(join(tmpdir(), "bifrost-foreign-manifest-"));
+    temporary.push(outside);
+    writeFileSync(join(outside, "result.json"), JSON.stringify(manifest));
+    symlinkSync(outside, join(root, "screenshots", "verification", "foreign"), "dir");
+    writeFileSync(output, "");
+    const foreign = validateProposedMergeManifest({
+      root,
+      verification: { ...verification, manifestPath: "screenshots/verification/foreign/result.json" },
+      expected: MERGE_EXPECTED,
+      requiredGates: REQUIRED_GATES,
+      env: { GITHUB_OUTPUT: output },
+    });
+    assert.equal(foreign.status, "failed");
+    assert.match(foreign.errors.join(" "), /outside its run-owned directory/u);
+    assert.equal(readFileSync(output, "utf8"), "", "foreign symlink content must not be sent to artifact upload");
+  });
+
+  it("rejects a proposed-merge manifest that omits a required gate", () => {
+    const root = mkdtempSync(join(tmpdir(), "bifrost-merge-manifest-gate-"));
+    temporary.push(root);
+    const manifestPath = "screenshots/verification/run-12345/result.json";
+    const manifest = proposedMergeManifest();
+    manifest.gates.pop();
+    const verification = writeProposedMergeManifest(root, manifestPath, manifest);
+    const result = validateProposedMergeManifest({ root, verification, expected: MERGE_EXPECTED, requiredGates: REQUIRED_GATES, env: {} });
+    assert.equal(result.status, "failed");
+    assert.match(result.errors.join(" "), /successful full verification/u);
+  });
+
   it("defaults to deterministic and rejects unknown flags before profile loading", () => {
     assert.equal(parseArgs([]).profile, "deterministic");
     assert.equal(parseArgs(["--proposed-merge"]).proposedMerge, true);
@@ -607,22 +714,18 @@ describe("acceptance runner boundary", () => {
     }
   });
 
-  // Hosted runner performance varies widely between moments (the same green
-  // caller run measured 58s, 92s, and over 110s across consecutive CI runs).
-  // Phase caps are ceilings, so they carry ~2.5x headroom over the slowest
-  // observed run instead of tracking the fast-runner case; the deadline stays
-  // well above a slow but healthy proof and below the outer test timeout.
-  it("actual acceptance CLI binds push after to HEAD across a multi-commit event", { timeout: 30_000 }, (t) => {
+  // The copied fixture runs the real verifier and acceptance caller with no-op gates.
+  it("actual acceptance CLI binds proposed-merge identity through manifest and upload", { timeout: 90_000 }, (t) => {
     const root = mkdtempSync(join(tmpdir(), "bifrost-push-cli-"));
     temporary.push(root);
     cpSync(join(process.cwd(), "scripts"), join(root, "scripts"), { recursive: true });
     cpSync(join(process.cwd(), "package.json"), join(root, "package.json"));
     cpSync(join(process.cwd(), "package-lock.json"), join(root, "package-lock.json"));
     cpSync(join(process.cwd(), ".gitignore"), join(root, ".gitignore"));
+    mkdirSync(join(root, "tests", "fixtures"), { recursive: true });
+    cpSync(join(process.cwd(), "tests", "fixtures", "pack-lock.mjs"), join(root, "tests", "fixtures", "pack-lock.mjs"));
     symlinkSync(realpathSync(join(process.cwd(), "node_modules")), join(root, "node_modules"), "dir");
-    // This owned copy stubs expensive release gates and makes unrelated
-    // support rows optional, so the process exit is controlled by push binding
-    // and source stability alone. The submitted acceptance code stays intact.
+    // This owned copy keeps the real verifier and caller but makes release gates cheap.
     const acceptancePath = join(root, "scripts", "acceptance.mjs");
     let acceptanceSource = readFileSync(acceptancePath, "utf8");
     acceptanceSource = acceptanceSource.replace(/const SUPPORTING_TESTS = \[([\s\S]*?)\n\];/u, "const SUPPORTING_TESTS = [];");
@@ -630,8 +733,25 @@ describe("acceptance runner boundary", () => {
     acceptanceSource = acceptanceSource.replace(/(id: "node-test-event-capture"[\s\S]*?required:) true/u, "$1 false")
       .replace(/(id: "terminal-captures"[\s\S]*?required:) true/u, "$1 false");
     writeFileSync(acceptancePath, acceptanceSource);
-    writeFileSync(join(root, "scripts", "verify-release.mjs"), "export async function runVerification() { return { gates: [] }; }\n");
-    writeFileSync(join(root, "scripts", "acceptance", "journeys.mjs"), "export async function runJourneys() { return { cases: [] }; }\n");
+    const packagePath = join(root, "package.json");
+    const fixturePackage = JSON.parse(readFileSync(packagePath, "utf8"));
+    for (const [, scriptName] of REQUIRED_GATES) fixturePackage.scripts[scriptName] = 'node -e "process.exit(0)"';
+    writeFileSync(packagePath, `${JSON.stringify(fixturePackage, null, 2)}\n`);
+    const verifyReleasePath = join(root, "scripts", "verify-release.mjs");
+    const verifyReleaseSource = readFileSync(verifyReleasePath, "utf8");
+    const fixturePreflight = verifyReleaseSource.replace("checkPreflight = () => preflight(root),", 'checkPreflight = () => "fixture preflight passed",');
+    assert.notEqual(fixturePreflight, verifyReleaseSource, "fixture must bypass host-only preflight probes");
+    writeFileSync(verifyReleasePath, fixturePreflight);
+    writeFileSync(join(root, "scripts", "acceptance", "journeys.mjs"), [
+      'import { mkdirSync, writeFileSync } from "node:fs";',
+      'import { join } from "node:path";',
+      'export async function runJourneys({ root }) {',
+      '  const directory = join(root, "screenshots", "acceptance");',
+      '  mkdirSync(directory, { recursive: true });',
+      '  writeFileSync(join(directory, "journeys-ran"), "yes");',
+      '  return { cases: [] };',
+      '}',
+    ].join("\n") + "\n");
     const cli = join(root, "cli.mjs");
     writeFileSync(cli, [
       'import { fileURLToPath } from "node:url";',
@@ -644,7 +764,7 @@ describe("acceptance runner boundary", () => {
     const emptyHooks = mkdtempSync(join(tmpdir(), "bifrost-empty-hooks-"));
     temporary.push(emptyHooks);
     git("config", "commit.gpgsign", "false"); git("config", "core.hooksPath", emptyHooks);
-    git("add", "scripts", "package.json", "package-lock.json", ".gitignore", "cli.mjs"); git("commit", "-qm", "fixture baseline");
+    git("add", "scripts", "tests", "package.json", "package-lock.json", ".gitignore", "cli.mjs"); git("commit", "-qm", "fixture baseline");
     writeFileSync(join(root, "candidate.txt"), "first\n"); git("add", "candidate.txt"); git("commit", "-qm", "first");
     const before = git("rev-parse", "HEAD");
     writeFileSync(join(root, "candidate.txt"), "second\n"); git("add", "candidate.txt"); git("commit", "-qm", "second");
@@ -674,7 +794,7 @@ describe("acceptance runner boundary", () => {
     const green = invoke();
     assert.equal(green.error, undefined, green.stderr);
     const greenResult = readPushCase(green);
-    assert.equal(green.status, 0, green.stderr + green.stdout);
+    assert.equal(green.status, 0, JSON.stringify(greenResult.evidence.cases.filter((item) => item.required && item.status !== "passed")) + green.stderr + green.stdout);
     assert.equal(greenResult.pushCase?.status, "passed", green.stderr + green.stdout);
     assert.equal(greenResult.evidence.exitCode, 0);
     t.diagnostic(JSON.stringify({ before, after, green: "passed", exitCode: green.status }));
@@ -688,5 +808,109 @@ describe("acceptance runner boundary", () => {
     assert.equal(redResult.pushCase?.status, "failed", JSON.stringify(redResult.pushCase));
     assert.match(redResult.pushCase.detail, /after SHA does not match/u);
     t.diagnostic(JSON.stringify({ before, after: "f".repeat(40), red: "failed", exitCode: red.status }));
+
+    const journeyMarker = join(root, "screenshots", "acceptance", "journeys-ran");
+    let nextRunId = 4100;
+    const createProposedMerge = (label) => {
+      const common = git("rev-parse", "HEAD");
+      const tree = git("rev-parse", `${common}^{tree}`);
+      const baseSha = git("commit-tree", tree, "-p", common, "-m", `${label} base`);
+      const headSha = git("commit-tree", tree, "-p", common, "-m", `${label} head`);
+      const eventSha = git("commit-tree", tree, "-p", baseSha, "-p", headSha, "-m", `${label} merge`);
+      git("checkout", "--detach", eventSha);
+      return { baseSha, headSha, eventSha };
+    };
+    const invokeProposedMerge = (merge, overrides = {}) => {
+      const outputPath = join(eventDir, "github-output");
+      writeFileSync(outputPath, "");
+      const runId = Object.hasOwn(overrides, "GITHUB_RUN_ID") ? overrides.GITHUB_RUN_ID : String(nextRunId++);
+      const result = spawnSync(process.execPath, [cli, "--profile", "deterministic", "--proposed-merge"], {
+        cwd: root,
+        env: {
+          ...env,
+          GITHUB_EVENT_NAME: "pull_request",
+          GITHUB_RUN_ID: runId,
+          GITHUB_RUN_ATTEMPT: "2",
+          GITHUB_OUTPUT: outputPath,
+          BIFROST_PROPOSED_MERGE_SHA: merge.eventSha,
+          BIFROST_PROPOSED_BASE_SHA: merge.baseSha,
+          BIFROST_PROPOSED_HEAD_SHA: merge.headSha,
+          ...overrides,
+        },
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      return { result, outputPath, runId };
+    };
+    const inspectMergeRun = ({ result, outputPath }) => {
+      const relativeEvidence = result.stdout.match(/^Evidence: (.+)$/m)?.[1];
+      assert.ok(relativeEvidence, `status=${result.status} signal=${result.signal}\nstderr=${result.stderr}\nstdout=${result.stdout}`);
+      const evidencePath = join(root, relativeEvidence);
+      const evidence = JSON.parse(readFileSync(evidencePath, "utf8"));
+      const qualification = evidence.cases.find((item) => item.id === "proposed-merge-qualification");
+      const manifestPath = readFileSync(outputPath, "utf8").trim().replace(/^manifest=/u, "");
+      return { evidence, evidencePath, qualification, manifestPath };
+    };
+    const disposeMergeRun = ({ evidencePath }) => rmSync(dirname(evidencePath), { recursive: true, force: true });
+
+    const merge = createProposedMerge("correct qualification");
+    const mergeRun = invokeProposedMerge(merge);
+    const mergeResult = inspectMergeRun(mergeRun);
+    try {
+      assert.equal(mergeRun.result.status, 0, mergeRun.result.stderr + mergeRun.result.stdout);
+      assert.equal(mergeResult.qualification?.status, "passed", JSON.stringify(mergeResult.qualification));
+      assert.equal(mergeResult.evidence.exitCode, 0);
+      assert.deepEqual(mergeResult.qualification?.artifacts, [mergeResult.manifestPath]);
+      const recorded = JSON.parse(readFileSync(join(root, mergeResult.manifestPath), "utf8"));
+      assert.equal(recorded.proposedMerge.eventName, "pull_request");
+      assert.equal(recorded.proposedMerge.eventSha, merge.eventSha);
+      assert.equal(recorded.proposedMerge.baseSha, merge.baseSha);
+      assert.equal(recorded.proposedMerge.headSha, merge.headSha);
+      assert.equal(recorded.proposedMerge.runId, mergeRun.runId);
+      assert.equal(recorded.proposedMerge.runAttempt, "2");
+      assert.ok(existsSync(journeyMarker), "valid identity must reach journey execution");
+    } finally { disposeMergeRun(mergeResult); }
+
+    for (const fault of [
+      { BIFROST_PROPOSED_HEAD_SHA: "f".repeat(40) },
+      { GITHUB_RUN_ID: "" },
+    ]) {
+      rmSync(journeyMarker, { force: true });
+      const attempt = invokeProposedMerge(merge, fault);
+      const attemptResult = inspectMergeRun(attempt);
+      try {
+        assert.notEqual(attempt.result.status, 0, attempt.result.stderr + attempt.result.stdout);
+        assert.equal(attemptResult.qualification?.status, "failed", JSON.stringify(attemptResult.qualification));
+        assert.equal(attemptResult.evidence.exitCode, 1);
+        assert.equal(existsSync(journeyMarker), false, "invalid identity must stop before journeys");
+      } finally { disposeMergeRun(attemptResult); }
+    }
+
+    const wiringAnchor = "    proposedMerge: expectedMerge,";
+    const callerMutant = acceptanceSource.replace(wiringAnchor, "    proposedMerge: undefined,");
+    assert.notEqual(callerMutant, acceptanceSource, "caller-wiring fault must remove expected identity propagation");
+    writeFileSync(acceptancePath, callerMutant);
+    git("add", "scripts/acceptance.mjs"); git("commit", "-qm", "caller-wiring fault fixture");
+    const mutantMerge = createProposedMerge("mutated caller");
+    rmSync(journeyMarker, { force: true });
+    const mutantRun = invokeProposedMerge(mutantMerge);
+    const mutantResult = inspectMergeRun(mutantRun);
+    try {
+      assert.notEqual(mutantRun.result.status, 0, mutantRun.result.stderr + mutantRun.result.stdout);
+      assert.equal(mutantResult.qualification?.status, "failed");
+      assert.match(mutantResult.qualification.detail, /event and workflow attempt/u);
+      assert.equal(existsSync(journeyMarker), false);
+    } finally { disposeMergeRun(mutantResult); }
+
+    writeFileSync(acceptancePath, acceptanceSource);
+    git("add", "scripts/acceptance.mjs"); git("commit", "-qm", "restore caller wiring fixture");
+    const restoredMerge = createProposedMerge("restored caller");
+    const restoredRun = invokeProposedMerge(restoredMerge);
+    const restoredResult = inspectMergeRun(restoredRun);
+    try {
+      assert.equal(restoredRun.result.status, 0, restoredRun.result.stderr + restoredRun.result.stdout);
+      assert.equal(restoredResult.qualification?.status, "passed", JSON.stringify(restoredResult.qualification));
+      assert.ok(existsSync(journeyMarker), "restored caller must pass and reach journeys");
+    } finally { disposeMergeRun(restoredResult); }
   });
 });

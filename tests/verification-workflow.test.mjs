@@ -176,11 +176,20 @@ test("the proposed-merge acceptance runs beside release-gates", () => {
   assert.match(block, /BIFROST_PROPOSED_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/u);
   assert.match(block, /id: merge-acceptance\n/u);
   assert.match(block, /run: npm run acceptance:deterministic -- --proposed-merge\n/u);
+  assert.match(block, /name: Upload exact proposed-merge manifest/u);
+  assert.match(block, /name: merge-manifest-\$\{\{ github\.run_id \}\}-a\$\{\{ github\.run_attempt \}\}/u);
+  assert.match(block, /path: \$\{\{ steps\.merge-acceptance\.outputs\.manifest \}\}/u);
+  assert.match(block, /if-no-files-found: error/u);
   assert.match(block, /name: merge-result-evidence-\$\{\{ github\.sha \}\}/u);
   assert.match(block, /path: \|\n            screenshots\/verification\/\*\*\/result\.json[\s\S]*?if-no-files-found: error/u);
   // Keep evidence upload names unique across the workflow.
   assert.equal([...workflow.matchAll(/^ {6}- name: Upload acceptance evidence$/gmu)].length, 1);
   assert.equal([...workflow.matchAll(/^ {6}- name: Upload merge-result evidence$/gmu)].length, 1);
+  assert.equal([...workflow.matchAll(/^ {6}- name: Upload exact proposed-merge manifest$/gmu)].length, 1);
+  const missingManifestUpload = block.replace(/      - name: Upload exact proposed-merge manifest[\s\S]*?          retention-days: 7\n/u, "");
+  assert.notEqual(missingManifestUpload, block, "the fault must remove the exact manifest upload");
+  assert.throws(() => assert.match(missingManifestUpload, /name: Upload exact proposed-merge manifest/u),
+    "the exact manifest upload must remain required");
 
   const weakened = block.replace("run: npm run acceptance:deterministic -- --proposed-merge", "run: npm run acceptance");
   assert.notEqual(weakened, block, "the fault must rewrite the merge acceptance command");
