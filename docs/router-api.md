@@ -11,9 +11,9 @@ When working from the source checkout, run `npm run build:router` to generate th
 ## What the SDK deliberately does not do
 
 - It never dispatches a model request or authorizes a later dispatch. Revalidate and re-resolve right before you execute.
-- It does not autonomously load configuration files or provider credentials, write configuration or reliability state, or cache responses. Local rule-safety verification is a limited construction-time effect: compiling previously unverified patterns can read `BIFROST_PROBE_NODE` and start a bounded local subprocess with the ambient environment (with `NODE_OPTIONS` cleared). See the [rules capability](../modules/rules/README.md). This is not a provider call or dispatch authority, and the heuristic checks do not prove arbitrary regex safety. The SDK is host-neutral and resolve-only, not an effect-free sandbox.
+- It does not autonomously load configuration files or provider credentials, write configuration or reliability state, or cache responses. Local rule-safety verification is a construction-time effect. `BIFROST_PROBE_NODE` can select the verifier executable, which receives the ambient environment with `NODE_OPTIONS` cleared. The timeout is per subprocess invocation; multiple batches or a fallback invocation may be needed. It is not a global construction deadline or a bound on arbitrary regex matching. Heuristic checks do not prove arbitrary regex safety.
 - It never invents evidence: unavailable models, reliability state, economic facts, and affinity anchors are caller-supplied.
-- External classification calls something only when the caller injects a classifier port and explicitly grants permission; no other network behavior exists.
+- Bifrost's own routing path does not initiate provider or network requests. External classification requires an injected classifier port, an explicit grant and enabled classification. Trust the selected verifier executable and supplied classifier and RNG callbacks: the SDK does not sandbox their effects or sanitize the ambient environment.
 - It never replaces a no-decision with a default model.
 
 ## Plain JavaScript usage
