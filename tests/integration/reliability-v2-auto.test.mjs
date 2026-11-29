@@ -322,6 +322,10 @@ const nativePolicyCases = [
     expected: [nativeA], success: false },
   { name: "host budget exhausted with eligible candidate", models: { quick: [nativeA, nativeC, nativeB] },
     expected: [nativeA, nativeC], success: false },
+  { name: "native failover cannot stack terminal allowance retry", models: { quick: [nativeA, "fake-limited/usage-exhausted", nativeB] },
+    retryOnAllowanceExhausted: true, expected: [nativeA, "fake-limited/usage-exhausted"], success: false },
+  { name: "partial output never changes model", models: { quick: ["fake/partial-allowance", nativeB] },
+    retryOnAllowanceExhausted: true, partialOutput: true, success: false },
   { name: "explicit model stays exact", models: { quick: [nativeA, nativeB] },
     rules: [{ pattern: "native-policy", model: nativeA }], expected: [nativeA, nativeA], expectedV2: [nativeA], success: false },
   { name: "explicit model baseline with failover off", models: { quick: [nativeA, nativeB] },
@@ -352,7 +356,7 @@ function writeNativePolicyFixture(home, work, port, mode, scenario) {
     schemaVersion: 2,
     enabled: true, default: "quick", strategy: "first", classifier: { enabled: false },
     models: tiers, rules, tierPolicies, affinity,
-    reliability: { enabled: true, failureThreshold: 3, failover: scenario.failover ?? true, retryOnAllowanceExhausted: false,
+    reliability: { enabled: true, failureThreshold: 3, failover: scenario.failover ?? true, retryOnAllowanceExhausted: scenario.retryOnAllowanceExhausted ?? false,
       stateVersion: v2 ? 2 : 1 },
   };
   writeFixture({ home, work, port, models, bifrost,
@@ -362,8 +366,15 @@ function writeNativePolicyFixture(home, work, port, mode, scenario) {
 function assertNativePolicyOutcome(work, mode, scenario, result, generations, outcome, prompts) {
   assert.equal(result.timedOut, false, result.stderr);
   const expected = mode === "v2" ? scenario.expectedV2 ?? scenario.expected : scenario.expected;
-  assert.deepEqual(generations.map(e => `${e.provider}/${e.model}`), expected,
-    `native policy must preserve exact generation sequence: ${scenario.name}\n${result.stderr}`);
+  const sequence = generations.map(e => `${e.provider}/${e.model}`);
+  if (scenario.partialOutput) {
+    assert.ok(sequence.length >= 1 && sequence.length <= 2 && sequence.every(key => key === "fake/partial-allowance"),
+      `partial output must never reach an alternate or extend the host retry budget: ${JSON.stringify(sequence)}`);
+    assert.ok(outcome.assistants.some(e => e.model === "partial-allowance" && e.stopReason === "error" && e.contentLength > 0),
+      "Pi must persist an actual failed response containing output");
+  } else {
+    assert.deepEqual(sequence, expected, `native policy must preserve exact generation sequence: ${scenario.name}\n${result.stderr}`);
+  }
   assert.equal(result.code === 0, scenario.success, result.stderr);
   assert.equal(outcome.userCount, prompts.length, "native retry must never enqueue another user message");
   if (mode === "v2") {

@@ -9,6 +9,22 @@ const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const adapter = "tests/native-failover-runtime.test.ts";
 const proofs = [
   {
+    guard: "nativeExactProjection",
+    testFile: adapter,
+    testName: "native adapter never changes model for wrongOmission projection",
+    before: "return facts && provesNativeRetryLineage(facts, proof.attemptedModels) ? proof : undefined;",
+    after: "return facts ? proof : undefined;",
+    redAssertionMessage: "invalid native projection must not dispatch B: wrongOmission",
+  },
+  {
+    guard: "nativeAlternateAffinity",
+    testFile: "tests/integration/reliability-v2-auto.test.mjs",
+    testName: "registered v2 native policy: successful alternate becomes next-turn affinity anchor",
+    before: 'affinityEligible: state.enabled && !state.pinned && activeRouteOrigin === "automatic",',
+    after: 'affinityEligible: state.enabled && !state.pinned && activeRouteOrigin === "automatic" && !nativeTransition,',
+    redAssertionMessage: "native policy must preserve exact generation sequence: successful alternate becomes next-turn affinity anchor",
+  },
+  {
     guard: "freshNativeSettlement",
     testFile: adapter,
     testName: "native adapter rejects duplicate A settlement instead of admitting B",

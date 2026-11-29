@@ -17,7 +17,9 @@ import { errorMessage, makeModel, makeRegistry } from "./helpers.ts";
 
 // Drive the actual registered adapter with an exact simulated Pi retry callback.
 // The pinned-Pi integration suite separately establishes the host callback shape.
-async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<void>, stateVersion: 1 | 2 = 2) {
+type NativeProjection = "exact" | "wrongOmission" | "partialOutput" | "compaction" | "toolHistory";
+
+async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<void>, stateVersion: 1 | 2 = 2, projection: NativeProjection = "exact") {
   const cwd = mkdtempSync(join(tmpdir(), "bifrost-native-runtime-"));
   const previousCwd = process.cwd();
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -68,12 +70,16 @@ async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<voi
     const route = definition.route as (request: ModelRouteRequest, ctx: ExtensionContext) => Promise<{ model: unknown }>;
     const request = { model: ctx.model, reason: "user", thinkingLevel: "low", messages: [user] } as unknown as ModelRouteRequest;
     assert.equal((await route(request, ctx)).model, a);
-    const failed = errorMessage({ provider: a.provider, model: a.id, errorMessage: "temporary retryable failure" });
+    const failed = errorMessage({ provider: a.provider, model: a.id, errorMessage: "temporary retryable failure",
+      ...(projection === "partialOutput" ? { content: [{ type: "text", text: "partial output" }] } : {}),
+    });
+    if (projection === "compaction") branch.push({ type: "compaction", id: "compaction", parentId: "user" } as never);
+    if (projection === "toolHistory") branch.push({ type: "message", id: "tool-result", parentId: "user", message: { role: "toolResult" } } as never);
     branch.push({ type: "message", id: "failure", parentId: "user", timestamp: new Date().toISOString(), message: failed });
     await handlers.get("turn_end")?.({ messageEntryId: "failure", message: failed, toolResults: [], toolResultEntryIds: [] } as never, ctx);
     // V1 records failed attempts through the host agent_end observer before native retry.
     await handlers.get("agent_end")?.({ messages: [user, failed] } as never, ctx);
-    branch.push({ type: "context_edit", targetId: "failure", replacement: null } as never);
+    branch.push({ type: "context_edit", targetId: projection === "wrongOmission" ? "unrelated" : "failure", replacement: null } as never);
     const store = new ReliabilityV2Store({ path: reliabilityV2Path(cwd), config: reliabilityV2Config(reliability), requireInitialized: true });
     await run({
       b, store, cwd, abort, queue: () => { queued = true; }, changeBranch: () => { branch.push({ type: "custom" } as never); },
@@ -345,3 +351,14 @@ test("native adapter rejects a manual selection during A settlement", async t =>
     assert.deepEqual(receipts(store), [["fixture-a/failed", "failure"]]);
   });
 });
+
+// These are simulated host callbacks; a rejected projection must never admit B.
+for (const projection of ["wrongOmission", "partialOutput", "compaction", "toolHistory"] as const) {
+  test(`native adapter never changes model for ${projection} projection`, async () => {
+    await withNativeRetry(async ({ retry, store, b }) => {
+      const result = await retry();
+      assert.notEqual(result.model, b, `invalid native projection must not dispatch B: ${projection}`);
+      assert.ok(receipts(store).every(([model]) => model === "fixture-a/failed"), "no alternate receipt may be created");
+    }, 2, projection);
+  });
+}
