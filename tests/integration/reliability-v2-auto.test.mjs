@@ -265,6 +265,54 @@ async function prepareV2AndRun({ home, work, port, models, config = v2Config(), 
   return runPi({ home, work, messages: ["/bifrost reliability migrate", ...messages] });
 }
 
+// Exercise actual Pi retry execution with an external store write failure,
+// not a mocked adapter return. The later extension fences persistence after A.
+function registerNativeSettlementFailureCases(getPort) {
+  for (const mode of ["v1", "v2"]) {
+    it(`registered ${mode} native failover stops after A settlement persistence fails`, async () => {
+      const home = mkdtempSync(join(tmpdir(), "bifrost-native-save-fail-home-"));
+      const work = mkdtempSync(join(tmpdir(), "bifrost-native-save-fail-work-"));
+      try {
+        const v2 = mode === "v2";
+        const config = {
+          ...(v2 ? { schemaVersion: 2 } : {}),
+          enabled: true, default: "quick", strategy: "first", classifier: { enabled: false },
+          models: { quick: ["fake/tpm-request-too-large", "fake-backup/healthy"] },
+          reliability: { enabled: true, failureThreshold: 3, failover: true, retryOnAllowanceExhausted: false, ...(v2 ? { stateVersion: 2 } : {}) },
+        };
+        const models = [{ id: "tpm-request-too-large", reasoning: false }, { provider: "fake-backup", id: "healthy", reasoning: false }];
+        writeFixture({ home, work, port: getPort(), bifrost: config, models,
+          retry: { enabled: true, maxRetries: 1, baseDelayMs: 1, provider: { maxRetries: 0 } } });
+        const source = join(work, ".pi", "bifrost-reliability.json");
+        const lock = v2 ? join(work, ".pi", "bifrost-reliability-v2.json.lock") : reliabilitySourceFencePath(source);
+        const fault = join(work, "native-settlement-fault.mjs");
+        writeFileSync(fault, `import { writeFileSync } from "node:fs";
+export default function(pi) {
+  pi.on("turn_end", async (event) => {
+    if (event.message.role === "assistant" && event.message.model === "tpm-request-too-large" && event.message.stopReason === "error") {
+      writeFileSync(${JSON.stringify(lock)}, "held by native settlement fixture");
+    }
+  });
+}`);
+        const before = await fakeStats(getPort());
+        const result = await runPi({ home, work, extraExtensions: [fault],
+          messages: [...(v2 ? ["/bifrost reliability migrate --fresh"] : []), "respond with one word"] });
+        const after = await fakeStats(getPort());
+        assert.equal(result.timedOut, false, result.stderr);
+        assert.equal(readFileSync(lock, "utf8"), "held by native settlement fixture");
+        assert.deepEqual(after.stats.slice(before.stats.length).filter(e => e.kind === "generation").map(e => [e.provider, e.model]),
+          [["fake", "tpm-request-too-large"]], "native settlement failure must prevent alternate generation");
+        assert.notEqual(result.code, 0);
+        assert.match(result.stderr, /failed dispatch settlement or routing authority could not be confirmed/);
+        assertNoBlockedNetwork(home);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+        rmSync(work, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
 // Register native retry cases separately from the allowance-authority matrix.
 function registerNativeFailoverCases(getPort) {
   for (const mode of ["v1", "v2"]) {
@@ -767,6 +815,7 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
   });
 
   registerNativeFailoverCases(() => server.port);
+  registerNativeSettlementFailureCases(() => server.port);
 
   // The threshold is deliberately greater than one: an immediate pause or
   // replay cannot be explained away as ordinary circuit accounting.

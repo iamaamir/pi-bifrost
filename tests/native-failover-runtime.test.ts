@@ -78,6 +78,14 @@ async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<voi
     await run({
       b, store, cwd, abort, queue: () => { queued = true; }, changeBranch: () => { branch.push({ type: "custom" } as never); },
       changeSession: () => { sessionId = "replacement-session"; },
+      reload: async () => {
+        writeFileSync(configPath, JSON.stringify({ ...config, strategy: "random" }));
+        await command!("reload", ctx);
+      },
+      manualSelect: () => {
+        (ctx as { model: typeof a }).model = a;
+        return handlers.get("model_select")!({ model: a, source: "set" } as never, ctx);
+      },
       settle: async () => { await handlers.get("agent_settled")?.({} as never, ctx); },
       retry: () => route({ ...request, reason: "retry", failed: { model: a, thinkingLevel: "low", message: failed } } as unknown as ModelRouteRequest, ctx),
     });
@@ -97,6 +105,8 @@ interface NativeRetryFixture {
   store: ReliabilityV2Store;
   cwd: string;
   changeSession: () => void;
+  reload: () => Promise<void>;
+  manualSelect: () => Promise<unknown>;
   settle: () => Promise<void>;
   abort: AbortController;
   queue: () => void;
@@ -297,5 +307,41 @@ test("native adapter does not dispatch B or release another owner's provider tri
     } finally {
       if (foreignClaim?.allowed && foreignClaim.claim) await provider.releaseTrial(foreignClaim.claim);
     }
+  });
+});
+
+test("native adapter rejects a changed configuration during A settlement", async t => {
+  await withNativeRetry(async ({ retry, store, reload }) => {
+    const settle = ReliabilityV2Store.prototype.settle;
+    const fault = t.mock.method(ReliabilityV2Store.prototype, "settle", async function (this: ReliabilityV2Store, request: Parameters<typeof settle>[0]) {
+      const result = await settle.call(this, request);
+      assert.equal(result.status, "settled");
+      await reload();
+      return result;
+    });
+    await assert.rejects(retry, settlementRejected);
+    assert.equal(fault.mock.callCount(), 1);
+    assert.deepEqual(receipts(store), [["fixture-a/failed", "failure"]]);
+  });
+});
+
+test("native adapter rejects a manual selection during A settlement", async t => {
+  await withNativeRetry(async ({ retry, store, manualSelect }) => {
+    const settle = ReliabilityV2Store.prototype.settle;
+    let manual: Promise<unknown> | undefined;
+    const fault = t.mock.method(ReliabilityV2Store.prototype, "settle", async function (this: ReliabilityV2Store, request: Parameters<typeof settle>[0]) {
+      const result = await settle.call(this, request);
+      assert.equal(result.status, "settled");
+      // The event advances manual ownership before waiting for receipt cleanup.
+      // Joining it here would deadlock the serialized settlement it is draining.
+      manual = manualSelect();
+      return result;
+    });
+    try {
+      await assert.rejects(retry, settlementRejected);
+      assert.equal(fault.mock.callCount(), 1);
+      assert.ok(manual, "manual selection must be emitted during settlement");
+    } finally { await manual; }
+    assert.deepEqual(receipts(store), [["fixture-a/failed", "failure"]]);
   });
 });
