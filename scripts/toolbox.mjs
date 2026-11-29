@@ -365,8 +365,11 @@ const DUPLICATION_THRESHOLD = duplicationThreshold();
 
 export function parseJscpd(reportJson, threshold = DUPLICATION_THRESHOLD) {
   const data = JSON.parse(reportJson);
-  const total = data.statistics?.total ?? {};
-  const percentage = Number(total.percentage ?? 0);
+  const total = data?.statistics?.total ?? {};
+  const percentage = total.percentage;
+  if (typeof percentage !== "number" || !Number.isFinite(percentage) || percentage < 0 || percentage > 100) {
+    throw new Error("invalid jscpd report: statistics.total.percentage must be a finite number between 0 and 100");
+  }
   if (percentage > threshold) {
     return [
       {

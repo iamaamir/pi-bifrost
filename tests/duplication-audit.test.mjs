@@ -84,6 +84,34 @@ test("the committed config measures JavaScript sources, not only TypeScript", ()
     const report = JSON.parse(readFileSync(join(output, "jscpd-report.json"), "utf8"));
     assert.equal(report.statistics.formats.javascript?.sources, 2, "both .mjs files must be measured");
     assert.ok(report.statistics.total.clones >= 1, "a duplicated .mjs block must be detected");
+    assert.equal(typeof report.statistics.total.percentage, "number");
+    assert.ok(report.statistics.total.percentage > 0);
+    assert.equal(typeof report.statistics.total.duplicatedLines, "number");
+    assert.equal(typeof report.statistics.total.lines, "number");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("pinned jscpd reports a genuine no-clone fixture with a valid zero percentage", () => {
+  const dir = mkdtempSync(join(tmpdir(), "bifrost-jscpd-clean-"));
+  try {
+    writeFileSync(join(dir, "a.mjs"), `${Array.from({ length: 12 }, (_, index) => `export const alpha${index} = ${index} + 1;`).join("\n")}\n`);
+    writeFileSync(join(dir, "b.mjs"), `${Array.from({ length: 12 }, (_, index) => `export const beta${index} = ${index} * 3;`).join("\n")}\n`);
+    const output = join(dir, "report");
+    const result = spawnSync(
+      process.execPath,
+      [join(root, "node_modules", "jscpd", "run-jscpd.js"), ".", "--config", join(root, ".jscpd.json"),
+        "--reporters", "json", "--output", output, "--silent"],
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(readFileSync(join(output, "jscpd-report.json"), "utf8"));
+    assert.equal(report.statistics.formats.javascript?.sources, 2, "both .mjs files must be measured");
+    assert.equal(report.statistics.total.clones, 0);
+    assert.equal(report.statistics.total.percentage, 0);
+    assert.equal(typeof report.statistics.total.duplicatedLines, "number");
+    assert.equal(typeof report.statistics.total.lines, "number");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
