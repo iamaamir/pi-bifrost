@@ -73,22 +73,67 @@ echo 'scenario 2: pass'
 "$A" --json sessions cleanup --all --yes >/dev/null 2>&1||true; "$A" --json daemon stop --force --yes >/dev/null 2>&1||true
 curl -sf "http://127.0.0.1:$port/_stats" >/dev/null || { echo 'FAIL: server died after scenario 2' >&2; exit 1; }
 
-# ── Scenario 3: successful request creates no circuit state ──
-echo '--- scenario 3: no false circuit ---'
-rm -f "$work/.pi/bifrost-reliability.json" "$work/.pi/bifrost-provider-reliability.json"
+# Helpers reused by lifecycle-proof scenarios.
+observer="$ROOT/tests/fixtures/ui-reliability-run-observer.mjs"
+healthy_proof="$ROOT/tests/fixtures/ui-reliability-healthy-proof.mjs"
+
+generation_gate(){
+  curl -fsS --max-time 5 -X POST "http://127.0.0.1:$port/_generation-gate/$1?model=$2" >/dev/null
+}
+
+wait_settled_count(){
+  local expected="$1"
+  for _ in $(seq 1 60); do
+    if [[ -f "$work/.pi/ui-run.jsonl" ]] &&
+       [[ $(grep -c '"type":"settled"' "$work/.pi/ui-run.jsonl" || true) -ge "$expected" ]]; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "FAIL: native settlement $expected not observed" >&2
+  cat "$work/.pi/ui-run.jsonl" >&2 || true
+  return 1
+}
+
+wait_held_generation(){
+  local model="$1"
+  for _ in $(seq 1 60); do
+    curl -fsS --max-time 5 "http://127.0.0.1:$port/_stats" >"$work/current-stats.json"
+    if node -e '
+const fs = require("node:fs");
+const [before, current] = process.argv.slice(1, 3).map((path) => JSON.parse(fs.readFileSync(path)));
+if (!current.stats.slice(before.stats.length).some((stat) => stat.kind === "generation" && stat.model === process.argv[3] && !stat.completed)) process.exit(1);
+' "$work/before.json" "$work/current-stats.json" "$model"; then return 0; fi
+    sleep 1
+  done
+  echo 'FAIL: held initial generation not observed' >&2
+  return 1
+}
+
+# ── Scenario 3: successful request completes before circuit check ──
+echo '--- scenario 3: healthy completion before circuit check ---'
+home="$tmp/home-healthy"; work="$tmp/work-healthy"
+mkdir -p "$home/.pi/agent" "$work/.pi"
+cat >"$home/.pi/agent/models.json" <<EOF
+{"providers":{"fake":{"baseUrl":"http://127.0.0.1:$port/v1","api":"openai-completions","apiKey":"test","models":[{"id":"healthy","reasoning":false}]}}}
+EOF
 cat >"$work/bifrost.json" <<'EOF'
 {"enabled":true,"default":"economical","strategy":"cheapest","classifier":{"enabled":false},"reliability":{"failureThreshold":1,"windowMinutes":5,"cooldownMinutes":60},"models":{"economical":["fake/healthy"]},"rules":[{"pattern":"ok","model":"economical"}]}
 EOF
-sid=$(start_pi)
+sid=$(start_pi -e "$observer")
 "$A" --session "$sid" wait 'Bifrost' --assert --timeout 15000 >/dev/null
+curl -fsS --max-time 5 "http://127.0.0.1:$port/_stats" >"$work/before.json"
+generation_gate hold healthy
 prompt "$sid" ok
-sleep 5
-if grep -q 'openUntil' "$work/.pi/bifrost-reliability.json" 2>/dev/null; then
-  echo 'FAIL: circuit opened for healthy model' >&2; exit 1
-fi
+wait_held_generation healthy
+node "$healthy_proof" pending "$work" "$work/before.json" "$work/current-stats.json"
+generation_gate release healthy
+wait_settled_count 1
+curl -fsS --max-time 5 "http://127.0.0.1:$port/_stats" >"$work/after.json"
+node "$healthy_proof" positive "$work" "$work/before.json" "$work/after.json"
 echo 'scenario 3: pass'
 "$A" --json sessions cleanup --all --yes >/dev/null 2>&1||true; "$A" --json daemon stop --force --yes >/dev/null 2>&1||true
-
+home="$tmp/home"; work="$tmp/work"
 # ── Scenario 4: runtime mode survives reloads ──
 echo '--- scenario 4: mode persistence across reloads ---'
 rm -f "$work/.pi/bifrost-state.json" "$work/.pi/bifrost-reliability.json" "$work/.pi/bifrost-provider-reliability.json"
@@ -144,41 +189,7 @@ echo 'scenario 5: pass'
 # Use the existing fake-provider gate to keep the first request active while
 # entering steer prompts. Native lifecycle events, not elapsed time, prove
 # whether the messages shared the same run.
-observer="$ROOT/tests/fixtures/ui-reliability-run-observer.mjs"
 proof="$ROOT/tests/fixtures/ui-reliability-run-proof.mjs"
-
-generation_gate(){
-  curl -fsS --max-time 5 -X POST "http://127.0.0.1:$port/_generation-gate/$1?model=$2" >/dev/null
-}
-
-wait_settled_count(){
-  local expected="$1"
-  for _ in $(seq 1 60); do
-    if [[ -f "$work/.pi/ui-run.jsonl" ]] &&
-       [[ $(grep -c '"type":"settled"' "$work/.pi/ui-run.jsonl" || true) -ge "$expected" ]]; then
-      return 0
-    fi
-    sleep 1
-  done
-  echo "FAIL: native settlement $expected not observed" >&2
-  cat "$work/.pi/ui-run.jsonl" >&2 || true
-  return 1
-}
-
-wait_held_generation(){
-  local model="$1"
-  for _ in $(seq 1 60); do
-    curl -fsS --max-time 5 "http://127.0.0.1:$port/_stats" >"$work/current-stats.json"
-    if node -e '
-const fs = require("node:fs");
-const [before, current] = process.argv.slice(1, 3).map((path) => JSON.parse(fs.readFileSync(path)));
-if (!current.stats.slice(before.stats.length).some((stat) => stat.kind === "generation" && stat.model === process.argv[3] && !stat.completed)) process.exit(1);
-' "$work/before.json" "$work/current-stats.json" "$model"; then return 0; fi
-    sleep 1
-  done
-  echo 'FAIL: held initial generation not observed' >&2
-  return 1
-}
 
 # Collect all independent proof failures in one run. Setup, transport and
 # terminal-wait failures still abort immediately under set -e.
