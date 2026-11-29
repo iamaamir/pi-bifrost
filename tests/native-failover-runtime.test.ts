@@ -136,7 +136,7 @@ test("native adapter rejects duplicate A settlement instead of admitting B", asy
       assert.equal(duplicate.status, "duplicate");
       return duplicate;
     });
-    await assert.rejects(retry, settlementRejected);
+    await assert.rejects(retry, settlementRejected, "duplicate A settlement must not authorize B");
     assert.deepEqual(receipts(store), [["fixture-a/failed", "failure"]]);
   });
 });
@@ -187,7 +187,7 @@ for (const [name, invalidate] of Object.entries(invalidations)) {
         invalidate(fixture);
         return result;
       });
-      await assert.rejects(fixture.retry, settlementRejected);
+      await assert.rejects(fixture.retry, settlementRejected, `native retry must stop after ${name} invalidates authority`);
       assert.equal(fault.mock.callCount(), 1);
       assert.deepEqual(receipts(fixture.store), [["fixture-a/failed", "failure"]]);
     });
