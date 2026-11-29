@@ -20,13 +20,14 @@ contributions to Pi-Bifrost.
 
 ## Read first
 
-Before non-trivial work, read [PRODUCT.md](PRODUCT.md), [product philosophy](docs/product-philosophy.md), relevant [ADRs](docs/adr/), [ROADMAP.md](ROADMAP.md) and [developer tooling](docs/dev-tooling.md). Read applicable local AGENTS.md and [module design guidance](docs/module-design-guide.md); proposed guidance is not migration approval. Run `npm run toolbox:doctor` for tool availability.
+Before non-trivial work, read [PRODUCT.md](PRODUCT.md), [product philosophy](docs/product-philosophy.md), relevant [ADRs](docs/adr/) and [developer tooling](docs/dev-tooling.md). Follow applicable local AGENTS.md. For capability or architecture work, read [module design guidance](docs/module-design-guide.md); proposed guidance is not migration approval. Run `npm run toolbox:doctor` for tool availability.
 
 ## Engineering principles
 
 - **Correctness:** Safety-critical contracts MUST define and enforce their invariants at the appropriate ownership and trust boundaries. The responsible owner chooses suitable types, runtime validation, assertions, guards and behavioral tests. Tests alone cannot contain unsafe runtime effects. Verify legitimate behavior and rejection or safe containment of violations.
 - **Design:** Write readable, cohesive, maintainable and extensible code. Find the existing owner and callers before adding behavior. Separate concerns, keep dependencies explicit and avoid duplicate policy or state ownership. Apply DRY and SOLID proportionately; do not force patterns or speculative abstractions.
 - **Simplicity:** Prefer the smallest sufficient change and suitable native or existing mechanisms. Consider removal or no change. Validate specifications against running code; use clearly marked throwaway prototypes for unresolved assumptions, not production shortcuts.
+- **Performance:** Understand expected workloads and resource costs. Measure before optimizing; prefer appropriate algorithms and data structures over speculative optimization.
 - **Bounds:** Bound critical work, retries and retained resources. Preserve cancellation, cleanup and effect authority.
 - **Clarity:** Use self-documenting names and structure. Explain non-obvious intent, invariants and trade-offs in comments; keep public-contract JSDoc. Remove stale, redundant or narrating comments and commented-out code.
 
@@ -48,7 +49,7 @@ Preserve unrelated changes. Implement only authorized scope, not speculative ADR
 Use risk-based **challenge → adjudication → implementation → independent review**.
 
 - Before non-trivial issue work, use independent [Crux](.agents/crux.md) against the resolved branch/SHA, premise, owners, dependencies and acceptance evidence. Required for routing, state, privacy, SDK/host boundaries or cross-issue contracts. For trivial docs/wiring, record why challenge adds no value; gates still apply.
-- Adjudicate findings as ACCEPT / REJECT / DEFER / NEEDS EVIDENCE with reasons, owners and proof limits. Resolve material contract conflicts before affected coding; escalate scope, requirements or authority changes to the human owner. Suggestions are not requirements.
+- The implementation owner adjudicates findings as ACCEPT / REJECT / DEFER / NEEDS EVIDENCE with reasons, owners and proof limits. Resolve material contract conflicts before affected coding; escalate scope, requirements or authority changes to the human owner. Suggestions are not requirements.
 - Implement the accepted contract in existing owners; preserve gates and revision-bound evidence.
 - Use separate non-author [Axiom](.agents/axiom.md) for final PR review with exact base/head SHAs, changed files, accepted contract, adjudication and evidence. Separate blockers from observations; code approval, CI and merge authority are distinct. Axiom screens for independent [Prism](.agents/prism.md) on material user-facing changes.
 - Default to one challenge and one final review, with at most two substantive correction rounds. Reopen settled decisions only for new evidence or changed premises. At the bound, escalate unresolved material blockers; never waive them. Candidate changes invalidate affected evidence and require revision-bound recheck.
