@@ -653,6 +653,65 @@ describe("probe debug evidence", () => {
     }
   });
 
+  it("contains sibling workers when a progress callback rejects the run", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "bifrost-probe-worker-failure-"));
+    const cwdBefore = process.cwd();
+    const failure = new Error("progress callback failure");
+    const models = Array.from({ length: 4 }, (_, i) => ({
+      provider: "fixture", id: `m${i}`, api: "openai-completions", cost: { input: 1, output: 1 },
+    }));
+    const response = { stopReason: "stop", content: [{ type: "text", text: "2" }], usage: { totalTokens: 1 } };
+    const first = Promise.withResolvers<typeof response>();
+    const sibling = Promise.withResolvers<typeof response>();
+    const claims: string[] = [];
+    const progress: string[] = [];
+    const signals: AbortSignal[] = [];
+    const ctx = { modelRegistry: {
+      getAvailable: () => models,
+      streamSimple: (model: typeof models[number], _context: unknown, options: { signal: AbortSignal }) => {
+        claims.push(model.id);
+        signals.push(options.signal);
+        return { result: () => model.id === "m0" ? first.promise : model.id === "m1" ? sibling.promise : Promise.resolve(response) };
+      },
+    } } as never;
+    const logPath = join(cwd, "probe.jsonl");
+    try {
+      process.chdir(cwd);
+      setupDebug({ enabled: true, path: logPath }, cwd);
+      const running = runProbe(ctx, {
+        concurrency: 2,
+        onProgress: (_done, _total, result) => {
+          progress.push(result.model);
+          if (result.model === "m0") throw failure;
+        },
+      });
+      assert.deepEqual(claims, ["m0", "m1"]);
+      first.resolve(response);
+      await assert.rejects(running, (error) => error === failure);
+      const siblingAborted = signals[1]?.aborted;
+      sibling.resolve(response);
+      // Drain the finite fake-response microtask chain before checking late effects.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await flushDebug(1_000);
+      const rows = readFileSync(logPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      assert.deepEqual(claims, ["m0", "m1"], "no new provider work after rejection");
+      assert.deepEqual(progress, ["m0"], "no late progress after rejection");
+      assert.equal(siblingAborted, true, "in-flight sibling received abort");
+      assert.equal(rows.filter((row) => row.event === "model_result").length, 1);
+      const terminal = rows.filter((row) => row.event === "complete");
+      assert.equal(terminal.length, 1);
+      assert.equal(terminal[0].cacheReason, "worker_failed");
+      assert.equal(rows.at(-1)?.event, "complete");
+      assert.equal(existsSync(join(cwd, ".pi", "bifrost-probe.json")), false);
+    } finally {
+      first.resolve(response);
+      sibling.resolve(response);
+      setupDebug({ enabled: false, path: logPath }, cwd);
+      process.chdir(cwdBefore);
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("records cancellation as terminal and reports the partial result count", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "bifrost-probe-debug-cancel-"));
     const logPath = join(cwd, "probe.jsonl");
