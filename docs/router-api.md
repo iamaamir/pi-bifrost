@@ -11,7 +11,7 @@ When working from the source checkout, run `npm run build:router` to generate th
 ## What the SDK deliberately does not do
 
 - It never dispatches a model request or authorizes a later dispatch. Revalidate and re-resolve right before you execute.
-- It never reads or writes files, environment variables, or provider credentials, and never caches responses.
+- It does not autonomously load configuration files or provider credentials, write configuration or reliability state, or cache responses. Local rule-safety verification is a limited construction-time effect: compiling previously unverified patterns can read `BIFROST_PROBE_NODE` and start a bounded local subprocess with the ambient environment (with `NODE_OPTIONS` cleared). See the [rules capability](../modules/rules/README.md). This is not a provider call or dispatch authority, and the heuristic checks do not prove arbitrary regex safety. The SDK is host-neutral and resolve-only, not an effect-free sandbox.
 - It never invents evidence: unavailable models, reliability state, economic facts, and affinity anchors are caller-supplied.
 - External classification calls something only when the caller injects a classifier port and explicitly grants permission; no other network behavior exists.
 - It never replaces a no-decision with a default model.
@@ -72,7 +72,7 @@ Classifier and RNG functions are explicit capabilities, not snapshot data. The o
 
 The result contains a normalized route-decision summary, not Pi transport models or provider credentials. Unsupported config fields are rejected. Economic policy and observations must be supplied as an explicit economic snapshot. Results never dispatch or change Pi state.
 
-The resolve-only API accepts only the v1 reliability routing thresholds and `enabled` flag, plus an explicit v1 circuit snapshot. It rejects reliability v2 store and observation controls, and lifecycle-only policies such as `cooldownOnAllowanceExhausted`, because resolution cannot reserve a lease or settle a dispatch. A v2 circuit snapshot supplied by a caller remains advisory and does not authorize dispatch.
+The resolve-only API accepts only the v1 reliability routing thresholds and `enabled` flag, plus an explicit v1 circuit snapshot. It rejects reliability v2 store and observation controls, and lifecycle-only policies such as `cooldownOnAllowanceExhausted`, because resolution cannot reserve a lease or settle a dispatch. A v2 circuit snapshot is rejected; any accepted v1 snapshot remains advisory and does not authorize dispatch.
 
 Affinity is off unless schema-v2 config explicitly sets `affinity.mode` to `observe` or `retain-within-tier`. The caller may pass a successful-dispatch anchor and target origin in the router snapshot; the API never invents an anchor. The anchor must be a valid model/provider pair with a timestamp no later than the captured snapshot clock. Malformed or future anchors are rejected when the router is created, before an optional classifier port can run. Forced tiers override a caller's automatic origin.
 
@@ -102,4 +102,4 @@ A host (coding agent, subagent orchestrator) translates its own model inventory 
 
 ## Configuration file loading
 
-Pure config validation (`validateConfig`, defaults, merging) is imported from `pi-bifrost/config.ts`; layered file loading with host paths (`loadConfigForReload`, `loadConfigWithSourceOverride`, `loadRules`) lives in `pi-bifrost/config-load.ts` and is Pi-extension-only. The routing SDK itself reads no files.
+Pure config validation (`validateConfig`, defaults, merging) is imported from `pi-bifrost/config.ts`; layered file loading with host paths (`loadConfigForReload`, `loadConfigWithSourceOverride`, `loadRules`) lives in `pi-bifrost/config-load.ts` and is Pi-extension-only. The routing SDK does not load configuration files; the local rule-safety verification effect described above still applies.
