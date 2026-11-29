@@ -63,7 +63,9 @@ test("conditional product review is independent and does not grant merge authori
   const specialist = read(".agents/prism.md");
   const guide = read("docs/agent-governance.md");
   assert.match(axiom, /Product & UX Review: REQUIRED \/ NOT REQUIRED/);
-  assert.match(specialist, /A user or Axiom can request your review/);
+  assert.match(axiom, /report the need to the implementation owner, who requests an independent/);
+  assert.match(specialist, /A human user can request your review directly/);
+  assert.match(specialist, /Axiom identifies required referrals and the implementation owner requests them/);
   assert.match(specialist, /Include no change as an option/);
   assert.match(guide, /Axiom cannot approve when a required review is missing or stale/);
   assert.match(specialist, /does not approve code or authorize merge/);
