@@ -125,7 +125,24 @@ function failureAuthorityFixture(response, model) {
   return true;
 }
 
-function simpleFixture(response, model, payload) {
+function nativeOverflowFixture(response, payload) {
+  const context = JSON.stringify(payload.messages ?? []);
+  if (context.includes("native overflow trigger") && !context.includes("synthetic overflow summary")) {
+    return json(response, 400, { error: { code: "context_length_exceeded", message: "This model's maximum context length is exceeded." } });
+  }
+  return sse(response, "synthetic response");
+}
+
+function simpleFixture(response, model, payload, generationAttempt) {
+  if (model === "native-provider-v1" || model === "native-provider-v2") {
+    if (generationAttempt === 1) json(response, 429, { error: { message: "Too many requests" } });
+    else sse(response, "provider retry succeeded");
+    return true;
+  }
+  if (model === "native-overflow") {
+    nativeOverflowFixture(response, payload);
+    return true;
+  }
   if (model === "native-tool-then-tpm" || model === "native-tool-then-stop") {
     // Use the actual tool result, not a shared generation counter.
     const hasToolResult = (payload.messages ?? []).some(message => message.role === "tool");
@@ -305,7 +322,7 @@ const server = http.createServer((request, response) => {
     if (model === "registered-inaccessible") return json(response, 403, {
       error: { message: "synthetic fixture model is registered but inaccessible" },
     });
-    if (simpleFixture(response, model, payload)) return;
+    if (simpleFixture(response, model, payload, generationAttempt)) return;
     return sse(response, "healthy");
   });
 });

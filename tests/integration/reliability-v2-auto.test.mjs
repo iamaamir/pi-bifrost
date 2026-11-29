@@ -318,6 +318,10 @@ const nativeA = "fake/tpm-request-too-large";
 const nativeB = "fake-backup/healthy";
 const nativeC = "fake-middle/fail";
 const nativePolicyCases = [
+  { name: "provider retry recovers without changed-model admission", models: { quick: ["fake/native-provider-v1", nativeB] },
+    providerRetries: 1, expected: ["fake/native-provider-v1", "fake/native-provider-v1"], success: true, singleReceipt: true },
+  { name: "provider retry exhaustion precedes native switch", models: { quick: ["fake/fail", nativeB] },
+    providerRetries: 1, expected: ["fake/fail", "fake/fail", nativeB], success: true },
   { name: "disabled host retry", models: { quick: [nativeA, nativeB] }, retryEnabled: false,
     expected: [nativeA], success: false },
   { name: "host budget exhausted with eligible candidate", models: { quick: [nativeA, nativeC, nativeB] },
@@ -360,7 +364,7 @@ function writeNativePolicyFixture(home, work, port, mode, scenario) {
       stateVersion: v2 ? 2 : 1 },
   };
   writeFixture({ home, work, port, models, bifrost,
-    retry: { enabled: scenario.retryEnabled ?? true, maxRetries: 1, baseDelayMs: 1, provider: { maxRetries: 0 } } });
+    retry: { enabled: scenario.retryEnabled ?? true, maxRetries: 1, baseDelayMs: 1, provider: { maxRetries: scenario.providerRetries ?? 0, maxRetryDelayMs: 1000 } } });
 }
 
 function assertNativePolicyOutcome(work, mode, scenario, result, generations, outcome, prompts) {
@@ -377,17 +381,29 @@ function assertNativePolicyOutcome(work, mode, scenario, result, generations, ou
   }
   assert.equal(result.code === 0, scenario.success, result.stderr);
   assert.equal(outcome.userCount, prompts.length, "native retry must never enqueue another user message");
+  if (scenario.singleReceipt) assert.equal(outcome.assistants.length, 1, "provider-level retry must not create a failed assistant attempt");
   if (mode === "v2") {
     const state = JSON.parse(readFileSync(join(work, ".pi", "bifrost-reliability-v2.json"), "utf8"));
     const receipts = Object.values(state.dispatches);
+    if (scenario.singleReceipt) {
+      assert.equal(receipts.length, 1, "provider-level retry must share the original receipt");
+      assert.equal(receipts[0].settledKind, "success");
+    }
     assert.ok(receipts.every(r => r.settledKind !== undefined), "all owned receipts must settle");
     assert.ok(Object.values(state.scopes).every(scope => scope.lease === undefined), "no model lease may survive settlement");
   }
 }
 
+function nativePolicyScenario(configured, mode) {
+  if (!configured.singleReceipt || mode === "v1") return configured;
+  const key = "fake/native-provider-v2";
+  return { ...configured, models: { quick: [key, nativeB] }, expected: [key, key] };
+}
+
 function registerNativePolicyCases(getPort) {
   for (const mode of ["v1", "v2"]) {
-    for (const scenario of nativePolicyCases) {
+    for (const configured of nativePolicyCases) {
+      const scenario = nativePolicyScenario(configured, mode);
       it(`registered ${mode} native policy: ${scenario.name}`, async () => {
         const home = mkdtempSync(join(tmpdir(), "bifrost-native-policy-home-"));
         const work = mkdtempSync(join(tmpdir(), "bifrost-native-policy-work-"));
@@ -409,6 +425,55 @@ function registerNativePolicyCases(getPort) {
         }
       });
     }
+  }
+}
+
+function writeNativeCompactionObserver(work) {
+  const extension = join(work, "native-compaction.mjs");
+  const trace = join(work, "native-compaction.json");
+  writeFileSync(extension, `import { writeFileSync } from "node:fs";
+export default function(pi) {
+  pi.on("session_before_compact", (event) => {
+    if (event.reason !== "overflow") return;
+    writeFileSync(${JSON.stringify(trace)}, JSON.stringify({ reason: event.reason, willRetry: event.willRetry }));
+    return { compaction: { summary: "synthetic overflow summary", firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: event.preparation.tokensBefore } };
+  });
+}`);
+  return { extension, trace };
+}
+
+function registerNativeCompactionCases(getPort) {
+  for (const mode of ["v1", "v2"]) {
+    it(`registered ${mode} native overflow compaction stays on original model`, async () => {
+      const home = mkdtempSync(join(tmpdir(), "bifrost-native-compact-home-"));
+      const work = mkdtempSync(join(tmpdir(), "bifrost-native-compact-work-"));
+      try {
+        const scenario = { models: { quick: ["fake/native-overflow", nativeB] } };
+        writeNativePolicyFixture(home, work, getPort(), mode, scenario);
+        const settingsPath = join(home, ".pi", "agent", "settings.json");
+        const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+        writeFileSync(settingsPath, JSON.stringify({ ...settings, compaction: { enabled: true, keepRecentTokens: 128, reserveTokens: 1024 } }));
+        const compaction = writeNativeCompactionObserver(work);
+        const observer = writeOutcomeObserver(work);
+        const before = await fakeStats(getPort());
+        const result = await runPi({ home, work, extraExtensions: [observer.extension, compaction.extension],
+          messages: [...(mode === "v2" ? ["/bifrost reliability migrate --fresh"] : []),
+            "warmup " + "synthetic history ".repeat(512), "native overflow trigger"] });
+        const after = await fakeStats(getPort());
+        const outcome = JSON.parse(readFileSync(observer.output, "utf8"));
+        assert.equal(result.timedOut, false, result.stderr);
+        assert.deepEqual(JSON.parse(readFileSync(compaction.trace, "utf8")), { reason: "overflow", willRetry: true });
+        assert.ok(outcome.entries.some(e => e.type === "compaction"), "Pi must persist a real recovery compaction");
+        assert.deepEqual(after.stats.slice(before.stats.length).filter(e => e.kind === "generation").map(e => [e.provider, e.model]),
+          Array.from({ length: 3 }, () => ["fake", "native-overflow"]), "overflow recovery must stay on the original physical model");
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(outcome.userCount, 2, "compaction must not enqueue another user message");
+        assertNoBlockedNetwork(home);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+        rmSync(work, { recursive: true, force: true });
+      }
+    });
   }
 }
 
@@ -919,6 +984,7 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
 
   registerNativeFailoverCases(() => server.port);
   registerNativePolicyCases(() => server.port);
+  registerNativeCompactionCases(() => server.port);
   registerNativeSettlementFailureCases(() => server.port);
 
   // The threshold is deliberately greater than one: an immediate pause or
