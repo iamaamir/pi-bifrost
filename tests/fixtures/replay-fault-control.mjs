@@ -103,8 +103,15 @@ export const NAMED_REPLAY_ASSERTIONS = [
     guard: null,
     mutation: null,
     status: "OUTSTANDING",
-    remainingEvidence: "The attempted side-effect, queued-work and boundary mutations stayed GREEN. Which remaining guard masks them has not been established; continuation-admission fault sensitivity remains unproven.",
+    remainingEvidence: "Fault isolation established that a compound side-effect/ownership/queue mutation still lets retryAllowanceFailure prepare an alternate, but Pi's host continuation is owned by the queued follow-up: select() consumes an allowance token only for request.reason === 'user' with the original auto boundary. No provider request follows the prepared retry, so continuation-admission fault sensitivity cannot be produced without changing host behavior.",
   },
+  ...["authority-500-quota", "authority-500-rate-code"].map((model) => ({
+    testFile: "tests/integration/reliability-v2-auto.test.mjs",
+    testName: `keeps ${model} an ordinary failure in v1 Auto \\(model scope\\)`,
+    guard: "diagnosticBecomesRetryAuthority",
+    mutation: "promote a pending diagnostic to allowance evidence at the recovery authorization boundary only",
+    status: "PROVEN",
+  })),
   ...["v1", "v2"].map((mode) => ({
     testFile: "tests/integration/auto-virtual.test.mjs",
     testName: `does not retry a queued steering message after tool activity in ${mode}`,
@@ -260,6 +267,17 @@ for (const mode of ["v1", "v2"]) {
   };
 }
 
+for (const model of ["authority-500-quota", "authority-500-rate-code"]) {
+  const suffix = model === "authority-500-quota" ? "Quota" : "RateCode";
+  const testName = `keeps ${model} an ordinary failure in v1 Auto \\(model scope\\)`;
+  FAULT_PROOFS[`diagnosticBecomesRetryAuthority${suffix}`] = {
+    guard: "diagnosticBecomesRetryAuthority",
+    testFile: "tests/integration/reliability-v2-auto.test.mjs",
+    testName,
+    redAssertionMessage: "neither allowance opt-in nor diagnostic quota prose authorizes another generation",
+  };
+}
+
 // One semantic fault forgets the per-boundary recovery limit across its
 // redundant representations. It preserves tool/output/queue/abort checks;
 // it does not prove each redundant guard individually fault-sensitive.
@@ -290,6 +308,26 @@ export const REPLAY_GUARD_MUTATORS = {
   allowanceRetryBoundaryStillSafe: (source) => injectGuardStatement(source, "allowanceRetryBoundaryStillSafe", "return false;"),
   nullEditLineageV2: corruptNullEditLineage,
   autoBoundaryStillActive: (source) => injectGuardStatement(source, "autoBoundaryStillActive", "return false;"),
+  // Recovery-authorization fault: promote a pending diagnostic only inside the
+  // retry path and at pending registration. The named native assertion must
+  // detect the unauthorized alternate generation, not merely a circuit change.
+  diagnosticBecomesRetryAuthority: (source) => {
+    const edits = [
+      ["    const { failedModelKey, requestedTier, observation, receipt } = pending;",
+       `    const { failedModelKey, requestedTier, observation, receipt } = pending;
+    if (observation && (observation.category === "unknown" || observation.category === "overload")) {
+      observation.category = "allowance_exhausted";
+      observation.categoryEvidence = "text_heuristic";
+    }`],
+      ["        if (routeProof && allowanceEvidence) {", "        if (routeProof && (allowanceEvidence ?? observation)) {"],
+      ["            observation: allowanceEvidence,", "            observation: allowanceEvidence ?? observation,"],
+    ];
+    for (const [before, after] of edits) {
+      if (source.split(before).length !== 2) throw new Error(`retry authority fault anchor: ${before}`);
+      source = source.replace(before, after);
+    }
+    return source;
+  },
 };
 
 /**

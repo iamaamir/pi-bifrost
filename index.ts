@@ -5,7 +5,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { classifyWithLLM as invokeClassifier } from "./classifier.ts";
 import { classifierCacheEnabled, classifierCacheKey, boundedClassifierPrompt, directStagePlan } from "./classifier-semantics.ts";
 import { ClassifierMetricsStore, classifierMetricsEnabled } from "./classifier-metrics.ts";
@@ -62,11 +62,10 @@ import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
 import { reconcileEconomicSnapshot } from "./economic-config.ts";
 import { emptyEconomicSnapshot, hasHardEconomicAdmission } from "./economic-signals.ts";
 import { ReliabilityStore } from "./reliability-store.ts";
-import { getCircuitState, hasActiveAllowanceCooldown, type ReliabilityState } from "./reliability.ts";
+import { getCircuitState, hasActiveAllowanceCooldown } from "./reliability.ts";
 import { projectReliabilityV2ForRouting } from "./reliability-v2-routing.ts";
-import type { ReliabilityV2LegacyAllowanceMarker } from "./reliability-v2.ts";
-import { projectProviderCooldownsForRouting, type LegacyAllowanceMarker, type ProviderTrialClaim } from "./provider-cooldowns.ts";
-import { normalizeFailureObservation } from "./failure-observations.ts";
+import { projectProviderCooldownsForRouting, type ProviderTrialClaim } from "./provider-cooldowns.ts";
+import { hasExplicit429StatusText, normalizeFailureObservation, providerPauseIntent, runtimeAllowanceEvidence, type ProviderPauseIntent } from "./failure-observations.ts";
 import { createRuntimeAffinityStore, type RuntimeAffinitySuccessProof, type RuntimeAffinityStore } from "./runtime-affinity.ts";
 import { resolvePiAffinityMode, type AffinityAnchor } from "./affinity.ts";
 import {
@@ -74,14 +73,12 @@ import {
   createReliabilityV2Store,
   createProviderCooldownStore,
   reliabilityV2Config,
-  reliabilityV2Path,
   serializeReceiptOperation,
   V2_LEASE_TTL_MS,
   V2_RENEW_INTERVAL_MS,
   V2_MAX_DISPATCH_LIFETIME_MS,
   type AutoDispatchReceipt,
 } from "./runtime-reliability-v2.ts";
-import { ReliabilityV2Store } from "./reliability-v2-store.ts";
 import { loadRuntimeState, resolveClassifierEnablement, runtimeStatePath, saveRuntimeState, isPassiveModelSelection, createSelfSelectTracker } from "./runtime-state.ts";
 import { createCommandRouter, getBifrostCommandCompletions, reloadBifrostConfig, runBifrostCommand, log, uiBusy, uiDone, syncBifrostModeStatus, clearBifrostWidgets, type BifrostState } from "./commands.ts";
 import { configAgentConfigDigest, createBifrostConfigTool, resolveProviderAuth } from "./config-agent.ts";
@@ -493,7 +490,7 @@ function buildPipeline(
   effective: EffectiveBackend,
   isGenerationCircuitUnavailable: (model: string) => boolean,
   isProviderClassifierUnavailable: (model: Model<Api>) => boolean,
-  recordProviderClassifierFailure: (model: Model<Api>, status?: number, retryAfter?: string, errorText?: string) => Promise<void>,
+  recordProviderClassifierFailure: (model: Model<Api>, status?: number, retryAfter?: string, errorText?: string, allowTextInference?: boolean) => Promise<void>,
 ): ClassificationPipeline {
   const tiers = Object.keys(config.models ?? {});
   const cacheCfg = config.cache;
@@ -621,8 +618,9 @@ function buildPipeline(
         maxTokens: config.classifier?.maxTokens,
         temperature: config.classifier?.temperature,
         method: config.classifier?.method,
-        onProviderHttpResponse: async (providerModel, status, retryAfter, errorText) => {
-          await recordProviderClassifierFailure(providerModel, status, retryAfter, errorText);
+        onProviderHttpResponse: async (providerModel, _statusHint, _retryAfter, errorText) => {
+          if (signal?.aborted || ctx.signal?.aborted) return;
+          await recordProviderClassifierFailure(providerModel, undefined, undefined, errorText, true);
         },
       }, signal);
       if (!tier) return undefined;
@@ -693,14 +691,6 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   const providerCooldownStore = config.reliability?.enabled === false
     || configIssues.some((issue) => issue.severity === "error" && issue.code?.startsWith("config.reliability_"))
     ? undefined : createProviderCooldownStore(process.cwd(), config.reliability);
-  const legacyV2Reader = new ReliabilityV2Store({
-    path: reliabilityV2Path(process.cwd()),
-    // This reader only validates and imports bounded legacy markers. Use a
-    // stable internal store policy so otherwise-valid v1 thresholds cannot
-    // make extension startup throw through v2-only limits.
-    config: reliabilityV2Config(),
-    requireInitialized: false,
-  });
   let providerCooldownWriteFailed = false;
   const classifierMetricsStore = new ClassifierMetricsStore({
     cwd: process.cwd(),
@@ -959,6 +949,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     if (!session.pipeline || session.pipelineConfigGeneration !== state.configGeneration
       || session.pipelineEnabled !== enablement.enabled || session.pipelineBackend !== effective.backend) {
       classifierMetricsStore.setEnabled(classifierMetricsEnabled(state.config, effective.backend));
+      const pipelineConfig = state.config;
+      const pipelineGeneration = state.configGeneration;
+      const pipelineSignal = session.controller.signal;
+      const pipelineSessionId = ctx.sessionManager.getHeader?.()?.id;
       session.pipeline = buildPipeline(
         ctx,
         state.config,
@@ -1003,8 +997,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             return view.openUntil !== undefined || view.trialActive || view.recoveryPending;
           } catch { return true; }
         },
-        async (model, status, retryAfter, errorText) => {
-          try { await recordClassifierProviderFailure(model, status, retryAfter, errorText); }
+        async (model, status, retryAfter, errorText, allowTextInference) => {
+          if (pipelineSignal.aborted || ctx.signal?.aborted || state.config !== pipelineConfig
+            || state.configGeneration !== pipelineGeneration || pipelineSessionId === undefined
+            || ctx.sessionManager.getHeader?.()?.id !== pipelineSessionId) return;
+          try { await recordClassifierProviderFailure(model, status, retryAfter, errorText, allowTextInference); }
           catch {
             providerCooldownWriteFailed = true;
             throw new Error("Provider cooldown could not be saved; routing is blocked.");
@@ -1112,104 +1109,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     forceRegistryRefresh: false,
   };
 
-  const legacyAllowanceModelKeys = new Set<string>();
-  const legacyV1AllowanceMarkers = new Map<string, { openUntil: number; lastFailureAt?: number; reason: string }>();
-  const legacyV2AllowanceMarkers = new Map<string, { openUntil: number; generation: number; observedAt: number }>();
-  let providerAllowanceImportPromise: Promise<void> | undefined;
-  function ensureProviderAllowanceImports(): Promise<void> {
-    if (!providerCooldownsEnabled()
-      || state.config.reliability?.cooldownOnAllowanceExhausted === false
-      || state.config.reliability?.allowanceCooldownScope === "model") return Promise.resolve();
-    if (!providerAllowanceImportPromise) {
-      providerAllowanceImportPromise = (async () => {
-        const providerStore = state.providerCooldownStore;
-        if (!providerStore) throw new Error("Bifrost provider cooldown state is unavailable.");
-        const now = Date.now();
-        const markers: LegacyAllowanceMarker[] = [];
-        const v1 = state.reliabilityStore.getState();
-        for (const [key, record] of Object.entries(v1.models)) {
-          if (!hasActiveAllowanceCooldown(v1, key, now)) continue;
-          const separator = key.indexOf("/");
-          if (separator <= 0) continue;
-          markers.push({
-            providerId: key.slice(0, separator), modelKey: key,
-            sourceId: `v1|${key}|${record.lastFailureAt ?? record.openUntil}|${record.openUntil}`,
-            openUntil: record.openUntil!,
-          });
-          legacyV1AllowanceMarkers.set(key, {
-            openUntil: record.openUntil!, lastFailureAt: record.lastFailureAt, reason: record.lastFailureReason!,
-          });
-        }
-        const v2PathExists = existsSync(reliabilityV2Path(process.cwd()));
-        if (v2PathExists) {
-          const v2 = (state.reliabilityV2Store ?? legacyV2Reader).readSnapshot();
-          const activeObservations = Object.values(v2.settledOutcomes)
-            .filter((outcome) => outcome.expiresAt > now && outcome.observation?.source === "runtime"
-              && (outcome.observation.category === "allowance_exhausted" || outcome.observation.category === "billing_denied"));
-          for (const [scopeKey, scope] of Object.entries(v2.scopes)) {
-            const match = /^model:(\d+):(.+)$/.exec(scopeKey);
-            const model = match?.[2];
-            if (!model || Number(match?.[1]) !== model.length || !scope.openUntil || scope.openUntil <= now) continue;
-            const observation = activeObservations
-              .map((item) => item.observation!)
-              .filter((item) => item.modelKey === model)
-              .sort((left, right) => right.observedAt - left.observedAt)[0];
-            if (!observation) continue;
-            const separator = model.indexOf("/");
-            if (separator <= 0) continue;
-            markers.push({
-              providerId: model.slice(0, separator), modelKey: model,
-              sourceId: `v2|${model}|${observation.observedAt}|${scope.openUntil}`,
-              openUntil: scope.openUntil,
-            });
-            legacyV2AllowanceMarkers.set(model, {
-              openUntil: scope.openUntil, generation: scope.generation, observedAt: observation.observedAt,
-            });
-          }
-        }
-        for (const marker of markers) {
-          await providerStore.importLegacyAllowance(marker, now);
-          legacyAllowanceModelKeys.add(marker.modelKey);
-        }
-      })().catch((error) => {
-        providerAllowanceImportPromise = undefined;
-        throw error;
-      });
-    }
-    return providerAllowanceImportPromise;
-  }
-  function isImportedLegacyV1AllowanceBlock(model: string): boolean {
-    const marker = legacyV1AllowanceMarkers.get(model);
-    const current = state.reliabilityStore.getState().models[model];
-    return !!marker && !!current
-      && current.openUntil === marker.openUntil
-      && current.lastFailureAt === marker.lastFailureAt
-      && current.lastFailureReason === marker.reason;
-  }
-  function importedLegacyV2AllowanceBlock(model: string): ReliabilityV2LegacyAllowanceMarker | undefined {
-    const marker = legacyV2AllowanceMarkers.get(model);
-    const store = state.reliabilityV2Store;
-    if (!marker || !store) return undefined;
-    const snapshot = store.readSnapshot();
-    const scopeKey = `model:${model.length}:${model}`;
-    const current = snapshot.scopes[scopeKey];
-    const activeSource = !!current && current.generation === marker.generation && current.openUntil === marker.openUntil
-      && Object.values(snapshot.settledOutcomes).some((outcome) => outcome.expiresAt > Date.now()
-        && outcome.observation?.modelKey === model
-        && outcome.observation.observedAt === marker.observedAt
-        && (outcome.observation.category === "allowance_exhausted" || outcome.observation.category === "billing_denied")
-        && outcome.observation.source === "runtime");
-    return activeSource ? { modelKey: model, ...marker } : undefined;
-  }
-
   state.onConfigInstalled = (nextConfig, previousConfig, validatedReload = false, ctx) => {
     for (const record of autoBootstrapRecords) cancelAutoBootstrap(record.session, record.session === ctx?.sessionManager ? ctx : undefined);
     if (ctx && ctx.mode === "tui" && ctx.hasUI) ctx.ui.setWidget("bifrost-probe", []);
     void cleanupAllProviderTrials();
-    providerAllowanceImportPromise = undefined;
-    legacyAllowanceModelKeys.clear();
-    legacyV1AllowanceMarkers.clear();
-    legacyV2AllowanceMarkers.clear();
     state.bootstrapModelsInMemory = false;
     const previousReliability = previousConfig.reliability;
     const nextReliability = nextConfig.reliability;
@@ -1568,7 +1471,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       renderAutoBootstrapProgress(ctx, record);
       const configAfterInstall = state.config;
       const generationAfterInstall = state.configGeneration ?? 0;
-      const pendingDeniedProviders = new Set<string>();
+      const pendingDeniedProviders = new Map<string, number>();
       const providerPauseWrites: Promise<void>[] = [];
       let persistenceWarningShown = false;
       let lastStatusUpdate = 0;
@@ -1663,33 +1566,31 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           if (result.status !== "error" || !stillOwned()) return;
           const model = catalogModels.find((candidate) => candidate.provider === result.provider && candidate.id === result.model);
           if (!model) return;
+          const observedAt = Date.now();
           const observation = normalizeFailureObservation({
             outcomeId: randomUUID(),
             modelKey: modelKey(model),
-            source: "runtime",
+            source: "probe",
             errorText: result.error,
-            observedAt: Date.now(),
-          });
-          if (!observation || (!isBudgetLimitFailure(observation) && observation.category !== "rate_limit")) return;
-          if (observation.category === "rate_limit" && observation.categoryEvidence === "text_heuristic"
-            && !hasExplicit429StatusText(result.error ?? "")) return;
-          pendingDeniedProviders.add(model.provider);
-          providerPauseWrites.push(recordClassifierProviderFailure(
-            model,
-            undefined,
-            undefined,
-            result.error,
-            true,
-          ).catch(() => {
-            providerCooldownWriteFailed = true;
-            return undefined;
-          }).then((savedObservation) => {
+            observedAt,
+          }, { now: observedAt });
+          const intent = pauseIntentFor(modelKey(model), "probe", observation, "legacy-terminal",
+            hasExplicit429StatusText(result.error ?? ""), observedAt);
+          if (!intent || !recordOwnsConfig()) return;
+          const provider = model.provider;
+          pendingDeniedProviders.set(provider, (pendingDeniedProviders.get(provider) ?? 0) + 1);
+          providerPauseWrites.push(applyProviderPause(provider, intent, observedAt).then((openUntil) => {
             try {
-              if (savedObservation?.category === "rate_limit" && savedObservation.categoryEvidence === "text_heuristic"
-                && autoBootstrapCanUpdateProgress(record)) {
-                log(ctx, `Bifrost paused provider ${model.provider} for 5 seconds: rate limit inferred from probe error text.`, "warning");
+              if (intent.kind === "rate" && autoBootstrapCanUpdateProgress(record)) {
+                log(ctx, `Bifrost paused provider ${provider} for 5 seconds: rate limit inferred from probe error text (until ${new Date(openUntil).toISOString()}).`, "warning");
               }
             } catch { /* an optional notification cannot invalidate a saved cooldown */ }
+          }).catch(() => {
+            providerCooldownWriteFailed = true;
+          }).finally(() => {
+            const remaining = (pendingDeniedProviders.get(provider) ?? 1) - 1;
+            if (remaining > 0) pendingDeniedProviders.set(provider, remaining);
+            else pendingDeniedProviders.delete(provider);
           }));
         },
       }).then(async ({ results, cancelled }) => {
@@ -1999,7 +1900,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     const boundary = { entryId: pending.entryId, message: boundaryMessage };
     const { failedModelKey, requestedTier, observation, receipt } = pending;
     const reliability = state.config.reliability;
-    if (!isBudgetLimitFailure(observation) || observation?.source !== "runtime") return undefined;
+    if (!runtimeAllowanceEvidence(observation, {
+      modelKey: failedModelKey, outcomeId: receipt?.outcomeId,
+      attribution: ctx.signal?.aborted ? "unconfirmed" : "legacy-terminal", now: Date.now(),
+    })) return undefined;
     if (observation.category !== "allowance_exhausted" && observation.category !== "billing_denied") return undefined;
     const failureCategory = observation.category;
     const approvedAssistantEntryIds = isSideEffectFreeAllowanceFailure(ctx, assistantMessage, pending.assistantEntryId, boundary, failedModelKey);
@@ -2090,6 +1994,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         "agent_settled",
         observation.category === "billing_denied" ? "billing_denied" : "allowance_exhausted",
         undefined,
+        observation,
         state.config.reliability?.allowanceCooldownScope === "model" ? observation : undefined,
       );
       if (!saved) {
@@ -2172,7 +2077,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   ): Promise<boolean> {
     receipt.finalizing = true;
     const failureObservation = receipt.failureObservation;
-    const budgetLimitFailure = isBudgetLimitFailure(failureObservation) ? failureObservation : undefined;
+    const budgetLimitFailure = currentReceiptAllowance(ctx, receipt);
     let settlementConfirmed = false;
     try {
       await serializeReceiptOperation(receipt, async () => {
@@ -2182,7 +2087,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             await finishProviderDispatch(
               ctx,
               receipt.modelKey,
-              kind === "failure" ? receipt.failureObservation : undefined,
+              kind === "failure" ? budgetLimitFailure : undefined,
               kind === "success",
               receipt.providerTrialClaim,
             );
@@ -2206,8 +2111,6 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         }
         const policyAllowanceEvidence = state.config.reliability?.cooldownOnAllowanceExhausted !== false
           && state.config.reliability?.allowanceCooldownScope === "model"
-          && budgetLimitFailure
-          && budgetLimitFailure.source === "runtime"
           ? budgetLimitFailure : undefined;
         const recordedObservation = receipt.observationsEnabled ? failureObservation : undefined;
         const result = await receipt.store.settle({ ownerToken: receipt.ownerToken, dispatchId: receipt.dispatchId, outcomeId: receipt.outcomeId,
@@ -2410,12 +2313,39 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     return state.enabled && state.config.reliability?.enabled !== false && state.providerCooldownStore !== undefined;
   }
 
-  function isBudgetLimitFailure(observation: ReturnType<typeof normalizeFailureObservation> | undefined): boolean {
-    return observation?.category === "allowance_exhausted" || observation?.category === "billing_denied";
+  function currentReceiptAllowance(ctx: ExtensionContext, receipt: AutoDispatchReceipt): ReturnType<typeof runtimeAllowanceEvidence> {
+    const owner = v2Receipts.forSession(ctx.sessionManager);
+    const current = !ctx.signal?.aborted && state.enabled && state.config.reliability?.enabled !== false
+      && receipt.sessionId === ctx.sessionManager.getHeader()?.id
+      && receipt.branchEpoch === owner.branchEpoch && receipt.manualGeneration === owner.manualGeneration
+      && receipt.configGeneration === (state.configGeneration ?? 0) && receipt.store === state.reliabilityV2Store;
+    return runtimeAllowanceEvidence(receipt.allowanceEvidence, {
+      modelKey: receipt.modelKey, outcomeId: receipt.outcomeId,
+      attribution: current ? "legacy-terminal" : "unconfirmed", now: Date.now(),
+    });
   }
 
-  function hasExplicit429StatusText(text: string): boolean {
-    return /^\s*(?:(?:HTTP(?:\/\d(?:\.\d)?)?\s+)|(?:status\s*[:=]\s*))?429\b/i.test(text);
+  function pauseIntentFor(
+    model: string,
+    source: "runtime" | "probe",
+    observation: ReturnType<typeof normalizeFailureObservation>,
+    attribution: "provider-response" | "legacy-terminal" | "unconfirmed",
+    inferredRate: boolean,
+    now: number,
+  ): ProviderPauseIntent | undefined {
+    return providerPauseIntent(observation, {
+      modelKey: model, source, attribution, inferredRate, now,
+      enabled: providerCooldownsEnabled(),
+      allowanceEnabled: state.config.reliability?.cooldownOnAllowanceExhausted !== false,
+      allowanceScope: state.config.reliability?.allowanceCooldownScope ?? "provider",
+    });
+  }
+
+  async function applyProviderPause(provider: string, intent: ProviderPauseIntent, now: number): Promise<number> {
+    const store = state.providerCooldownStore;
+    if (!store || !providerCooldownsEnabled()) throw new Error("Provider cooldown state is unavailable.");
+    return intent.kind === "usage" ? store.pauseUsage(provider, now)
+      : store.pauseRate(provider, intent.observation.retryAt, now);
   }
 
   async function recordClassifierProviderFailure(
@@ -2436,19 +2366,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       ...(httpStatus === undefined ? {} : { structured: { httpStatus, ...(retryAt === undefined ? {} : { retryAt }) } }),
       observedAt,
     }, { now: observedAt });
-    if (!observation) return undefined;
-    const store = state.providerCooldownStore;
-    if (!store) throw new Error("Provider cooldown state is unavailable.");
-    if (isBudgetLimitFailure(observation)
-      && state.config.reliability?.cooldownOnAllowanceExhausted !== false
-      && state.config.reliability?.allowanceCooldownScope !== "model") {
-      await store.pauseUsage(model.provider, observedAt);
-    } else if (observation.category === "rate_limit"
-      && (observation.categoryEvidence === "http_status" || observation.categoryEvidence === "structured"
-        || (allowTextInference && observation.categoryEvidence === "text_heuristic"
-          && hasExplicit429StatusText(errorText ?? "")))) {
-      await store.pauseRate(model.provider, observation.retryAt, observedAt);
-    }
+    const intent = pauseIntentFor(`${model.provider}/${model.id}`, "runtime", observation,
+      httpStatus === undefined ? "legacy-terminal" : "provider-response",
+      allowTextInference && hasExplicit429StatusText(errorText ?? ""), observedAt);
+    if (!intent) return undefined;
+    await applyProviderPause(model.provider, intent, observedAt);
     return observation;
   }
 
@@ -2528,16 +2450,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     const sessionReference = providerTrialSessionRefBySession.get(session);
     if (claim && pendingClaims?.get(model) === claim) stopProviderTrialHeartbeat(session, model);
     try {
-    if (observation?.source === "runtime" && providerCooldownsEnabled()) {
-      if (!store) throw new Error("Bifrost provider cooldown state is unavailable.");
-      if ((observation.category === "allowance_exhausted" || observation.category === "billing_denied")
-        && state.config.reliability?.cooldownOnAllowanceExhausted !== false) {
-        if (state.config.reliability?.allowanceCooldownScope !== "model") await store.pauseUsage(provider);
-      } else if (observation.category === "rate_limit"
-        && (observation.categoryEvidence === "http_status" || observation.categoryEvidence === "structured")) {
-        await store.pauseRate(provider, observation.retryAt);
-      }
-    }
+    const now = Date.now();
+    const attribution = ctx.signal?.aborted ? "unconfirmed" : "legacy-terminal";
+    const intent = pauseIntentFor(model, "runtime", observation, attribution, false, now);
+    if (intent) await applyProviderPause(provider, intent, now);
     if (claim) {
       if (succeeded) await claim.ownerStore.settleTrial(claim);
       else await claim.ownerStore.releaseTrial(claim);
@@ -2759,18 +2675,6 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     if (providerCooldownsEnabled()) {
       if (providerCooldownWriteFailed) throw new Error("Bifrost provider cooldown state could not be saved; routing is blocked.");
       if (!state.providerCooldownStore) throw new Error("Bifrost provider cooldown state is unavailable; routing is blocked.");
-      if (state.config.reliability?.cooldownOnAllowanceExhausted !== false
-        && state.config.reliability?.allowanceCooldownScope !== "model"
-        && legacyAllowanceModelKeys.size > 0) {
-        const models: ReliabilityState["models"] = Object.assign(Object.create(null), reliabilityState.models);
-        for (const key of legacyAllowanceModelKeys) {
-          if (!isImportedLegacyV1AllowanceBlock(key) && !importedLegacyV2AllowanceBlock(key)) continue;
-          const current = models[key];
-          if (!current) continue;
-          models[key] = { ...current, failures: [], openUntil: undefined, trialActive: false, cooldownMultiplier: undefined };
-        }
-        reliabilityState = { version: 1, models };
-      }
       const registryModels = typeof ctx.modelRegistry.getAll === "function"
         ? ctx.modelRegistry.getAll() : ctx.modelRegistry.getAvailable();
       reliabilityState = projectProviderCooldownsForRouting(
@@ -2857,6 +2761,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     return reason;
   }
 
+  function logUnconfirmedRuntimeFailure(ctx: ExtensionContext, model: string, allowanceObservation: ReturnType<typeof runtimeAllowanceEvidence>): void {
+    const reason = allowanceObservation ? takeAllowanceRetryStopReason(ctx) : undefined;
+    const notice = `Bifrost could not confirm failure state for ${model}; inspect local reliability state.`;
+    log(ctx, reason ? `${notice} ${reason}` : notice, "warning");
+  }
+
   function currentAllowanceRetry(ctx: ExtensionContext, boundary: AutoUserBoundary, now = Date.now()): AllowanceRetryToken | undefined {
     const token = allowanceRetryBySession.get(ctx.sessionManager);
     if (!token) return undefined;
@@ -2939,8 +2849,16 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     }
     const failure = trackerFor(ctx).failureFor(proof.modelKey);
     if (!failure) return false;
-    const saved = state.reliabilityStore.recordFailure(proof.modelKey, "agent_settled", failure.reason ?? "provider request failed",
-      undefined, state.config.reliability?.allowanceCooldownScope === "model" ? failure.failureObservation : undefined);
+    const allowanceEvidence = runtimeAllowanceEvidence(failure.allowanceEvidence, {
+      modelKey: proof.modelKey, attribution: "legacy-terminal", now: Date.now(),
+    });
+    const saved = state.reliabilityStore.recordFailure(
+      proof.modelKey, "agent_settled",
+      allowanceEvidence ? "allowance_exhausted" : failure.reason ?? "provider request failed",
+      undefined, failure.failureObservation,
+      allowanceEvidence && state.config.reliability?.allowanceCooldownScope === "model"
+        ? allowanceEvidence : undefined,
+    );
     // The V1 store updates its in-memory state even when persistence fails.
     // Do not count this outcome again at agent settlement.
     trackerFor(ctx).release(proof.modelKey);
@@ -3159,9 +3077,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       }
       let routeFailure: { tier: string; pool: string | string[] | undefined; reason?: RoutedModelResolution["fallbackReason"]; skipped?: readonly SkippedCandidate[]; reserveExcluded?: ReserveExclusionSummary; explicitBoundary?: boolean; message?: string } | undefined;
       const ownership = createDispatchOwnership({
-        claimTrial: (key) => isImportedLegacyV1AllowanceBlock(key)
-          ? { allowed: true, claimed: false }
-          : state.reliabilityStore.tryClaimTrial(key),
+        claimTrial: (key) => state.reliabilityStore.tryClaimTrial(key),
         abandonTrial: (key) => state.reliabilityStore.abandonTrial(key),
         begin: (key) => trackerFor(ctx).begin(key),
         release: (key) => trackerFor(ctx).release(key),
@@ -3218,13 +3134,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           tier: receipt.tier,
           reason: requestReason,
         });
-        const legacyQuotaMarker = state.config.reliability?.cooldownOnAllowanceExhausted !== false
-          && state.config.reliability?.allowanceCooldownScope !== "model"
-          ? importedLegacyV2AllowanceBlock(key) : undefined;
         const admission = await store.admit({
           ownerToken: receipt.ownerToken, dispatchId: receipt.dispatchId, outcomeId: receipt.outcomeId,
           modelKeys: [key],
-          ...(legacyQuotaMarker ? { legacyAllowanceMarkers: [legacyQuotaMarker] } : {}),
         });
         if (admission.status !== "admitted") {
           terminalRouteCategory = "admission_rejected";
@@ -3914,6 +3826,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   });
 
   pi.on("agent_end", async (event, ctx) => {
+    if (ctx.signal?.aborted) return;
     trackerFor(ctx).observe(event.messages, (model, message) => {
       const observedAt = Date.now();
       return normalizeFailureObservation({
@@ -3925,6 +3838,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
 
   pi.on("turn_end", async (event, ctx) => {
     pendingInferredRateBySession.delete(ctx.sessionManager);
+    if (ctx.signal?.aborted) return;
     const allowanceRetryEnabled = state.config.reliability?.enabled !== false
       && state.config.reliability?.cooldownOnAllowanceExhausted !== false
       && state.config.reliability?.retryOnAllowanceExhausted === true;
@@ -3965,13 +3879,16 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           ...(typeof (event.message as typeof event.message & { errorMessage?: unknown }).errorMessage === "string"
             ? { errorText: (event.message as typeof event.message & { errorMessage: string }).errorMessage } : {}),
         });
-        try { await finishProviderDispatch(ctx, failedModelKey, observation, false); }
+        const allowanceEvidence = runtimeAllowanceEvidence(observation, {
+          modelKey: failedModelKey, attribution: "legacy-terminal", now: Date.now(),
+        });
+        try { await finishProviderDispatch(ctx, failedModelKey, allowanceEvidence, false); }
         catch {
           setAllowanceRetryStopReason(ctx, "Provider cooldown could not be saved; no automatic retry was sent.");
-          if (allowanceRetryEnabled && isBudgetLimitFailure(observation)) return;
+          if (allowanceRetryEnabled && allowanceEvidence) return;
         }
         const routeProof = uniqueV1RouteProof(ctx, boundary, failedModelKey);
-        if (routeProof && observation && isBudgetLimitFailure(observation)) {
+        if (routeProof && allowanceEvidence) {
           const safeFailure = isSideEffectFreeAllowanceFailure(ctx, event.message, event.messageEntryId, boundary,
             failedModelKey, event.toolResults, event.toolResultEntryIds);
           if (safeFailure) pendingAllowanceFailureBySession.set(ctx.sessionManager, {
@@ -3987,10 +3904,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             requestedTier: routeProof.requestedTier,
             selectedTier: routeProof.selectedTier,
             explicitTier: routeProof.explicitTier,
-            observation,
+            observation: allowanceEvidence,
           });
           else {
-            setAllowanceRetryStopReason(ctx, allowanceFailureStopReason(ctx, event, boundary, failedModelKey, observation.category));
+            setAllowanceRetryStopReason(ctx, allowanceFailureStopReason(ctx, event, boundary, failedModelKey, allowanceEvidence.category));
           }
         }
       }
@@ -4022,10 +3939,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           source: "runtime",
           ...(typeof errorText === "string" ? { errorText } : {}),
         });
-        providerObservation = observation;
-        receipt.failureObservation = receipt.observationsEnabled
-          ? observation
-          : isBudgetLimitFailure(observation) ? observation : undefined;
+        receipt.failureObservation = receipt.observationsEnabled ? observation : undefined;
+        receipt.allowanceEvidence = runtimeAllowanceEvidence(observation, {
+          modelKey: receipt.modelKey, outcomeId: receipt.outcomeId,
+          attribution: "legacy-terminal", now: Date.now(),
+        });
+        providerObservation = currentReceiptAllowance(ctx, receipt);
       }
       try { await finishProviderDispatch(ctx, receipt.modelKey, providerObservation, false, receipt.providerTrialClaim); }
       catch {
@@ -4038,15 +3957,17 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         model: receipt.modelKey,
         outcome: "failure",
         source: "turn_end",
-        ...(receipt.failureObservation?.category === "allowance_exhausted" ? {
+        ...(receipt.allowanceEvidence?.category === "allowance_exhausted" ? {
           category: "allowance_exhausted",
-          evidence: receipt.failureObservation.categoryEvidence,
+          evidence: receipt.allowanceEvidence.categoryEvidence,
           scope: "model-only",
         } : {}),
       });
     }
     else if (event.message.stopReason === "stop" || event.message.stopReason === "length") {
       receipt.outcome = "success";
+      receipt.failureObservation = undefined;
+      receipt.allowanceEvidence = undefined;
       receipt.assistantEntryId = event.messageEntryId;
       receipt.successObservedAt = Date.now();
       debugLifecycle("reliability", "outcome_observed", ctx.sessionManager, boundary.message, {
@@ -4063,6 +3984,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       receipt.assistantEntryId = undefined;
       receipt.successObservedAt = undefined;
       receipt.failureObservation = undefined;
+      receipt.allowanceEvidence = undefined;
       debugLifecycle("reliability", "outcome_observed", ctx.sessionManager, boundary.message, {
         model: receipt.modelKey,
         outcome: "provisional",
@@ -4070,7 +3992,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       });
       await renewV2Receipt(ctx, receipt);
     }
-    if (allowanceRetryEnabled && event.message.stopReason === "error" && receipt.failureObservation && isBudgetLimitFailure(receipt.failureObservation)
+    const allowanceEvidence = currentReceiptAllowance(ctx, receipt);
+    if (allowanceRetryEnabled && event.message.stopReason === "error" && allowanceEvidence
       && (receipt.retryEligible || hasActiveAllowanceRetryAttempt(ctx, boundary, receipt.modelKey))) {
       const safeFailure = receipt.retryEligible && isSideEffectFreeAllowanceFailure(ctx, event.message, event.messageEntryId, boundary,
         receipt.modelKey, event.toolResults, event.toolResultEntryIds);
@@ -4087,11 +4010,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         requestedTier: receipt.requestedTier,
         selectedTier: receipt.tier,
         explicitTier: receipt.explicitTier,
-        observation: receipt.failureObservation,
+        observation: allowanceEvidence,
         receipt,
       });
       else {
-        setAllowanceRetryStopReason(ctx, allowanceFailureStopReason(ctx, event, boundary, receipt.modelKey, receipt.failureObservation.category));
+        setAllowanceRetryStopReason(ctx, allowanceFailureStopReason(ctx, event, boundary, receipt.modelKey, allowanceEvidence.category));
       }
     }
   });
@@ -4135,7 +4058,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         const stale = receipt.sessionId !== ctx.sessionManager.getHeader()?.id
           || receipt.branchEpoch !== owner.branchEpoch
           || receipt.manualGeneration !== owner.manualGeneration;
-        await settleV2Receipt(ctx, receipt, stale ? "cancelled" : receipt.outcome ?? "cancelled");
+        await settleV2Receipt(ctx, receipt, stale || ctx.signal?.aborted ? "cancelled" : receipt.outcome ?? "cancelled");
       }
       await cleanupProviderTrials(ctx.sessionManager);
       return;
@@ -4170,21 +4093,27 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           scope: "model-only",
         } : {}),
       });
-      if (outcome.outcome === "abandoned") {
+      if (outcome.outcome === "abandoned" || (outcome.outcome === "failure" && ctx.signal?.aborted)) {
         state.reliabilityStore.abandonTrial(outcome.model);
         continue;
       }
       if (outcome.outcome === "failure") {
-        const allowanceObservation = isBudgetLimitFailure(outcome.failureObservation)
-          ? outcome.failureObservation : undefined;
-        state.reliabilityStore.recordFailure(
+        const allowanceObservation = runtimeAllowanceEvidence(outcome.allowanceEvidence, {
+          modelKey: outcome.model, attribution: "legacy-terminal", now: Date.now(),
+        });
+        const saved = state.reliabilityStore.recordFailure(
           outcome.model,
           "agent_settled",
           allowanceObservation ? "allowance_exhausted" : outcome.reason ?? "provider request failed",
           undefined,
+          outcome.failureObservation,
           allowanceObservation && state.config.reliability?.allowanceCooldownScope === "model"
             ? allowanceObservation : undefined,
         );
+        if (!saved) {
+          logUnconfirmedRuntimeFailure(ctx, outcome.model, allowanceObservation);
+          continue;
+        }
         if (allowanceObservation && state.config.reliability?.cooldownOnAllowanceExhausted !== false) {
           const providerScoped = state.config.reliability?.allowanceCooldownScope !== "model";
           let openUntil: number | undefined;
@@ -4193,8 +4122,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
               ? state.providerCooldownStore?.read(outcome.model.slice(0, outcome.model.indexOf("/")), true).openUntil
               : state.reliabilityStore.getCircuitState(outcome.model).openUntil;
           } catch { /* best-effort message, routing remains fail-closed */ }
-          const until = openUntil !== undefined && Number.isSafeInteger(openUntil) && openUntil <= 8.64e15
-            ? new Date(openUntil).toISOString() : "the configured cooldown";
+          if (openUntil === undefined || openUntil <= Date.now() || !Number.isSafeInteger(openUntil) || openUntil > 8.64e15) {
+            log(ctx, `Bifrost: ${outcome.model} returned a billing or usage limit; no active cooldown was confirmed.`, "warning");
+            continue;
+          }
+          const until = new Date(openUntil).toISOString();
           const retryEnabled = state.config.reliability?.retryOnAllowanceExhausted === true;
           const action = takeAllowanceRetryStopReason(ctx)
             ?? (retryEnabled ? "No eligible retry was available. Review the turn, select another model, or resubmit." : "Automatic retry is off.");
@@ -4337,13 +4269,6 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       debug("input", "bypass", { enabled: state.enabled, pinned: state.pinned, reason: "subagent_child_host" });
       syncBifrostModeStatus(ctx, state);
       return { action: "continue" };
-    }
-    if (providerCooldownsEnabled()) {
-      try { await ensureProviderAllowanceImports(); }
-      catch {
-        return strictInputHandled(ctx, state, originalText, editorTextAtInput,
-          "Bifrost could not verify saved provider allowance cooldowns; the turn was not sent.");
-      }
     }
     if (state.enabled && reliabilityV2Enabled() && !isBifrostAuto(ctx.model)) {
       return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost reliability stateVersion 2 supports Auto turns only; select bifrost/auto or use reliability stateVersion 1. The turn was not sent.");
@@ -4580,9 +4505,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
         }
         const selectedKey = modelKey(model);
-        const trial = isImportedLegacyV1AllowanceBlock(selectedKey)
-          ? { allowed: true, claimed: false }
-          : state.reliabilityStore.tryClaimTrial(selectedKey);
+        const trial = state.reliabilityStore.tryClaimTrial(selectedKey);
         if (!trial.allowed) {
           debug("input", "trial_unavailable", { model: modelKey(model) });
           log(ctx, `Bifrost: ${modelKey(model)} already has a half-open trial in progress`, "warning");

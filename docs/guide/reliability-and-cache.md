@@ -30,7 +30,7 @@ Reliability state persists in `.pi/bifrost-reliability.json`. After cooldown, Bi
 
 An `allowance_exhausted` result means a provider reported that usage or credit is exhausted. An HTTP 402 result means billing was denied. Text that clearly says a subscription is required or expired also means billing was denied, including a matching HTTP 403 response. A generic HTTP 403 does not prove a billing denial. These results describe the failed request; the account balance stays with the provider. By default, they pause every model with the same configured Pi provider ID. Bifrost groups by that ID; billing-account identity stays outside Bifrost. This rule applies to Auto and physical routing.
 
-Set `reliability.allowanceCooldownScope` to `model` to limit usage and billing pauses to the reported model.
+Set `reliability.allowanceCooldownScope` to `model` to limit usage and billing pauses to the reported model. Changing this setting does not expand a saved model cooldown to other models. Existing provider pauses keep their saved expiry and scope.
 
 Generic HTTP 429 rate limits remain provider-scoped. A validated retry time can pause that provider for up to five minutes. Without one, the pause is five seconds. A rate-limit pause applies to later turns; the current prompt ends at the provider error. HTTP 5xx responses follow normal model failure handling.
 
