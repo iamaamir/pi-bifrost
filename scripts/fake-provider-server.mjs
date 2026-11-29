@@ -241,6 +241,14 @@ const server = http.createServer((request, response) => {
       return;
     }
     if (model === "partial-allowance") { stat.syntheticOutcome = "partial_output_then_usage_limit_reached"; return partialAllowanceSse(response); }
+    if (model === "native-tool-then-tpm" || model === "native-tool-then-stop") {
+      // Derive the phase from the actual tool result in this request, not a
+      // global attempt counter shared by unrelated fixture sessions.
+      const hasToolResult = (payload.messages ?? []).some(message => message.role === "tool");
+      if (!hasToolResult) return toolCallSse(response);
+      if (model === "native-tool-then-tpm") return simpleFixture(response, "tpm-request-too-large");
+      return sse(response, "synthetic continuation complete");
+    }
     if (["tool-then-fail", "queue-tool-then-fail"].includes(model) && generationAttempt === 1) return toolCallSse(response);
     if (["tool-then-fail", "queue-tool-then-fail"].includes(model) && generationAttempt > 1) return json(response, 402, { error: { message: "You have no remaining credits; synthetic allowance failure after tool result." } });
     if (model === "credits-exhausted") return json(response, 402, {
