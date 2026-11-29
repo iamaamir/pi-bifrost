@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { runVerification } from "../scripts/verify-release.mjs";
+import { runVerification, validateGateLanes } from "../scripts/verify-release.mjs";
 import { fixtureGitEnv, withFixtureEnv } from "./fixtures/git-env.mjs";
 
 const scripts = { test: "true", typecheck: "true", "build:router": "true", "test:integration": "true", "test:ui": "true", "test:ui:reliability": "true" };
@@ -172,4 +172,25 @@ test("verification rejects a package missing any required gate", async () => {
     assert.equal(result.exitCode, 1);
     assert.match(result.error, /build:router/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+const fastLane = ["unit", "typecheck", "router-build", "pinned-pi-ui", "pinned-pi-reliability-ui"];
+const integrationLane = ["pinned-pi-integration"];
+
+test("lane partition rejects duplicate, missing, unknown and displaced ids", () => {
+  const invalid = [
+    ["duplicate within lane", [[...fastLane, "unit"], integrationLane]],
+    ["duplicate across lanes", [fastLane, [...integrationLane, "unit"]]],
+    ["missing id", [fastLane.slice(0, -1), integrationLane]],
+    ["unknown id", [[...fastLane.slice(0, -1), "unknown"], integrationLane]],
+    ["displaced id", [["typecheck", "typecheck", ...fastLane.slice(2)], integrationLane]],
+  ];
+  for (const [name, lanes] of invalid) {
+    assert.throws(() => validateGateLanes(lanes), /must partition REQUIRED_GATES exactly once/u, name);
+  }
+});
+
+test("lane partition accepts the committed layout and a different valid two-lane split", () => {
+  assert.doesNotThrow(() => validateGateLanes());
+  assert.doesNotThrow(() => validateGateLanes([["unit", "typecheck"], ["router-build", ...integrationLane, "pinned-pi-ui", "pinned-pi-reliability-ui"]]));
 });
