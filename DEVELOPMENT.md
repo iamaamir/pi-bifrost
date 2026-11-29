@@ -18,7 +18,7 @@ Use a Python virtual environment if your system Python requires one. Put its exe
 
 ## Complete verification
 
-Run all release checks with one command:
+When the coverage contract requires full local qualification, run all release checks with one command:
 
 ```bash
 npm run verify:release
@@ -36,12 +36,13 @@ Use [the coverage contract](docs/testing-coverage.md) when adding a feature or r
 
 ## Checks
 
-Run the unit tests and TypeScript check before you send a change for review:
+Use the default local checks before pushing:
 
 ```bash
-npm test
-npm run typecheck
+npm run test:quick
 ```
+
+This includes typecheck. Run affected tests outside the quick tier and applicable fast quality checks. Use the full unit suite (`npm test`) or full release verification when required by the [coverage contract](docs/testing-coverage.md#local-feedback-and-ci-qualification).
 
 Run integration tests when a change affects Pi commands, model dispatch, or routing:
 

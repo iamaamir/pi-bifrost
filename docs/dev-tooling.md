@@ -306,8 +306,10 @@ you edited. Run `npm run test:quick` and applicable affected tests and fast qual
 checks before pushing. Run `npm test` first for coupled config, threshold and
 measurement-policy changes; run full local release verification when required by the
 [coverage contract](testing-coverage.md#local-feedback-and-ci-qualification).
-Ordinary edits to measured source files need the applicable quality checks, not
-an automatic duplicate of full CI qualification:
+For example, a scoped parser correction needs affected parser/caller tests and
+quick checks; a change to test discovery or shared verification needs full local
+release verification. Assess callers and affected contracts, not file paths alone.
+Ordinary measured-file edits do not automatically require duplicate qualification:
 
 | If the change… | Check this before trusting a targeted run |
 | --- | --- |
