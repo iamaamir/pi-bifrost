@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { resolveTestBinary } from "./resolve-test-binary.mjs";
 import { withPackLock } from "../tests/fixtures/pack-lock.mjs";
 
-const REQUIRED_GATES = [
+export const REQUIRED_GATES = [
   ["unit", "test"],
   ["typecheck", "typecheck"],
   ["router-build", "build:router"],

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { gateDirectory, git, gitTruth, installedToolVersions, matchNamedTestEvent, parseArgs, processGroupExists, sourceFingerprint, summarizeCases, terminateProcessGroup, verificationGateEnvironment } from "./acceptance/core.mjs";
 import { exportCiReportIfConfigured } from "./ci-report.mjs";
@@ -364,14 +365,113 @@ function proposedMergeIdentity(options, env = process.env) {
   };
 }
 
+function manifestPathFor(root, manifestPath) {
+  if (typeof manifestPath !== "string" || !manifestPath || /[\r\n]/u.test(manifestPath)) return null;
+  const filePath = resolve(root, manifestPath);
+  const relativePath = relative(root, filePath);
+  if (isAbsolute(relativePath) || relativePath === ".." || relativePath.startsWith(`..${sep}`)
+    || !relativePath.startsWith(`${join("screenshots", "verification")}${sep}`)
+    || basename(relativePath) !== "result.json") return null;
+  try {
+    const realRoot = realpathSync(root);
+    const realFile = realpathSync(filePath);
+    const realRelative = relative(realRoot, realFile);
+    if (isAbsolute(realRelative) || realRelative === ".." || realRelative.startsWith(`..${sep}`)) return null;
+    return { filePath: realFile, relativePath };
+  } catch {
+    return { filePath, relativePath };
+  }
+}
+
+function readProposedMergeManifest({ filePath, relativePath, env }) {
+  let contents;
+  try { contents = readFileSync(filePath, "utf8"); }
+  catch { return { manifest: null, errors: ["verification manifest is missing or unreadable"] }; }
+  const errors = [];
+  if (env.GITHUB_OUTPUT) {
+    try { appendFileSync(env.GITHUB_OUTPUT, `manifest=${relativePath}\n`); }
+    catch { errors.push("verification manifest output could not be recorded"); }
+  }
+  try { return { manifest: JSON.parse(contents), errors }; }
+  catch { return { manifest: null, errors: [...errors, "verification manifest is not valid JSON"] }; }
+}
+
+function matchesExpectedMerge(manifest, expected) {
+  return isDeepStrictEqual(manifest?.proposedMerge, {
+    ...expected,
+    checkoutSha: expected.eventSha,
+    parents: [expected.baseSha, expected.headSha],
+    status: "passed",
+    errors: [],
+  });
+}
+
+function cleanStableManifest(manifest, expected) {
+  return manifest?.headSha === expected.eventSha
+    && manifest.headSha === manifest.headShaAtEnd
+    && manifest?.workingTreeCleanAtStart === true
+    && manifest?.workingTreeCleanAtEnd === true
+    && manifest?.revisionChangedDuringRun === false
+    && manifest?.sourceChangedDuringRun === false
+    && typeof manifest?.sourceHashAtStart === "string"
+    && manifest.sourceHashAtStart.length > 0
+    && manifest.sourceHashAtStart === manifest.sourceHashAtEnd;
+}
+
+function successfulManifestGates(manifest, requiredGates) {
+  const expectedIds = ["preflight", ...requiredGates.map(([id]) => id)];
+  return manifest?.exitCode === 0
+    && Array.isArray(manifest.gates)
+    && manifest.gates.length === expectedIds.length
+    && manifest.gates.every((gate, index) => gate.id === expectedIds[index] && gate.exitCode === 0);
+}
+
+export function validateProposedMergeManifest({ root, verification, expected, requiredGates, env = process.env }) {
+  if (!expected) return undefined;
+  const location = manifestPathFor(root, verification?.manifestPath);
+  if (!location) return { status: "failed", manifestPath: null, errors: ["verification manifest path is missing or outside its run-owned directory"] };
+  const { manifest, errors } = readProposedMergeManifest({ ...location, env });
+  if (!manifest) return {
+    status: "failed",
+    manifestPath: location.relativePath,
+    errors: errors.length ? errors : ["verification manifest is not a JSON object"],
+  };
+  const returned = { ...verification };
+  delete returned.manifestPath;
+  if (!isDeepStrictEqual(manifest, returned)) errors.push("on-disk verification manifest differs from verifier result");
+  if (!matchesExpectedMerge(manifest, expected)) errors.push("manifest qualification does not match this event and workflow attempt");
+  if (!cleanStableManifest(manifest, expected) || !successfulManifestGates(manifest, requiredGates)) errors.push("manifest does not prove a clean, stable, successful full verification");
+  return { status: errors.length === 0 ? "passed" : "failed", manifestPath: location.relativePath, errors };
+}
+
+function appendProposedMergeCase(cases, mergeManifest) {
+  if (!mergeManifest) return false;
+  cases.push({
+    id: "proposed-merge-qualification",
+    requirements: [],
+    boundary: "immutable-proposed-merge-manifest",
+    status: mergeManifest.status,
+    required: true,
+    attempts: 1,
+    exclusions: [],
+    artifacts: mergeManifest.manifestPath ? [mergeManifest.manifestPath] : [],
+    ...(mergeManifest.errors.length ? { detail: mergeManifest.errors.join("; ") } : {}),
+  });
+  return mergeManifest.status === "failed";
+}
+
 async function runDeterministic({ root, artifactDir, options }) {
-  const { runVerification } = await import("./verify-release.mjs");
+  const { REQUIRED_GATES, runVerification } = await import("./verify-release.mjs");
   const runStartedMs = Date.now();
   const testEvents = [];
+  const expectedMerge = proposedMergeIdentity(options);
   const verification = await runVerification({
     root,
-    proposedMerge: proposedMergeIdentity(options),
+    proposedMerge: expectedMerge,
     execute: ({ script }) => executeVerificationGate({ root, script, testEvents, artifactDir }),
+  });
+  const mergeManifest = validateProposedMergeManifest({
+    root, verification, expected: expectedMerge, requiredGates: REQUIRED_GATES,
   });
   const testEventsArtifact = writeNodeTestEventsArtifact({ root, artifactDir, testEvents });
   if (receivedSignal) {
@@ -402,6 +502,7 @@ async function runDeterministic({ root, artifactDir, options }) {
     }
   } catch {}
   const cases = buildGateEvidenceCases({ verification, root, artifactDir, terminalCaptures });
+  if (appendProposedMergeCase(cases, mergeManifest)) return cases;
   const eventPath = relative(root, testEventsArtifact);
   const pushRevision = pushRevisionCase({ root, revision: git(root, ["rev-parse", "HEAD"]) });
   if (pushRevision) cases.push({ ...pushRevision, artifacts: [eventPath] });
