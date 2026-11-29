@@ -886,6 +886,24 @@ describe("acceptance runner boundary", () => {
       } finally { disposeMergeRun(attemptResult); }
     }
 
+    const manifestWrite = '  writeFileSync(join(root, manifestPath), `${JSON.stringify(manifest, null, 2)}\\n`);';
+    const missingManifestVerifier = fixturePreflight.replace(manifestWrite, "  // Fixture fault: suppress the verifier manifest.");
+    assert.notEqual(missingManifestVerifier, fixturePreflight, "manifest fault must remove the verifier write");
+    writeFileSync(verifyReleasePath, missingManifestVerifier);
+    git("add", "scripts/verify-release.mjs"); git("commit", "-qm", "missing manifest fixture");
+    const missingManifestMerge = createProposedMerge("missing manifest");
+    const missingManifestRun = invokeProposedMerge(missingManifestMerge);
+    const missingManifestResult = inspectMergeRun(missingManifestRun);
+    try {
+      assert.notEqual(missingManifestRun.result.status, 0);
+      assert.equal(missingManifestResult.qualification?.status, "failed");
+      assert.match(missingManifestResult.qualification.detail, /missing or unreadable/u);
+      assert.equal(missingManifestResult.manifestPath, "");
+      assert.ok(existsSync(missingManifestResult.evidencePath), "other acceptance evidence remains available");
+    } finally { disposeMergeRun(missingManifestResult); }
+    writeFileSync(verifyReleasePath, fixturePreflight);
+    git("add", "scripts/verify-release.mjs"); git("commit", "-qm", "restore manifest fixture");
+
     const wiringAnchor = "    proposedMerge: expectedMerge,";
     const callerMutant = acceptanceSource.replace(wiringAnchor, "    proposedMerge: undefined,");
     assert.notEqual(callerMutant, acceptanceSource, "caller-wiring fault must remove expected identity propagation");
