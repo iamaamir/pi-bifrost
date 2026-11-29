@@ -46,15 +46,9 @@ Preserve unrelated changes. Implement only authorized scope, not speculative ADR
 
 ## Delivery lifecycle
 
-Use risk-based **challenge → adjudication → implementation → independent review**.
+Follow [agent governance](docs/agent-governance.md), the authoritative decision contract for challenge, adjudication, independent review, rechecks and stopping. The implementation owner owns routine decisions and authorized delivery. Resolve current task, authority, dependencies and required evidence before affected work.
 
-- Before non-trivial issue work, use independent [Crux](.agents/crux.md) against the resolved branch/SHA, premise, owners, dependencies and acceptance evidence. Required for routing, state, privacy, SDK/host boundaries or cross-issue contracts. For trivial docs/wiring, record why challenge adds no value; gates still apply.
-- The implementation owner adjudicates findings as ACCEPT / REJECT / DEFER / NEEDS EVIDENCE with reasons, owners and proof limits. Resolve material contract conflicts before affected coding; escalate scope, requirements or authority changes to the human owner. Suggestions are not requirements.
-- Implement the accepted contract in existing owners; preserve gates and revision-bound evidence.
-- Use separate non-author [Axiom](.agents/axiom.md) for final PR review with exact base/head SHAs, changed files, accepted contract, adjudication and evidence. Separate blockers from observations; code approval, CI and merge authority are distinct. Axiom screens for independent [Prism](.agents/prism.md) on material user-facing changes.
-- Default to one challenge and one final review, with at most two substantive correction rounds. Reopen settled decisions only for new evidence or changed premises. At the bound, escalate unresolved material blockers; never waive them. Candidate changes invalidate affected evidence and require revision-bound recheck.
-
-Read current issue/comments, live blockers and applicable parent plans/protocols; resolve delivery branch and required documents. Stop affected work if required context is missing; never reconstruct or publish private plans. Preserve ownership, dependency/promotion gates, evidence and privacy. Readiness does not close gates. See [governance and handoffs](docs/agent-governance.md). These agents add no runtime orchestration.
+Use independent reviews at the required decision and delivery boundaries, not every edit. Never waive a required review or verification gate. Code approval, CI and human merge authority are distinct. These agents add no runtime orchestration.
 
 ## Verification
 

@@ -30,12 +30,17 @@ test("governance documentation resolves local links", () => {
 });
 
 test("readiness, adjudication and review remain distinct from authorization", () => {
-  const guide = read("AGENTS.md");
+  const guide = read("docs/agent-governance.md");
   const challenger = read(".agents/crux.md");
   const axiom = read(".agents/axiom.md");
+  assert.match(read("AGENTS.md"), /\[agent governance\]\(docs\/agent-governance\.md\), the authoritative decision contract/);
   assert.match(guide, /challenge → adjudication → implementation → independent review/);
   assert.match(guide, /ACCEPT \/ REJECT \/ DEFER \/ NEEDS EVIDENCE/);
   assert.match(guide, /at most two substantive correction rounds/);
+  assert.match(guide, /Independent Axiom review is required, including standalone trivial PRs/);
+  assert.match(guide, /Do not reopen Crux for an in-scope Axiom correction/);
+  assert.match(guide, /never present an old verdict as current/);
+  assert.match(guide, /Never waive a required gate or restart roles to evade the bound/);
   assert.match(challenger, /READY \/ NEEDS_REVISION \/ BLOCKED \/ ALREADY_SATISFIED \/ DEFERRED/);
   assert.match(challenger, /DEFERRED cannot waive mandatory criteria/);
   assert.match(axiom, /APPROVED \/ CHANGES REQUIRED \/ REVIEW INCOMPLETE/);
