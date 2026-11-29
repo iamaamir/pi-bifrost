@@ -323,7 +323,9 @@ const nativePolicyCases = [
   { name: "host budget exhausted with eligible candidate", models: { quick: [nativeA, nativeC, nativeB] },
     expected: [nativeA, nativeC], success: false },
   { name: "explicit model stays exact", models: { quick: [nativeA, nativeB] },
-    rules: [{ pattern: "native-policy", model: nativeA }], expected: [nativeA, nativeA], success: false },
+    rules: [{ pattern: "native-policy", model: nativeA }], expected: [nativeA, nativeA], expectedV2: [nativeA], success: false },
+  { name: "explicit model baseline with failover off", models: { quick: [nativeA, nativeB] },
+    failover: false, rules: [{ pattern: "native-policy", model: nativeA }], expected: [nativeA, nativeA], expectedV2: [nativeA], success: false },
   { name: "explicit tier cannot cross configured fallback", models: { quick: [nativeB], frontier: [nativeA] },
     tierPolicies: { frontier: { fallbackTiers: ["quick"] } }, prompts: ["frontier native-policy request"],
     expected: [nativeA], success: false },
@@ -347,11 +349,11 @@ function writeNativePolicyFixture(home, work, port, mode, scenario) {
   });
   const { models: tiers, rules, tierPolicies, affinity } = scenario;
   const bifrost = {
-    ...(v2 ? { schemaVersion: 2 } : {}),
+    schemaVersion: 2,
     enabled: true, default: "quick", strategy: "first", classifier: { enabled: false },
     models: tiers, rules, tierPolicies, affinity,
-    reliability: { enabled: true, failureThreshold: 3, failover: true, retryOnAllowanceExhausted: false,
-      ...(v2 ? { stateVersion: 2 } : {}) },
+    reliability: { enabled: true, failureThreshold: 3, failover: scenario.failover ?? true, retryOnAllowanceExhausted: false,
+      stateVersion: v2 ? 2 : 1 },
   };
   writeFixture({ home, work, port, models, bifrost,
     retry: { enabled: scenario.retryEnabled ?? true, maxRetries: 1, baseDelayMs: 1, provider: { maxRetries: 0 } } });
@@ -359,8 +361,9 @@ function writeNativePolicyFixture(home, work, port, mode, scenario) {
 
 function assertNativePolicyOutcome(work, mode, scenario, result, generations, outcome, prompts) {
   assert.equal(result.timedOut, false, result.stderr);
-  assert.deepEqual(generations.map(e => `${e.provider}/${e.model}`), scenario.expected,
-    `native policy must preserve exact generation sequence: ${scenario.name}`);
+  const expected = mode === "v2" ? scenario.expectedV2 ?? scenario.expected : scenario.expected;
+  assert.deepEqual(generations.map(e => `${e.provider}/${e.model}`), expected,
+    `native policy must preserve exact generation sequence: ${scenario.name}\n${result.stderr}`);
   assert.equal(result.code === 0, scenario.success, result.stderr);
   assert.equal(outcome.userCount, prompts.length, "native retry must never enqueue another user message");
   if (mode === "v2") {
