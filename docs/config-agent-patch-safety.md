@@ -32,7 +32,7 @@ below in hand.
 ## Write eligibility and approval
 
 - A check is not authorization to write. Apply must match the checked proposal and source, effective configuration, catalog and applicable classifier-runtime digests (or the corresponding checked proposal handle).
-- Apply requires complete rendered proposal review in Pi TUI and explicit approval; RPC and headless apply are refused. Cancellation or an unrenderable proposal must not write.
+- The complete exact proposal must fit the approval bound before opening the Pi TUI dialog. The user must explicitly Apply after the rendered sequential summary or exact-detail pages. Summary approval does not establish inspection of every value. Preserve resize invalidation and cancellation; RPC and headless apply are refused.
 - Revalidate guarded inputs and recompose the approved effective configuration after approval and before the write. Reject stale proposals. Distinguish a failed write from a completed write whose subsequent validation or reload fails; do not report an invalid configuration as activated.
 
 ## Reported paths
