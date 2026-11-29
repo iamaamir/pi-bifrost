@@ -1,112 +1,63 @@
 # Issue challenge and final review
 
-The lifecycle in [AGENTS.md](../AGENTS.md#delivery-lifecycle) is the authority.
-The [Crux](../.agents/crux.md) checks readiness before coding;
-[Axiom](../.agents/axiom.md) checks the actual final candidate. Axiom screens the
-diff for material product/UX changes and refers qualifying candidates to the
-[Prism](../.agents/prism.md). Use separate fresh
-runs from the implementation author, with the accepted contract and evidence,
-rather than the author's full conversation. An author may not approve their own work.
+[AGENTS.md](../AGENTS.md#delivery-lifecycle) delegates review decisions to this guide. It applies to implementation, tests, tooling, CI and documentation. Use risk-based **challenge → adjudication → implementation → independent review**. Risk follows the affected contract and consequences, not file extension, line count or number of commits.
+
+## Decision rules
+
+| Boundary | Required action |
+| --- | --- |
+| New non-trivial work, new capability or unsettled premise | Independent Crux before affected implementation. |
+| Material change to safety, security, authorization, replay, routing, state/persistence, lifecycle, privacy, architecture, SDK/host or cross-issue contracts, including trusted verification policy | Independent Crux before affected implementation; resolve material contract uncertainty and obtain applicable fault evidence under the coverage contract. |
+| Trivial nonsemantic docs/wiring correction, or routine in-scope work under an established accepted contract and known owner with no changed material risk | Owner acts and self-verifies. Record why a separate challenge adds no value for issue work. Do not use this exception to bypass the preceding mandatory triggers. |
+| Final PR candidate | Independent Axiom review is required, including standalone trivial PRs. |
+| Material user-facing experience | Independent Prism review as described below. |
+| Explicit human request for a review | Run the requested role at the relevant boundary; do not treat a request for a small correction as a review request. |
+
+A one-line authorization change can require more scrutiny than a long editorial rewrite. If uncertain whether a material trigger applies, resolve the uncertainty before affected work; do not presume an exception. Existing issue-specific gates and owner-approved protocols still apply. Only the human owner may approve a change to mandatory review or acceptance policy; this guide grants no standalone final-review exemption.
 
 ## Readiness and adjudication
 
-The challenger recommends READY, NEEDS_REVISION, BLOCKED, ALREADY_SATISFIED or
-DEFERRED. READY requires clear contracts, satisfied blockers and applicable gates;
-ALREADY_SATISFIED requires demonstrated acceptance evidence. DEFERRED never waives
-a mandatory criterion. These dispositions are review records, not new labels.
+The implementation owner investigates, compares alternatives, decides routine engineering matters, implements, tests, diagnoses and corrects authorized work. Reviewers give independent judgments, not routine implementation decisions. Before affected work, obtain current issue/comments, live blockers, delivery branch/SHA, applicable parent plan/protocol and required planning documents. Stop affected work and ask for missing required context; do not reconstruct or publish private planning material. Preserve existing responsibility, dependencies, promotion gates, evidence/privacy constraints and non-goals.
 
-The implementation owner records each finding ID as ACCEPT, REJECT, DEFER or
-NEEDS EVIDENCE, with rationale, existing owner, required control and acceptance
-impact. Resolve material uncertainty before affected coding; ask the human owner
-when resolution changes scope, requirements or authority. Optional observations
-need not trigger another review round. Keep cross-issue findings in the existing
-consolidated report and accepted local decisions on their owner tickets only
-when issue edits are authorized. This setup does not authorize such edits.
+[Crux](../.agents/crux.md) challenges the premise, owners, dependencies, alternatives and observable acceptance evidence, then stops. Its readiness dispositions are READY, NEEDS_REVISION, BLOCKED, ALREADY_SATISFIED or DEFERRED. READY needs clear contracts, satisfied blockers and applicable gates; ALREADY_SATISFIED needs demonstrated acceptance evidence. DEFERRED never waives a mandatory criterion. These are records, not labels or authorization.
 
-Before challenge, obtain the current issue/comments, native blockers and any
-applicable parent plan or approved delivery protocol. Resolve required planning
-documents from that context; ask when they are missing and respect their privacy
-constraints. Preserve existing ownership, dependency, evidence and promotion
-gates. Reconcile prior adjudication with current source; repeat a full audit only
-when new evidence warrants it. An issue's non-goals, including source-change-free
-scope where specified, remain authoritative.
+The implementation owner adjudicates findings as ACCEPT / REJECT / DEFER / NEEDS EVIDENCE with rationale, owner, proof limits, required control and acceptance impact. Suggestions do not become requirements. Resolve material conflicts before affected implementation; escalate scope, requirements or authority changes to the human owner. Implement only the accepted authorized contract in existing owners. Keep cross-issue findings in the existing consolidated report and local decisions on owner tickets only when edits are authorized.
+
+## Rechecks and stopping
+
+[Axiom](../.agents/axiom.md) independently reviews the final candidate against the accepted contract and revision-bound evidence. Separate demonstrated defects, missing required proof and nonblocking observations. Review does not delegate implementation to the reviewer. Owner fixes accepted findings and verifies the corrected behavior.
+
+- Do not invoke reviewers for every edit, test, commit or routine correction. Default to one challenge when required and one final review. Do not reopen Crux for an in-scope Axiom correction; reopen only for new material evidence or a changed premise/contract. Escalate authority changes before affected work.
+- After a candidate or base change, compare exact old/new revisions, affected files, contracts, dependencies and evidence. Invalidate affected findings, review approval and verification evidence; obtain the required fresh checks. A targeted independent recheck may confirm unaffected findings and review only the changed scope and its affected boundaries. Record the resulting verdict against the actual final base/head, never present an old verdict as current. Broaden review when the impact cannot be bounded or a material contract changed. CI reruns alone do not require a new challenge; evidence still must match the revision/run contract.
+- Allow at most two substantive correction rounds by default, across the delivery, not per reviewer or commit. A round is a material correction followed by the necessary independent recheck. Group related findings. Optional observations do not trigger another round. At the bound record unresolved material blockers, stop and escalate to the human owner; only explicit owner adjudication may authorize further rounds. Never waive a required gate or restart roles to evade the bound.
+- Reviewers stop once their bounded responsibility is complete or a blocker has an owner. No recursive reviewer invocation. Axiom may identify a changed premise or required Prism review; the implementation owner coordinates the appropriate next action.
+
+Missing required checks, target context or specialist evidence mean REVIEW INCOMPLETE, not approval by assumption. Code approval, current CI results and human merge authority remain separate. Readiness does not close gates; issue edits, paid evaluation and merging require existing authorization.
+
+## Conditional Product & UX Review
+
+Axiom checks each diff for material changes to the user experience, including user actions, decisions, settings, output, errors or recovery. It records REQUIRED or NOT REQUIRED with a reason. File paths alone do not trigger review.
+
+If required, the implementation owner requests independent [Prism](../.agents/prism.md) review of the same head. A user can request Prism directly. Prism assesses user value, clarity and simpler options; it returns APPROVED, CHANGES REQUIRED or REVIEW INCOMPLETE. Axiom cannot approve when a required review is missing or stale. After a candidate change, obtain a revision-bound Prism recheck scoped to affected experience/evidence, or confirmation against the new head that the reviewed experience is unchanged. The human owner decides scope changes. Prism does not approve code or merge.
 
 ## Using the definitions
 
-The definitions reuse the existing `.agents/*.md` layout. Installed
-pi-subagents 0.88.1 documents legacy project discovery there; `.pi/agents` can
-override a same-name definition. Inspect the selected definition and effective
-tools before relying on it. Use project scope and explicit fresh context when
-launching through pi-subagents. All three roles declare only read, grep, find and ls;
-they request live GitHub snapshots and executed checks from the owner. Tool
-allowlists and prose are not an operating-system security boundary. Do not
-assume a different host supports this metadata or silently grant extra tools.
-No runtime extension, global settings change or paid call is needed for the
-focused documentation check:
+Use separate fresh non-author runs with the accepted contract and evidence, not the author's full conversation. An author may not approve their own work. The definitions use `.agents/*.md`; pi-subagents 0.88.1 documents this legacy project discovery, and `.pi/agents` may override a name. Inspect the selected definition and effective tools; use project scope and explicit fresh context. All three roles declare read, grep, find and ls only. The owner supplies live snapshots and executed checks unavailable to those tools. Allowlists and prose are not an OS sandbox; do not assume another host supports the metadata or silently grant tools. No runtime extension, settings change or paid call is needed for the focused documentation check:
 
 ```bash
 node --test tests/agent-governance.test.mjs
 ```
 
-This check validates documentation structure and selected instruction contracts.
-It does not launch a model, establish behavioral compliance or replace release
-verification. Axiom's code verdict, current CI results and merge authority remain
-separate. Review/repair bounds never turn a missing gate into a pass.
-
-## Conditional Product & UX Review
-
-Axiom checks each diff for material changes to the user experience.
-It records REQUIRED or NOT REQUIRED with a reason.
-File paths alone do not trigger this review.
-
-If required, the owner asks an independent [Prism](../.agents/prism.md)
-to review the same head. A user can also run this reviewer directly.
-The reviewer checks user value, clarity and simpler options.
-It returns APPROVED, CHANGES REQUIRED or REVIEW INCOMPLETE.
-Axiom cannot approve when a required review is missing or stale.
-The owner decides scope changes. The reviewer does not merge code.
-No automatic agent dispatch is added.
+This checks documentation structure and selected instruction contracts, not model obedience or release verification. Follow the [coverage contract](testing-coverage.md) and [developer tooling](dev-tooling.md) for actual evidence and release gates.
 
 ## Handoff prompts
 
-Replace angle-bracket fields with real revisions, snapshots and evidence. These
-are task templates, not commands or claims of an executed challenge/review.
+Use real revisions, context and evidence. These are task templates, not executed reviews. Reviewers remain read-only; do not implement, edit, run commands, delegate or merge.
 
-**Challenge:**
+**Challenge:** Act as Crux, independently of the author. Read AGENTS.md, this guide and .agents/crux.md. Challenge <issue/contract> against <branch/SHA>. Supply <current issue/comments/blockers, applicable parent plan/protocol, required planning documents and prior adjudication>. Trace owners, alternatives, acceptance evidence and non-goals. Return readiness, material blockers, observations and limits.
 
-> Act as Crux, independently of the author. Read AGENTS.md and
-> .agents/crux.md. Challenge <issue> against <delivery branch and SHA>.
-> Inputs: <current issue/comments and native blocker snapshot>, <applicable parent
-> plan, approved protocol and required planning documents>, <prior adjudication/report>.
-> Trace current owners and map every acceptance criterion to evidence. Preserve
-> the issue's non-goals.
-> Report readiness, material blockers, nonblocking observations and proof limits.
-> Do not edit files or issues, implement, run commands or approve a PR.
+**Adjudication and implementation:** Use <challenge report> at <baseline SHA>. Adjudicate findings with reasons, owners and proof limits; escalate material changes. Implement only <accepted contract/non-goals> once ready; record actual commands/output, fault evidence and limitations at <candidate SHA>. Preserve authorization and gates.
 
-**Adjudication and implementation:**
+**Final review or targeted recheck:** Act as Axiom in a separate non-author run. Read AGENTS.md, this guide and .agents/axiom.md. Supply <PR, base/head SHAs, changed files/diff, accepted contract/adjudication, manifest, evidence checker output, prior verdict and affected scope if rechecking>. Assess the actual candidate, required Prism review, blockers, observations and proof gaps; return current code verdict, CI evidence and merge authority separately.
 
-> Use <challenge report> at <baseline SHA>. Record ACCEPT / REJECT / DEFER /
-> NEEDS EVIDENCE for each finding with reasons and owner. Escalate material
-> scope/authority conflicts. Once READY under the existing gates, implement only
-> <accepted authorized contract>; exclusions: <non-goals>. Record actual check
-> output, required failure controls and limitations for <candidate SHA>. Do not
-> change roadmap issue bodies or merge without their existing authorization.
-
-**Final review:**
-
-> Act as Axiom in a separate non-author run. Read AGENTS.md and .agents/axiom.md.
-> Review <PR> from <base SHA> to <head SHA>; changed files: <list>; diff: <path>.
-> Accepted contract/adjudication: <paths>; evidence: <commands, output, manifest, check:pr-evidence result>.
-> Verify the target, contract and evidence. State if Product & UX Review is
-> REQUIRED or NOT REQUIRED, with a reason. Separate defects, missing checks
-> and nonblocking observations.
-> Return the revision-bound code verdict, CI evidence and merge-authority status.
-> Do not edit files/issues, run commands or merge.
-
-**Product review (direct request or Axiom referral):**
-
-> Act as Prism. Read AGENTS.md and .agents/prism.md.
-> Review <PR> from <base SHA> to <head SHA>. Read the accepted contract and
-> captured user output. Compare the experience with a simpler option and no
-> change. Separate material defects from style preferences. Return APPROVED /
-> CHANGES REQUIRED / REVIEW INCOMPLETE. Do not edit, run commands or merge.
+**Product review:** Act as Prism in a separate non-author run. Read AGENTS.md, this guide and .agents/prism.md. Supply <PR, base/head SHAs, accepted contract, diff and captured user output, prior verdict/affected scope if rechecking>. Compare current experience, simpler option and no change. Return user impact, material defects, observations and revision-bound verdict.
