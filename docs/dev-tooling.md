@@ -54,7 +54,7 @@ CI installs the same versions. Do not upgrade one side alone.
 | `npm run check:issue-refs` | Repository paths cited in tracker issues; on demand, not a gate (see [`tracker-workflow.md`](tracker-workflow.md)) | `gh` |
 | `npm run check:pr-evidence` | A pull request body's head/base claims against the live PR, plus opt-in scans for removed user-visible phrases; on demand, not a gate (see [`testing-coverage.md`](testing-coverage.md#revision-bound-pr-evidence)) | `gh`, git |
 | `npm run toolbox:doctor` | Tool availability and install hints | none |
-| `npm run test:quick` | Quick local tier: typecheck + root tests minus the four heavy files (see `scripts/test-quick.mjs`) | `npm ci` |
+| `npm run test:quick` | Default local tier: typecheck + root tests minus four heavy files, plus module tests (see `scripts/test-quick.mjs`) | `npm ci` |
 | `scripts/git-hooks/pre-push` | Optional pre-push gate running `test:quick` plus the fast gates (`check:ast`, `check:duplication`, `check:complexity`); enable with `git config core.hooksPath scripts/git-hooks`, bypass with `--no-verify` | `npm ci` |
 
 The pull request template follows the shape of the `pr` skill — Summary,
@@ -302,8 +302,12 @@ See [revision-bound PR evidence](testing-coverage.md#revision-bound-pr-evidence)
 ## Before you verify a change
 
 The smallest useful check covers the change's **blast radius**, not only the file
-you edited. For the changes below a targeted test cannot see the coupling, so run
-`npm test` first and narrow afterwards:
+you edited. Run `npm run test:quick` and applicable affected tests and fast quality
+checks before pushing. Run `npm test` first for coupled config, threshold and
+measurement-policy changes; run full local release verification when required by the
+[coverage contract](testing-coverage.md#local-feedback-and-ci-qualification).
+Ordinary edits to measured source files need the applicable quality checks, not
+an automatic duplicate of full CI qualification:
 
 | If the change… | Check this before trusting a targeted run |
 | --- | --- |
@@ -311,7 +315,7 @@ you edited. For the changes below a targeted test cannot see the coupling, so ru
 | adds or edits a file under a measured path (root `*.ts`, `*.mjs`, `*.cjs`, `ui/`, `scripts/`, `tests/`) | `npm run check:complexity`: a new file must stay within the absolute new-file budgets and target scope maxima. No baseline is regenerated or committed. |
 | changes a number the docs state | Every place that quotes it — the ADR, this guide, a committed audit — in the same commit. A stale quote is a defect, not a lag. |
 | adds a gate command | The gate inventory test, and a command-table row. A prose mention does not make a gate "documented". |
-| runs `npm test` with uncommitted work | Commit or stash first: the acceptance contract fails a dirty candidate by design (`candidate-stable`), which looks like a regression and is not one. |
+| runs full release verification | Use a clean, frozen candidate: the acceptance contract fails a dirty candidate by design (`candidate-stable`). |
 
 When a check can be wrong in two directions, prove it goes red before believing
 it when it is green. A negative result from an unvalidated harness is not

@@ -54,7 +54,7 @@ Use independent reviews at the required decision and delivery boundaries, not ev
 
 ## Verification
 
-Follow the [coverage contract](docs/testing-coverage.md), including its revision-bound `npm run verify:release` manifest, and [tooling](docs/dev-tooling.md#before-you-verify-a-change). Prefer deterministic fake-provider/registry tests and actual affected boundaries. Run `npm run test:quick` locally (red means do not push); run touched heavy files directly. Config, threshold and measured-tree changes need the full suite first. Run relevant checks before completion, including `npm test` and `npm run typecheck`; CI owns full-suite validation. Optional pre-push checks are documented in tooling.
+Follow the [coverage contract](docs/testing-coverage.md) and [tooling](docs/dev-tooling.md#before-you-verify-a-change). Prefer deterministic fake-provider/registry tests and actual affected boundaries. Run `npm run test:quick` locally (includes typecheck; red means do not push), affected tests outside that tier, and applicable fast quality checks. Run the full local suite for coupled config, threshold or measurement-policy changes; run full local release verification when the coverage contract requires it. CI owns full qualification. Do not repeat full local verification solely to duplicate valid CI evidence.
 
 For Pi UI/routing changes run applicable `npm run test:ui` and `npm run test:ui:reliability`; retain required smoke screenshots. For landing/docs HTML run `git diff --check`; use semantic HTML, native disclosure where suitable, desktop/narrow browser captures for layout/animation changes and reduced-motion support.
 
