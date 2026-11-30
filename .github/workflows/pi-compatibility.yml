@@ -80,6 +80,11 @@ jobs:
           tests/integration/native-faux-provider.test.mjs
           tests/integration/native-faux-lifecycle.test.mjs
           tests/integration/native-tool-continuation.test.mjs
+      - name: Run registered Auto failover and continuation tests
+        run: >-
+          node --test --experimental-strip-types
+          tests/integration/reliability-v2-auto.test.mjs
+          tests/integration/auto-virtual.test.mjs
       - name: Upload compatibility evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
