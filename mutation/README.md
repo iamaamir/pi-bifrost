@@ -139,10 +139,11 @@ surviving mutant is expected rather than informative:
   and 18 consumers). But a mutant in a helper invalidates the suite that depends on
   it. The binding is broad and the signal is diffuse.
 
-As of writing, the config targets 5 of the 55 bindable root modules. These sizes are
-worth a start, smallest first: `inline-override.ts` (41 lines, 1 bound test),
-`virtual-override.ts` (52), `reliability-v2-routing.ts` (53),
-`reliability-observation-projection.ts` (70).
+At base `ed87438`, 57 root `.ts` files had direct test consumers, and six of
+them were configured targets. Run `node mutation/run.mjs --list` for the current
+inventory. These sizes are worth a start, smallest first: `inline-override.ts`
+(41 lines, 1 bound test), `virtual-override.ts` (52),
+`reliability-v2-routing.ts` (53), `reliability-observation-projection.ts` (70).
 
 ## The binding is derived, never listed
 
@@ -261,10 +262,12 @@ wall clock ~= reserveMinutes (12) + longest lane
 lanes       = MATRIX.maxParallel (8), matching the workflow's max-parallel
 ```
 
+Captured at base `ed87438`:
+
 ```bash
 node mutation/workflow.mjs plan
-# matrix legs: 10 (concurrency 4)
-# projected wall clock: 25.6m of the 60m planning budget, 2 wave(s) of 10 leg(s) across 8 lanes (per-leg hard bound 48m)
+# matrix legs: 11 (concurrency 4)
+# projected wall clock: 25.6m of the 60m planning budget, 2 wave(s) of 11 leg(s) across 8 lanes (per-leg hard bound 48m)
 ```
 
 `projectWallClock()` packs legs through those lanes in one possible dispatch
@@ -275,17 +278,17 @@ value is a projection assumption, not a dispatch guarantee. A different order ca
 produce a longer wall clock than the projection. This is why the number is a
 planning objective. The old formula was `max(leg) + reserve`. It assumed that
 every leg started at once, so it was exact only while the leg count is at or below
-the lane count. With four shards per target the plan produces 40 legs:
+the lane count. With four shards per target the plan produces 44 legs:
 
 ```
 SHARDS=4 node mutation/workflow.mjs plan
-# matrix legs: 40 (concurrency 4)
-# projected wall clock: 17.1m of the 60m planning budget, 5 wave(s) of 40 leg(s) across 8 lanes
+# matrix legs: 44 (concurrency 4)
+# projected wall clock: 17.4m of the 60m planning budget, 6 wave(s) of 44 leg(s) across 8 lanes
 ```
 
-The old `max(leg) + reserve` formula gives 15.4m for this case. The difference is
-the wait before the dispatch of the legs of the large modules, which the matrix
-lists last. A test asserts that `MATRIX.maxParallel` matches the workflow, so the
+The old `max(leg) + reserve` formula counts only the longest leg and the reserve.
+The difference is the wait before the dispatch of the legs of the large modules,
+which the matrix lists last. A test asserts that `MATRIX.maxParallel` matches the workflow, so the
 two cannot drift.
 
 `ciSlowdownFactor: 3` converts a 10-core local measurement into an estimate for a
