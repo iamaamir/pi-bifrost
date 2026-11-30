@@ -19,6 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         pi:
+          - "1.0.1"
           - "1.3.0"
           - "1.4.0"
     steps:
@@ -44,20 +45,26 @@ jobs:
           if [ "$PI_VERSION" != "1.4.0" ]; then
             npm install --no-save --package-lock=false --no-audit --no-fund \
               "@earendil-works/pi-ai@$PI_VERSION" \
-              "@earendil-works/pi-coding-agent@$PI_VERSION"
+              "@earendil-works/pi-coding-agent@$PI_VERSION" \
+              "@earendil-works/pi-agent-core@$PI_VERSION" \
+              "@earendil-works/pi-codemode@$PI_VERSION" \
+              "@earendil-works/pi-mcp@$PI_VERSION" \
+              "@earendil-works/pi-telemetry@$PI_VERSION" \
+              "@earendil-works/pi-tui@$PI_VERSION"
           fi
-          test "$(node -p "require('./node_modules/@earendil-works/pi-ai/package.json').version")" = "$PI_VERSION"
-          test "$(node -p "require('./node_modules/@earendil-works/pi-coding-agent/package.json').version")" = "$PI_VERSION"
           if [ -n "$(git status --porcelain)" ]; then
             git status --porcelain
             echo "compatibility install changed tracked files" >&2
             exit 1
           fi
-      - name: Record installed versions
+      - name: Validate and record installed Pi family
         env:
           PI_VERSION: ${{ matrix.pi }}
+        shell: bash
         run: |
-          node -p "JSON.stringify({ expected: process.env.PI_VERSION, node: process.version, piAi: require('./node_modules/@earendil-works/pi-ai/package.json').version, piCodingAgent: require('./node_modules/@earendil-works/pi-coding-agent/package.json').version }, null, 2)" | tee "$RUNNER_TEMP/pi-compatibility-versions.json"
+          npm query '*' --json | node scripts/check-pi-compatibility.mjs \
+            "$PI_VERSION" "$(npm --version)" "$(git rev-parse HEAD)" \
+            | tee "$RUNNER_TEMP/pi-compatibility-versions.json"
       - name: Typecheck against the matrix Pi version
         run: npm run typecheck
       - name: Run native SDK, process, and package consumer tests
