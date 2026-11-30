@@ -59,7 +59,15 @@ Preview reports:
 
 Preview reports the route without starting the generation turn or activating the selected model. It runs the normal tier pipeline. An enabled prompt, TypeSafe/Jev, or Pi-native classifier can receive the preview prompt and incur classifier usage. A tier name in the preview prompt stays literal; preview does not accept a tier override, so inspect a tier's candidates in configuration instead.
 
-For local-only preview, disable the classifier first. This change lasts for the current Pi session only:
+For a local-only preview of one request, add `--offline` before the prompt:
+
+```text
+/bifrost preview --offline your prompt
+```
+
+`--offline` uses only the local cache, rules, and default tier for that request. It does not send the prompt to a classifier for that request. It does not change the session classifier setting, generate a response, or activate a model.
+
+To keep every preview local-only in the current Pi session, disable the classifier first:
 
 ```text
 /bifrost classifier off
