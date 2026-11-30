@@ -289,23 +289,25 @@ export async function runProbe(
       results[i] = result;
       completed++;
       reportProbeResult(runId, result);
-      onProgress?.(completed, total, result);
+      try { onProgress?.(completed, total, result); }
+      catch (error) {
+        // A synchronous callback failure must revoke authority before another worker starts.
+        if (!failureController.signal.aborted) failureController.abort(error);
+        throw error;
+      }
     }
   }
 
   // Use minimum of requested concurrency and total models, but at least 1
   const effectiveConcurrency = Math.max(1, Math.min(concurrency, total));
-  const workers = Array.from({ length: effectiveConcurrency }, () => worker().catch((error: unknown) => {
-    // Revoke sibling work before the aggregate publishes terminal failure.
-    if (!failureController.signal.aborted) failureController.abort(error);
-    throw error;
-  }));
+  const workers = Array.from({ length: effectiveConcurrency }, () => worker());
   try {
     await Promise.all(workers);
   } catch (error) {
+    // Abort races the provider response, so workers finish locally even if transport ignores abort.
+    await Promise.allSettled(workers);
     const partial = results.filter((result): result is ProbeResult => result !== undefined);
     reportProbeCompletion(runId, partial, catalog.length, { cache: "not_written", cacheReason: "worker_failed" });
-    // A noncooperative transport may settle later; its worker cannot publish effects.
     throw error;
   }
 
@@ -403,11 +405,14 @@ async function probeOne(
         return base;
       }
       if (!text) {
-        const fallbackText = await promptWithSession(model, PROBE_PROMPT, {
-          cwd: ctx.cwd,
-          systemPrompt: "You are a model probe. Reply with only the result.",
-          signal: controller.signal,
-        });
+        const fallbackText = await Promise.race([
+          promptWithSession(model, PROBE_PROMPT, {
+            cwd: ctx.cwd,
+            systemPrompt: "You are a model probe. Reply with only the result.",
+            signal: controller.signal,
+          }),
+          new Promise<never>((_, reject) => { removeAbortListener = rejectOnAbort(reject); }),
+        ]);
         if (controller.signal.aborted) {
           base.status = signal?.aborted ? "skipped" : "timeout";
           return base;
