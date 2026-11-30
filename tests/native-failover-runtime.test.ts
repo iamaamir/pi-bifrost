@@ -139,6 +139,18 @@ for (const mode of [1, 2] as const) {
   });
 }
 
+for (const mode of [1, 2] as const) {
+  test(`native V${mode} adapter never selects B when queued work already invalidates authority`, async () => {
+    await withNativeRetry(async ({ retry, queue, b, store }) => {
+      queue();
+      // Pi may retain its own sticky retry or reject the boundary; neither grants B.
+      const result = await retry().then(route => route.model, () => undefined);
+      assert.notEqual(result, b, "entry-time queued activity must not authorize B");
+      if (mode === 2) assert.ok(receipts(store).every(([model]) => model === "fixture-a/failed"));
+    }, mode);
+  });
+}
+
 test("native adapter admits B only after fresh A settlement", async () => {
   await withNativeRetry(async ({ b, retry, store }) => {
     assert.equal((await retry()).model, b);
@@ -303,6 +315,43 @@ test("native adapter releases only its acquired provider trial when cancellation
       assert.deepEqual(providerLease(provider, "fixture-other"), foreignLease);
       assert.deepEqual(receipts(store), [["fixture-a/failed", "failure"], ["fixture-b/healthy", "cancelled"]]);
     } finally { await provider.releaseTrial(foreign.claim); }
+  });
+});
+
+test("native adapter cancels B receipt even when its provider trial release fails", async t => {
+  await withNativeRetry(async ({ cwd, retry, store, queue }) => {
+    const provider = await seedProviderTrial(cwd, "fixture-b");
+    await seedProviderTrial(cwd, "fixture-other");
+    const foreign = await provider.claimTrial("fixture-other");
+    assert.ok(foreign.allowed && foreign.claim);
+    const foreignLease = providerLease(provider, "fixture-other");
+    const claimTrial = ProviderCooldownStore.prototype.claimTrial;
+    const releaseTrial = ProviderCooldownStore.prototype.releaseTrial;
+    const acquired = t.mock.method(ProviderCooldownStore.prototype, "claimTrial", async function (this: ProviderCooldownStore, ...args: Parameters<typeof claimTrial>) {
+      const result = await claimTrial.apply(this, args);
+      assert.equal(args[0], "fixture-b");
+      assert.ok(result.allowed && result.claim);
+      queue(); // Provider claim remains valid; the native authority does not.
+      return result;
+    });
+    const release = t.mock.method(ProviderCooldownStore.prototype, "releaseTrial", async function (this: ProviderCooldownStore, claim: Parameters<typeof releaseTrial>[0]) {
+      assert.equal(claim.providerId, "fixture-b");
+      throw new Error("fixture provider release failed");
+    });
+    try {
+      await assert.rejects(retry, /native failover authority or projection changed/);
+      assert.equal(acquired.mock.callCount(), 1);
+      assert.equal(release.mock.callCount(), 1);
+      assert.deepEqual(receipts(store), [["fixture-a/failed", "failure"], ["fixture-b/healthy", "cancelled"]]);
+      assert.ok(Object.values(store.readSnapshot().scopes).every(scope => scope.lease === undefined));
+      const owned = providerLease(provider, "fixture-b");
+      assert.ok(owned && owned.expiresAt <= Date.now() + 120_000, "unconfirmed provider release must leave only a bounded trial");
+      assert.deepEqual(providerLease(provider, "fixture-other"), foreignLease);
+    } finally {
+      release.mock.restore();
+      acquired.mock.restore();
+      await provider.releaseTrial(foreign.claim);
+    }
   });
 });
 
