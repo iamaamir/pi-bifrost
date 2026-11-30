@@ -1,5 +1,7 @@
 # Centralized Command Registry
 
+> **Historical record — implemented.** The design was delivered by merged [PR #21](https://github.com/iamaamir/pi-bifrost/pull/21) on 2026-10-05. The status and branch details below are the original revision-3 snapshot.
+
 Status: draft for review (revision 3)
 Date: 2026-10-04
 Branch: `refactor/command-registry` (stacked on `chore/no-agent-attribution`, PR #20)

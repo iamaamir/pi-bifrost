@@ -46,11 +46,12 @@ Label-triggered mutation is diagnostic and is not a required status check.
 
 ## Schedule
 
-The workflow declares `on: schedule: - cron: "23 4 * * *"` (one daily run,
-off the documented top-of-hour load window). Scheduled workflows will only run
-on the default branch; `v2` is not the default branch, so nightly activation
-remains pending until this workflow file is adopted onto `main`. There is no
-active cron today, and this branch does not claim one.
+The workflow declares `on: schedule: - cron: "23 4 * * *"` (04:23 UTC daily,
+off the documented top-of-hour load window). It also declares `push` to `main`,
+`pull_request` for opened, synchronize, reopened, labeled and unlabeled events,
+and `workflow_dispatch`. GitHub runs scheduled workflows from the default
+branch, which is `main` at this revision. That is a configured trigger, not
+proof of a completed run. Check the Actions history for actual runs.
 
 ## What a campaign attempt runs
 
@@ -64,9 +65,11 @@ active cron today, and this branch does not claim one.
   typecheck`, native SDK/process tests, and the installed-package consumer test.
 
 Mutation measurement is not a campaign attempt and not part of this workflow. It
-runs nightly in [`.github/workflows/mutation.yml`](../.github/workflows/mutation.yml)
-as a scheduled measurement. The measurement starts one matrix job for each module.
-See [`mutation-testing.md`](mutation-testing.md).
+runs nightly at `cron: "47 4 * * *"` (04:47 UTC) from the default branch in
+[`.github/workflows/mutation.yml`](../.github/workflows/mutation.yml). That workflow
+also supports manual dispatch and the `ci:mutation` PR-label route. The planner
+starts one matrix job for each planned leg. See
+[`mutation-testing.md`](mutation-testing.md).
 
 ## fast-check seeds
 

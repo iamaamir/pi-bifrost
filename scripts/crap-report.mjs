@@ -42,8 +42,8 @@
  * Precedence: CLI flag > package.json "crap" block > built-in default.
  *
  * The report reads the configured coverage file, produced by
- * `npm run test:coverage`, and analyzes TypeScript files (default:
- * top-level *.ts package sources).
+ * `npm run test:coverage`, and analyzes TypeScript files (default: runtime
+ * *.ts at the root and under modules/, excluding *.d.ts and tests subtrees).
  *
  * Usage:
  *   node scripts/crap-report.mjs [--threshold N] [--fail-above N] [--all]

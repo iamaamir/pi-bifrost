@@ -80,7 +80,7 @@ Before requesting or refreshing review, compare the body with the live revision:
 
 Historical base claims (`Original base`, `Rebased onto`, `Rebase targets`) are checked as ancestors of the head. Other base claims are treated as the current base and must match the live base exactly. A declared revision with no valid SHA is a malformed claim and fails. A PR that declares no revision is not a failure.
 5. Re-capture screenshots and text evidence on the final head. If a capture is from an earlier head, label it prior-head and state why it remains representative. Never present a prior-head capture as final-head evidence.
-5. Record the original base and final head in Verification, and re-run the check after any push that changes the head.
+6. Record the original base and final head in Verification, and re-run the check after any push that changes the head.
 
 The check does not edit the body and does not replace review.
 

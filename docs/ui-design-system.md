@@ -2,6 +2,8 @@
 
 Bifrost interfaces help users understand what the router is doing, why, and what they can change. Show the answer first. Distinguish what is active, what is proposed, and what happened. Build on Pi’s theme and controls. Leave its editor and footer intact.
 
+When you need backlog status, see the [UI enhancement backlog](ui-enhancements.md). Entries marked `Next` are proposals, not implementation approval.
+
 ## Foundations
 
 ### Hierarchy and spacing
