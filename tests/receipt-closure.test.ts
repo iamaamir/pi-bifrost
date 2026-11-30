@@ -68,6 +68,35 @@ function installLateClaimGate(admissionGate: ReturnType<typeof gate>) {
   return () => assert.ok(released, "exact claim released by its original owner");
 }
 
+function installFinalFenceChange(ctx: ExtensionContext, renew: typeof ReliabilityV2Store.prototype.renew) {
+  ReliabilityV2Store.prototype.renew = async function (...args) {
+    const result = await renew.apply(this, args);
+    const session = ctx.sessionManager as { getHeader: () => { id: string } };
+    session.getHeader = () => {
+      queueMicrotask(() => { session.getHeader = () => ({ id: "session-2" }); });
+      return { id: "session-1" };
+    };
+    return result;
+  };
+}
+
+async function inspectAffinity(command: (args: string, ctx: ExtensionContext) => Promise<void>, ctx: ExtensionContext) {
+  const output: string[] = [];
+  const original = console.error;
+  console.error = (...values: unknown[]) => { output.push(values.map(String).join(" ")); };
+  try { await command("inspect --json", ctx); }
+  finally { console.error = original; }
+  const marker = output.find((line) => line.startsWith("[bifrost-json] "));
+  assert.ok(marker, "affinity inspection emitted");
+  const affinity = (JSON.parse(marker.slice("[bifrost-json] ".length)) as { affinity: { anchor?: unknown } }).affinity;
+  assert.ok(affinity, "inspect reports actual affinity state");
+  return affinity;
+}
+
+async function assertAffinityUnchanged(scenario: string, command: (args: string, ctx: ExtensionContext) => Promise<void>, ctx: ExtensionContext, before: unknown) {
+  if (scenario !== "active") assert.deepEqual(await inspectAffinity(command, ctx), before, "no affinity state changed");
+}
+
 async function finishAttempt(args: {
   scenario: string; attempt: Promise<{ model: unknown }>; model: unknown;
   settle: () => Promise<unknown>; closingGate: ReturnType<typeof gate>;
@@ -89,11 +118,11 @@ async function finishAttempt(args: {
   if (scenario === "active") assert.equal((await attempt).model, model);
   else await assert.rejects(attempt, /receipt|boundary|aborted|cancelled|stale/i);
   if (settling) await settling;
-  if (scenario === "cancelled" || scenario === "parked-cancel" || scenario === "parked-owner") await settle();
+  if (["cancelled", "parked-cancel", "parked-owner", "final-fence"].includes(scenario)) await settle();
 }
 
 describe("registered Auto receipt continuation authority", () => {
-  for (const scenario of ["active", "closing", "retired", "admission", "late-claim", "renewal", "parked-cancel", "parked-owner", "owner", "cancelled"] as const) {
+  for (const scenario of ["active", "closing", "retired", "admission", "late-claim", "renewal", "parked-cancel", "parked-owner", "final-fence", "owner", "cancelled"] as const) {
     it(`guards ${scenario} receipt continuation without stale effects`, async () => {
       const cwd = mkdtempSync(join(tmpdir(), "bifrost-closure-"));
       directories.push(cwd);
@@ -162,6 +191,8 @@ describe("registered Auto receipt continuation authority", () => {
         const seededKey = modelScopeKey("fixture/target");
         seeded.scopes[seededKey] = { generation: 1, failures: [Date.now() - 1_000], openUntil: Date.now() - 1 };
         writeFileSync(reliabilityV2Path(cwd), JSON.stringify(seeded));
+        const affinityBefore = await inspectAffinity(command!, ctx);
+        assert.equal(affinityBefore.anchor, undefined, "initial affinity anchor absent");
         const first = { model: ctx.model, reason: "user", thinkingLevel: "low", messages: [user] } as unknown as ModelRouteRequest;
         const firstRoute = definition!.route as (request: ModelRouteRequest, ctx: ExtensionContext) => Promise<{ model: unknown }>;
         assert.equal((await firstRoute(first, ctx)).model, model);
@@ -203,12 +234,14 @@ describe("registered Auto receipt continuation authority", () => {
             return originalRenew.apply(this, args);
           };
         }
+        if (scenario === "final-fence") installFinalFenceChange(ctx, originalRenew);
         if (scenario === "owner") {
           (ctx.sessionManager as { getHeader: () => { id: string } }).getHeader = () => ({ id: "session-2" });
         }
         if (scenario === "cancelled") controller.abort();
         const attempt = route(continuation);
         await finishAttempt({ scenario, attempt, model, settle, closingGate, admissionGate, renewalGate, controller, ctx, settling });
+        await assertAffinityUnchanged(scenario, command!, ctx, affinityBefore);
         assertLateRelease();
         if (unrelated) {
           assert.ok(providerStore.readSnapshot().scopes[modelScopeKey(providerScopeModelKey("trial", "unrelated"))]?.lease,
