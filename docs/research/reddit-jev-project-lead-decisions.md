@@ -4,7 +4,7 @@
 
 - Bifrost remains configuration-first router. Native Pi model activation. No proxy, orchestration, hidden scoring, automatic replay, provider-specific defaults, or override bypass. [`AGENTS.md`](../../AGENTS.md), [`docs/product-philosophy.md`](../product-philosophy.md)
 - TypeSafe/Jev is implemented opt-in tier judgment. Bifrost owns candidates, health, strategy, fallback; Pi activates exact model. [`docs/jev-typesafe-architecture.md`](../jev-typesafe-architecture.md)
-- ADR 0007 and ADR 0019 remain proposed. No behavior approval follows from research. [`docs/adr/0007-decision-traces.md`](../adr/0007-decision-traces.md), [`docs/adr/0019-session-sticky-routing.md`](../adr/0019-session-sticky-routing.md)
+- ADR 0007 was proposed when this research was recorded. It is now accepted for the narrowed M0b scope; the wider proposal remains deferred. ADR 0019 remains proposed. No behavior approval follows from research. [`docs/adr/0007-decision-traces.md`](../adr/0007-decision-traces.md), [`docs/adr/0019-session-sticky-routing.md`](../adr/0019-session-sticky-routing.md)
 
 ## Decisions approved now
 

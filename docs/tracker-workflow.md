@@ -1,6 +1,6 @@
 # Tracker workflow
 
-How Bifrost's GitHub issues, sub-issues, dependencies, milestones and project board are read and written by agents. The delivery plan lives in the issue tracker; `roadmap-next.md` holds the requirement IDs the tickets cite.
+How Bifrost's GitHub issues, sub-issues, dependencies, milestones and project board are read and written by agents when a task uses the tracker. Delivery sequencing is recorded in issue text in some tracker work. `roadmap-next.md` is a local-only requirement source, not a committed file.
 
 Each command below was run against `iamaamir/pi-bifrost`. Read the object again before you use its result.
 
@@ -32,14 +32,14 @@ After any write, verify from the object, not from a listing.
 
 ## Write
 
-Blocking edges are native. Add and remove them on the blocked issue:
+For tasks and waves governed by this workflow, add and remove native blocking edges on the blocked issue:
 
 ```bash
 gh issue edit 153 -R iamaamir/pi-bifrost --add-blocked-by 149,150
 gh issue edit 153 -R iamaamir/pi-bifrost --remove-blocked-by 150
 ```
 
-Keep the body's `## Blocked by` list in step with the native edges. Neither is generated from the other, so both must be updated.
+Keep the body's `## Blocked by` list in step with the native edges. Neither is generated from the other, so both must be updated. Text-only sequencing was observed in other tracker work. That observation does not change this requirement. Follow the applicable accepted task contract when one exists.
 
 Parent/child attachment needs the child's database id, not its number:
 
@@ -71,7 +71,7 @@ Do not skip step 3. A transform that re-read the originals instead of the staged
 
 ## Citation rule
 
-A citation must be readable by the agent doing the work. Repository sources are committed by default, but `roadmap-next.md` is deliberately local-only: it is the requirement source for these tickets and is never published.
+A citation must be readable by the agent doing the work. Repository sources are committed by default, but `roadmap-next.md` is deliberately local-only: it is the requirement source for these tickets and is never published. A fresh clone cannot read it, so treat it as private context and not as committed authority.
 
 `node scripts/check-issue-refs.mjs --ref v2 <issue>…` checks every repository path cited in the given issues.
 

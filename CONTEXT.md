@@ -28,7 +28,7 @@ A string that resolves to models in pi's registry. Two forms: exact `provider/id
 Freeze the current model and stop automatic routing. Triggered automatically when the user runs `/model`, or manually via `/bifrost pin`. Reversed by `/bifrost unpin`.
 
 **Config layer**:
-One of four config sources merged in order: extension default → global (`~/.pi/agent/`) → project-local (`.pi/`) → project root. Later layers override earlier ones. The rules file (`bifrost-routes.json`) is loaded separately and overrides inline `rules` in `bifrost.json`.
+One of three writable runtime config sources merged in order: global (`~/.pi/agent/bifrost.json`) → workspace (`bifrost.json` in the workspace root) → project-local (`.pi/bifrost.json`). Later layers override earlier ones. The bundled `bifrost.json` is an initialization template and is not loaded as a runtime layer. The rules file (`bifrost-routes.json`) is loaded separately and overrides inline `rules` in `bifrost.json`.
 
 **Classification cache**:
 Persisted cache stores `(normalizedPrompt, tier)` pairs in `.pi/bifrost-cache.jsonl`. Exact ordered prompt matches are the default. Set `cache.threshold` below `1` to opt into fuzzy Jaccard token-set matching. Cache hits skip the classifier. Eviction is LRU by last-use timestamp.
