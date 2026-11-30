@@ -36,6 +36,14 @@ export function canonicalModelId(value: unknown): value is string {
     && boundedId(value.slice(separator + 1), MAX_PROVIDER_MODEL_ID);
 }
 
+export function safeRevision(value: unknown): value is number {
+  return Number.isSafeInteger(value) && typeof value === "number" && value >= 0;
+}
+
+export function safeEpoch(value: unknown): value is number {
+  return Number.isSafeInteger(value) && typeof value === "number" && value >= 0 && value <= 8.64e15;
+}
+
 export function validScope(scope: EconomicScope): boolean {
   if (!scope || typeof scope !== "object") return false;
   if (scope.kind === "model") return canonicalModelId(scope.model);
