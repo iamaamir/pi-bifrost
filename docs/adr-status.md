@@ -31,6 +31,6 @@ A status describes the decision recorded in the ADR. It does not prove that curr
 
 ## Numbers without a published ADR
 
-Numbers 0016, 0017, 0018, 0020 and 0022 have no ADR tracked in Git. Tracked documents that mention these numbers record historical context only. Do not treat a mention as access to a decision or as proof of acceptance. Two local-only, ignored files also use the number 0020 in this checkout; neither is tracked, so the collision has no public effect. Renumbering private files is deferred to the owner.
+Numbers 0016, 0017, 0018, 0020 and 0022 have no ADR tracked in Git. Tracked documents that mention these numbers record historical context. The referenced decisions are unavailable here, so this repository cannot verify their content or authority. Do not treat a mention as access to a decision or as proof of acceptance. Local-only files are outside this index, and a collision among them has no public effect. Private renumbering remains an owner decision.
 
 The repository ignores new files under `docs/adr/`. Adding a public ADR requires tracking the file explicitly. This index covers tracked ADRs only.
