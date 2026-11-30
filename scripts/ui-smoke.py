@@ -8,8 +8,10 @@ import pty
 import re
 import select
 import signal
+import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import threading
@@ -449,78 +451,238 @@ def stop_process(proc: subprocess.Popen[str]) -> None:
         proc.wait(timeout=2)
 
 
-def process_group_empty(pgid: int) -> bool:
-    """True when no process remains in pgid. ESRCH means the group is gone."""
+@dataclass
+class ProcessGroupOwner:
+    """Lifetime-bound ownership anchor for a supervised process group.
+
+    The sentinel is a process we spawned in the same session+process group and
+    keep alive until cleanup is positively verified. While sentinel is alive,
+    the PGID cannot be reused by the OS. All group signals are gated on
+    sentinel ownership checks, so a reused PGID cannot be signaled.
+    """
+
+    pgid: int
+    sentinel: subprocess.Popen[bytes]
+
+
+def process_group_members(pgid: int) -> set[int] | None:
+    """Return PIDs currently in pgid, or None when membership cannot be verified."""
     try:
-        os.killpg(pgid, 0)
-    except ProcessLookupError:
-        return True
-    except PermissionError:
+        result = subprocess.run(
+            ["ps", "-o", "pid=", "-g", str(pgid)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        # ps may return nonzero when group is gone; confirm via killpg probe.
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return set()
+        except (PermissionError, OSError):
+            return None
+        return None
+    members: set[int] = set()
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if line.isdigit():
+            members.add(int(line))
+    return members
+
+
+def process_group_owned(owner: ProcessGroupOwner) -> bool:
+    """True only while our sentinel handle still anchors the original PGID."""
+    if owner.sentinel.poll() is not None:
         return False
-    return False
+    try:
+        return os.getpgid(owner.sentinel.pid) == owner.pgid
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return False
+
+
+def signal_process_group(
+    owner: ProcessGroupOwner, sig: signal.Signals, *, include_sentinel: bool = False
+) -> None:
+    """Signal owned group members. No-op when ownership is lost.
+
+    SIGTERM can be sent group-wide because the sentinel ignores it. SIGKILL
+    must not kill the sentinel while it anchors ownership, so escalation
+    signals non-sentinel members individually after verifying group membership.
+    """
+    if not process_group_owned(owner):
+        return
+    if include_sentinel:
+        with suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(owner.pgid, sig)
+        return
+    # Sentinel must survive to keep the PGID bound; enumerate members instead.
+    members = process_group_members(owner.pgid)
+    if members is None:
+        return
+    for pid in sorted(members):
+        if pid == owner.sentinel.pid:
+            continue
+        if not process_group_owned(owner):
+            return
+        try:
+            if os.getpgid(pid) != owner.pgid:
+                continue
+        except (ProcessLookupError, OSError):
+            continue
+        with suppress(ProcessLookupError, PermissionError, OSError):
+            os.kill(pid, sig)
+
+
+def release_process_group_owner(owner: ProcessGroupOwner) -> None:
+    """Release the sentinel after cleanup is verified or abandoned safely."""
+    if owner.sentinel.poll() is None:
+        with suppress(ProcessLookupError, PermissionError, OSError):
+            owner.sentinel.kill()
+    with suppress(subprocess.TimeoutExpired, OSError):
+        owner.sentinel.wait(timeout=2)
 
 
 def stop_process_group(
-    proc: subprocess.Popen[bytes],
-    pgid: int | None,
+    owner: ProcessGroupOwner | None,
     *,
     term_timeout: float = 3.0,
     kill_timeout: float = 2.0,
     poll_interval: float = 0.05,
 ) -> tuple[bool, str]:
-    """Stop a process group and wait until its leader and group are gone.
+    """Stop a supervised process group and verify only the sentinel remains.
 
-    Returns (ok, detail). Caller should preserve fixtures and fail when not ok.
-    Limits: descendants that escape into a new session/process group are not
-    discoverable portably; pgid reuse after the group empties is outside our
-    control, so signaling stops once the original pgid probes empty.
+    Returns (ok, detail). Caller must preserve fixtures and fail when not ok.
+    Ownership is lifetime-bound by the sentinel: while it is alive in the
+    original PGID, that PGID cannot be reused. Cleanup never signals after
+    ownership is lost. Escaped-session descendants are outside the owned PGID
+    and remain an explicit, documented limit.
     """
-    if pgid is None:
-        try:
-            proc.wait(timeout=term_timeout)
-            return True, "leader exited"
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            try:
-                proc.wait(timeout=kill_timeout)
-                return True, "leader killed after timeout"
-            except subprocess.TimeoutExpired:
-                return False, "leader did not exit after SIGKILL"
+    if owner is None:
+        return False, "process-group ownership was not established; cleanup cannot be verified"
 
-    def wait_group(timeout: float) -> bool:
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            if process_group_empty(pgid):
+    def owned() -> bool:
+        return process_group_owned(owner)
+
+    def non_sentinel_members() -> set[int] | None:
+        if not owned():
+            return None
+        members = process_group_members(owner.pgid)
+        if members is None:
+            return None
+        members.discard(owner.sentinel.pid)
+        return {pid for pid in members if pid > 0}
+
+    def wait_empty(timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not owned():
+                return False
+            remaining = non_sentinel_members()
+            if remaining is not None and not remaining:
                 return True
             time.sleep(poll_interval)
-        return process_group_empty(pgid)
+        if not owned():
+            return False
+        remaining = non_sentinel_members()
+        return remaining is not None and not remaining
 
-    with suppress(ProcessLookupError, PermissionError):
-        os.killpg(pgid, signal.SIGTERM)
+    if not owned():
+        return False, "process-group ownership lost before cleanup"
 
-    try:
-        proc.wait(timeout=term_timeout)
-    except subprocess.TimeoutExpired:
-        pass
+    # SIGTERM is safe group-wide: sentinel ignores it and anchors the PGID.
+    with suppress(ProcessLookupError, PermissionError, OSError):
+        os.killpg(owner.pgid, signal.SIGTERM)
 
-    if wait_group(kill_timeout):
+    if not owned():
+        return False, "process-group ownership lost during cleanup"
+    if wait_empty(term_timeout):
         return True, "process group empty"
 
-    with suppress(ProcessLookupError, PermissionError):
-        os.killpg(pgid, signal.SIGKILL)
-    with suppress(subprocess.TimeoutExpired):
-        proc.wait(timeout=kill_timeout)
+    signal_process_group(owner, signal.SIGKILL, include_sentinel=False)
 
-    if wait_group(kill_timeout):
+    if not owned():
+        return False, "process-group ownership lost during escalation"
+    if wait_empty(kill_timeout):
         return True, "process group empty after SIGKILL"
 
-    leader_gone = proc.poll() is not None
-    detail = (
-        "leader exited but descendants survived in process group"
-        if leader_gone
-        else "leader and descendants survived in process group"
-    )
-    return False, f"{detail} (pgid={pgid})"
+    if not owned():
+        return False, f"process-group ownership lost during cleanup (pgid={owner.pgid})"
+    remaining = non_sentinel_members()
+    if remaining is None:
+        return False, f"process-group membership could not be verified (pgid={owner.pgid})"
+    detail = "descendants survived in owned process group"
+    if remaining:
+        detail += f" (pgid={owner.pgid}, remaining={sorted(remaining)[:5]})"
+    else:
+        detail += f" (pgid={owner.pgid})"
+    return False, detail
+
+
+def cleanup_capture(
+    *,
+    owner: ProcessGroupOwner | None,
+    master: int | None,
+    stop: threading.Event | None,
+    tmp_path: Path,
+    name: str,
+    body_error: BaseException | None,
+    stop_group=stop_process_group,
+    release_owner=release_process_group_owner,
+    remove_tree=shutil.rmtree,
+) -> None:
+    """Finalize a capture: stop owned group, close PTY, preserve fixture on doubt.
+
+    Preservation is the default until cleanup is positively verified. Unexpected
+    cleanup exceptions are treated as verification failures, not as permission to
+    delete the fixture.
+    """
+    if stop is not None:
+        stop.set()
+    cleanup_ok = False
+    cleanup_detail = "cleanup not attempted"
+    cleanup_error: BaseException | None = None
+    try:
+        cleanup_ok, cleanup_detail = stop_group(owner)
+    except BaseException as exc:
+        cleanup_ok = False
+        cleanup_detail = f"cleanup exception: {exc}"
+        cleanup_error = exc
+    with suppress(OSError):
+        if master is not None:
+            os.close(master)
+    if owner is not None:
+        with suppress(Exception):
+            release_owner(owner)
+
+    fixture_preserved = True
+    if cleanup_ok:
+        try:
+            remove_tree(tmp_path)
+            fixture_preserved = False
+        except Exception as exc:
+            cleanup_ok = False
+            cleanup_detail = f"fixture removal failed: {exc}"
+            fixture_preserved = tmp_path.exists()
+
+    if not cleanup_ok:
+        fixture_preserved = tmp_path.exists()
+        preserved_msg = (
+            f"; fixture preserved at {tmp_path}"
+            if fixture_preserved
+            else "; fixture preservation could not be confirmed"
+        )
+        error = RuntimeError(f"ui-smoke cleanup failed for {name}: {cleanup_detail}{preserved_msg}")
+        if cleanup_error is not None:
+            raise error from cleanup_error
+        if body_error is not None:
+            raise error from body_error
+        raise error
 
 
 def fake_stats(port: int) -> dict[str, object]:
@@ -623,6 +785,18 @@ def assert_fake_only_inventory(home: Path, cwd: Path, agent_dir: Path, port: int
     assert_no_network_violations(home)
 
 
+PI_WRAPPER = r"""
+import json, signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+cmd = json.loads(sys.argv[1])
+child = subprocess.Popen(cmd, stdin=0, stdout=1, stderr=2, close_fds=False)
+child.wait()
+while True:
+    time.sleep(3600)
+"""
+
+
 def spawn_pi(
     log_path: Path,
     cwd: Path,
@@ -631,7 +805,7 @@ def spawn_pi(
     model: str = "healthy",
     enable_tools: bool = False,
     size: tuple[int, int] = (WIDTH, HEIGHT),
-) -> tuple[subprocess.Popen[bytes], int]:
+) -> tuple[subprocess.Popen[bytes], int, ProcessGroupOwner | None]:
     if not PI or not Path(PI).exists():
         raise SystemExit(f"pinned Pi binary not found: {PI}")
 
@@ -645,30 +819,44 @@ def spawn_pi(
         "TERM": "xterm-256color",
         "COLORTERM": "truecolor",
     })
-    proc = subprocess.Popen(
-        [
-            PI,
-            "-e",
-            str(ROOT),
-            "--approve",
-            "--no-session",
-            # The consent-dialog capture needs the shipped bifrost_config tool, so
-            # that one scenario launches with tools instead of disabling them.
-            *([] if enable_tools else ["--no-tools"]),
-            "--provider",
-            provider,
-            "--model",
-            model,
-        ],
-        stdin=slave,
-        stdout=slave,
-        stderr=slave,
-        cwd=str(cwd),
-        env=env,
-        preexec_fn=os.setsid,
-    )
-    os.close(slave)
-    return proc, master
+    cmd = [
+        PI,
+        "-e",
+        str(ROOT),
+        "--approve",
+        "--no-session",
+        *([] if enable_tools else ["--no-tools"]),
+        "--provider",
+        provider,
+        "--model",
+        model,
+    ]
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-B", "-c", PI_WRAPPER, json.dumps(cmd)],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            cwd=str(cwd),
+            env=env,
+            start_new_session=True,
+        )
+    except BaseException:
+        with suppress(OSError):
+            os.close(slave)
+        with suppress(OSError):
+            os.close(master)
+        raise
+    with suppress(OSError):
+        os.close(slave)
+    owner: ProcessGroupOwner | None = None
+    try:
+        pgid = os.getpgid(proc.pid)
+    except (ProcessLookupError, OSError):
+        pgid = None
+    if pgid == proc.pid and proc.poll() is None:
+        owner = ProcessGroupOwner(pgid=pgid, sentinel=proc)
+    return proc, master, owner
 
 
 def reader(master: int, stop: threading.Event) -> None:
@@ -721,8 +909,8 @@ def capture(
     if log_path.exists():
         log_path.unlink()
 
-    tmp = tempfile.TemporaryDirectory()
-    workspace = Path(tmp.name)
+    tmp_path = Path(tempfile.mkdtemp(prefix="ui-smoke-"))
+    workspace = tmp_path
     if runtime_state_override is not None:
         state_path = workspace / ".pi" / "bifrost-state.json"
         state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -751,18 +939,17 @@ def capture(
     provider, model = ("bifrost", "auto") if launch_auto or name in ("allowance-recovery", "auto-large-pool") else ("fake", "healthy")
     if name == "probe-consent-narrow":
         provider, model = "fake", "config-consent"
-    proc, master = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size)
-    pgid: int | None = None
-    with suppress(ProcessLookupError):
-        pgid = os.getpgid(proc.pid)
+    proc: subprocess.Popen[bytes] | None = None
+    master: int | None = None
+    owner: ProcessGroupOwner | None = None
     stop = threading.Event()
-    t = threading.Thread(target=reader, args=(master, stop), daemon=True)
-    t.start()
-
-    cleanup_ok = True
-    cleanup_detail = "not run"
     body_error: BaseException | None = None
     try:
+        proc, master, owner = spawn_pi(
+            log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size
+        )
+        t = threading.Thread(target=reader, args=(master, stop), daemon=True)
+        t.start()
         time.sleep(2.5)
         if reload_invalid_economics:
             fixture_config_path = workspace / "bifrost.json"
@@ -966,21 +1153,14 @@ def capture(
         body_error = exc
         raise
     finally:
-        stop.set()
-        cleanup_ok, cleanup_detail = stop_process_group(proc, pgid)
-        with suppress(OSError):
-            os.close(master)
-        if cleanup_ok:
-            tmp.cleanup()
-        else:
-            with suppress(Exception):
-                tmp._finalizer.detach()
-            cleanup_error = RuntimeError(
-                f"ui-smoke cleanup failed for {name}: {cleanup_detail}; fixture preserved at {tmp.name}"
-            )
-            if body_error is not None:
-                raise cleanup_error from body_error
-            raise cleanup_error
+        cleanup_capture(
+            owner=owner,
+            master=master,
+            stop=stop,
+            tmp_path=tmp_path,
+            name=name,
+            body_error=body_error,
+        )
 
 
 def main() -> int:
