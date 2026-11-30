@@ -133,6 +133,12 @@ function nativeOverflowFixture(response, payload) {
   return sse(response, "synthetic response");
 }
 
+function defaultGenerationReply(provider, prompt) {
+  return provider === "fake-backup" && prompt === "native retry demonstration"
+    ? "native recovery completed"
+    : "healthy";
+}
+
 function simpleFixture(response, model, payload, generationAttempt) {
   if (model === "native-provider-v1" || model === "native-provider-v2") {
     if (generationAttempt === 1) json(response, 429, { error: { message: "Too many requests" } });
@@ -325,8 +331,7 @@ const server = http.createServer((request, response) => {
       error: { message: "synthetic fixture model is registered but inaccessible" },
     });
     if (simpleFixture(response, model, payload, generationAttempt)) return;
-    if (provider === "fake-backup" && userMessages.at(-1) === "native retry demonstration") return sse(response, "native recovery completed");
-    return sse(response, "healthy");
+    return sse(response, defaultGenerationReply(provider, userMessages.at(-1)));
   });
 });
 
