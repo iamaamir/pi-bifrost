@@ -1,4 +1,4 @@
-import { AUTHORITY_RANK } from "./modules/dimout/authority.ts";
+import { AUTHORITY_RANK } from "./modules/economics/authority.ts";
 import {
   type AllowanceWindow,
   type EconomicDiagnostic,
@@ -16,12 +16,12 @@ import {
   type ReserveRuleReason,
   type ReserveRuleResult,
   type UnknownHandling,
-} from "./modules/dimout/contracts.ts";
-import { deepFreeze } from "./modules/dimout/immutability.ts";
-import { matchScope, type DispatchScope, type EconomicHostCapabilities, type EconomicScope } from "./modules/dimout/scope.ts";
+} from "./modules/economics/contracts.ts";
+import { deepFreeze } from "./modules/economics/immutability.ts";
+import { matchScope, type DispatchScope, type EconomicHostCapabilities, type EconomicScope } from "./modules/economics/scope.ts";
 
-// Compatibility boundary: canonical definitions live in modules/dimout.
-export type { EconomicAuthority } from "./modules/dimout/authority.ts";
+// Compatibility boundary: canonical definitions live in modules/economics.
+export type { EconomicAuthority } from "./modules/economics/authority.ts";
 export type {
   AllowanceUnit,
   AllowanceWindow,
@@ -43,8 +43,8 @@ export type {
   ReserveRuleResult,
   ReserveRuleStatus,
   UnknownHandling,
-} from "./modules/dimout/contracts.ts";
-export type { DispatchScope, EconomicHostCapabilities, EconomicScope } from "./modules/dimout/scope.ts";
+} from "./modules/economics/contracts.ts";
+export type { DispatchScope, EconomicHostCapabilities, EconomicScope } from "./modules/economics/scope.ts";
 
 const MAX_SOURCES = 16;
 const MAX_SIGNALS = 256;

@@ -1,7 +1,10 @@
-# Dimout module instructions
+# Economics module instructions
 
 Read the repository [AGENTS.md](../../AGENTS.md) and the local [README.md](README.md)
 first. They define the capability contract, and the repository rules still apply in full.
+
+This capability is feature-independent. Dimout is a future Stage B consumer of these contracts;
+there is no pressure implementation in Stage A.
 
 Local boundaries:
 
@@ -28,8 +31,8 @@ Local boundaries:
 Verify with:
 
 ```
-node --test --experimental-strip-types modules/dimout/tests/scope.test.ts \
-  modules/dimout/tests/authority.test.ts modules/dimout/tests/normalize.test.ts \
-  modules/dimout/tests/immutability.test.ts
+node --test --experimental-strip-types modules/economics/tests/scope.test.ts \
+  modules/economics/tests/authority.test.ts modules/economics/tests/normalize.test.ts \
+  modules/economics/tests/immutability.test.ts
 npm run typecheck
 ```

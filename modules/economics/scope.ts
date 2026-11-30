@@ -1,5 +1,5 @@
 /**
- * Dimout economic scope identity and candidate matching.
+ * Economic scope identity and candidate matching.
  *
  * A scope declares which dispatch candidates a configured allowance rule or
  * billing preference may apply to. Matching compares that declaration with a
