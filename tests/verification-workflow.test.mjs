@@ -307,6 +307,7 @@ test("Pi compatibility uses explicit matrix pins with an isolated install", () =
   assert.match(block, /tests\/integration\/native-classifier\.test\.mjs/u, "native SDK/process tests must run");
   assert.match(block, /tests\/integration\/reliability-v2-auto\.test\.mjs/u, "registered Auto failover and settlement tests must run");
   assert.match(block, /tests\/integration\/auto-virtual\.test\.mjs/u, "registered Auto tool continuation tests must run");
+  assert.ok(block.includes('export PATH="$PWD/node_modules/.bin:$PATH"'), "registered CLI tests must resolve the installed matrix host");
   assert.doesNotMatch(block, /verify:release/u, "the pinned verify-release preflight is not an alternate-version oracle");
 });
 

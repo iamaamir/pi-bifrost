@@ -2,7 +2,7 @@
 
 ## Status
 
-**Accepted and implemented.** This decision defines the proof required for one narrow Auto retry. Provider pause scope and status are defined by [ADR 0024](0024-provider-usage-and-rate-pauses.md). This decision does not authorize retry after output, tool use, or an unknown boundary.
+**Accepted and implemented.** This decision defines the proof required for one narrow Auto retry. Provider pause scope and status are defined by [ADR 0024](0024-provider-usage-and-rate-pauses.md). This decision governs only terminal allowance recovery. [ADR 0030](0030-native-auto-failover.md) defines a separate opt-in substitution during a proven Pi-owned native retry. Neither decision authorizes changed-model recovery after output, tool use, or an unknown boundary. Do not stack terminal allowance continuation after a native model switch.
 
 ## Context
 
