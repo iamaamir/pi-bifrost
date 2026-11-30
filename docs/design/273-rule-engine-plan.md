@@ -61,7 +61,7 @@ architecture.
 
 | Item | Why it is unresolved | What resolves it |
 | --- | --- | --- |
-| SDK wording vs construction-time probe | `docs/router-api.md` says the SDK never reads environment variables; the verified construction path does. Correcting the wording is an SDK policy change, so it is deferred. | Owner chooses a follow-up issue for the wording, or accepts the discrepancy until a later SDK revision. |
+| SDK wording vs construction-time probe | `docs/router-api.md` says the SDK never reads environment variables; the verified construction path does. Correcting the wording is an SDK policy change, so it is deferred. | RESOLVED by merged [PR #400](https://github.com/iamaamir/pi-bifrost/pull/400) on 2026-11-29. The SDK wording now states that construction-time verification forwards the ambient environment with `NODE_OPTIONS` cleared, and that the timeout is per invocation. The deferral above is kept as the original chronology. |
 | Mutation budgets for the two new targets | No dry run exists yet, and a budget constant must come from a measurement, not a guess. | First `--dry-run` plus one focused run after approval; work stops if the wall-clock envelope is breached. |
 | Binding files for the new targets | Bindings exist only once the files and their tests exist; the expected set is asserted, not yet observed. | `--dry-run` binding inventory at the implementation head, captured verbatim. |
 | `routing.ts` estimate after extraction | The target loses the rule mutants, so the recorded 1000 is stale. | Re-measure with `--dry-run`, then write `MUTANT_ESTIMATE` from the output. |

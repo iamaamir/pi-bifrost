@@ -1,5 +1,7 @@
 # Config-Agent Preview Input Coverage Implementation Plan
 
+> **Historical record — completed.** Delivered by merged [PR #296](https://github.com/iamaamir/pi-bifrost/pull/296) on 2026-11-21, closing [#261](https://github.com/iamaamir/pi-bifrost/issues/261). The task steps and sub-skill instructions below are the original plan. They do not describe current work.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make the offline config-agent preview state which supplied prompts it did not evaluate and which it shortened, without changing any limit.
