@@ -127,6 +127,7 @@ export function validateCompleteProbeReport(
       if (row[field] !== undefined && (typeof row[field] !== "number" || !Number.isFinite(row[field]))) return undefined;
     }
     if (row.error !== undefined && typeof row.error !== "string") return undefined;
+    // SAFETY: identity, status, numeric fields and error are checked above; remaining fields are optional cache metadata.
     results.push(row as unknown as ProbeResult);
   }
   return seen.size === expected.size ? results : undefined;
@@ -369,6 +370,7 @@ async function probeOne(
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const rejectOnAbort = (reject: (error: DOMException) => void) => {
       const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+      if (controller.signal.aborted) { onAbort(); return () => {}; }
       controller.signal.addEventListener("abort", onAbort, { once: true });
       return () => controller.signal.removeEventListener("abort", onAbort);
     };
@@ -405,6 +407,8 @@ async function probeOne(
         return base;
       }
       if (!text) {
+        removeAbortListener();
+        // An uncooperative session may outlive this probe; its owner disposes it after prompt settlement.
         const fallbackText = await Promise.race([
           promptWithSession(model, PROBE_PROMPT, {
             cwd: ctx.cwd,
