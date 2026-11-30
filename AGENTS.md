@@ -20,7 +20,7 @@ contributions to Pi-Bifrost.
 
 ## Read first
 
-Before non-trivial work, read [PRODUCT.md](PRODUCT.md), [product philosophy](docs/product-philosophy.md), relevant [ADRs](docs/adr/) and [developer tooling](docs/dev-tooling.md). Follow applicable local AGENTS.md. For capability or architecture work, read [module design guidance](docs/module-design-guide.md); proposed guidance is not migration approval. Run `npm run toolbox:doctor` for tool availability.
+Before non-trivial work, read [PRODUCT.md](PRODUCT.md), [product philosophy](docs/product-philosophy.md), the [ADR status index](docs/adr-status.md) and [developer tooling](docs/dev-tooling.md). Follow applicable local AGENTS.md. For capability or architecture work, read [module design guidance](docs/module-design-guide.md); proposed guidance is not migration approval. Run `npm run toolbox:doctor` for tool availability.
 
 For terminal UI work, read the [terminal design system](docs/ui-design-system.md). For config-agent patch, approval or write changes, read [patch safety](docs/config-agent-patch-safety.md). For public Router SDK changes, read the [SDK contract](docs/router-api.md).
 
