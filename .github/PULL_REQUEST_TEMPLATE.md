@@ -12,6 +12,18 @@ What proves the change works: before/after output, or the exact test that went
 from red to green. Paste real output; never retype it.
 -->
 
+### Current delivery state
+
+<!-- Keep this section current after corrections. Follow docs/testing-coverage.md
+for revision-bound evidence and docs/agent-governance.md for correction rounds.
+Run npm run check:pr-evidence -- <pr> before requesting or refreshing review. -->
+Head SHA:
+Base SHA:
+Open findings: <!-- IDs and remaining work, or none -->
+Correction round: <!-- count; link owner authorization if extended -->
+Evidence: <!-- commands/results; CI run, attempt and manifest links -->
+Limitations:
+
 ### UI smoke screenshots (required for UI changes)
 
 <!-- Embed PNG captures from the real Pi smoke test (or browser captures for website UI), not local paths or CI artifact links. Label the changed states and relevant failure/empty states. If the existing smoke suite does not capture the change, extend it. See docs/testing-coverage.md. -->

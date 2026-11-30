@@ -151,12 +151,65 @@ function modulePublishedFiles(root) {
   return files.sort();
 }
 
+// Legacy source subpaths ship through the package's wildcard export. This compile
+// proves the moved types still resolve from those exact paths. `config.ts` is not
+// included here because its raw source reaches Node-only modules; its legacy type
+// import is covered by the repository typecheck.
+const LEGACY_TYPES_CONSUMER = `
+  import type {
+    DispatchScope, EconomicAuthority, EconomicScope,
+    EconomicSignal, EconomicSnapshot, ReservePolicy,
+  } from "pi-bifrost/economic-signals.ts";
+  import type { EconomicSnapshotReconciliation } from "pi-bifrost/economic-config.ts";
+  import type { BillingPreferenceInput, BillingPreferenceProjection, PreferredBillingClass } from "pi-bifrost/economic-preferences.ts";
+  declare const legacyPreference: [BillingPreferenceInput, BillingPreferenceProjection, PreferredBillingClass];
+  void legacyPreference;
+  declare const legacyReconciliation: EconomicSnapshotReconciliation;
+  void legacyReconciliation;
+  const legacyScope: EconomicScope = { kind: "provider", provider: "fixture" };
+  const legacyCandidate: DispatchScope = { model: "fixture/small", provider: "fixture" };
+  const legacyAuthority: EconomicAuthority = "estimated";
+  const legacySignal: EconomicSignal = {
+    sourceId: "manual", scopeRef: "selected", billing: "free",
+    observedAt: 0, expiresAt: 1, revision: 0, windows: [],
+  };
+  const legacyPolicy: ReservePolicy = {
+    mode: "observe", scopes: { selected: legacyScope }, sources: [], admission: [],
+  };
+  const legacySnapshot: EconomicSnapshot = { revision: 0, signals: [legacySignal], watermarks: [] };
+  void [legacyCandidate, legacyAuthority, legacyPolicy, legacySnapshot];
+`;
+
 const TYPES_CONSUMER = `
   import { createRouter, type RouterSnapshot, type RouterResolveResult } from "pi-bifrost/router";
   import {
     modelContextSize, modelCost, modelInputCost, modelOutputCost, selectModel,
     type RoutingModelBase, type RoutingStrategy,
   } from "pi-bifrost/dist/router/routing.js";
+  // Canonical economic types moved into modules/economics. The packed declaration
+  // graph must still expose them through config.ts and economic-signals.ts.
+  import type { EconomicConfig } from "pi-bifrost/dist/router/config.js";
+  import type {
+    DispatchScope, EconomicAuthority, EconomicScope,
+    EconomicSignal, EconomicSnapshot, ReservePolicy,
+  } from "pi-bifrost/dist/router/economic-signals.js";
+  const legacyScope: EconomicScope = { kind: "model", model: "fixture/small" };
+  const legacyCandidate: DispatchScope = { model: "fixture/small", provider: "fixture" };
+  const legacyAuthority: EconomicAuthority = "declared";
+  const legacySignal: EconomicSignal = {
+    sourceId: "manual", scopeRef: "selected", billing: "metered",
+    observedAt: 0, expiresAt: 1, revision: 0, windows: [],
+  };
+  const legacyConfig: EconomicConfig = {
+    mode: "observe",
+    scopes: { selected: legacyScope },
+    sources: [{ id: "manual", scopeRef: "selected", authority: legacyAuthority }],
+    admission: [],
+    observations: [legacySignal],
+  };
+  const legacyPolicy: ReservePolicy = legacyConfig;
+  const legacySnapshot: EconomicSnapshot = { revision: 0, signals: [], watermarks: [] };
+  void [legacyCandidate, legacyPolicy, legacySnapshot];
   const model = { provider: "fixture", id: "small", cost: { input: 0.1, output: 0.2 }, contextWindow: 32000 };
   // The metric accessors stay declared over the published RoutingModelBase, not
   // the capability's wider structural input. Exact-type equality fails if a
@@ -200,11 +253,11 @@ const TYPES_CONSUMER = `
   const checkNarrow: string = checkExhaustive({ version: 1, status: "aborted", asOf: 0 });
 `;
 
-function compileTypeConsumer(consumer, source) {
-  writeFileSync(join(consumer, "types-consumer.ts"), source);
+function compileTypeConsumer(consumer, source, { fileName = "types-consumer.ts", extraArgs = [] } = {}) {
+  writeFileSync(join(consumer, fileName), source);
   execFileSync(process.execPath, [typescriptCompiler,
     "--noEmit", "--strict", "--skipLibCheck", "false", "--target", "ES2022",
-    "--module", "NodeNext", "--moduleResolution", "NodeNext", "types-consumer.ts",
+    "--module", "NodeNext", "--moduleResolution", "NodeNext", ...extraArgs, fileName,
   ], { cwd: consumer, encoding: "utf8", stdio: "pipe", timeout: 30_000 });
 }
 
@@ -296,6 +349,39 @@ describe("packed experimental router consumer", () => {
         assert.equal(jiti.esmResolve("@earendil-works/pi-ai"), import.meta.resolve("@earendil-works/pi-ai"));
         const piExtension = await jiti.import("pi-bifrost/index.ts");
         assert.equal(typeof piExtension.default, "function");
+        const economics = await jiti.import("pi-bifrost/economic-signals.ts");
+        const economicConfig = await jiti.import("pi-bifrost/economic-config.ts");
+        assert.equal(typeof economicConfig.normalizeEconomicPolicy, "function");
+        assert.equal(typeof economicConfig.reconcileEconomicSnapshot, "function");
+        const economicPolicy = {
+          mode: "observe", scopes: { selected: { kind: "provider", provider: "fixture" } },
+          sources: [{ id: "api", scopeRef: "selected", authority: "declared" }], admission: [],
+        };
+        const emptyEconomicSnapshot = economics.emptyEconomicSnapshot();
+        const publication = economics.publishEconomicObservation(emptyEconomicSnapshot, economicPolicy, {
+          sourceId: "api", scopeRef: "selected", billing: "subscription", observedAt: 0, expiresAt: 100,
+          revision: 1, windows: [],
+        });
+        assert.equal(publication.accepted, true, "the legacy packed publisher export remains callable");
+        assert.equal(publication.snapshot.revision, 1);
+        assert.equal(economics.validateEconomicSnapshot(publication.snapshot, economicPolicy, 50).valid, true,
+          "the legacy packed strict snapshot validator export remains callable");
+        const candidate = { model: "fixture/small", provider: "fixture" };
+        const reserve = economics.evaluateReserves({ policy: economicPolicy, snapshot: publication.snapshot,
+          candidate, now: 50, requestedTier: "quick", evaluatedTier: "quick", hostCapabilities: { accountDispatch: false } });
+        assert.equal(reserve.disposition, "observed");
+        assert.equal(economics.hasHardEconomicAdmission(economicPolicy), false);
+        const billing = await jiti.import("pi-bifrost/economic-preferences.ts");
+        const preference = billing.projectBillingPreference({ policy: economicPolicy, snapshot: publication.snapshot,
+          candidates: [candidate], preferredClass: "subscription", now: 50 });
+        assert.deepEqual(preference.preferredModelKeys, ["fixture/small"]);
+        const reconciliation = economicConfig.reconcileEconomicSnapshot(undefined, undefined, {
+          ...economicPolicy,
+          observations: [{ sourceId: "api", scopeRef: "selected", billing: "subscription", observedAt: 0,
+            expiresAt: 100, revision: 1, windows: [] }],
+        });
+        assert.equal(reconciliation.snapshot.revision, 1, "the legacy packed reconciler export remains callable");
+        assert.equal(reconciliation.snapshot.signals[0]?.sourceId, "api");
         const model = { provider: "fixture", id: "small", cost: { input: 0.1, output: 0.2 }, contextWindow: 32000 };
         const largeModel = { provider: "fixture", id: "large", cost: { input: 0.3, output: 0.4 }, contextWindow: 64000 };
         const router = createRouter({
@@ -436,6 +522,10 @@ describe("packed experimental router consumer", () => {
       // The published declaration graph must resolve without Pi packages and
       // without skipLibCheck.
       compileTypeConsumer(consumer, TYPES_CONSUMER);
+      compileTypeConsumer(consumer, LEGACY_TYPES_CONSUMER, {
+        fileName: "legacy-types-consumer.ts",
+        extraArgs: ["--allowImportingTsExtensions"],
+      });
 
       mkdirSync(join(consumer, "examples"));
       for (const example of ["router-standalone.mjs", "host-adapter.mjs"]) {
