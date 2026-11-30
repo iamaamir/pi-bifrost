@@ -251,14 +251,18 @@ describe("registered Auto receipt continuation authority", () => {
         assertReleased(scenario, snapshot, providerStore, dispatchId, modelKey);
       } finally {
         admissionGate.release(); renewalGate.release(); closingGate.release();
-        ProviderCooldownStore.prototype.claimTrial = originalClaim;
-        ProviderCooldownStore.prototype.read = originalRead;
-        ProviderCooldownStore.prototype.releaseTrial = originalRelease;
-        ReliabilityV2Store.prototype.renew = originalRenew;
-        ReliabilityV2Store.prototype.abandon = originalAbandon;
-        process.chdir(previousCwd);
-        if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-        else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+        try {
+          await handlers.get("session_shutdown")?.({} as never, ctx);
+        } finally {
+          ProviderCooldownStore.prototype.claimTrial = originalClaim;
+          ProviderCooldownStore.prototype.read = originalRead;
+          ProviderCooldownStore.prototype.releaseTrial = originalRelease;
+          ReliabilityV2Store.prototype.renew = originalRenew;
+          ReliabilityV2Store.prototype.abandon = originalAbandon;
+          process.chdir(previousCwd);
+          if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+          else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+        }
       }
     });
   }
