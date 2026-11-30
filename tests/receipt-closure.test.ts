@@ -27,12 +27,37 @@ function assertReleased(
     "no stale provider claim");
 }
 
+async function bounded<T>(operation: Promise<T>, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([operation, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Fixture timeout: ${label}`)), 5_000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function fixtureWork() {
+  const operations: Promise<unknown>[] = [];
+  return {
+    track<T>(operation: Promise<T>): Promise<T> {
+      operations.push(operation);
+      void operation.catch(() => {});
+      return operation;
+    },
+    async drain() { await bounded(Promise.allSettled(operations), "drain fixture work"); },
+  };
+}
+
 function gate() {
   let enter!: () => void;
   let release!: () => void;
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  const resumed = new Promise<void>((resolve) => { release = resolve; });
   return {
-    entered: new Promise<void>((resolve) => { enter = resolve; }),
-    resumed: new Promise<void>((resolve) => { release = resolve; }),
+    get entered() { return bounded(entered, "barrier entry"); },
+    get resumed() { return bounded(resumed, "barrier release"); },
     enter,
     release,
   };
@@ -120,7 +145,10 @@ async function verifyReplacement(route: () => Promise<unknown>, settle: () => Pr
     assert.equal(replacementReleases, 2, "shutdown still owns the replacement in the same slot");
   } finally {
     delayed.release(); acquired.release(); released.release(); replacement.release();
-    await Promise.allSettled([newer, older]);
+    const results = await bounded(Promise.allSettled([newer, older]), "replacement assertions");
+    for (const result of results) {
+      if (result.status === "rejected") throw result.reason;
+    }
   }
 }
 
@@ -212,6 +240,7 @@ describe("registered Auto receipt continuation authority", () => {
       let definition: VirtualModelDefinition | undefined;
       let command: ((args: string, ctx: ExtensionContext) => Promise<void>) | undefined;
       const controller = new AbortController();
+      const work = fixtureWork();
       const ctx = {
         cwd, mode: "rpc", hasUI: false, signal: controller.signal,
         model: { ...makeModel(BIFROST_AUTO_PROVIDER, BIFROST_AUTO_ID), api: "pi-virtual" },
@@ -288,8 +317,8 @@ describe("registered Auto receipt continuation authority", () => {
         else assert.ok(providerStore.readSnapshot().scopes[modelScopeKey(providerScopeModelKey("trial", "fixture"))]?.lease,
           "actual half-open provider claim acquired");
         const continuation = { model: ctx.model, reason: "continuation", thinkingLevel: "low", messages: [user], previous: { model, thinkingLevel: "low" } } as unknown as ModelRouteRequest;
-        const route = (request: ModelRouteRequest) => (definition!.route as (request: ModelRouteRequest, ctx: ExtensionContext) => Promise<{ model: unknown }>)(request, ctx);
-        const settle = () => handlers.get("agent_settled")!({} as never, ctx);
+        const route = (request: ModelRouteRequest) => work.track((definition!.route as (request: ModelRouteRequest, ctx: ExtensionContext) => Promise<{ model: unknown }>)(request, ctx));
+        const settle = () => work.track(handlers.get("agent_settled")!({} as never, ctx));
         let settling: Promise<unknown> | undefined;
         if (scenario === "closing") {
           ReliabilityV2Store.prototype.abandon = async function (...args) {
@@ -338,7 +367,8 @@ describe("registered Auto receipt continuation authority", () => {
       } finally {
         admissionGate.release(); renewalGate.release(); closingGate.release();
         try {
-          await handlers.get("session_shutdown")?.({} as never, ctx);
+          await work.drain();
+          await bounded(handlers.get("session_shutdown")!({} as never, ctx), "session shutdown");
           assert.equal(intervals.size, 0, "shutdown clears every fixture heartbeat");
         } finally {
           globalThis.setInterval = setIntervalOriginal;
