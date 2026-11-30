@@ -161,6 +161,9 @@ const LEGACY_TYPES_CONSUMER = `
     EconomicSignal, EconomicSnapshot, ReservePolicy,
   } from "pi-bifrost/economic-signals.ts";
   import type { EconomicSnapshotReconciliation } from "pi-bifrost/economic-config.ts";
+  import type { BillingPreferenceInput, BillingPreferenceProjection, PreferredBillingClass } from "pi-bifrost/economic-preferences.ts";
+  declare const legacyPreference: [BillingPreferenceInput, BillingPreferenceProjection, PreferredBillingClass];
+  void legacyPreference;
   declare const legacyReconciliation: EconomicSnapshotReconciliation;
   void legacyReconciliation;
   const legacyScope: EconomicScope = { kind: "provider", provider: "fixture" };
@@ -363,6 +366,15 @@ describe("packed experimental router consumer", () => {
         assert.equal(publication.snapshot.revision, 1);
         assert.equal(economics.validateEconomicSnapshot(publication.snapshot, economicPolicy, 50).valid, true,
           "the legacy packed strict snapshot validator export remains callable");
+        const candidate = { model: "fixture/small", provider: "fixture" };
+        const reserve = economics.evaluateReserves({ policy: economicPolicy, snapshot: publication.snapshot,
+          candidate, now: 50, requestedTier: "quick", evaluatedTier: "quick", hostCapabilities: { accountDispatch: false } });
+        assert.equal(reserve.disposition, "observed");
+        assert.equal(economics.hasHardEconomicAdmission(economicPolicy), false);
+        const billing = await jiti.import("pi-bifrost/economic-preferences.ts");
+        const preference = billing.projectBillingPreference({ policy: economicPolicy, snapshot: publication.snapshot,
+          candidates: [candidate], preferredClass: "subscription", now: 50 });
+        assert.deepEqual(preference.preferredModelKeys, ["fixture/small"]);
         const reconciliation = economicConfig.reconcileEconomicSnapshot(undefined, undefined, {
           ...economicPolicy,
           observations: [{ sourceId: "api", scopeRef: "selected", billing: "subscription", observedAt: 0,
