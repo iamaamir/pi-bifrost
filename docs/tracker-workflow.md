@@ -1,6 +1,6 @@
 # Tracker workflow
 
-How Bifrost's GitHub issues, sub-issues, dependencies, milestones and project board are read and written by agents when a task uses the tracker. Delivery sequencing is normally recorded in issue text. `roadmap-next.md` is a local-only requirement source, not a committed file.
+How Bifrost's GitHub issues, sub-issues, dependencies, milestones and project board are read and written by agents when a task uses the tracker. Delivery sequencing is recorded in issue text in some tracker work. `roadmap-next.md` is a local-only requirement source, not a committed file.
 
 Each command below was run against `iamaamir/pi-bifrost`. Read the object again before you use its result.
 
@@ -32,14 +32,14 @@ After any write, verify from the object, not from a listing.
 
 ## Write
 
-Text-only sequencing in issue bodies is the observed practice. Native blocking edges are optional. When a tracked dependency uses them, add and remove them on the blocked issue:
+For tasks and waves governed by this workflow, add and remove native blocking edges on the blocked issue:
 
 ```bash
 gh issue edit 153 -R iamaamir/pi-bifrost --add-blocked-by 149,150
 gh issue edit 153 -R iamaamir/pi-bifrost --remove-blocked-by 150
 ```
 
-When a body also carries `## Blocked by`, keep it in step with the native edges. Neither is generated from the other, so both must be updated.
+Keep the body's `## Blocked by` list in step with the native edges. Neither is generated from the other, so both must be updated. Text-only sequencing was observed in other tracker work. That observation does not change this requirement. Follow the applicable accepted task contract when one exists.
 
 Parent/child attachment needs the child's database id, not its number:
 
