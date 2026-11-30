@@ -465,8 +465,12 @@ class ProcessGroupOwner:
     sentinel: subprocess.Popen[bytes]
 
 
-def process_group_members(pgid: int) -> set[int] | None:
-    """Return PIDs currently in pgid, or None when membership cannot be verified."""
+def process_group_members(pgid: int, *, sentinel_pid: int | None = None) -> set[int] | None:
+    """Return PIDs currently in pgid, or None when membership cannot be verified.
+
+    Fails closed on malformed output, enumeration errors, or evidence that
+    contradicts a live sentinel's known membership in the owned group.
+    """
     try:
         result = subprocess.run(
             ["ps", "-o", "pid=", "-g", str(pgid)],
@@ -478,19 +482,34 @@ def process_group_members(pgid: int) -> set[int] | None:
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:
-        # ps may return nonzero when group is gone; confirm via killpg probe.
         try:
             os.killpg(pgid, 0)
         except ProcessLookupError:
+            if sentinel_pid is not None:
+                return None
             return set()
         except (PermissionError, OSError):
             return None
         return None
+
     members: set[int] = set()
-    for line in result.stdout.splitlines():
-        line = line.strip()
-        if line.isdigit():
-            members.add(int(line))
+    saw_nonempty = False
+    for raw_line in result.stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        saw_nonempty = True
+        if not line.isdigit():
+            return None
+        pid = int(line)
+        if pid <= 0:
+            return None
+        members.add(pid)
+
+    if not saw_nonempty:
+        return None if sentinel_pid is not None else set()
+    if sentinel_pid is not None and sentinel_pid not in members:
+        return None
     return members
 
 
@@ -506,46 +525,136 @@ def process_group_owned(owner: ProcessGroupOwner) -> bool:
         return False
 
 
+def _pidfd_identity(pidfd: int) -> int | None:
+    """Return the process ID bound to a pidfd, or None when unverifiable."""
+    try:
+        with open(f"/proc/self/fdinfo/{pidfd}", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("Pid:"):
+                    value = line.split(":", 1)[1].strip()
+                    if value.isdigit():
+                        return int(value)
+                    return None
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def identity_safe_kill(pid: int, sig: signal.Signals, owner: ProcessGroupOwner) -> tuple[bool, str]:
+    """Signal a process through a lifetime-bound identity handle when available.
+
+    On Linux, uses pidfd_open + pidfd_send_signal and verifies the pidfd's bound
+    PID is currently a member of the owned process group. On platforms without
+    pidfd primitives, fails closed rather than signaling a reusable numeric PID.
+    """
+    pidfd_open = getattr(os, "pidfd_open", None)
+    pidfd_send_signal = getattr(signal, "pidfd_send_signal", None)
+    if pidfd_open is None or pidfd_send_signal is None:
+        return False, "identity-safe process signaling unavailable on this platform"
+
+    pidfd: int | None = None
+    try:
+        pidfd = os.pidfd_open(pid, 0)
+    except ProcessLookupError:
+        return True, "process already terminated"
+    except OSError as exc:
+        return False, f"pidfd_open failed: {exc}"
+
+    try:
+        actual_pid = _pidfd_identity(pidfd)
+        if actual_pid is None:
+            return False, "pidfd identity could not be verified"
+        if not process_group_owned(owner):
+            return False, "process-group ownership lost before signaling"
+        try:
+            actual_pgid = os.getpgid(actual_pid)
+        except ProcessLookupError:
+            return True, "process already terminated"
+        except OSError as exc:
+            return False, f"getpgid failed for pidfd process: {exc}"
+        if actual_pgid != owner.pgid:
+            return False, "pidfd process is not in owned process group"
+        if not process_group_owned(owner):
+            return False, "process-group ownership lost before signaling"
+        try:
+            signal.pidfd_send_signal(pidfd, sig)
+        except ProcessLookupError:
+            return True, "process already terminated"
+        except OSError as exc:
+            return False, f"pidfd_send_signal failed: {exc}"
+        return True, "signal sent"
+    finally:
+        if pidfd is not None:
+            with suppress(OSError):
+                os.close(pidfd)
+
+
 def signal_process_group(
     owner: ProcessGroupOwner, sig: signal.Signals, *, include_sentinel: bool = False
-) -> None:
-    """Signal owned group members. No-op when ownership is lost.
+) -> tuple[bool, str]:
+    """Signal owned group members. Fails closed when identity cannot be verified.
 
-    SIGTERM can be sent group-wide because the sentinel ignores it. SIGKILL
-    must not kill the sentinel while it anchors ownership, so escalation
-    signals non-sentinel members individually after verifying group membership.
+    SIGTERM can be sent group-wide because the sentinel ignores it and anchors
+    the PGID. SIGKILL must not kill the sentinel while it anchors ownership, so
+    escalation signals non-sentinel members through identity-safe handles.
     """
     if not process_group_owned(owner):
-        return
+        return False, "process-group ownership lost before signaling"
     if include_sentinel:
         with suppress(ProcessLookupError, PermissionError, OSError):
             os.killpg(owner.pgid, sig)
-        return
-    # Sentinel must survive to keep the PGID bound; enumerate members instead.
-    members = process_group_members(owner.pgid)
+        return True, "group signal sent"
+
+    members = process_group_members(owner.pgid, sentinel_pid=owner.sentinel.pid)
     if members is None:
-        return
+        return False, "process-group membership could not be verified"
+
+    failures: list[str] = []
     for pid in sorted(members):
         if pid == owner.sentinel.pid:
             continue
         if not process_group_owned(owner):
-            return
-        try:
-            if os.getpgid(pid) != owner.pgid:
-                continue
-        except (ProcessLookupError, OSError):
-            continue
-        with suppress(ProcessLookupError, PermissionError, OSError):
-            os.kill(pid, sig)
+            return False, "process-group ownership lost during signaling"
+        ok, detail = identity_safe_kill(pid, sig, owner)
+        if not ok:
+            failures.append(f"pid {pid}: {detail}")
+    if failures:
+        return False, "; ".join(failures[:5])
+    return True, "signals sent"
 
 
-def release_process_group_owner(owner: ProcessGroupOwner) -> None:
-    """Release the sentinel after cleanup is verified or abandoned safely."""
+def release_process_group_owner(owner: ProcessGroupOwner) -> tuple[bool, str]:
+    """Release the sentinel and verify it has terminated."""
     if owner.sentinel.poll() is None:
-        with suppress(ProcessLookupError, PermissionError, OSError):
-            owner.sentinel.kill()
-    with suppress(subprocess.TimeoutExpired, OSError):
+        # Prefer identity-safe signaling on platforms with pidfd support.
+        pidfd_open = getattr(os, "pidfd_open", None)
+        pidfd_send_signal = getattr(signal, "pidfd_send_signal", None)
+        if pidfd_open is not None and pidfd_send_signal is not None:
+            ok, detail = identity_safe_kill(owner.sentinel.pid, signal.SIGKILL, owner)
+            if not ok and "already terminated" not in detail:
+                # If ownership is already gone, sentinel may still be alive but
+                # not verifiable; report failure rather than unsafe fallback.
+                return False, f"sentinel kill failed: {detail}"
+        else:
+            # macOS/other: no pidfd. Use Popen.kill() only after ownership check;
+            # this is a documented platform limitation (no pidfd_send_signal).
+            if not process_group_owned(owner):
+                return False, "sentinel kill failed: ownership lost and pidfd unavailable"
+            try:
+                owner.sentinel.kill()
+            except ProcessLookupError:
+                pass
+            except OSError as exc:
+                return False, f"sentinel kill failed: {exc}"
+    try:
         owner.sentinel.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        return False, "sentinel did not terminate after SIGKILL"
+    except OSError as exc:
+        return False, f"sentinel wait failed: {exc}"
+    if owner.sentinel.poll() is None:
+        return False, "sentinel termination could not be verified"
+    return True, "sentinel terminated"
 
 
 def stop_process_group(
@@ -572,7 +681,7 @@ def stop_process_group(
     def non_sentinel_members() -> set[int] | None:
         if not owned():
             return None
-        members = process_group_members(owner.pgid)
+        members = process_group_members(owner.pgid, sentinel_pid=owner.sentinel.pid)
         if members is None:
             return None
         members.discard(owner.sentinel.pid)
@@ -604,7 +713,17 @@ def stop_process_group(
     if wait_empty(term_timeout):
         return True, "process group empty"
 
-    signal_process_group(owner, signal.SIGKILL, include_sentinel=False)
+    sig_ok, sig_detail = signal_process_group(owner, signal.SIGKILL, include_sentinel=False)
+    if not sig_ok:
+        if not owned():
+            return False, f"process-group ownership lost during escalation (pgid={owner.pgid})"
+        if "identity-safe process signaling unavailable" in sig_detail:
+            return False, (
+                f"identity-safe escalation unavailable on this platform; "
+                f"cleanup cannot safely signal descendants without pidfd support "
+                f"(pgid={owner.pgid}): {sig_detail}"
+            )
+        return False, f"identity-safe escalation failed: {sig_detail} (pgid={owner.pgid})"
 
     if not owned():
         return False, "process-group ownership lost during escalation"
@@ -636,41 +755,59 @@ def cleanup_capture(
     release_owner=release_process_group_owner,
     remove_tree=shutil.rmtree,
 ) -> None:
-    """Finalize a capture: stop owned group, close PTY, preserve fixture on doubt.
+    """Finalize a capture: stop owned group, close PTY, verify sentinel, then delete.
 
-    Preservation is the default until cleanup is positively verified. Unexpected
-    cleanup exceptions are treated as verification failures, not as permission to
-    delete the fixture.
+    Preservation is the default until cleanup is positively verified. Descendant
+    cleanup, sentinel shutdown verification, and fixture removal are all required
+    before deletion. Unexpected cleanup exceptions are treated as verification
+    failures, not as permission to delete the fixture.
     """
     if stop is not None:
         stop.set()
     cleanup_ok = False
     cleanup_detail = "cleanup not attempted"
     cleanup_error: BaseException | None = None
+    sentinel_ok = True
+    sentinel_detail = "sentinel not present"
+    sentinel_error: BaseException | None = None
+
     try:
         cleanup_ok, cleanup_detail = stop_group(owner)
     except BaseException as exc:
         cleanup_ok = False
         cleanup_detail = f"cleanup exception: {exc}"
         cleanup_error = exc
+
     with suppress(OSError):
         if master is not None:
             os.close(master)
+
     if owner is not None:
-        with suppress(Exception):
-            release_owner(owner)
+        try:
+            sentinel_ok, sentinel_detail = release_owner(owner)
+        except BaseException as exc:
+            sentinel_ok = False
+            sentinel_detail = f"sentinel release exception: {exc}"
+            sentinel_error = exc
+    else:
+        sentinel_ok = True
+        sentinel_detail = "sentinel not present"
+
+    verified = cleanup_ok and sentinel_ok
+    if cleanup_ok and not sentinel_ok:
+        cleanup_detail = f"sentinel shutdown not verified: {sentinel_detail}"
 
     fixture_preserved = True
-    if cleanup_ok:
+    if verified:
         try:
             remove_tree(tmp_path)
             fixture_preserved = False
         except Exception as exc:
-            cleanup_ok = False
+            verified = False
             cleanup_detail = f"fixture removal failed: {exc}"
             fixture_preserved = tmp_path.exists()
 
-    if not cleanup_ok:
+    if not verified:
         fixture_preserved = tmp_path.exists()
         preserved_msg = (
             f"; fixture preserved at {tmp_path}"
@@ -678,8 +815,9 @@ def cleanup_capture(
             else "; fixture preservation could not be confirmed"
         )
         error = RuntimeError(f"ui-smoke cleanup failed for {name}: {cleanup_detail}{preserved_msg}")
-        if cleanup_error is not None:
-            raise error from cleanup_error
+        primary = cleanup_error if cleanup_error is not None else sentinel_error
+        if primary is not None:
+            raise error from primary
         if body_error is not None:
             raise error from body_error
         raise error
