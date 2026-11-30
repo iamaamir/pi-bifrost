@@ -164,8 +164,11 @@ nothing from the repository. No barrel, no `index.ts`, no package, no registry.
   subpath import keeps working.
 - `RoutingModelBase` extends `StrategyCandidate`, so host model objects keep passing
   through unchanged and generic identity is preserved.
-- `config.ts` re-exports `ALL_STRATEGIES` from the canonical list; the unknown-strategy
-  warning path and the per-category precedence stay as they are.
+- `config.ts` keeps re-exporting `ALL_STRATEGIES` from the canonical list. Issue #355
+  decided to document rather than remove it: `pi-bifrost/config.ts` is a published
+  subpath, so removal could break installed callers not covered by the packed test.
+  New callers should import from the capability. The unknown-strategy warning path and
+  the per-category precedence stay as they are.
 - `schema.json` keeps its static enums; a drift guard in the existing config/schema test
   file compares all three enum sites to the canonical list.
 - `router.ts` and the resolve-only SDK are untouched; no new public API.

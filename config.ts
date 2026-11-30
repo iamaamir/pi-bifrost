@@ -227,8 +227,10 @@ export const DEFAULT_RULES: RouteRule[] = [
   },
 ];
 
-// The canonical list lives in the strategies capability. It is re-exported
-// here because config.ts is the module configuration callers import.
+// The canonical list lives in the strategies capability. #355 keeps this
+// re-export: `pi-bifrost/config.ts` is a published subpath, so removal could
+// break installed callers that the packed consumer does not cover. New code
+// should import the list from the capability. Keep its order unchanged.
 export { ALL_STRATEGIES };
 
 // The schema-version primitives live in a leaf module so routing.ts can use the
