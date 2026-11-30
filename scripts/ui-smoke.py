@@ -454,6 +454,16 @@ def fake_stats(port: int) -> dict[str, object]:
         return json.loads(response.read())
 
 
+def set_generation_gate(port: int, action: str, model: str) -> None:
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/_generation-gate/{action}?model={model}", method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=2) as response:
+        result = json.loads(response.read())
+    if result.get("held") != (action == "hold"):
+        raise AssertionError(f"generation gate did not {action} {model}: {result}")
+
+
 def wait_for_model_attempts(port: int, before: dict[str, int], models: tuple[str, ...], timeout: float = 25.0) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -667,8 +677,9 @@ def capture(
     home = workspace / "isolated-home"
     agent_dir = home / ".pi" / "agent"
     assert FAKE_PORT is not None
-    native_retry = name in ("native-failover-success", "native-failover-exhausted")
-    write_agent_fixture(agent_dir, FAKE_PORT, model_inventory, only_models, name in ("allowance-recovery", "native-failover-success"))
+    native_retry = name in ("native-failover-success", "native-failover-exhausted", "native-failover-cancelled")
+    native_cancel = name == "native-failover-cancelled"
+    write_agent_fixture(agent_dir, FAKE_PORT, model_inventory, only_models, name in ("allowance-recovery", "native-failover-success", "native-failover-cancelled"))
     if native_retry:
         (agent_dir / "settings.json").write_text(json.dumps({
             "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 1,
@@ -701,6 +712,8 @@ def capture(
                 "admission": [],
             }
             fixture_config_path.write_text(json.dumps(fixture_config, indent=2) + "\n")
+        if native_cancel:
+            set_generation_gate(FAKE_PORT, "hold", "healthy")
         for delay, payload in actions:
             time.sleep(delay)
             send(master, payload)
@@ -736,8 +749,12 @@ def capture(
             )
             wait_for_provider_request(FAKE_PORT, "fake-backup", "healthy")
         if native_retry:
-            expected = ["fail", "healthy"] if name == "native-failover-success" else ["fail"]
+            expected = ["fail"] if name == "native-failover-exhausted" else ["fail", "healthy"]
             wait_for_model_attempts(FAKE_PORT, attempts_before, expected)
+            if native_cancel:
+                # Cancel only after the alternate has reached the held provider.
+                send(master, "\x1b")
+                wait_stable(log_path)
         if name == "auto-large-pool":
             wait_for_model_attempts(FAKE_PORT, attempts_before, ("pool-000",))
             stats = fake_stats(FAKE_PORT)
@@ -863,16 +880,23 @@ def capture(
         if native_retry:
             generation_models = [f'{entry["provider"]}/{entry["model"]}' for entry in fake_stats(FAKE_PORT)["stats"][len(before["stats"]):]
                                  if entry["kind"] == "generation"]
-            expected_routes = ["fake/fail", "fake-backup/healthy"] if name == "native-failover-success" else ["fake/fail"]
+            expected_routes = ["fake/fail"] if name == "native-failover-exhausted" else ["fake/fail", "fake-backup/healthy"]
             if generation_models != expected_routes:
                 raise AssertionError(f"native retry generation sequence: {generation_models}, expected {expected_routes}")
             text = " ".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw).split())
             notice = ("Pi retry selected fake-backup/healthy after fake/fail failed"
-                      if name == "native-failover-success" else "No other eligible model for this turn. No alternate was sent for this retry. Review /bifrost reliability")
+                      if name != "native-failover-exhausted" else "No other eligible model for this turn. No alternate was sent for this retry. Review /bifrost reliability")
             if notice not in text:
                 raise AssertionError(f"native retry notice missing: {notice}")
         screen = Screen(*size)
         screen.parse(raw)
+
+        if native_cancel:
+            visible = " ".join(" ".join(screen.lines()).split())
+            if not re.search(r"abort|cancel", visible, re.IGNORECASE):
+                raise AssertionError(f"cancelled native recovery did not show a stop: {visible}")
+            if "No further automatic retry was sent" in text or "gate released" in text:
+                raise AssertionError("cancelled alternate reported a contradictory stop or a reply")
 
         if name == "native-failover-success":
             visible = " ".join(" ".join(screen.lines()).split())
@@ -907,6 +931,20 @@ def capture(
         assert_no_network_violations(home)
         txt_path.write_text("\n".join(screen.lines()) + "\n")
         screen.draw(png_path)
+        if native_cancel:
+            # Keep the cancellation screenshot, then prove the editor accepts a
+            # fresh turn and the cancelled alternate did not become an anchor.
+            set_generation_gate(FAKE_PORT, "release", "healthy")
+            next_before = fake_stats(FAKE_PORT)
+            send(master, "native retry after cancellation\r")
+            wait_for_model_attempts(FAKE_PORT, next_before["attempts"], ("fail", "healthy"))
+            wait_stable(log_path)
+            next_routes = [f'{entry["provider"]}/{entry["model"]}'
+                           for entry in fake_stats(FAKE_PORT)["stats"][len(next_before["stats"]):]
+                           if entry["kind"] == "generation"]
+            if next_routes != ["fake/fail", "fake-backup/healthy"]:
+                raise AssertionError(f"cancelled alternate changed next-turn affinity: {next_routes}")
+            assert_no_network_violations(home)
         return png_path
     finally:
         stop.set()
@@ -919,6 +957,8 @@ def capture(
                 os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         with suppress(OSError):
             os.close(master)
+        if native_cancel:
+            set_generation_gate(FAKE_PORT, "release", "healthy")
         tmp.cleanup()
 
 
@@ -978,6 +1018,14 @@ def main() -> int:
             "native-failover-exhausted", True, [(1.0, "native retry without another model\r")],
             {"strategy": "first", "categoryStrategies": {"general": "first"},
              "models": {"general": ["fake/fail"]},
+             "reliability": {"failover": True, "failureThreshold": 3, "retryOnAllowanceExhausted": False}},
+            ["fail"],
+        ),
+        (
+            "native-failover-cancelled", True, [(1.0, "stop this native retry\r")],
+            {"schemaVersion": 2, "strategy": "first", "categoryStrategies": {"general": "first"},
+             "models": {"general": ["fake/fail", "fake-backup/healthy"]},
+             "affinity": {"mode": "retain-within-tier"},
              "reliability": {"failover": True, "failureThreshold": 3, "retryOnAllowanceExhausted": False}},
             ["fail"],
         ),
