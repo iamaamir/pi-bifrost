@@ -38,8 +38,62 @@ function gate() {
   };
 }
 
+async function claimUnrelatedTrial(provider: ProviderCooldownStore, path: string) {
+  await provider.pauseUsage("unrelated", Date.now());
+  const state = structuredClone(provider.store.readSnapshot());
+  state.scopes[modelScopeKey(providerScopeModelKey("usage", "unrelated"))]!.openUntil = Date.now() - 1;
+  writeFileSync(path, JSON.stringify(state));
+  const result = await provider.claimTrial("unrelated", true);
+  assert.ok(result.allowed && result.claim, "unrelated provider claim acquired");
+  return result.claim;
+}
+
+function installLateClaimGate(admissionGate: ReturnType<typeof gate>) {
+  const claimTrial = ProviderCooldownStore.prototype.claimTrial;
+  const releaseTrial = ProviderCooldownStore.prototype.releaseTrial;
+  let acquired: Awaited<ReturnType<typeof claimTrial>> | undefined;
+  let released = false;
+  ProviderCooldownStore.prototype.claimTrial = async function (...args) {
+    const result = await claimTrial.apply(this, args);
+    assert.ok(result.allowed && result.claim, "real late claim acquired");
+    acquired = result;
+    admissionGate.enter();
+    await admissionGate.resumed;
+    return result;
+  };
+  ProviderCooldownStore.prototype.releaseTrial = async function (claim) {
+    if (acquired?.allowed && claim === acquired.claim && this === claim.ownerStore) released = true;
+    return releaseTrial.call(this, claim);
+  };
+  return () => assert.ok(released, "exact claim released by its original owner");
+}
+
+async function finishAttempt(args: {
+  scenario: string; attempt: Promise<{ model: unknown }>; model: unknown;
+  settle: () => Promise<unknown>; closingGate: ReturnType<typeof gate>;
+  admissionGate: ReturnType<typeof gate>; renewalGate: ReturnType<typeof gate>;
+  controller: AbortController; ctx: ExtensionContext; settling?: Promise<unknown>;
+}) {
+  const { scenario, attempt, model, settle, closingGate, admissionGate, renewalGate, controller } = args;
+  let { settling } = args;
+  if (scenario === "admission") { await admissionGate.entered; admissionGate.release(); settling = settle(); }
+  if (scenario === "late-claim") { await admissionGate.entered; await settle(); admissionGate.release(); }
+  if (scenario === "renewal") { await renewalGate.entered; settling = settle(); renewalGate.release(); }
+  if (scenario === "parked-cancel") { await renewalGate.entered; controller.abort(); renewalGate.release(); }
+  if (scenario === "parked-owner") {
+    await renewalGate.entered;
+    (args.ctx.sessionManager as { getHeader: () => { id: string } }).getHeader = () => ({ id: "session-2" });
+    renewalGate.release();
+  }
+  if (scenario === "closing") closingGate.release();
+  if (scenario === "active") assert.equal((await attempt).model, model);
+  else await assert.rejects(attempt, /receipt|boundary|aborted|cancelled|stale/i);
+  if (settling) await settling;
+  if (scenario === "cancelled" || scenario === "parked-cancel" || scenario === "parked-owner") await settle();
+}
+
 describe("registered Auto receipt continuation authority", () => {
-  for (const scenario of ["active", "closing", "retired", "admission", "renewal", "owner", "cancelled"] as const) {
+  for (const scenario of ["active", "closing", "retired", "admission", "late-claim", "renewal", "parked-cancel", "parked-owner", "owner", "cancelled"] as const) {
     it(`guards ${scenario} receipt continuation without stale effects`, async () => {
       const cwd = mkdtempSync(join(tmpdir(), "bifrost-closure-"));
       directories.push(cwd);
@@ -80,6 +134,8 @@ describe("registered Auto receipt continuation authority", () => {
       const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
       const originalClaim = ProviderCooldownStore.prototype.claimTrial;
       const originalRead = ProviderCooldownStore.prototype.read;
+      const originalRelease = ProviderCooldownStore.prototype.releaseTrial;
+      let assertLateRelease = () => {};
       const originalRenew = ReliabilityV2Store.prototype.renew;
       const originalAbandon = ReliabilityV2Store.prototype.abandon;
       const closingGate = gate();
@@ -92,11 +148,14 @@ describe("registered Auto receipt continuation authority", () => {
         assert.ok(command && definition?.route);
         await command("reliability migrate --fresh", ctx);
         const provider = new ProviderCooldownStore(new ReliabilityV2Store({ path: providerReliabilityPath(cwd), config: reliabilityV2Config(config.reliability) }), 1_000);
-        await provider.pauseUsage("fixture", Date.now());
-        const pauseSnapshot = structuredClone(provider.store.readSnapshot());
-        const usageKey = modelScopeKey(providerScopeModelKey("usage", "fixture"));
-        pauseSnapshot.scopes[usageKey]!.openUntil = Date.now() - 1;
-        writeFileSync(providerReliabilityPath(cwd), JSON.stringify(pauseSnapshot));
+        const seedProviderTrial = async () => {
+          await provider.pauseUsage("fixture", Date.now());
+          const pauseSnapshot = structuredClone(provider.store.readSnapshot());
+          const usageKey = modelScopeKey(providerScopeModelKey("usage", "fixture"));
+          pauseSnapshot.scopes[usageKey]!.openUntil = Date.now() - 1;
+          writeFileSync(providerReliabilityPath(cwd), JSON.stringify(pauseSnapshot));
+        };
+        if (scenario !== "late-claim") await seedProviderTrial();
         // Both model and provider enter half-open recovery: route owns real leases.
         const snapshot = new ReliabilityV2Store({ path: reliabilityV2Path(cwd), config: reliabilityV2Config(config.reliability), requireInitialized: true });
         const seeded = structuredClone(snapshot.readSnapshot());
@@ -111,7 +170,9 @@ describe("registered Auto receipt continuation authority", () => {
         const modelKey = modelScopeKey("fixture/target");
         assert.ok(firstState.scopes[modelKey]?.lease, "actual half-open model lease acquired");
         const providerStore = provider.store;
-        assert.ok(providerStore.readSnapshot().scopes[modelScopeKey(providerScopeModelKey("trial", "fixture"))]?.lease,
+        const unrelated = scenario === "late-claim" ? await claimUnrelatedTrial(provider, providerReliabilityPath(cwd)) : undefined;
+        if (scenario === "late-claim") await seedProviderTrial();
+        else assert.ok(providerStore.readSnapshot().scopes[modelScopeKey(providerScopeModelKey("trial", "fixture"))]?.lease,
           "actual half-open provider claim acquired");
         const continuation = { model: ctx.model, reason: "continuation", thinkingLevel: "low", messages: [user], previous: { model, thinkingLevel: "low" } } as unknown as ModelRouteRequest;
         const route = (request: ModelRouteRequest) => (definition!.route as (request: ModelRouteRequest, ctx: ExtensionContext) => Promise<{ model: unknown }>)(request, ctx);
@@ -134,7 +195,8 @@ describe("registered Auto receipt continuation authority", () => {
             return result;
           };
         }
-        if (scenario === "renewal") {
+        if (scenario === "late-claim") assertLateRelease = installLateClaimGate(admissionGate);
+        if (["renewal", "parked-cancel", "parked-owner"].includes(scenario)) {
           ReliabilityV2Store.prototype.renew = async function (...args) {
             renewalGate.enter();
             await renewalGate.resumed;
@@ -146,22 +208,19 @@ describe("registered Auto receipt continuation authority", () => {
         }
         if (scenario === "cancelled") controller.abort();
         const attempt = route(continuation);
-        if (scenario === "admission") {
-          await admissionGate.entered;
-          admissionGate.release();
-          settling = settle();
+        await finishAttempt({ scenario, attempt, model, settle, closingGate, admissionGate, renewalGate, controller, ctx, settling });
+        assertLateRelease();
+        if (unrelated) {
+          assert.ok(providerStore.readSnapshot().scopes[modelScopeKey(providerScopeModelKey("trial", "unrelated"))]?.lease,
+            "unrelated provider lease remains owned");
+          await provider.releaseTrial(unrelated);
         }
-        if (scenario === "renewal") { await renewalGate.entered; settling = settle(); renewalGate.release(); }
-        if (scenario === "closing") closingGate.release();
-        if (scenario === "active") assert.equal((await attempt).model, model);
-        else await assert.rejects(attempt, /receipt|boundary|aborted|cancelled|stale/i);
-        if (settling) await settling;
-        if (scenario === "cancelled") await settle();
         assertReleased(scenario, snapshot, providerStore, dispatchId, modelKey);
       } finally {
         admissionGate.release(); renewalGate.release(); closingGate.release();
         ProviderCooldownStore.prototype.claimTrial = originalClaim;
         ProviderCooldownStore.prototype.read = originalRead;
+        ProviderCooldownStore.prototype.releaseTrial = originalRelease;
         ReliabilityV2Store.prototype.renew = originalRenew;
         ReliabilityV2Store.prototype.abandon = originalAbandon;
         process.chdir(previousCwd);
