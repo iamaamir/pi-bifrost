@@ -2,14 +2,12 @@ import {
   validateEconomicPolicy,
   validateEconomicSnapshot,
   type BillingMode,
-  type DispatchScope,
-  type EconomicAuthority,
-  type EconomicHostCapabilities,
   type EconomicSignal,
   type EconomicSnapshot,
-  type EconomicScope,
   type ReservePolicy,
 } from "./economic-signals.ts";
+import { AUTHORITY_RANK, type EconomicAuthority } from "./modules/dimout/authority.ts";
+import { matchScope, type DispatchScope, type EconomicHostCapabilities } from "./modules/dimout/scope.ts";
 
 export type PreferredBillingClass = Exclude<BillingMode, "unknown">;
 export type BillingPreferenceFreshness =
@@ -64,11 +62,6 @@ interface ScopeResolution {
   readonly freshness: BillingPreferenceFreshness;
 }
 
-const AUTHORITY_RANK: Readonly<Record<EconomicAuthority, number>> = {
-  authoritative: 3,
-  declared: 2,
-  estimated: 1,
-};
 const MAX_EPOCH = 8.64e15;
 
 function safeIdentifier(value: unknown, max: number): value is string {
@@ -94,18 +87,6 @@ function candidateScopeValid(candidate: DispatchScope, key: string): boolean {
   return Boolean(binding && typeof binding === "object" && !Array.isArray(binding)
     && typeof binding.accountRef === "string" && binding.accountRef.length > 0 && binding.accountRef.length <= 128
     && typeof binding.epoch === "string" && binding.epoch.length > 0 && binding.epoch.length <= 128);
-}
-
-function scopeMatch(
-  scope: EconomicScope,
-  candidate: DispatchScope,
-  capabilities: EconomicHostCapabilities,
-): boolean | "unsupported" {
-  if (scope.kind === "model") return scope.model === candidate.model && scope.model.slice(0, scope.model.indexOf("/")) === candidate.provider;
-  if (scope.kind === "provider") return scope.provider === candidate.provider;
-  if (scope.provider !== candidate.provider) return false;
-  if (!capabilities.accountDispatch || !candidate.accountBinding) return "unsupported";
-  return scope.accountRef === candidate.accountBinding.accountRef && scope.epoch === candidate.accountBinding.epoch;
 }
 
 function isFresh(signal: EconomicSignal, now: number): boolean {
@@ -148,7 +129,7 @@ function resolveScopeFact(
 ): ScopeFact {
   const scope = Object.hasOwn(input.policy.scopes, scopeRef) ? input.policy.scopes[scopeRef] : undefined;
   if (!scope) return statusFact("invalid_context");
-  const matches = scopeMatch(scope, candidate, capabilities);
+  const matches = matchScope(scope, candidate, capabilities);
   if (matches === false) return statusFact("missing");
   if (matches === "unsupported") return statusFact("unsupported_scope");
 
@@ -224,7 +205,7 @@ function candidateFact(candidate: DispatchScope, input: BillingPreferenceInput, 
   const facts: ScopeFact[] = [];
   for (const scopeRef of Object.keys(input.policy.scopes)) {
     const scope = input.policy.scopes[scopeRef];
-    const matches = scopeMatch(scope, candidate, capabilities);
+    const matches = matchScope(scope, candidate, capabilities);
     if (matches === false) continue;
     facts.push(matches === "unsupported" ? statusFact("unsupported_scope") : resolveScopeFact(scopeRef, candidate, input, capabilities));
   }
