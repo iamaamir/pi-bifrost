@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -652,6 +653,273 @@ describe("probe debug evidence", () => {
       rmSync(cwd, { recursive: true, force: true });
     }
   });
+
+  it("contains sibling workers when a progress callback rejects the run", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "bifrost-probe-worker-failure-"));
+    const cwdBefore = process.cwd();
+    const failure = new Error("progress callback failure");
+    const models = Array.from({ length: 4 }, (_, i) => ({
+      provider: "fixture", id: `m${i}`, api: "openai-completions", cost: { input: 1, output: 1 },
+    }));
+    const response = { stopReason: "stop", content: [{ type: "text", text: "2" }], usage: { totalTokens: 1 } };
+    let releaseFirst!: (value: typeof response) => void;
+    let releaseSibling!: (value: typeof response) => void;
+    const first = new Promise<typeof response>((resolve) => { releaseFirst = resolve; });
+    const sibling = new Promise<typeof response>((resolve) => { releaseSibling = resolve; });
+    const claims: string[] = [];
+    const progress: string[] = [];
+    const signals: AbortSignal[] = [];
+    const ctx = { modelRegistry: {
+      getAvailable: () => models,
+      streamSimple: (model: typeof models[number], _context: unknown, options: { signal: AbortSignal }) => {
+        claims.push(model.id);
+        signals.push(options.signal);
+        return { result: () => model.id === "m0" ? first : model.id === "m1" ? sibling : Promise.resolve(response) };
+      },
+    } } as never;
+    const logPath = join(cwd, "probe.jsonl");
+    try {
+      process.chdir(cwd);
+      setupDebug({ enabled: true, path: logPath }, cwd);
+      const running = runProbe(ctx, {
+        concurrency: 2,
+        onProgress: (_done, _total, result) => {
+          progress.push(result.model);
+          if (result.model === "m0") throw failure;
+        },
+      });
+      assert.deepEqual(claims, ["m0", "m1"]);
+      releaseFirst(response);
+      await assert.rejects(running, (error) => error === failure);
+      const siblingAborted = signals[1]?.aborted;
+      releaseSibling(response);
+      // Drain the finite fake-response microtask chain before checking late effects.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await flushDebug(1_000);
+      const rows = readFileSync(logPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      assert.deepEqual(claims, ["m0", "m1"], "no new provider work after rejection");
+      assert.deepEqual(progress, ["m0"], "no late progress after rejection");
+      assert.equal(siblingAborted, true, "in-flight sibling received abort");
+      assert.equal(rows.filter((row) => row.event === "model_result").length, 1);
+      const terminal = rows.filter((row) => row.event === "complete");
+      assert.equal(terminal.length, 1);
+      assert.equal(terminal[0].cacheReason, "worker_failed");
+      assert.equal(rows.at(-1)?.event, "complete");
+      assert.equal(existsSync(join(cwd, ".pi", "bifrost-probe.json")), false);
+    } finally {
+      releaseFirst(response);
+      releaseSibling(response);
+      setupDebug({ enabled: false, path: logPath }, cwd);
+      process.chdir(cwdBefore);
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("revokes siblings before a skipped-model callback can start another worker", async () => {
+    const failure = new Error("skipped callback failed");
+    const models = ["skipped", "unclaimed"].map((id) => ({ provider: "fixture", id, api: "openai-completions" }));
+    const claims: string[] = [];
+    const ctx = { modelRegistry: {
+      getAvailable: () => models,
+      streamSimple: (model: typeof models[number]) => {
+        claims.push(model.id);
+        return { result: async () => ({ stopReason: "stop", content: [{ type: "text", text: "2" }], usage: { totalTokens: 1 } }) };
+      },
+    } } as never;
+    await assert.rejects(runProbe(ctx, {
+      concurrency: 2,
+      shouldProbe: (model) => model.id !== "skipped",
+      onProgress: () => { throw failure; },
+    }), (error) => error === failure);
+    assert.deepEqual(claims, []);
+  });
+
+  it("releases local abort listeners and timeout after fallback completes", async () => {
+    const model = { provider: "fixture", id: "one", api: "openai-completions" };
+    let localSignal!: AbortSignal;
+    const ctx = { modelRegistry: { getAvailable: () => [model], streamSimple: (_m: unknown, _c: unknown, options: { signal: AbortSignal }) => {
+      localSignal = options.signal;
+      return { result: async () => ({ stopReason: "stop", content: [], usage: { totalTokens: 1 } }) };
+    } } } as never;
+    const originalSetTimeout = globalThis.setTimeout;
+    const originalClearTimeout = globalThis.clearTimeout;
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+      const timer = originalSetTimeout(...args); timers.add(timer); return timer;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((timer: ReturnType<typeof setTimeout>) => {
+      timers.delete(timer); originalClearTimeout(timer);
+    }) as typeof clearTimeout;
+    try {
+      const result = await runProbe(ctx, { persist: false, timeoutMs: 10_000, promptWithSession: async () => "2" });
+      assert.equal(result.results[0]?.status, "ok");
+      assert.equal(getEventListeners(localSignal, "abort").length, 0);
+      assert.equal(timers.size, 0);
+    } finally { globalThis.setTimeout = originalSetTimeout; globalThis.clearTimeout = originalClearTimeout; }
+  });
+
+  for (const transport of ["primary", "fallback"] as const) {
+    it(`settles when ${transport} synchronously aborts and never returns`, async () => {
+      const external = new AbortController();
+      const model = { provider: "fixture", id: "one", api: "openai-completions" };
+      const empty = { stopReason: "stop", content: [], usage: { totalTokens: 1 } };
+      const ctx = { modelRegistry: { getAvailable: () => [model], streamSimple: () => ({ result: () => {
+        if (transport === "primary") { external.abort(); return new Promise<typeof empty>(() => {}); }
+        return Promise.resolve(empty);
+      } }) } } as never;
+      let watchdog: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const result = await Promise.race([
+          runProbe(ctx, { signal: external.signal, timeoutMs: 10_000, promptWithSession: () => {
+            external.abort(); return new Promise<string>(() => {});
+          } }),
+          new Promise<never>((_, reject) => { watchdog = setTimeout(() => reject(new Error("probe watchdog expired")), 500); }),
+        ]);
+        assert.equal(result.cancelled, true);
+        assert.equal(result.results[0]?.status, "skipped");
+      } finally { clearTimeout(watchdog); }
+    });
+  }
+
+  it("drains aborted workers before terminal failure even if primary and fallback ignore abort", async () => {
+    const failure = new Error("first progress failed");
+    const models = ["first", "primary-pending", "fallback-pending", "unclaimed"].map((id) => ({ provider: "fixture", id, api: "openai-completions" }));
+    let releaseFirst!: (value: { stopReason: string; content: { type: string; text: string }[]; usage: { totalTokens: number } }) => void;
+    const first = new Promise<Parameters<typeof releaseFirst>[0]>((resolve) => { releaseFirst = resolve; });
+    const response = { stopReason: "stop", content: [{ type: "text", text: "2" }], usage: { totalTokens: 1 } };
+    const claims: string[] = [];
+    const progress: string[] = [];
+    let fallbackStarted!: () => void;
+    const fallbackReady = new Promise<void>((resolve) => { fallbackStarted = resolve; });
+    let releaseFallback!: (value: string) => void;
+    const fallback = new Promise<string>((resolve) => { releaseFallback = resolve; });
+    const ctx = { modelRegistry: {
+      getAvailable: () => models,
+      streamSimple: (model: typeof models[number]) => {
+        claims.push(model.id);
+        return { result: () => model.id === "first" ? first
+          : model.id === "fallback-pending" ? Promise.resolve({ ...response, content: [] })
+            : new Promise<typeof response>(() => {}) };
+      },
+    } } as never;
+    const running = runProbe(ctx, {
+      concurrency: 3, persist: false,
+      promptWithSession: async () => { fallbackStarted(); return fallback; },
+      onProgress: (_done, _total, result) => { progress.push(result.model); if (result.model === "first") throw failure; },
+    });
+    await fallbackReady;
+    releaseFirst(response);
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await assert.rejects(Promise.race([running, new Promise<never>((_, reject) => {
+        watchdog = setTimeout(() => reject(new Error("worker watchdog expired")), 500);
+      })]), (error) => error === failure);
+    } finally { clearTimeout(watchdog); }
+    assert.deepEqual(claims, ["first", "primary-pending", "fallback-pending"]);
+    assert.deepEqual(progress, ["first"]);
+    releaseFallback("2");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(claims, ["first", "primary-pending", "fallback-pending"]);
+    assert.deepEqual(progress, ["first"]);
+  });
+
+  it("keeps the first worker error and suppresses the other callback during cancellation", async () => {
+    const firstError = new Error("first failure");
+    const otherError = new Error("other failure");
+    const models = ["first", "other", "unclaimed"].map((id) => ({ provider: "fixture", id, api: "openai-completions" }));
+    const calls: string[] = [];
+    const ctx = { modelRegistry: {
+      getAvailable: () => models,
+      streamSimple: (model: typeof models[number]) => {
+        calls.push(model.id);
+        return { result: async () => ({ stopReason: "stop", content: [{ type: "text", text: "2" }], usage: { totalTokens: 1 } }) };
+      },
+    } } as never;
+    await assert.rejects(runProbe(ctx, {
+      concurrency: 2,
+      onProgress: (_done, _total, result) => { throw result.model === "first" ? firstError : otherError; },
+    }), (error) => error === firstError);
+    assert.deepEqual(calls, ["first", "other"]);
+  });
+
+  it("preserves a worker failure when the caller aborts concurrently", async () => {
+    const failure = new Error("progress failed before caller abort");
+    const external = new AbortController();
+    const models = ["first", "sibling", "unclaimed"].map((id) => ({ provider: "fixture", id, api: "openai-completions" }));
+    const claims: string[] = [];
+    const ctx = { modelRegistry: {
+      getAvailable: () => models,
+      streamSimple: (model: typeof models[number]) => {
+        claims.push(model.id);
+        return { result: () => model.id === "first"
+          ? Promise.resolve({ stopReason: "stop", content: [{ type: "text", text: "2" }], usage: { totalTokens: 1 } })
+          : new Promise(() => {}) };
+      },
+    } } as never;
+    await assert.rejects(runProbe(ctx, {
+      concurrency: 2, signal: external.signal,
+      onProgress: () => { external.abort(); throw failure; },
+    }), (error) => error === failure);
+    assert.deepEqual(claims, ["first", "sibling"]);
+  });
+
+  for (const cancel of [false, true]) {
+    it(`multi-worker barrier ${cancel ? "cancellation suppresses late effects" : "completes normally"}`, async () => {
+      const cwd = mkdtempSync(join(tmpdir(), "probe-barrier-"));
+      const previous = process.cwd();
+      const logPath = join(cwd, "probe.jsonl");
+      const controller = new AbortController();
+      const models = ["one", "two", "three"].map((id) => ({ provider: "fixture", id, api: "openai-completions" }));
+      const response = { stopReason: "stop", content: [{ type: "text", text: "2" }], usage: { totalTokens: 1 } };
+      const releases: Array<(value: typeof response) => void> = [];
+      const claims: string[] = [];
+      const progress: string[] = [];
+      const ctx = { modelRegistry: { getAvailable: () => models, streamSimple: (model: typeof models[number]) => {
+        claims.push(model.id);
+        return { result: () => new Promise<typeof response>((resolve) => { releases.push(resolve); }) };
+      } } } as never;
+      let watchdog: ReturnType<typeof setTimeout> | undefined;
+      try {
+        process.chdir(cwd);
+        setupDebug({ enabled: true, path: logPath }, cwd);
+        const running = runProbe(ctx, { concurrency: 2, signal: controller.signal, timeoutMs: 10_000,
+          onProgress: (_done, _total, result) => progress.push(result.model) });
+        assert.deepEqual(claims, ["one", "two"]);
+        if (cancel) controller.abort();
+        else {
+          releases[0](response); releases[1](response);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          assert.deepEqual(claims, ["one", "two", "three"]);
+          releases[2](response);
+        }
+        const result = await Promise.race([running, new Promise<never>((_, reject) => {
+          watchdog = setTimeout(() => reject(new Error("worker watchdog expired")), 500);
+        })]);
+        assert.equal(result.cancelled === true, cancel);
+        assert.equal(result.persisted, !cancel);
+        assert.equal(result.results.length, cancel ? 2 : 3);
+        await flushDebug(1_000);
+        const before = readFileSync(logPath, "utf8");
+        const progressBefore = [...progress];
+        if (cancel) { releases[0](response); releases[1](response); }
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await flushDebug(1_000);
+        assert.equal(readFileSync(logPath, "utf8"), before);
+        assert.deepEqual(progress, progressBefore);
+        assert.equal(claims.length, cancel ? 2 : 3);
+        assert.equal(existsSync(join(cwd, ".pi", "bifrost-probe.json")), !cancel);
+        assert.equal(existsSync(join(cwd, ".pi", "bifrost-reliability.json")), false);
+        const rows = before.trim().split("\n").map((line) => JSON.parse(line));
+        assert.equal(rows.filter((row) => row.event === "complete").length, 1);
+        assert.equal(rows.at(-1)?.event, "complete");
+      } finally {
+        clearTimeout(watchdog);
+        setupDebug({ enabled: false, path: logPath }, cwd);
+        process.chdir(previous);
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    });
+  }
 
   it("records cancellation as terminal and reports the partial result count", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "bifrost-probe-debug-cancel-"));
