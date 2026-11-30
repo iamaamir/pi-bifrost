@@ -449,6 +449,80 @@ def stop_process(proc: subprocess.Popen[str]) -> None:
         proc.wait(timeout=2)
 
 
+def process_group_empty(pgid: int) -> bool:
+    """True when no process remains in pgid. ESRCH means the group is gone."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
+def stop_process_group(
+    proc: subprocess.Popen[bytes],
+    pgid: int | None,
+    *,
+    term_timeout: float = 3.0,
+    kill_timeout: float = 2.0,
+    poll_interval: float = 0.05,
+) -> tuple[bool, str]:
+    """Stop a process group and wait until its leader and group are gone.
+
+    Returns (ok, detail). Caller should preserve fixtures and fail when not ok.
+    Limits: descendants that escape into a new session/process group are not
+    discoverable portably; pgid reuse after the group empties is outside our
+    control, so signaling stops once the original pgid probes empty.
+    """
+    if pgid is None:
+        try:
+            proc.wait(timeout=term_timeout)
+            return True, "leader exited"
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.wait(timeout=kill_timeout)
+                return True, "leader killed after timeout"
+            except subprocess.TimeoutExpired:
+                return False, "leader did not exit after SIGKILL"
+
+    def wait_group(timeout: float) -> bool:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if process_group_empty(pgid):
+                return True
+            time.sleep(poll_interval)
+        return process_group_empty(pgid)
+
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGTERM)
+
+    try:
+        proc.wait(timeout=term_timeout)
+    except subprocess.TimeoutExpired:
+        pass
+
+    if wait_group(kill_timeout):
+        return True, "process group empty"
+
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGKILL)
+    with suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=kill_timeout)
+
+    if wait_group(kill_timeout):
+        return True, "process group empty after SIGKILL"
+
+    leader_gone = proc.poll() is not None
+    detail = (
+        "leader exited but descendants survived in process group"
+        if leader_gone
+        else "leader and descendants survived in process group"
+    )
+    return False, f"{detail} (pgid={pgid})"
+
+
 def fake_stats(port: int) -> dict[str, object]:
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/_stats", timeout=1) as response:
         return json.loads(response.read())
@@ -678,10 +752,16 @@ def capture(
     if name == "probe-consent-narrow":
         provider, model = "fake", "config-consent"
     proc, master = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size)
+    pgid: int | None = None
+    with suppress(ProcessLookupError):
+        pgid = os.getpgid(proc.pid)
     stop = threading.Event()
     t = threading.Thread(target=reader, args=(master, stop), daemon=True)
     t.start()
 
+    cleanup_ok = True
+    cleanup_detail = "not run"
+    body_error: BaseException | None = None
     try:
         time.sleep(2.5)
         if reload_invalid_economics:
@@ -882,18 +962,25 @@ def capture(
         txt_path.write_text("\n".join(screen.lines()) + "\n")
         screen.draw(png_path)
         return png_path
+    except BaseException as exc:
+        body_error = exc
+        raise
     finally:
         stop.set()
-        with suppress(ProcessLookupError):
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            with suppress(ProcessLookupError):
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        cleanup_ok, cleanup_detail = stop_process_group(proc, pgid)
         with suppress(OSError):
             os.close(master)
-        tmp.cleanup()
+        if cleanup_ok:
+            tmp.cleanup()
+        else:
+            with suppress(Exception):
+                tmp._finalizer.detach()
+            cleanup_error = RuntimeError(
+                f"ui-smoke cleanup failed for {name}: {cleanup_detail}; fixture preserved at {tmp.name}"
+            )
+            if body_error is not None:
+                raise cleanup_error from body_error
+            raise cleanup_error
 
 
 def main() -> int:
