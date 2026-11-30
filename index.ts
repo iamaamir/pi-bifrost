@@ -59,7 +59,7 @@ import {
   type AffinityRoutingContext,
 } from "./routing.ts";
 import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
-import { reconcileEconomicSnapshot } from "./economic-config.ts";
+import { reconcileComposedEconomics } from "./economic-composition.ts";
 import { emptyEconomicSnapshot, evaluateReserves, hasHardEconomicAdmission } from "./economic-signals.ts";
 import { ReliabilityStore } from "./reliability-store.ts";
 import type { ReliabilityV2Store } from "./reliability-v2-store.ts";
@@ -1058,8 +1058,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   // Mutable state shared with command handlers.
   const economicPolicyValid = validateEconomicConfig(config).every((issue) => issue.severity !== "error");
   const initialEconomic = economicPolicyValid
-    ? reconcileEconomicSnapshot(undefined, undefined, config.economics)
-    : { snapshot: emptyEconomicSnapshot(), diagnostics: [], policy: undefined, historyPolicy: undefined, quarantinedSourceRevisions: new Map() };
+    ? reconcileComposedEconomics(undefined, undefined, config.economics, config.models ?? {})
+    : { snapshot: emptyEconomicSnapshot(), diagnostics: [], policy: undefined, historyPolicy: undefined, dimout: undefined, quarantinedSourceRevisions: new Map() };
   const state: BifrostState = {
     config,
     tierPolicyValid: bootLoad.diagnostics.length === 0 && validateTierPolicyConfig(config).every((issue) => issue.severity !== "error"),
@@ -1073,6 +1073,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     economicSnapshot: initialEconomic.snapshot,
     economicPolicy: initialEconomic.policy,
     economicHistoryPolicy: initialEconomic.historyPolicy,
+    dimoutPolicy: initialEconomic.dimout,
     economicPolicyValid,
     economicDiagnostics: initialEconomic.diagnostics,
     economicQuarantinedSourceRevisions: initialEconomic.quarantinedSourceRevisions,

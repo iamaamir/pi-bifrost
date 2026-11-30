@@ -392,6 +392,22 @@ describe("packed experimental router consumer", () => {
         assert.equal(result.status, "completed");
         assert.equal(result.decision.selected, "fixture/small");
         assert.equal(result.asOf, 1000);
+        const pressureInput = {
+          config: { schemaVersion: 2, models: { quick: ["fixture/small", "fixture/large"] }, default: "quick", strategy: "first" },
+          registry: { knownModels: [model, largeModel], availableModels: [model, largeModel] }, now: 50,
+          economic: {
+            policy: { ...economicPolicy, mode: "policy", dimout: { tiers: { quick: {
+              scopeRef: "selected", windowId: "weekly", alternatives: ["fixture/large"],
+            } } } },
+            snapshot: publication.snapshot,
+          },
+        };
+        assert.equal((await createRouter(pressureInput).resolve({ prompt: "simple request" })).status, "completed",
+          "the packed SDK must accept a complete pressure-only policy with caller facts");
+        const malformed = structuredClone(pressureInput);
+        malformed.economic.policy.admission = [{ id: "bad", scopeRef: "selected", windowId: "weekly", reserveRatio: -1, unknown: "block" }];
+        assert.throws(() => createRouter(malformed), /Invalid router economic snapshot/,
+          "Dimout purpose must not authorize a malformed hard reserve");
         // Nonempty route rules must work through the installed package: the rule
         // engine moved into a capability, and this is the end-to-end proof that
         // the compiled consumer still routes on a configured regex rule.
@@ -471,8 +487,10 @@ describe("packed experimental router consumer", () => {
             models: { globalTier: ["fixture/global"], shared: ["fixture/global"] },
           }));
           writeFileSync(join(projectCwd, ".pi", "bifrost.json"), JSON.stringify({
+            schemaVersion: 2,
             default: "projectTier",
             models: { projectTier: ["fixture/project"], shared: ["fixture/project"] },
+            economics: { ...pressureInput.economic.policy, dimout: { tiers: { globalTier: pressureInput.economic.policy.dimout.tiers.quick } } },
           }));
           const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
           process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -482,6 +500,7 @@ describe("packed experimental router consumer", () => {
             assert.equal(inherited.default, "projectTier", "the project layer overrides the inherited scalar default");
             assert.equal(inherited.strategy, "first", "the inherited global scalar default survives the project layer");
             assert.deepEqual(inherited.models.globalTier, ["fixture/global"], "a global-only model tier is inherited");
+            assert.ok(inherited.economics?.dimout?.tiers?.globalTier, "a project Dimout rule can bind to an inherited tier");
             assert.deepEqual(inherited.models.projectTier, ["fixture/project"], "a project-only model tier is added");
             assert.deepEqual(inherited.models.shared, ["fixture/project"], "the project layer overrides a colliding inherited tier");
           } finally {

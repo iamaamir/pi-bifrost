@@ -51,6 +51,34 @@ describe("experimental resolve-only router", () => {
     })));
   });
 
+  it("accepts bounded pressure-only evidence only for a valid composed policy", async () => {
+    const input = snapshot();
+    const config = { ...input.config, schemaVersion: 2 as const };
+    const rule = { scopeRef: "premium", windowId: "day", alternatives: ["fixture/general-model"] };
+    const policy = {
+      mode: "policy" as const,
+      scopes: { premium: { kind: "model" as const, model: "fixture/quick-model" } },
+      sources: [{ id: "manual", scopeRef: "premium", authority: "authoritative" as const }],
+      admission: [],
+      dimout: { tiers: { quick: rule } },
+    };
+    const facts = emptyEconomicSnapshot();
+    for (const enabled of [undefined, true, false]) {
+      const router = createRouter({ ...input, config, economic: { policy: { ...policy, dimout: { ...policy.dimout, enabled } }, snapshot: facts } });
+      assert.equal((await router.resolve({ prompt: "work" })).status, "completed");
+    }
+    const check = (candidate: NonNullable<RouterSnapshot["economic"]>["policy"], schemaVersion: 1 | 2 = 2) =>
+      createRouter({ ...input, config: { ...config, schemaVersion }, economic: { policy: candidate, snapshot: facts } });
+    assert.throws(() => check(policy, 1), /Invalid router economic snapshot/);
+    assert.throws(() => check({ ...policy, dimout: undefined }), /Invalid router economic snapshot/);
+    assert.throws(() => check({ ...policy, dimout: { enabled: false } }), /Invalid router economic snapshot/);
+    assert.throws(() => check({ ...policy, dimout: { tiers: { missing: rule } } }), /Invalid router economic snapshot/);
+    assert.throws(() => check({ ...policy, admission: [{ id: "bad", scopeRef: "premium", windowId: "day", reserveRatio: -1, unknown: "block" }] }), /Invalid router economic snapshot/);
+    const alternatives = Array.from({ length: 65 }, (_, index) => `fixture/model-${index}`);
+    assert.throws(() => check({ ...policy, dimout: { tiers: { quick: { ...rule, alternatives } } } }), /Invalid router snapshot data/);
+    assert.throws(() => check({ ...policy, dimout: { tiers: Object.fromEntries(alternatives.map((key) => [key, rule])) } }), /Invalid router snapshot data/);
+  });
+
   it("rejects malformed economic windows through the router snapshot boundary", () => {
     const economicPolicy: ReservePolicy = {
       mode: "policy",

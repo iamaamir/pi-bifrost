@@ -1820,6 +1820,35 @@ describe("preview is offline, deterministic, and non-mutating", () => {
     }
   });
 
+  it("previews a pressure-only candidate through the SDK with declared static evidence", async () => {
+    const harness = freshHarness();
+    const now = Date.now();
+    try {
+      const details = detailsOf<ConfigAgentPreviewResult>(await harness.run({
+        operation: "preview",
+        candidate: {
+          schemaVersion: 2,
+          default: "implement",
+          strategy: "first",
+          models: { implement: ["beta/code", "alpha/strong"] },
+          classifier: { enabled: false },
+          rules: [{ pattern: "implement", model: "implement" }],
+          economics: {
+            mode: "policy", admission: [],
+            scopes: { premium: { kind: "model", model: "beta/code" } },
+            sources: [{ id: "manual", scopeRef: "premium", authority: "declared" }],
+            dimout: { enabled: false, tiers: { implement: { scopeRef: "premium", windowId: "day", alternatives: ["alpha/strong"] } } },
+            observations: [{ sourceId: "manual", scopeRef: "premium", billing: "subscription", observedAt: now - 1,
+              expiresAt: now + 60_000, revision: 1, windows: [{ id: "day", period: { id: "p1", sequence: 1 }, unit: "ratio", remaining: 0.1 }] }],
+          },
+        },
+        prompts: ["implement this"],
+      }));
+      assert.equal(details.cases[0]?.selected, "beta/code", JSON.stringify(details.notes));
+      assert.equal(harness.classifyCalls(), 0);
+    } finally { harness.cleanup(); }
+  });
+
   it("blocks preview on an invalid candidate and never dispatches", async () => {
     const harness = freshHarness();
     try {

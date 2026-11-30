@@ -190,6 +190,30 @@ describe("economic reserve behavior through registered Pi hooks", () => {
     } finally { harness.cleanup(); }
   });
 
+  it("publishes composed evidence and keeps the last good reserve on an invalid effective tier reload", async () => {
+    const a = makeModel("fixture", "a");
+    const configured = reserveConfig(["fixture/a"]);
+    const economics = configured.economics as Record<string, unknown>;
+    const rule = { scopeRef: "reserved", windowId: "day", alternatives: ["fixture/b"] };
+    economics.dimout = { enabled: false, tiers: { restricted: rule } };
+    const harness = makeHarness(["fixture/a"], [a], false, configured);
+    const event = { text: "work on this task", source: "interactive", streamingBehavior: "steer" };
+    try {
+      assert.deepEqual(await harness.input(event, harness.ctx), { action: "handled" });
+      economics.dimout = { tiers: { missing: rule } };
+      economics.admission = [];
+      writeFileSync(join(harness.ctx.cwd as string, ".pi", "bifrost.json"), JSON.stringify(configured));
+      await harness.command?.("reload", harness.ctx);
+      assert.deepEqual(await harness.input(event, harness.ctx), { action: "handled" });
+      assert.deepEqual(harness.selected, [], "invalid reload must not replace the existing reserve with a pressure-only policy");
+      economics.dimout = { tiers: { restricted: rule } };
+      writeFileSync(join(harness.ctx.cwd as string, ".pi", "bifrost.json"), JSON.stringify(configured));
+      await harness.command?.("reload", harness.ctx);
+      assert.deepEqual(await harness.input(event, harness.ctx), { action: "continue" });
+      assert.deepEqual(harness.selected, ["fixture/a"]);
+    } finally { harness.cleanup(); }
+  });
+
   it("keeps inactive economic facts private but available across remove and re-enable reloads", async () => {
     const a = makeModel("fixture", "a");
     const harness = makeHarness(["fixture/a"], [a]);

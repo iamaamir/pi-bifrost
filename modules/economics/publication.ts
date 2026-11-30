@@ -1,7 +1,7 @@
 import type { EconomicDiagnostic, EconomicSignal, EconomicSnapshot, PublishObservationResult, ReservePolicy } from "./contracts.ts";
 import { cloneEconomicSignal, deepFreeze } from "./immutability.ts";
 import { validateEconomicSignal, REPAIR_OBSERVATION } from "./observation-validation.ts";
-import { validateEconomicPolicy } from "./policy-validation.ts";
+import { validateEconomicEvidencePolicy, validateEconomicPolicy, type EconomicEvidencePolicy } from "./policy-validation.ts";
 import {
   MAX_ECONOMIC_SIGNALS,
   MAX_ECONOMIC_WATERMARKS,
@@ -93,11 +93,29 @@ export function publishEconomicObservation(
   policy: ReservePolicy,
   observation: EconomicSignal,
 ): PublishObservationResult {
-  const policyValidation = validateEconomicPolicy(policy, { accountDispatch: true });
-  if (!policyValidation.valid) return { accepted: false, code: "observation_invalid", snapshot, diagnostics: policyValidation.diagnostics };
+  const validation = validateEconomicPolicy(policy, { accountDispatch: true });
+  if (!validation.valid) return { accepted: false, code: "observation_invalid", snapshot, diagnostics: validation.diagnostics };
+  return publishValidatedObservation(snapshot, policy, observation);
+}
+
+export function publishEconomicEvidence(
+  snapshot: EconomicSnapshot,
+  policy: EconomicEvidencePolicy,
+  observation: EconomicSignal,
+): PublishObservationResult {
+  const validation = validateEconomicEvidencePolicy(policy, { accountDispatch: true });
+  if (!validation.valid) return { accepted: false, code: "observation_invalid", snapshot, diagnostics: validation.diagnostics };
+  return publishValidatedObservation(snapshot, policy, observation);
+}
+
+function publishValidatedObservation(
+  snapshot: EconomicSnapshot,
+  policy: EconomicEvidencePolicy,
+  observation: EconomicSignal,
+): PublishObservationResult {
   const shapeDiagnostics = validateEconomicSnapshotShape(snapshot, policy);
   const observationDiagnostics = validateEconomicSignal(observation, policy);
-  const initialDiagnostics = [...policyValidation.diagnostics, ...shapeDiagnostics, ...observationDiagnostics];
+  const initialDiagnostics = [...shapeDiagnostics, ...observationDiagnostics];
   if (initialDiagnostics.length > 0) return { accepted: false, code: "observation_invalid", snapshot, diagnostics: initialDiagnostics };
 
   const prior = snapshot.signals.find((signal) => signal.sourceId === observation.sourceId && signal.scopeRef === observation.scopeRef);
