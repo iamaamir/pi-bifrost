@@ -43,6 +43,11 @@ jobs:
         run: |
           # Keep the baseline's locked transitive packages from npm ci.
           if [ "$PI_VERSION" != "1.4.0" ]; then
+            # Pi 1.0.1 also depends on chord ^1.0.1; newer hosts do not.
+            extra=()
+            if [ "$PI_VERSION" = "1.0.1" ]; then
+              extra+=("@earendil-works/chord@$PI_VERSION")
+            fi
             npm install --no-save --package-lock=false --no-audit --no-fund \
               "@earendil-works/pi-ai@$PI_VERSION" \
               "@earendil-works/pi-coding-agent@$PI_VERSION" \
@@ -50,7 +55,7 @@ jobs:
               "@earendil-works/pi-codemode@$PI_VERSION" \
               "@earendil-works/pi-mcp@$PI_VERSION" \
               "@earendil-works/pi-telemetry@$PI_VERSION" \
-              "@earendil-works/pi-tui@$PI_VERSION"
+              "@earendil-works/pi-tui@$PI_VERSION" "${extra[@]}"
           fi
           if [ -n "$(git status --porcelain)" ]; then
             git status --porcelain

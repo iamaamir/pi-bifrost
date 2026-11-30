@@ -296,6 +296,7 @@ test("Pi compatibility uses explicit matrix pins with an isolated install", () =
   for (const name of ["pi-ai", "pi-coding-agent", "pi-agent-core", "pi-codemode", "pi-mcp", "pi-telemetry", "pi-tui"]) {
     assert.ok(block.includes(`@earendil-works/${name}@$PI_VERSION`), `missing exact family pin: ${name}`);
   }
+  assert.match(block, /if \[ "\$PI_VERSION" = "1\.0\.1" \]; then\n[\s\S]*?@earendil-works\/chord@\$PI_VERSION/u);
   const validate = block.indexOf("npm query '*' --json | node scripts/check-pi-compatibility.mjs");
   assert.ok(validate >= 0 && validate < block.indexOf("npm run typecheck"), "installed graph validation must precede behavioral tests");
   assert.match(block, /shell: bash/u, "pipe failures must fail the validation step");
