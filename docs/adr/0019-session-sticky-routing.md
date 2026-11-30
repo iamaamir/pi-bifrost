@@ -268,8 +268,8 @@ Deferred. Sliding windows and divergence scoring introduce hidden automation, th
 ## Relationship to existing ADRs
 
 - **ADR 0015:** preserved. Pin remains ephemeral and session-local; sticky base follows the same non-propagating session boundary.
-- **ADR 0017:** sticky mode is a small routing primitive, not workflow logic.
-- **ADR 0018:** classifier backends remain responsible only for tier judgment.
+- **ADR 0017:** not published in this repository and unavailable in a fresh clone. This proposal states no dependency on its content.
+- **ADR 0018:** not published in this repository and unavailable in a fresh clone. This proposal requires only that classifier backends remain responsible for tier judgment.
 - **Product philosophy:** mode is explicit, visible, reversible, and must be proven before automation ships.
 
 ## Implementation gate
