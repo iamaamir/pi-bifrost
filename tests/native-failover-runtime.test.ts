@@ -19,7 +19,7 @@ import { errorMessage, makeModel, makeRegistry } from "./helpers.ts";
 // The pinned-Pi integration suite separately establishes the host callback shape.
 type NativeProjection = "exact" | "wrongOmission" | "partialOutput" | "compaction" | "toolHistory";
 
-async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<void>, stateVersion: 1 | 2 = 2, projection: NativeProjection = "exact", failureText = "temporary retryable failure") {
+async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<void>, stateVersion: 1 | 2 = 2, projection: NativeProjection = "exact", failureText = "temporary retryable failure", reserveExpiresAt?: number) {
   const cwd = mkdtempSync(join(tmpdir(), "bifrost-native-runtime-"));
   const previousCwd = process.cwd();
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -33,7 +33,9 @@ async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<voi
   const config = {
     ...(stateVersion === 2 ? { schemaVersion: 2 } : {}), enabled: true, default: "quick", strategy: "first",
     classifier: { enabled: false }, models: { quick: ["fixture-a/failed", "fixture-b/healthy"] }, reliability,
+    ...(reserveExpiresAt === undefined ? {} : { economics: alternateReserve(reserveExpiresAt) }),
   };
+  let notify: ExtensionContext["ui"]["notify"] | undefined;
   writeFileSync(configPath, JSON.stringify(config));
   const user = { role: "user", content: [{ type: "text", text: "native retry fixture" }] };
   const branch: SessionMessageEntry[] = [
@@ -46,12 +48,12 @@ async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<voi
   let queued = false;
   let sessionId = "native-fixture";
   const ctx = {
-    cwd, mode: "rpc", hasUI: false, signal: abort.signal,
+    cwd, mode: "rpc", get hasUI() { return notify !== undefined; }, signal: abort.signal,
     hasPendingMessages: () => queued,
     model: { ...makeModel(BIFROST_AUTO_PROVIDER, BIFROST_AUTO_ID), api: "pi-virtual" },
     modelRegistry: { ...makeRegistry([a, b]), refresh: async () => ({ refreshed: [], errors: [] }) },
     sessionManager: { getHeader: () => ({ id: sessionId }), getBranch: () => branch },
-    ui: { notify: () => {}, setStatus: () => {}, setWorkingMessage: () => {}, setWorkingVisible: () => {} },
+    ui: { notify: (...args: Parameters<ExtensionContext["ui"]["notify"]>) => notify?.(...args), setStatus: () => {}, setWorkingMessage: () => {}, setWorkingVisible: () => {} },
   } as unknown as ExtensionContext;
   const pi = {
     registerVirtualModel: (value: VirtualModelDefinition) => { definition = value; },
@@ -82,7 +84,7 @@ async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<voi
     branch.push({ type: "context_edit", targetId: projection === "wrongOmission" ? "unrelated" : "failure", replacement: null } as never);
     const store = new ReliabilityV2Store({ path: reliabilityV2Path(cwd), config: reliabilityV2Config(reliability), requireInitialized: true });
     await run({
-      b, store, cwd, abort, queue: () => { queued = true; }, changeBranch: () => { branch.push({ type: "custom" } as never); },
+      b, store, cwd, abort, setNotify: callback => { notify = callback; }, queue: () => { queued = true; }, changeBranch: () => { branch.push({ type: "custom" } as never); },
       changeSession: () => { sessionId = "replacement-session"; },
       reload: async () => {
         writeFileSync(configPath, JSON.stringify({ ...config, strategy: "random" }));
@@ -106,7 +108,19 @@ async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<voi
   }
 }
 
+function alternateReserve(expiresAt: number) {
+  return {
+    mode: "policy",
+    scopes: { alternate: { kind: "model", model: "fixture-b/healthy" } },
+    sources: [{ id: "manual", scopeRef: "alternate", authority: "declared" }],
+    admission: [{ id: "daily", scopeRef: "alternate", windowId: "day", reserveRatio: 0.2, unknown: "block" }],
+    observations: [{ sourceId: "manual", scopeRef: "alternate", billing: "metered", observedAt: Date.now() - 1, expiresAt,
+      revision: 1, windows: [{ id: "day", period: { id: "p1", sequence: 1 }, unit: "ratio", remaining: 0.8 }] }],
+  };
+}
+
 interface NativeRetryFixture {
+  setNotify: (notify: ExtensionContext["ui"]["notify"]) => void;
   b: ReturnType<typeof makeModel>;
   store: ReliabilityV2Store;
   cwd: string;
@@ -204,6 +218,53 @@ test("native adapter stops when B admission is rejected after A settles", async 
     assert.deepEqual(receipts(store), [["fixture-a/failed", "failure"]]);
   });
 });
+
+test("native adapter continues after the persisted provider pause notice throws", async () => {
+  await withNativeRetry(async ({ b, cwd, retry, setNotify, store }) => {
+    const path = providerReliabilityPath(cwd);
+    const key = modelScopeKey(providerScopeModelKey("rate", "fixture-a"));
+    const readPause = () => existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).scopes[key]?.openUntil : undefined;
+    const pauseAtNotice: (number | undefined)[] = [];
+    setNotify(message => {
+      if (!message.includes("rate limit inferred from error text")) return;
+      pauseAtNotice.push(readPause());
+      throw new Error("fixture notification failed");
+    });
+    assert.equal(readPause(), undefined);
+    assert.equal((await retry()).model, b, "notification failure must not block the alternate");
+    assert.equal(pauseAtNotice.length, 1, "the persisted pause must trigger the failing notice");
+    assert.ok(pauseAtNotice[0], "the provider pause must already be durable when the notice fails");
+    assert.deepEqual(receipts(store), [["fixture-a/failed", "failure"], ["fixture-b/healthy", undefined]]);
+  }, 2, "exact", "429 Too many requests");
+});
+
+for (const expiresDuringAdmission of [false, true]) {
+  test(`native adapter ${expiresDuringAdmission ? "rejects expired" : "accepts fresh"} reserve evidence after alternate admission`, async t => {
+    const now = Date.now();
+    const expiresAt = now + 60_000;
+    const clock = t.mock.method(Date, "now", () => now);
+    try {
+      await withNativeRetry(async ({ b, retry, store }) => {
+        const admit = ReliabilityV2Store.prototype.admit;
+        const admission = t.mock.method(ReliabilityV2Store.prototype, "admit", async function (this: ReliabilityV2Store, request: Parameters<typeof admit>[0]) {
+          const result = await admit.call(this, request);
+          assert.equal(result.status, "admitted", "the alternate must pass durable admission before expiry");
+          if (expiresDuringAdmission) clock.mock.mockImplementation(() => expiresAt);
+          return result;
+        });
+        if (expiresDuringAdmission) {
+          await assert.rejects(retry, /reserve evidence no longer admits the alternate/, "expired reserve evidence must prevent dispatch");
+          assert.deepEqual(receipts(store), [["fixture-a/failed", "failure"], ["fixture-b/healthy", "cancelled"]]);
+        } else {
+          assert.equal((await retry()).model, b);
+        }
+        assert.equal(admission.mock.callCount(), 1);
+      }, 2, "exact", undefined, expiresAt);
+    } finally {
+      clock.mock.restore();
+    }
+  });
+}
 
 const invalidations = {
   cancellation: (fixture: NativeRetryFixture) => fixture.abort.abort(),
