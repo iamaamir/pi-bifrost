@@ -442,13 +442,38 @@ export default function(pi) {
   return { extension, trace };
 }
 
+function assertNativeCompactionOutcome(work, mode, result, outcome, sequence) {
+  const diagnostic = `code=${result.code}; stderr=${result.stderr}; outcome=${JSON.stringify(outcome)}; generations=${JSON.stringify(sequence)}`;
+  assert.equal(outcome.userCount, 2, "compaction must not enqueue another user message");
+  if (mode === "v1") {
+    assert.deepEqual(sequence, Array.from({ length: 3 }, () => ["fake", "native-overflow"]), diagnostic);
+    assert.equal(result.code, 0, diagnostic);
+    return;
+  }
+  // The pre-existing V2 user-boundary guard requires the exact projected
+  // user object. If compaction removes that proof, recovery must fail closed
+  // identically with native model switching enabled and disabled.
+  assert.deepEqual(sequence, Array.from({ length: 2 }, () => ["fake", "native-overflow"]), diagnostic);
+  assert.notEqual(result.code, 0, diagnostic);
+  assert.match(result.stderr, /Bifrost reliability v2 could not prove this Auto request belongs to one persisted user turn|Bifrost reliability v2 has no owned receipt for this continuation or retry/, diagnostic);
+  const state = JSON.parse(readFileSync(join(work, ".pi", "bifrost-reliability-v2.json"), "utf8"));
+  const receipts = Object.values(state.dispatches);
+  assert.equal(receipts.length, 2, "warmup and overflow user turns own exactly two receipts");
+  assert.ok(receipts.every(r => r.scopes[0].modelKey === "fake/native-overflow" && r.settledKind !== undefined), "no alternate or unsettled receipt");
+  assert.ok(Object.values(state.scopes).every(scope => scope.lease === undefined), "no leaked model lease");
+}
+
 function registerNativeCompactionCases(getPort) {
-  for (const mode of ["v1", "v2"]) {
-    it(`registered ${mode} native overflow compaction stays on original model`, async () => {
+  for (const { mode, failover } of [
+    { mode: "v1", failover: true },
+    { mode: "v2", failover: false },
+    { mode: "v2", failover: true },
+  ]) {
+    it(`registered ${mode} native overflow compaction stays on original model (failover ${failover ? "on" : "off"})`, async () => {
       const home = mkdtempSync(join(tmpdir(), "bifrost-native-compact-home-"));
       const work = mkdtempSync(join(tmpdir(), "bifrost-native-compact-work-"));
       try {
-        const scenario = { models: { quick: ["fake/native-overflow", nativeB] } };
+        const scenario = { models: { quick: ["fake/native-overflow", nativeB] }, failover };
         writeNativePolicyFixture(home, work, getPort(), mode, scenario);
         const settingsPath = join(home, ".pi", "agent", "settings.json");
         const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
@@ -465,10 +490,8 @@ function registerNativeCompactionCases(getPort) {
         assert.ok(existsSync(compaction.trace), `Pi did not enter overflow recovery: code=${result.code}; stderr=${result.stderr}; outcome=${JSON.stringify(outcome)}; generations=${JSON.stringify(after.stats.slice(before.stats.length).filter(e => e.kind === "generation").map(e => [e.provider, e.model]))}`);
         assert.deepEqual(JSON.parse(readFileSync(compaction.trace, "utf8")), { reason: "overflow", willRetry: true });
         assert.ok(outcome.entries.some(e => e.type === "compaction"), "Pi must persist a real recovery compaction");
-        assert.deepEqual(after.stats.slice(before.stats.length).filter(e => e.kind === "generation").map(e => [e.provider, e.model]),
-          Array.from({ length: 3 }, () => ["fake", "native-overflow"]), "overflow recovery must stay on the original physical model");
-        assert.equal(result.code, 0, result.stderr);
-        assert.equal(outcome.userCount, 2, "compaction must not enqueue another user message");
+        const sequence = after.stats.slice(before.stats.length).filter(e => e.kind === "generation").map(e => [e.provider, e.model]);
+        assertNativeCompactionOutcome(work, mode, result, outcome, sequence);
         assertNoBlockedNetwork(home);
       } finally {
         rmSync(home, { recursive: true, force: true });
