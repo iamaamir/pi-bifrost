@@ -306,7 +306,7 @@ test("Pi compatibility uses explicit matrix pins with an isolated install", () =
   assert.match(block, /tests\/router-package\.test\.mjs/u, "installed-package consumer test must run");
   assert.match(block, /tests\/integration\/native-classifier\.test\.mjs/u, "native SDK/process tests must run");
   const registered = block.split("- name: Run registered Auto failover and continuation tests")[1]?.split("- name:")[0] ?? "";
-  const commands = registered.split("\n").map(line => line.trim()).filter(line => line && !line.startsWith("#")).join("\n").replace(/\\\n\s*/gu, " ");
+  const commands = registered.split("\n").map(line => line.trim()).filter(line => line && !line.startsWith("#")).join("\n").replace(/[ \t]*\\\n[ \t]*/gu, " ");
   assert.match(commands, /^export PATH="\$PWD\/node_modules\/\.bin:\$PATH"\nnode --test --experimental-strip-types tests\/integration\/reliability-v2-auto\.test\.mjs tests\/integration\/auto-virtual\.test\.mjs$/mu);
   assert.doesNotMatch(block, /verify:release/u, "the pinned verify-release preflight is not an alternate-version oracle");
 });
