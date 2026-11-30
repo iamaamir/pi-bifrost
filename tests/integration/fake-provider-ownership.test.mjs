@@ -8,8 +8,9 @@
 // This control proves the contract deterministically:
 //   1. baseline GREEN  — the shared owner's provider dies with the cancelled
 //                        owner group and its creation pid is absent;
-//   2. bypass RED      — a private re-introduction of detached+unref leaves a
-//                        real orphan, and the named assertion rejects it;
+//   2. bypass RED      — the coordinator-owned detached provider stays outside
+//                        the cancelled worker group, so the named assertion
+//                        rejects it;
 //   3. restored GREEN  — the shared owner passes again.
 //
 // Supervisor identity: the coordinator test process owns every detached
@@ -110,10 +111,11 @@ function waitForProviderReadyPort(child, timeoutMs) {
  * synchronously after spawn and before any await, so a timeout, error or
  * malformed-ready fault cannot leave an unreclaimable orphan (Crux-01). The
  * returned handle is the sole signal authority; `readyPort` is attached for the
- * worker's receipt only.
+ * worker's receipt only. `serverPath` selects a never-ready fixture for the
+ * deterministic startup-fault control.
  */
-async function startOwnedDetachedProvider(ownedProviders, timeoutMs = PROVIDER_READY_TIMEOUT_MS) {
-  const child = spawn(process.execPath, [FAKE_SERVER], {
+async function startOwnedDetachedProvider(ownedProviders, { timeoutMs = PROVIDER_READY_TIMEOUT_MS, serverPath = FAKE_SERVER } = {}) {
+  const child = spawn(process.execPath, [serverPath], {
     stdio: ["ignore", "pipe", "ignore"],
     detached: true,
   });
@@ -127,10 +129,12 @@ async function startOwnedDetachedProvider(ownedProviders, timeoutMs = PROVIDER_R
 async function reclaimDetachedProvider(child) {
   if (providerExited(child)) return false;
   const pid = child.pid;
-  assert.equal(await terminateProcessGroup(child, { graceMs: 100, cleanupTimeoutMs: 2_000 }), true);
-  assert.equal(processGroupExists(pid), false, `owned provider group ${pid} must be absent after reclaim`);
+  // ChildProcess.kill is handle-bound and returns false after exit (observed here),
+  // so a recycled PID/PGID cannot be signalled; no async gap sits before the signal.
+  assert.equal(child.kill("SIGKILL"), true, `owned provider ${pid} must accept the handle-bound signal`);
   await waitForProviderExit(child);
   assert.ok(providerExited(child), `owned provider handle ${pid} must observe exit after reclaim`);
+  assert.equal(processGroupExists(pid), false, `owned provider group ${pid} must be absent after reclaim`);
   child.stdout?.destroy();
   return true;
 }
@@ -141,6 +145,32 @@ async function reclaimOwnedProviderHandles(ownedProviders) {
     try { await reclaimDetachedProvider(child); } catch (error) { failures.push(error); }
   }
   return failures;
+}
+
+async function cleanupEach(resources, reclaim) {
+  const failures = [];
+  for (const resource of resources) {
+    try { await reclaim(resource); } catch (error) { failures.push(error); }
+  }
+  return failures;
+}
+
+// One independent cleanup pass per resource class. A failure in one class never
+// prevents the others from running; scratch survives any aggregated failure.
+async function cleanupOwnedResources({ scratch, runs = [], ownedProviders = new Set(), sentinels = [] }) {
+  const failures = [
+    ...await cleanupEach(runs, reclaimOwnedProvider),
+    ...await cleanupEach(ownedProviders, reclaimDetachedProvider),
+    ...await cleanupEach(sentinels, (sentinel) => sentinel ? reclaimDetachedProvider(sentinel) : undefined),
+  ];
+  if (failures.length === 0) {
+    try { rmSync(scratch, { recursive: true, force: true }); } catch (error) { failures.push(error); }
+  }
+  return failures;
+}
+
+function cleanupFailures(failures, scratch) {
+  if (failures.length > 0) throw new AggregateError(failures, `unverified provider cleanup; retained ${scratch}`);
 }
 
 const BASELINE_WORKER = `
@@ -157,9 +187,10 @@ publishCreationReceipt(process.argv[2], {
 setInterval(() => {}, 1000);
 `;
 
-// Ownership bypass: the exact pre-fix detached+unref shape. The coordinator
-// now owns the provider (argv serverPid/port); the worker only publishes the
-// receipt, so the original ownership assertion still goes RED.
+// Ownership bypass: the worker publishes a receipt for a detached provider it
+// does not own. The coordinator spawns that provider outside the worker group,
+// so the original ownership assertion still goes RED; no worker-side spawn or
+// unref remains in this fixture.
 const BYPASS_WORKER = `
 import { writeFileSync, renameSync } from "node:fs";
 
@@ -253,20 +284,6 @@ async function reclaimOwnedProvider(owned, { useDirectHandle = true } = {}) {
   if (isProcessAlive(ownedServerPid(receipt, owned))) await killOwnedProvider(receipt, owned);
   assert.equal(owned.isClosed(), true, "owner close must be observed before reclaim");
   ownedProviderAbsent(receipt, "cleanup", owned);
-}
-
-// Reclaim every created worker, then the shared safety net over every owned
-// provider handle; collect failures and remove scratch only on full success.
-async function reclaimAllProviders(runs, scratch, ownedProviders) {
-  const failures = [];
-  for (const owned of runs) {
-    try { await reclaimOwnedProvider(owned); } catch (error) { failures.push(error); }
-  }
-  failures.push(...await reclaimOwnedProviderHandles(ownedProviders));
-  if (failures.length === 0) {
-    try { rmSync(scratch, { recursive: true, force: true }); } catch (error) { failures.push(error); }
-  }
-  return failures;
 }
 
 function ownedProviderAbsent(receipt, label, owned) {
@@ -371,8 +388,8 @@ it("owns the fake provider across owner cancellation (baseline GREEN, bypass RED
     assert.doesNotThrow(() => ownedProviderAbsent(baseline.receipt, "baseline"),
       "the shared owner must tear its provider down with the cancelled owner group");
 
-    // 2. Ownership bypass RED: same assertion, old detached+unref shape. The
-    // coordinator owns the detached provider; the worker only publishes its pid.
+    // 2. Ownership bypass RED: same assertion, detached provider outside the
+    // worker group. The coordinator owns it; the worker only publishes its pid.
     const provider = await startOwnedDetachedProvider(ownedProviders);
     const bypassRun = await runCancelledOwner({ scratch, runs, label: "bypass", source: BYPASS_WORKER, expectedOwner: "bypass", provider });
     const bypassReceipt = bypassRun.receipt;
@@ -399,7 +416,7 @@ it("owns the fake provider across owner cancellation (baseline GREEN, bypass RED
   } finally {
     // Keep every creation receipt even if a phase throws before returning.
     // Reclaim scratch only after observed owner close and proven process death.
-    const failures = await reclaimAllProviders(runs, scratch, ownedProviders);
+    const failures = await cleanupOwnedResources({ scratch, runs, ownedProviders });
     if (failures.length > 0) {
       const cleanupError = new AggregateError(failures, `unverified provider cleanup; retained ${scratch}`);
       if (pendingError) {
@@ -420,26 +437,31 @@ function assertReclaimedFailure(error) {
 it("reclaims a coordinator-owned provider when the worker dies before publication (E02)", { skip: WIN32, timeout: 60_000 }, async () => {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-ownership-early-"));
   const ownedProviders = new Set();
+  const runs = [];
   try {
     const provider = await startOwnedDetachedProvider(ownedProviders);
-    const owned = spawnOwnerWorker({ scratch, runs: [], label: "early", source: SILENT_WORKER, expectedOwner: "bypass", provider });
+    const owned = spawnOwnerWorker({ scratch, runs, label: "early", source: SILENT_WORKER, expectedOwner: "bypass", provider });
     await killWorkerGroup(owned);
     assert.equal(existsSync(owned.receiptPath), false, "no destination receipt may exist");
     assert.equal(isProcessAlive(provider.pid), true, "provider must stay live until direct-handle reclaim");
     await assert.rejects(reclaimOwnedProvider(owned), assertReclaimedFailure);
     assert.equal(isProcessAlive(provider.pid), false, "provider must be absent after reclamation in the hard-failure path");
+    assert.equal(runs.length, 1, "worker must be retained for cleanup");
   } finally {
-    const failures = await reclaimAllProviders([], scratch, ownedProviders);
-    if (failures.length > 0) throw new AggregateError(failures, `unverified provider cleanup; retained ${scratch}`);
+    const failures = await cleanupOwnedResources({ scratch, runs, ownedProviders });
+    assert.equal(failures.length, 1, "only the expected missing-receipt failure may remain");
+    assert.ok(assertReclaimedFailure(failures[0]), "cleanup must retain the hard failure on missing proof");
+    rmSync(scratch, { recursive: true, force: true });
   }
 });
 
 it("retains a partial temp write and still reclaims by handle (E03)", { skip: WIN32, timeout: 60_000 }, async () => {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-ownership-partial-"));
   const ownedProviders = new Set();
+  const runs = [];
   try {
     const provider = await startOwnedDetachedProvider(ownedProviders);
-    const owned = spawnOwnerWorker({ scratch, runs: [], label: "partial", source: PARTIAL_WRITE_WORKER, expectedOwner: "bypass", provider });
+    const owned = spawnOwnerWorker({ scratch, runs, label: "partial", source: PARTIAL_WRITE_WORKER, expectedOwner: "bypass", provider });
     await waitFor(() => existsSync(owned.receiptPath + ".tmp"), 5_000, "partial temp write must be observable");
     await killWorkerGroup(owned);
     assert.equal(existsSync(owned.receiptPath), false, "destination must stay absent after a partial write");
@@ -447,9 +469,12 @@ it("retains a partial temp write and still reclaims by handle (E03)", { skip: WI
     assert.equal(isProcessAlive(provider.pid), true, "provider must stay live until direct-handle reclaim");
     await assert.rejects(reclaimOwnedProvider(owned), assertReclaimedFailure);
     assert.equal(isProcessAlive(provider.pid), false, "provider must be absent after reclamation");
+    assert.equal(runs.length, 1, "worker must be retained for cleanup");
   } finally {
-    const failures = await reclaimAllProviders([], scratch, ownedProviders);
-    if (failures.length > 0) throw new AggregateError(failures, `unverified provider cleanup; retained ${scratch}`);
+    const failures = await cleanupOwnedResources({ scratch, runs, ownedProviders });
+    assert.equal(failures.length, 1, "only the expected missing-receipt failure may remain");
+    assert.ok(assertReclaimedFailure(failures[0]), "cleanup must retain the hard failure on missing proof");
+    rmSync(scratch, { recursive: true, force: true });
   }
 });
 
@@ -458,21 +483,24 @@ it("reclaims a detached provider when its startup record never arrives (Crux-01)
   const ownedProviders = new Set();
   const runs = [];
   try {
-    await assert.rejects(startOwnedDetachedProvider(ownedProviders, 1), /startup timed out/);
+    const scriptPath = join(scratch, "never-ready.mjs");
+    writeFileSync(scriptPath, "setInterval(() => {}, 1000);");
+    // Deterministic never-ready fixture: the outcome is the bounded deadline,
+    // not a race against Node process startup.
+    await assert.rejects(
+      startOwnedDetachedProvider(ownedProviders, { timeoutMs: 500, serverPath: scriptPath }),
+      /startup timed out/,
+    );
     assert.equal(ownedProviders.size, 1, "the spawned handle must stay registered on the timeout path");
     const child = [...ownedProviders][0];
     assert.equal(isProcessAlive(child.pid), true, "provider spawned before the fault must still be live before cleanup");
     assert.deepEqual(await reclaimOwnedProviderHandles(ownedProviders), [], "safety net must reclaim the timed-out provider");
     assert.equal(processGroupExists(child.pid), false, "timed-out provider group must be absent after cleanup");
   } finally {
-    const failures = await reclaimAllProviders(runs, scratch, ownedProviders);
-    if (failures.length > 0) throw new AggregateError(failures, `unverified provider cleanup; retained ${scratch}`);
+    const failures = await cleanupOwnedResources({ scratch, runs, ownedProviders });
+    cleanupFailures(failures, scratch);
   }
 });
-
-async function reclaimSentinel(sentinel) {
-  if (sentinel && !providerExited(sentinel)) await reclaimDetachedProvider(sentinel);
-}
 
 it("reclaims one run without disturbing a concurrent run or a sentinel (E05/E06)", { skip: WIN32, timeout: 60_000 }, async () => {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-ownership-concurrent-"));
@@ -494,30 +522,32 @@ it("reclaims one run without disturbing a concurrent run or a sentinel (E05/E06)
     assert.equal(isProcessAlive(providerB.pid), true, "concurrent run B provider must stay live");
     assert.equal(isProcessAlive(sentinel.pid), true, "separately owned sentinel must stay live");
   } finally {
-    await reclaimSentinel(sentinel);
-    const failures = await reclaimAllProviders(runs, scratch, ownedProviders);
-    if (failures.length > 0) throw new AggregateError(failures, `unverified provider cleanup; retained ${scratch}`);
+    const failures = await cleanupOwnedResources({ scratch, runs, ownedProviders, sentinels: [sentinel] });
+    cleanupFailures(failures, scratch);
   }
 });
 
 it("never signals a stale receipt pid when the owned handle disagrees (Crux-02 negative)", { skip: WIN32, timeout: 60_000 }, async () => {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-ownership-stale-"));
   const ownedProviders = new Set();
+  const runs = [];
   let sentinel;
   try {
     const provider = await startOwnedDetachedProvider(ownedProviders);
     sentinel = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", detached: true });
-    const owned = spawnOwnerWorker({ scratch, runs: [], label: "stale", source: SILENT_WORKER, expectedOwner: "bypass", provider });
+    const owned = spawnOwnerWorker({ scratch, runs, label: "stale", source: SILENT_WORKER, expectedOwner: "bypass", provider });
     writeFileSync(owned.receiptPath, JSON.stringify({
       ownerPid: owned.worker.pid, serverPid: sentinel.pid, port: provider.readyPort, owner: "bypass",
     }));
     await assert.rejects(reclaimOwnedProvider(owned), /must match the owned handle/);
     assert.equal(isProcessAlive(sentinel.pid), true, "a stale receipt pid must never be signalled");
     assert.equal(isProcessAlive(provider.pid), true, "the owned provider must stay live when the receipt disagrees");
+    assert.equal(runs.length, 1, "worker must be retained for cleanup");
   } finally {
-    await reclaimSentinel(sentinel);
-    const failures = await reclaimAllProviders([], scratch, ownedProviders);
-    if (failures.length > 0) throw new AggregateError(failures, `unverified provider cleanup; retained ${scratch}`);
+    const failures = await cleanupOwnedResources({ scratch, runs, ownedProviders, sentinels: [sentinel] });
+    assert.equal(failures.length, 1, "only the stale-pid mismatch may remain");
+    assert.match(failures[0].message, /must match the owned handle/);
+    rmSync(scratch, { recursive: true, force: true });
   }
 });
 
@@ -530,14 +560,15 @@ it("reclaim is idempotent for an already-exited provider (E07)", { skip: WIN32, 
     assert.equal(await reclaimDetachedProvider(provider), true, "first reclaim must terminate the provider");
     assert.equal(processGroupExists(provider.pid), false, "provider group must be absent after first reclaim");
     assert.equal(await reclaimDetachedProvider(provider), false, "second reclaim must skip the exited handle");
+    assert.equal(provider.kill("SIGKILL"), false, "exited handle must refuse a second signal");
     assert.deepEqual(await reclaimOwnedProviderHandles(ownedProviders), [], "safety net must be a no-op after idempotent reclaim");
   } finally {
-    const failures = await reclaimAllProviders(runs, scratch, ownedProviders);
-    if (failures.length > 0) throw new AggregateError(failures, `unverified provider cleanup; retained ${scratch}`);
+    const failures = await cleanupOwnedResources({ scratch, runs, ownedProviders });
+    cleanupFailures(failures, scratch);
   }
 });
 
-it("sends no group signal for an already-exited owned handle (AXIOM-408-01 negative)", { skip: WIN32, timeout: 60_000 }, async () => {
+it("sends no destructive signal for an already-exited owned handle (AXIOM-408-01 negative)", { skip: WIN32, timeout: 60_000 }, async () => {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-ownership-exited-signal-"));
   try {
     const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
@@ -547,37 +578,86 @@ it("sends no group signal for an already-exited owned handle (AXIOM-408-01 negat
     const receipt = { ownerPid: 101, serverPid: child.pid, port: 1, owner: "bypass" };
     writeFileSync(receiptPath, JSON.stringify(receipt));
     const owned = { provider: child, receiptPath };
-    const groupSignals = [];
+    const calls = [];
     const originalKill = process.kill;
     process.kill = (pid, signal) => {
-      if (pid < 0) groupSignals.push({ pid, signal });
-      return originalKill.call(process, pid, signal);
+      calls.push({ pid, signal });
+      // A test must never forward a destructive signal; only liveness probes pass.
+      return signal === 0 ? originalKill.call(process, pid, signal) : true;
     };
     try {
       await killOwnedProvider(readPublicationReceipt(owned), owned);
     } finally {
       process.kill = originalKill;
     }
-    assert.deepEqual(groupSignals, [], "an exited owned handle must never receive a group signal");
+    const destructive = calls.filter((call) => call.signal !== 0);
+    assert.deepEqual(destructive, [], "an exited owned handle must never receive a destructive signal");
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    const failures = await cleanupOwnedResources({ scratch });
+    cleanupFailures(failures, scratch);
   }
 });
 
 it("fault control: without direct-handle reclaim the failure persists and the safety net closes the leak (E08)", { skip: WIN32, timeout: 60_000 }, async () => {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-ownership-fault-"));
   const ownedProviders = new Set();
+  const runs = [];
   try {
     const provider = await startOwnedDetachedProvider(ownedProviders);
-    const owned = spawnOwnerWorker({ scratch, runs: [], label: "fault", source: SILENT_WORKER, expectedOwner: "bypass", provider });
+    const owned = spawnOwnerWorker({ scratch, runs, label: "fault", source: SILENT_WORKER, expectedOwner: "bypass", provider });
     await killWorkerGroup(owned);
     await assert.rejects(reclaimOwnedProvider(owned, { useDirectHandle: false }), /cleanup requires the actual owner receipt/);
     assert.equal(isProcessAlive(provider.pid), true, "fault control: provider must remain live without direct-handle reclaim");
     assert.deepEqual(await reclaimOwnedProviderHandles(ownedProviders), [], "safety net must reclaim the leaked provider");
     assert.equal(isProcessAlive(provider.pid), false, "fault control: provider must be absent after the safety net");
+    assert.equal(runs.length, 1, "worker must be retained for cleanup");
   } finally {
-    const failures = await reclaimAllProviders([], scratch, ownedProviders);
-    if (failures.length > 0) throw new AggregateError(failures, `unverified provider cleanup; retained ${scratch}`);
+    const failures = await cleanupOwnedResources({ scratch, runs, ownedProviders });
+    assert.equal(failures.length, 1, "only the expected missing-receipt failure may remain");
+    assert.ok(assertReclaimedFailure(failures[0]), "cleanup must retain the hard failure on missing proof");
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+it("cleans up a retained worker after an intermediate operation throws (F431-01)", { skip: WIN32, timeout: 60_000 }, async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "bifrost-ownership-retained-"));
+  const ownedProviders = new Set();
+  const runs = [];
+  let caught;
+  let failures;
+  try {
+    const provider = await startOwnedDetachedProvider(ownedProviders);
+    const owned = spawnOwnerWorker({ scratch, runs, label: "retained", source: SILENT_WORKER, expectedOwner: "bypass", provider });
+    await killWorkerGroup(owned);
+    throw new Error("intermediate-operation-sentinel");
+  } catch (error) {
+    caught = error;
+  } finally {
+    failures = await cleanupOwnedResources({ scratch, runs, ownedProviders });
+  }
+  assert.equal(caught?.message, "intermediate-operation-sentinel", "the intermediate fault must be observed");
+  assert.equal(runs.length, 1, "the worker must be retained for cleanup");
+  assert.equal(processGroupExists(runs[0].worker.pid), false, "worker group must be absent after cleanup");
+  assert.equal(isProcessAlive(runs[0].provider.pid), false, "provider must be absent after cleanup");
+  assert.equal(failures.length, 1, "the missing-receipt hard failure is expected");
+  assert.ok(assertReclaimedFailure(failures[0]), "cleanup must not weaken the missing-proof failure");
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+it("aggregates a failing sentinel without blocking provider cleanup (F431-02)", { skip: WIN32, timeout: 60_000 }, async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "bifrost-ownership-aggregation-"));
+  const ownedProviders = new Set();
+  const runs = [];
+  try {
+    const provider = await startOwnedDetachedProvider(ownedProviders);
+    const inertSentinel = { exitCode: null, signalCode: null };
+    const failures = await cleanupOwnedResources({ scratch, runs, ownedProviders, sentinels: [inertSentinel] });
+    assert.equal(failures.length, 1, "only sentinel cleanup may fail");
+    assert.ok(failures[0] instanceof TypeError, "a sentinel without a handle must fail closed");
+    assert.equal(isProcessAlive(provider.pid), false, "provider cleanup must still happen");
+    assert.equal(existsSync(scratch), true, "scratch must be retained after any cleanup failure");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 });
 
