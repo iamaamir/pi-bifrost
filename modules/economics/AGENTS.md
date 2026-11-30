@@ -16,9 +16,9 @@ Local boundaries:
 - Preserve strict policy validation's diagnostic order, safe detail, own-key checks and policy
   purpose requirements. Do not add a validation bypass.
 - Own observation/window and snapshot-shape validation, pure snapshot publication and watermark
-  progression, plus pure snapshot reconciliation. Configuration loading, reserve decisions,
-  billing projection, freshness, source precedence, conflict resolution and dispatch stay with
-  their existing owners. Reconciliation composes the module's canonical publication,
+  progression, plus pure snapshot reconciliation. Own reserve evaluation and its allowance-window
+  freshness, source precedence and conflict rules. Configuration loading, billing projection and
+  dispatch stay with their existing owners. Reconciliation composes the module's canonical publication,
   normalization and copy/freeze owners directly; it must not import root modules or introduce an
   injected publisher. `sameScope` compares declared bindings and is not `matchScope`; do not
   merge them.
