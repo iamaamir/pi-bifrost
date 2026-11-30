@@ -127,7 +127,7 @@ export function validateCompleteProbeReport(
       if (row[field] !== undefined && (typeof row[field] !== "number" || !Number.isFinite(row[field]))) return undefined;
     }
     if (row.error !== undefined && typeof row.error !== "string") return undefined;
-    // SAFETY: identity, status, numeric fields and error are checked above; remaining fields are optional cache metadata.
+    // SAFETY: Preserve the existing cache contract; missing numeric fields and optional metadata are not validated here.
     results.push(row as unknown as ProbeResult);
   }
   return seen.size === expected.size ? results : undefined;
