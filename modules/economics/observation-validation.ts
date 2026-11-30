@@ -3,7 +3,7 @@ import { MAX_SCOPE_ALIASES, boundedId, diagnostic, safeEpoch, safeRevision } fro
 
 const MAX_WINDOWS_PER_SIGNAL = 16;
 const MAX_CURRENCY_CODE = 3;
-const REPAIR_OBSERVATION = "Discard this observation and request a fresh, correctly ordered source snapshot.";
+export const REPAIR_OBSERVATION = "Discard this observation and request a fresh, correctly ordered source snapshot.";
 
 function observationDiagnostic(code: string, detail: Partial<Pick<EconomicDiagnostic, "sourceId" | "scopeRef" | "windowId">> = {}): EconomicDiagnostic {
   return diagnostic(code, "error", detail, REPAIR_OBSERVATION);
@@ -21,7 +21,7 @@ function invalidRatio(window: AllowanceWindow): boolean {
   return window?.unit === "ratio" && (window.remaining > 1 || window.limit !== undefined);
 }
 
-function validWindowQuantity(window: AllowanceWindow, detail: { sourceId: string; scopeRef: string; windowId?: string }): EconomicDiagnostic[] {
+function validateWindowQuantity(window: AllowanceWindow, detail: { sourceId: string; scopeRef: string; windowId?: string }): EconomicDiagnostic[] {
   const diagnostics: EconomicDiagnostic[] = [];
   if (invalidQuantity(window?.remaining)) diagnostics.push(observationDiagnostic("observation.invalid_remaining", detail));
   if (invalidLimit(window)) diagnostics.push(observationDiagnostic("observation.invalid_limit", detail));
@@ -29,7 +29,7 @@ function validWindowQuantity(window: AllowanceWindow, detail: { sourceId: string
   return diagnostics;
 }
 
-function validWindowIdentity(window: AllowanceWindow, detail: { sourceId: string; scopeRef: string; windowId?: string }): EconomicDiagnostic[] {
+function validateWindowIdentity(window: AllowanceWindow, detail: { sourceId: string; scopeRef: string; windowId?: string }): EconomicDiagnostic[] {
   const diagnostics: EconomicDiagnostic[] = [];
   if (!boundedId(window?.id)) diagnostics.push(observationDiagnostic("observation.invalid_window_id", detail));
   if (!boundedId(window?.period?.id) || !safeRevision(window?.period?.sequence)) {
@@ -41,7 +41,7 @@ function validWindowIdentity(window: AllowanceWindow, detail: { sourceId: string
   return diagnostics;
 }
 
-function validWindowCurrency(window: AllowanceWindow, detail: { sourceId: string; scopeRef: string; windowId?: string }): EconomicDiagnostic[] {
+function validateWindowCurrency(window: AllowanceWindow, detail: { sourceId: string; scopeRef: string; windowId?: string }): EconomicDiagnostic[] {
   if (window?.unit === "currency") {
     return !boundedId(window.currency, MAX_CURRENCY_CODE) || !/^[A-Z]{3}$/.test(window.currency)
       ? [observationDiagnostic("observation.invalid_currency", detail)] : [];
@@ -52,9 +52,9 @@ function validWindowCurrency(window: AllowanceWindow, detail: { sourceId: string
 function validateWindow(window: AllowanceWindow, sourceId: string, scopeRef: string): EconomicDiagnostic[] {
   const detail = { sourceId, scopeRef, windowId: window?.id };
   return [
-    ...validWindowIdentity(window, detail),
-    ...validWindowQuantity(window, detail),
-    ...validWindowCurrency(window, detail),
+    ...validateWindowIdentity(window, detail),
+    ...validateWindowQuantity(window, detail),
+    ...validateWindowCurrency(window, detail),
     ...(window?.resetsAt !== undefined && !safeEpoch(window.resetsAt)
       ? [observationDiagnostic("observation.invalid_reset", detail)] : []),
   ];
@@ -106,5 +106,3 @@ export function validateEconomicSignal(signal: EconomicSignal, policy: ReservePo
     ...validateSignalWindows(signal, detail),
   ];
 }
-
-export const MAX_WINDOWS_PER_ECONOMIC_SIGNAL = MAX_WINDOWS_PER_SIGNAL;
