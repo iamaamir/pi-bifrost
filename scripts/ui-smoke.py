@@ -867,7 +867,7 @@ def capture(
                 raise AssertionError(f"native retry generation sequence: {generation_models}, expected {expected}")
             text = " ".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw).split())
             notice = ("Pi retry selected fake/healthy after fake/fail failed"
-                      if name == "native-failover-success" else "no eligible unattempted model for this native retry")
+                      if name == "native-failover-success" else "No other eligible model for this turn. No alternate was sent for this retry. Review /bifrost reliability")
             if notice not in text:
                 raise AssertionError(f"native retry notice missing: {notice}")
         screen = Screen(*size)

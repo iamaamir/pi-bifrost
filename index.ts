@@ -3273,7 +3273,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           const candidate = resolved.selected;
           const selectedTier = resolved.selectedTier ?? proof.requestedTier;
           if (!candidate || excluded.has(modelKey(candidate)) || (proof.explicitTier && selectedTier !== proof.requestedTier)) {
-            throw new Error("Bifrost: no eligible unattempted model for this native retry.");
+            throw new Error("Bifrost: No other eligible model for this turn. No alternate was sent for this retry. Review /bifrost reliability or select another eligible model before retrying.");
           }
           nativeTransition = { ...proof, modelKey: modelKey(candidate), selectedTier, attemptedModels: [...excluded, modelKey(candidate)], signInExclusions: turnSignInExclusions };
           activeRouteOrigin = proof.nativeFailoverOrigin!;
