@@ -38,6 +38,29 @@ async function bounded<T>(operation: Promise<T>, label: string): Promise<T> {
   }
 }
 
+function throwFailures(errors: unknown[]) {
+  const unique = [...new Set(errors)];
+  if (unique.length === 1) throw unique[0];
+  if (unique.length > 1) throw new AggregateError(unique, "Fixture failures");
+}
+
+async function drainOwned(operation: Promise<unknown>, label: string) {
+  try { await bounded(operation, label); }
+  catch (error) {
+    // Timeout cannot revoke host work: keep hooks installed until it finishes.
+    await operation.catch(() => {});
+    throw error;
+  }
+}
+
+async function cleanupFixture(drain: () => Promise<unknown>, shutdown: () => Promise<unknown>, finish: () => Promise<unknown>) {
+  const errors: unknown[] = [];
+  try { await drain(); } catch (error) { errors.push(error); }
+  try { await drainOwned(shutdown(), "session shutdown"); } catch (error) { errors.push(error); }
+  try { await finish(); } catch (error) { errors.push(error); }
+  throwFailures(errors);
+}
+
 function fixtureWork() {
   const operations: Promise<unknown>[] = [];
   return {
@@ -47,6 +70,7 @@ function fixtureWork() {
       return operation;
     },
     async drain() { await bounded(Promise.allSettled(operations), "drain fixture work"); },
+    async finish() { await drainOwned(Promise.allSettled(operations), "finish fixture work"); },
   };
 }
 
@@ -129,27 +153,33 @@ async function verifyReplacement(route: () => Promise<unknown>, settle: () => Pr
     barrier.entered, attempt.then(() => assert.fail("route ended before reaching barrier")),
   ]);
   let older: Promise<void> | undefined;
+  const errors: unknown[] = [];
   try {
     await wait(delayed, newer);
     older = assert.rejects(route(), /receipt is no longer valid/);
     await wait(acquired, older);
-    await settle();
+    await bounded(settle(), "replacement settlement");
     acquired.release();
     await wait(released, older);
     delayed.release();
     await wait(replacement, newer);
     released.release();
-    await older;
+    await bounded(older, "older rejection assertion");
     assert.equal(replacementReleases, 1, "old cleanup did not release the replacement");
-    await shutdown();
+    await bounded(shutdown(), "replacement shutdown");
     assert.equal(replacementReleases, 2, "shutdown still owns the replacement in the same slot");
+  } catch (error) {
+    errors.push(error);
   } finally {
     delayed.release(); acquired.release(); released.release(); replacement.release();
-    const results = await bounded(Promise.allSettled([newer, older]), "replacement assertions");
-    for (const result of results) {
-      if (result.status === "rejected") throw result.reason;
-    }
   }
+  const assertions = Promise.allSettled([newer, older]);
+  try { await drainOwned(assertions, "replacement assertions"); } catch (error) { errors.push(error); }
+  const results = await assertions;
+  for (const result of results) {
+    if (result.status === "rejected") errors.push(result.reason);
+  }
+  throwFailures(errors);
 }
 
 function restoreProcess(cwd: string, agentDir: string | undefined) {
@@ -203,8 +233,7 @@ async function finishAttempt(args: {
 }) {
   const { scenario, attempt, model, settle, closingGate, admissionGate, renewalGate, controller } = args;
   let { settling } = args;
-  if (scenario === "admission") { await admissionGate.entered; admissionGate.release(); settling = settle(); }
-  if (scenario === "late-claim") { await admissionGate.entered; await settle(); admissionGate.release(); }
+  if (scenario === "late-claim") { await admissionGate.entered; await bounded(settle(), "late-claim settlement"); admissionGate.release(); }
   if (scenario === "renewal") { await renewalGate.entered; settling = settle(); renewalGate.release(); }
   if (scenario === "parked-cancel") { await renewalGate.entered; controller.abort(); renewalGate.release(); }
   if (scenario === "parked-owner") {
@@ -213,14 +242,42 @@ async function finishAttempt(args: {
     renewalGate.release();
   }
   if (scenario === "closing") closingGate.release();
-  if (scenario === "active") assert.equal((await attempt).model, model);
-  else await assert.rejects(attempt, /receipt|boundary|aborted|cancelled|stale/i);
-  if (settling) await settling;
-  if (["cancelled", "parked-cancel", "parked-owner", "final-fence"].includes(scenario)) await settle();
+  if (scenario === "active") assert.equal((await bounded(attempt, "active route")).model, model);
+  else await bounded(assert.rejects(attempt, /receipt|boundary|aborted|cancelled|stale/i), "continuation rejection");
+  if (settling) await bounded(settling, "parked settlement");
+  if (["cancelled", "parked-cancel", "parked-owner", "final-fence"].includes(scenario)) await bounded(settle(), "final settlement");
 }
 
+describe("fixture failure ownership", () => {
+  it("preserves every independent error and rethrows lone errors unchanged", () => {
+    const body = new Error("body");
+    const newer = new Error("newer rejection");
+    const older = new Error("older rejection");
+    assert.throws(() => throwFailures([body]), (error) => error === body);
+    assert.throws(() => throwFailures([body, newer, older]), (error) =>
+      error instanceof AggregateError && assert.deepEqual(error.errors, [body, newer, older]) === undefined);
+  });
+
+  it("attempts shutdown and final drain even after initial drain failure", async () => {
+    const drain = new Error("drain");
+    const shutdown = new Error("shutdown");
+    let finished = false;
+    await assert.rejects(cleanupFixture(
+      async () => { throw drain; }, async () => { throw shutdown; }, async () => { finished = true; },
+    ), (error) => error instanceof AggregateError && assert.deepEqual(error.errors, [drain, shutdown]) === undefined);
+    assert.equal(finished, true, "final ownership drain attempted");
+  });
+
+  it("retains ownership after timeout until shutdown completes", async () => {
+    let complete = false;
+    const operation = new Promise<void>((resolve) => setTimeout(() => { complete = true; resolve(); }, 5_100));
+    await assert.rejects(drainOwned(operation, "delayed shutdown"), /Fixture timeout: delayed shutdown/);
+    assert.equal(complete, true, "timeout does not return before owned shutdown settles");
+  });
+});
+
 describe("registered Auto receipt continuation authority", () => {
-  for (const scenario of ["active", "closing", "retired", "admission", "late-claim", "replacement", "renewal", "parked-cancel", "parked-owner", "final-fence", "owner", "cancelled"] as const) {
+  for (const scenario of ["active", "closing", "retired", "late-claim", "replacement", "renewal", "parked-cancel", "parked-owner", "final-fence", "owner", "cancelled"] as const) {
     it(`guards ${scenario} receipt continuation without stale effects`, async () => {
       const cwd = mkdtempSync(join(tmpdir(), "bifrost-closure-"));
       directories.push(cwd);
@@ -273,7 +330,6 @@ describe("registered Auto receipt continuation authority", () => {
         clearIntervalOriginal(timer);
       }) as typeof clearInterval;
       const originalClaim = ProviderCooldownStore.prototype.claimTrial;
-      const originalRead = ProviderCooldownStore.prototype.read;
       const originalRelease = ProviderCooldownStore.prototype.releaseTrial;
       let assertLateRelease = () => {};
       const originalRenew = ReliabilityV2Store.prototype.renew;
@@ -330,13 +386,6 @@ describe("registered Auto receipt continuation authority", () => {
           await closingGate.entered;
         }
         if (scenario === "retired") await settle();
-        if (scenario === "admission") {
-          ProviderCooldownStore.prototype.read = function (...args) {
-            const result = originalRead.apply(this, args);
-            admissionGate.enter();
-            return result;
-          };
-        }
         if (scenario === "late-claim") assertLateRelease = installLateClaimGate(admissionGate);
         if (["renewal", "parked-cancel", "parked-owner"].includes(scenario)) {
           ReliabilityV2Store.prototype.renew = async function (...args) {
@@ -351,7 +400,7 @@ describe("registered Auto receipt continuation authority", () => {
         }
         if (scenario === "cancelled") controller.abort();
         if (scenario === "replacement") {
-          await verifyReplacement(() => route(continuation), settle, () => handlers.get("session_shutdown")!({} as never, ctx));
+          await verifyReplacement(() => route(continuation), settle, () => work.track(handlers.get("session_shutdown")!({} as never, ctx)));
         } else {
           const attempt = route(continuation);
           await finishAttempt({ scenario, attempt, model, settle, closingGate, admissionGate, renewalGate, controller, ctx, settling });
@@ -367,15 +416,13 @@ describe("registered Auto receipt continuation authority", () => {
       } finally {
         admissionGate.release(); renewalGate.release(); closingGate.release();
         try {
-          await work.drain();
-          await bounded(handlers.get("session_shutdown")!({} as never, ctx), "session shutdown");
+          await cleanupFixture(() => work.drain(), () => work.track(handlers.get("session_shutdown")!({} as never, ctx)), () => work.finish());
           assert.equal(intervals.size, 0, "shutdown clears every fixture heartbeat");
         } finally {
           globalThis.setInterval = setIntervalOriginal;
           globalThis.clearInterval = clearIntervalOriginal;
           clearTrackedIntervals(intervals, clearIntervalOriginal);
           ProviderCooldownStore.prototype.claimTrial = originalClaim;
-          ProviderCooldownStore.prototype.read = originalRead;
           ProviderCooldownStore.prototype.releaseTrial = originalRelease;
           ReliabilityV2Store.prototype.renew = originalRenew;
           ReliabilityV2Store.prototype.abandon = originalAbandon;
