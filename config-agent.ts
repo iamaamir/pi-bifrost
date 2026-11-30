@@ -36,7 +36,7 @@ import {
 } from "./config.ts";
 import type { ClassifierBackend } from "./classifier-backends.ts";
 import { validateConfigSourceStructure } from "./config-schema.ts";
-import { reconcileEconomicSnapshot } from "./economic-config.ts";
+import { reconcileComposedEconomics } from "./economic-composition.ts";
 import { compileRules } from "./modules/rules/rules.ts";
 import { findCandidates } from "./routing.ts";
 import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
@@ -1733,8 +1733,11 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
   // bifrost-routes.json override first, and the candidate's economic policy
   // and declared facts join the snapshot through the same offline helper.
   const routerConfig = { ...projectRouterConfig(afterConfig), rules: loadRules(cwd, afterConfig) };
-  const economics = reconcileEconomicSnapshot(undefined, undefined, afterConfig.economics);
-  const economic = economics.policy ? { policy: economics.policy, snapshot: economics.snapshot } : undefined;
+  const economics = reconcileComposedEconomics(undefined, undefined, afterConfig.economics, afterConfig.models ?? {});
+  const economic = economics.policy ? {
+    policy: { ...economics.policy, dimout: afterConfig.economics?.dimout },
+    snapshot: economics.snapshot,
+  } : undefined;
   let router;
   try {
     router = createRouter({

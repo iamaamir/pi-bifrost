@@ -1,4 +1,5 @@
-import type { AllowanceWindow, EconomicDiagnostic, EconomicSignal, ReservePolicy } from "./contracts.ts";
+import type { AllowanceWindow, EconomicDiagnostic, EconomicSignal } from "./contracts.ts";
+import type { EconomicEvidencePolicy } from "./policy-validation.ts";
 import { MAX_SCOPE_ALIASES, boundedId, diagnostic, safeEpoch, safeRevision } from "./validation-primitives.ts";
 
 export const MAX_WINDOWS_PER_ECONOMIC_SIGNAL = 16;
@@ -60,7 +61,7 @@ function validateWindow(window: AllowanceWindow, sourceId: string, scopeRef: str
   ];
 }
 
-function validateSignalBinding(signal: EconomicSignal, policy: ReservePolicy, detail: { sourceId: string; scopeRef: string }): EconomicDiagnostic[] {
+function validateSignalBinding(signal: EconomicSignal, policy: EconomicEvidencePolicy, detail: { sourceId: string; scopeRef: string }): EconomicDiagnostic[] {
   const source = (Array.isArray(policy?.sources) ? policy.sources : []).find((entry) => entry?.id === signal?.sourceId);
   const diagnostics: EconomicDiagnostic[] = [];
   if (!source || source.scopeRef !== signal?.scopeRef || !Object.hasOwn(policy.scopes ?? {}, signal?.scopeRef)) {
@@ -98,7 +99,7 @@ function validateSignalWindows(signal: EconomicSignal, detail: { sourceId: strin
   return diagnostics;
 }
 
-export function validateEconomicSignal(signal: EconomicSignal, policy: ReservePolicy): EconomicDiagnostic[] {
+export function validateEconomicSignal(signal: EconomicSignal, policy: EconomicEvidencePolicy): EconomicDiagnostic[] {
   const detail = { sourceId: signal?.sourceId, scopeRef: signal?.scopeRef };
   return [
     ...validateSignalBinding(signal, policy, detail),

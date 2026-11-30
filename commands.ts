@@ -155,7 +155,8 @@ import {
   type ValidateDiagnosticsReport,
 } from "./diagnostics.ts";
 import type { EconomicDiagnostic, EconomicSnapshot, ReservePolicy } from "./economic-signals.ts";
-import { reconcileEconomicSnapshot } from "./economic-config.ts";
+import { reconcileComposedEconomics } from "./economic-composition.ts";
+import type { DimoutPolicy } from "./modules/dimout/configuration.ts";
 import { resolvePiAffinityMode, type AffinityAnchor } from "./affinity.ts";
 import {
   buildInitOwnershipReceipt,
@@ -193,6 +194,7 @@ export interface BifrostState {
   economicPolicy?: ReservePolicy;
   /** Private compatibility provenance retained while economics is absent. */
   economicHistoryPolicy?: ReservePolicy;
+  dimoutPolicy?: DimoutPolicy;
   economicPolicyValid?: boolean;
   /** Invalid/unsupported affinity namespace must not silently become legacy routing. */
   affinityConfigValid?: boolean;
@@ -294,6 +296,8 @@ function installConfigIfTierPoliciesValid(
           issue.code?.startsWith("config.affinity_")),
     ),
   );
+  const economicIssues = validateEconomicConfig(config);
+  if (config.economics?.dimout !== undefined) errors.push(...economicIssues);
   const totalTimeoutIssue = classifierTotalTimeoutIssue(config);
   if (totalTimeoutIssue) errors.push(totalTimeoutIssue);
   if (errors.length > 0) {
@@ -309,10 +313,11 @@ function installConfigIfTierPoliciesValid(
     return false;
   }
   const previousConfig = state.config;
-  const reconciled = reconcileEconomicSnapshot(
+  const reconciled = reconcileComposedEconomics(
     state.economicSnapshot,
     state.economicHistoryPolicy ?? state.economicPolicy,
     config.economics,
+    config.models ?? {},
     state.economicQuarantinedSourceRevisions,
   );
   state.config = config;
@@ -321,9 +326,8 @@ function installConfigIfTierPoliciesValid(
   state.economicSnapshot = reconciled.snapshot;
   state.economicPolicy = reconciled.policy;
   state.economicHistoryPolicy = reconciled.historyPolicy;
-  state.economicPolicyValid = validateEconomicConfig(config).every(
-    (issue) => issue.severity !== "error",
-  );
+  state.dimoutPolicy = reconciled.dimout;
+  state.economicPolicyValid = economicIssues.every((issue) => issue.severity !== "error");
   state.economicDiagnostics = reconciled.diagnostics;
   state.economicQuarantinedSourceRevisions = reconciled.quarantinedSourceRevisions;
   state.onConfigInstalled?.(config, previousConfig, validatedReload, ctx);

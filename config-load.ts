@@ -154,7 +154,8 @@ function sourcePolicyDiagnostics(value: Record<string, unknown>): string[] {
   }
   const economics = value.economics;
   if (economics !== undefined) {
-    const economicIssues = validateEconomicConfig({ ...value, schemaVersion: 2 } as unknown as BifrostConfig);
+    // SAFETY: Source validation checks the raw economics block; effective tier binding follows the merge.
+    const economicIssues = validateEconomicConfig({ ...value, schemaVersion: 2 } as unknown as BifrostConfig, "source");
     if (economicIssues.length) add("economics contains an invalid source-local policy.");
   }
   const affinity = value.affinity;

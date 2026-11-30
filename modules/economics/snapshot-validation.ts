@@ -1,7 +1,7 @@
 import type { AllowanceWindow, EconomicDiagnostic, EconomicSignal, EconomicSnapshot, EconomicValidationResult, EconomicWindowWatermark, ReservePolicy } from "./contracts.ts";
 import { diagnostic, safeEpoch, safeRevision, boundedId, MAX_SCOPE_ALIASES } from "./validation-primitives.ts";
 import { MAX_WINDOWS_PER_ECONOMIC_SIGNAL, validateEconomicSignal } from "./observation-validation.ts";
-import { validateEconomicPolicy } from "./policy-validation.ts";
+import { validateEconomicEvidencePolicy, validateEconomicPolicy, type EconomicEvidencePolicy } from "./policy-validation.ts";
 
 export const MAX_ECONOMIC_SIGNALS = 256;
 export const MAX_ECONOMIC_WATERMARKS = MAX_ECONOMIC_SIGNALS * MAX_WINDOWS_PER_ECONOMIC_SIGNAL;
@@ -10,7 +10,7 @@ export function watermarkKey(value: Pick<EconomicWindowWatermark, "sourceId" | "
   return JSON.stringify([value.sourceId, value.scopeRef, value.windowId]);
 }
 
-function registeredWatermark(watermark: EconomicWindowWatermark, policy: ReservePolicy): boolean {
+function registeredWatermark(watermark: EconomicWindowWatermark, policy: EconomicEvidencePolicy): boolean {
   return (Array.isArray(policy.sources) ? policy.sources : [])
     .some((source) => source?.id === watermark.sourceId && source?.scopeRef === watermark.scopeRef);
 }
@@ -22,11 +22,11 @@ function malformedWatermark(watermark: EconomicWindowWatermark): boolean {
     || !boundedId(watermark.windowId) || !boundedId(watermark.periodId);
 }
 
-function invalidWatermark(watermark: EconomicWindowWatermark, policy: ReservePolicy): boolean {
+function invalidWatermark(watermark: EconomicWindowWatermark, policy: EconomicEvidencePolicy): boolean {
   return malformedWatermark(watermark) || !registeredWatermark(watermark, policy);
 }
 
-function validateWatermarks(snapshot: EconomicSnapshot, policy: ReservePolicy): EconomicDiagnostic[] {
+function validateWatermarks(snapshot: EconomicSnapshot, policy: EconomicEvidencePolicy): EconomicDiagnostic[] {
   const diagnostics: EconomicDiagnostic[] = [];
   const keys = new Set<string>();
   for (const watermark of Array.isArray(snapshot?.watermarks) ? snapshot.watermarks : []) {
@@ -78,7 +78,7 @@ function validateSignalWatermarks(snapshot: EconomicSnapshot): EconomicDiagnosti
   return diagnostics;
 }
 
-function validateSignals(snapshot: EconomicSnapshot, policy: ReservePolicy): EconomicDiagnostic[] {
+function validateSignals(snapshot: EconomicSnapshot, policy: EconomicEvidencePolicy): EconomicDiagnostic[] {
   const diagnostics: EconomicDiagnostic[] = [];
   const signalKeys = new Set<string>();
   for (const signal of Array.isArray(snapshot?.signals) ? snapshot.signals : []) {
@@ -102,7 +102,7 @@ function validateSnapshotHeader(snapshot: EconomicSnapshot): EconomicDiagnostic[
   return diagnostics;
 }
 
-export function validateEconomicSnapshotShape(snapshot: EconomicSnapshot, policy: ReservePolicy): EconomicDiagnostic[] {
+export function validateEconomicSnapshotShape(snapshot: EconomicSnapshot, policy: EconomicEvidencePolicy): EconomicDiagnostic[] {
   if (!policy || typeof policy !== "object") return [diagnostic("snapshot.invalid_policy")];
   return [
     ...validateSnapshotHeader(snapshot),
@@ -118,8 +118,20 @@ export function validateEconomicSnapshot(
   now: number,
 ): EconomicValidationResult {
   const policyResult = validateEconomicPolicy(policy, { accountDispatch: true });
-  if (!policyResult.valid) return policyResult;
-  const diagnostics = [...policyResult.diagnostics, ...validateEconomicSnapshotShape(snapshot, policy)];
+  return policyResult.valid ? validateSnapshotAndClock(snapshot, policy, now) : policyResult;
+}
+
+export function validateEconomicEvidenceSnapshot(
+  snapshot: EconomicSnapshot,
+  policy: EconomicEvidencePolicy,
+  now: number,
+): EconomicValidationResult {
+  const policyResult = validateEconomicEvidencePolicy(policy, { accountDispatch: true });
+  return policyResult.valid ? validateSnapshotAndClock(snapshot, policy, now) : policyResult;
+}
+
+function validateSnapshotAndClock(snapshot: EconomicSnapshot, policy: EconomicEvidencePolicy, now: number): EconomicValidationResult {
+  const diagnostics = validateEconomicSnapshotShape(snapshot, policy);
   if (!safeEpoch(now)) diagnostics.push(diagnostic("snapshot.invalid_clock"));
   return { valid: diagnostics.length === 0, diagnostics };
 }

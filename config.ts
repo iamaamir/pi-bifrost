@@ -8,8 +8,9 @@ import type { CacheOptions } from "./cache.ts";
 import type { DebugConfig } from "./debug.ts";
 import type { ReliabilityConfig } from "./reliability.ts";
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, type ClassifierBackend, type TierCriterion } from "./classifier-backends.ts";
-import { emptyEconomicSnapshot, publishEconomicObservation, validateEconomicPolicy, type EconomicSignal, type ReservePolicy } from "./economic-signals.ts";
-import type { EconomicConfig } from "./modules/economics/contracts.ts";
+import { emptyEconomicSnapshot, publishEconomicObservation, type EconomicSignal, type ReservePolicy } from "./economic-signals.ts";
+import { inspectEconomicComposition, type ComposedEconomicConfig } from "./economic-composition.ts";
+import { publishEconomicEvidence } from "./modules/economics/publication.ts";
 import { SUPPORTED_SCHEMA_VERSIONS, schemaVersionAtLeast } from "./schema-version.ts";
 import { mergeRoutingScope, routingScopeConflicts, type RoutingScope } from "./routing-scope.ts";
 import { ALL_STRATEGIES } from "./modules/strategies/selection.ts";
@@ -124,7 +125,7 @@ export interface ClassifierConfig {
 export interface BifrostConfig {
   schemaVersion?: number;
   tierPolicies?: Record<string, TierPolicy>;
-  economics?: EconomicConfig;
+  economics?: ComposedEconomicConfig;
   affinity?: AffinityConfig;
   requirements?: { mode?: "advisory" | "enforce" };
   /** Hard provider allowlists for Bifrost-controlled routing. */
@@ -255,6 +256,7 @@ export const DYNAMIC_CONFIG_MAP_PATHS: readonly string[] = Object.freeze([
   "economics.scopes",
   "economics.tierOverrides",
   "economics.sourceOrder",
+  "economics.dimout.tiers",
 ]);
 
 /** The value one dynamically keyed map holds in a merged configuration. */
@@ -269,6 +271,7 @@ function dynamicConfigMap(config: BifrostConfig, path: string): unknown {
     case "economics.scopes": return economics.scopes;
     case "economics.tierOverrides": return economics.tierOverrides;
     case "economics.sourceOrder": return economics.sourceOrder;
+    case "economics.dimout.tiers": return config.economics?.dimout?.tiers;
     default: return undefined;
   }
 }
@@ -435,7 +438,7 @@ export function validateTierPolicyConfig(config: BifrostConfig): ConfigIssue[] {
   return validateTierPolicyConfigInternal(config);
 }
 
-export function validateEconomicConfig(config: BifrostConfig): ConfigIssue[] {
+export function validateEconomicConfig(config: BifrostConfig, boundary: "effective" | "source" = "effective"): ConfigIssue[] {
   const raw = (config as unknown as Record<string, unknown>).economics;
   if (raw === undefined) return [];
   const issues: ConfigIssue[] = [];
@@ -449,7 +452,7 @@ export function validateEconomicConfig(config: BifrostConfig): ConfigIssue[] {
     add("config.economics_invalid", "economics", "economics must be an object.");
     return issues;
   }
-  const allowedFields = new Set(["mode", "scopes", "sources", "sourceOrder", "admission", "preference", "tierOverrides", "observations"]);
+  const allowedFields = new Set(["mode", "scopes", "sources", "sourceOrder", "admission", "preference", "tierOverrides", "observations", "dimout"]);
   for (const key of Object.keys(raw)) {
     if (!allowedFields.has(key)) add("config.economics_unknown_field", "economics.*", "economics contains an unsupported field.");
   }
@@ -494,7 +497,10 @@ export function validateEconomicConfig(config: BifrostConfig): ConfigIssue[] {
       }
     }
   }
-  const validation = validateEconomicPolicy(policyValue as unknown as ReservePolicy, { accountDispatch: false });
+  // SAFETY: Composition checks the untrusted policy before evidence publication or installation.
+  const policy = policyValue as unknown as ReservePolicy;
+  const validation = inspectEconomicComposition(policy, boundary === "effective" ? config.models ?? {} : undefined);
+  if (validation.invalidDimout) add("config.dimout_invalid", "economics.dimout", "Dimout requires valid rules bound to configured scopes and tiers.");
   for (const issue of validation.diagnostics) {
     if (issue.code === "policy.invalid_preference") continue;
     const code = issue.code === "policy.unsupported_account_scope" ? "config.economics_account_scope_unsupported" : `config.economics_${issue.code.replaceAll(".", "_")}`;
@@ -516,7 +522,8 @@ export function validateEconomicConfig(config: BifrostConfig): ConfigIssue[] {
           if (criterionObject(window)) checkUnknownFields(window.period, ["id", "sequence"], "economics.observations[].windows[].period");
         }
       }
-      const result = publishEconomicObservation(snapshot, policyValue as unknown as ReservePolicy, observation as EconomicSignal);
+      const publish = validation.dimout && !validation.diagnostics.length ? publishEconomicEvidence : publishEconomicObservation;
+      const result = publish(snapshot, policy, observation as EconomicSignal);
       if (!result.accepted) {
         add("config.economics_observation_invalid", "economics.observations[]", "A configured static economic observation is invalid or stale.");
       } else {

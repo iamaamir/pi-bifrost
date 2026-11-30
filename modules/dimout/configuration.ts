@@ -1,0 +1,92 @@
+import type { EconomicSource } from "../economics/contracts.ts";
+import type { EconomicEvidencePolicy } from "../economics/policy-validation.ts";
+import { boundedId, canonicalModelId, MAX_SCOPE_ALIASES } from "../economics/validation-primitives.ts";
+
+export const MAX_DIMOUT_RULES = 64;
+export const MAX_DIMOUT_ALTERNATIVES = 64;
+
+export interface DimoutRule {
+  readonly scopeRef: string;
+  readonly windowId: string;
+  readonly alternatives: readonly string[];
+  readonly remainingRatioAtOrBelow?: number;
+  readonly minimumAuthority?: EconomicSource["authority"];
+  readonly maxAgeMs?: number;
+}
+
+export interface DimoutConfig {
+  readonly enabled?: boolean;
+  readonly tiers?: Readonly<Record<string, DimoutRule>>;
+}
+
+type NormalizedRule = DimoutRule & Required<Pick<DimoutRule, "remainingRatioAtOrBelow" | "minimumAuthority">>;
+export interface DimoutPolicy {
+  readonly enabled: boolean;
+  readonly tiers: Readonly<Record<string, NormalizedRule>>;
+}
+
+type Inspection = { readonly valid: false }
+  | { readonly valid: true; readonly policy: DimoutPolicy; readonly hasRules: boolean };
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function normalizeAlternatives(raw: unknown): readonly string[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_DIMOUT_ALTERNATIVES) return;
+  const keys = [...raw];
+  return keys.every(canonicalModelId) && new Set(keys).size === keys.length ? Object.freeze(keys) : undefined;
+}
+
+function validThreshold(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function validMaxAge(value: unknown): value is number | undefined {
+  return value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value > 0);
+}
+
+function validAuthority(value: unknown): value is EconomicSource["authority"] {
+  return value === "estimated" || value === "declared" || value === "authoritative";
+}
+
+function ruleRecord(raw: unknown): raw is Record<string, unknown> {
+  return record(raw) && Object.keys(raw).every((key) => [
+    "scopeRef", "windowId", "alternatives", "remainingRatioAtOrBelow", "minimumAuthority", "maxAgeMs",
+  ].includes(key));
+}
+
+function normalizeRule(raw: unknown, scopes: EconomicEvidencePolicy["scopes"]): NormalizedRule | undefined {
+  if (!ruleRecord(raw)) return;
+  const { scopeRef, windowId, alternatives, remainingRatioAtOrBelow = 0.25, minimumAuthority = "declared", maxAgeMs } = raw;
+  if (!boundedId(scopeRef, MAX_SCOPE_ALIASES) || !Object.hasOwn(scopes ?? {}, scopeRef) || !boundedId(windowId)) return;
+  const keys = normalizeAlternatives(alternatives);
+  if (!keys || !validThreshold(remainingRatioAtOrBelow) || !validAuthority(minimumAuthority) || !validMaxAge(maxAgeMs)) return;
+  return Object.freeze({ scopeRef, windowId, alternatives: keys, remainingRatioAtOrBelow, minimumAuthority, maxAgeMs });
+}
+
+export function inspectDimoutConfig(raw: unknown, scopes: EconomicEvidencePolicy["scopes"], tiers?: Readonly<Record<string, unknown>>): Inspection {
+  if (!record(raw) || !Object.keys(raw).every((key) => key === "enabled" || key === "tiers")) return { valid: false };
+  const { enabled = true, tiers: rules } = raw;
+  if (typeof enabled !== "boolean") return { valid: false };
+  if (!enabled && rules === undefined) {
+    return { valid: true, hasRules: false, policy: Object.freeze({ enabled, tiers: Object.freeze(Object.create(null)) }) };
+  }
+  const normalized = normalizeRules(rules, scopes, tiers);
+  return normalized ? { valid: true, hasRules: true, policy: Object.freeze({ enabled, tiers: normalized }) } : { valid: false };
+}
+
+function normalizeRules(raw: unknown, scopes: EconomicEvidencePolicy["scopes"], tiers?: Readonly<Record<string, unknown>>) {
+  if (!record(raw)) return;
+  const rules = raw;
+  const normalized: Record<string, NormalizedRule> = Object.create(null);
+  const names = Object.keys(rules);
+  if (!names.length || names.length > MAX_DIMOUT_RULES) return;
+  for (const name of names) {
+    if (!boundedId(name) || (tiers && !Object.hasOwn(tiers, name))) return;
+    const rule = normalizeRule(rules[name], scopes);
+    if (!rule) return;
+    normalized[name] = rule;
+  }
+  return Object.freeze(normalized);
+}

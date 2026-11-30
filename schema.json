@@ -504,6 +504,18 @@
           }
         },
         "tierOverrides": { "type": "object", "additionalProperties": { "oneOf": [ { "type": "object", "additionalProperties": { "type": "object", "additionalProperties": false, "properties": { "description": { "type": "string" }, "reserveRatio": { "type": "number", "minimum": 0, "maximum": 1 }, "unknown": { "type": "string", "enum": ["block", "ignore"] } } } }, { "$ref": "#/definitions/V3MetadataDescription" } ] } },
+        "dimout": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "tiers": {
+              "type": "object",
+              "properties": { "description": { "anyOf": [{ "$ref": "#/definitions/DimoutRule" }, { "$ref": "#/definitions/V3MetadataDescription" }] } },
+              "additionalProperties": { "$ref": "#/definitions/DimoutRule" }
+            }
+          },
+          "anyOf": [{ "required": ["tiers"] }, { "required": ["enabled"], "properties": { "enabled": { "const": false } } }]
+        },
         "observations": {
           "type": "array", "maxItems": 64,
           "description": "User-entered static observations only. Values are local evidence and must be refreshed by the user; no provider adapter is invoked.",
@@ -517,6 +529,19 @@
             }
           }
         }
+      }
+    },
+    "DimoutRule": {
+      "type": "object", "additionalProperties": false,
+      "required": ["scopeRef", "windowId", "alternatives"],
+      "properties": {
+        "description": { "type": "string" },
+        "scopeRef": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "windowId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "alternatives": { "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": { "type": "string", "maxLength": 256, "pattern": "^[^/]+/.+$" } },
+        "remainingRatioAtOrBelow": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.25 },
+        "minimumAuthority": { "enum": ["estimated", "declared", "authoritative"], "default": "declared" },
+        "maxAgeMs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
       }
     },
     "AffinityConfig": {
@@ -659,7 +684,8 @@
           "economics": { "properties": {
             "scopes": { "additionalProperties": { "not": { "type": "string" } } },
             "sourceOrder": { "additionalProperties": { "not": { "type": "string" } } },
-            "tierOverrides": { "additionalProperties": { "not": { "type": "string" } } }
+            "tierOverrides": { "additionalProperties": { "not": { "type": "string" } } },
+            "dimout": { "properties": { "tiers": { "additionalProperties": { "not": { "type": "string" } }, "properties": { "description": { "$ref": "#/definitions/DimoutRule" } } } } }
           } }
         }
       }

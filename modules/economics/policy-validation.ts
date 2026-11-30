@@ -96,14 +96,9 @@ function validEconomicPreference(value: unknown): value is EconomicPreference {
     && ["subscription", "metered", "free"].includes(String(preference.billingClass));
 }
 
-function validatePolicyPurpose(policy: ReservePolicy, diagnostics: EconomicDiagnostic[]): void {
-  if (policy.preference !== undefined && !validEconomicPreference(policy.preference)) {
-    diagnostics.push(diagnostic("policy.invalid_preference"));
-  }
-  // Keep the declared admission length, even when the index rejected the container or entries.
-  if (policy.mode === "policy" && (policy.admission?.length ?? 0) === 0 && !validEconomicPreference(policy.preference)) {
-    diagnostics.push(diagnostic("policy.empty_admission"));
-  }
+function missingLegacyPurpose(policy: ReservePolicy): boolean {
+  // Keep the declared admission length even when the index rejected the container or entries.
+  return policy.mode === "policy" && (policy.admission?.length ?? 0) === 0 && !validEconomicPreference(policy.preference);
 }
 
 function validateScopeOrder(
@@ -174,19 +169,47 @@ function validateTierOverrides(
   }
 }
 
+export type EconomicEvidencePolicy = Pick<ReservePolicy, "scopes" | "sources" | "sourceOrder">;
+
+export function validateEconomicEvidencePolicy(
+  policy: EconomicEvidencePolicy,
+  capabilities: EconomicHostCapabilities = { accountDispatch: false },
+): EconomicValidationResult {
+  const diagnostics: EconomicDiagnostic[] = [];
+  const scopes = validateScopes(policy.scopes, capabilities, diagnostics);
+  const sourcesById = indexSources(policy.sources, scopes, diagnostics);
+  validateSourceOrder(policy.sourceOrder, scopes, sourcesById, diagnostics);
+  return { valid: diagnostics.length === 0, diagnostics };
+}
+
+export function inspectEconomicPolicyStructure(
+  policy: ReservePolicy,
+  capabilities: EconomicHostCapabilities = { accountDispatch: false },
+): { beforePurpose: EconomicDiagnostic[]; missingPurpose?: EconomicDiagnostic; afterPurpose: EconomicDiagnostic[] } {
+  if (!policy || (policy.mode !== "observe" && policy.mode !== "policy")) {
+    return { beforePurpose: [diagnostic("policy.invalid_mode")], afterPurpose: [] };
+  }
+  const beforePurpose: EconomicDiagnostic[] = [];
+  const afterPurpose: EconomicDiagnostic[] = [];
+  const scopes = validateScopes(policy.scopes, capabilities, beforePurpose);
+  const sourcesById = indexSources(policy.sources, scopes, beforePurpose);
+  const rulesById = indexAdmissionRules(policy.admission, scopes, beforePurpose);
+  if (policy.preference !== undefined && !validEconomicPreference(policy.preference)) {
+    beforePurpose.push(diagnostic("policy.invalid_preference"));
+  }
+  const missingPurpose = missingLegacyPurpose(policy) ? diagnostic("policy.empty_admission") : undefined;
+  validateSourceOrder(policy.sourceOrder, scopes, sourcesById, afterPurpose);
+  validateTierOverrides(policy.tierOverrides, rulesById, afterPurpose);
+  return { beforePurpose, missingPurpose, afterPurpose };
+}
+
 export function validateEconomicPolicy(
   policy: ReservePolicy,
   hostCapabilities: EconomicHostCapabilities = { accountDispatch: false },
 ): EconomicValidationResult {
-  if (!policy || (policy.mode !== "observe" && policy.mode !== "policy")) {
-    return { valid: false, diagnostics: [diagnostic("policy.invalid_mode")] };
-  }
-  const diagnostics: EconomicDiagnostic[] = [];
-  const scopes = validateScopes(policy.scopes, hostCapabilities, diagnostics);
-  const sourcesById = indexSources(policy.sources, scopes, diagnostics);
-  const rulesById = indexAdmissionRules(policy.admission, scopes, diagnostics);
-  validatePolicyPurpose(policy, diagnostics);
-  validateSourceOrder(policy.sourceOrder, scopes, sourcesById, diagnostics);
-  validateTierOverrides(policy.tierOverrides, rulesById, diagnostics);
+  const { beforePurpose, missingPurpose, afterPurpose } = inspectEconomicPolicyStructure(policy, hostCapabilities);
+  const diagnostics = missingPurpose
+    ? [...beforePurpose, missingPurpose, ...afterPurpose]
+    : [...beforePurpose, ...afterPurpose];
   return { valid: diagnostics.length === 0, diagnostics };
 }

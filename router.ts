@@ -5,7 +5,10 @@ import type { ClassificationJudgment, TierCriterion } from "./classifier-backend
 import { parseInlineOverride } from "./inline-override.ts";
 import { emptyReliabilityState, type ReliabilityConfig, type ReliabilityState } from "./reliability.ts";
 import { resolveConfiguredTier, type RoutingHostContext, type RoutingModelBase } from "./routing.ts";
-import { hasHardEconomicAdmission, validateEconomicPolicy, validateEconomicSnapshot, type EconomicSnapshot, type ReservePolicy } from "./economic-signals.ts";
+import { hasHardEconomicAdmission, validateEconomicSnapshot, type EconomicSnapshot } from "./economic-signals.ts";
+import { inspectEconomicComposition, type ComposedEconomicPolicy } from "./economic-composition.ts";
+import { MAX_DIMOUT_ALTERNATIVES, MAX_DIMOUT_RULES } from "./modules/dimout/configuration.ts";
+import { validateEconomicEvidenceSnapshot } from "./modules/economics/snapshot-validation.ts";
 import { observeAffinity, type AffinityAnchor, type AffinityTargetOrigin } from "./affinity.ts";
 
 export interface RouterModel {
@@ -28,7 +31,7 @@ export interface RouterRegistrySnapshot {
 }
 
 export interface RouterEconomicSnapshot {
-  readonly policy: ReservePolicy;
+  readonly policy: ComposedEconomicPolicy;
   readonly snapshot: EconomicSnapshot;
 }
 
@@ -145,14 +148,14 @@ function internalModel(model: RouterModel): RoutingModelBase {
 }
 
 interface DataObjectSchema { readonly [key: string]: DataSchema }
-type DataSchema = DataObjectSchema | { readonly array: DataSchema }
-  | { readonly map: DataSchema } | { readonly oneOf: readonly DataSchema[] } | null;
+type DataSchema = DataObjectSchema | { readonly array: DataSchema; readonly limit?: number }
+  | { readonly map: DataSchema; readonly limit?: number } | { readonly oneOf: readonly DataSchema[] } | null;
 
 function invalidSnapshot(): never {
   throw new Error("Invalid router snapshot data.");
 }
 
-function ownRecord(value: unknown): Record<string, unknown> {
+function ownRecord(value: unknown, limit = Infinity): Record<string, unknown> {
   if (!value || typeof value !== "object") return invalidSnapshot();
   if (nodeTypes.isProxy(value)) return invalidSnapshot();
   if (Array.isArray(value)) return invalidSnapshot();
@@ -160,6 +163,7 @@ function ownRecord(value: unknown): Record<string, unknown> {
     const prototype = Object.getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null) return invalidSnapshot();
     const keys = Reflect.ownKeys(value);
+    if (keys.length > limit) return invalidSnapshot();
     const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
     for (const key of keys) {
       if (typeof key !== "string") return invalidSnapshot();
@@ -173,7 +177,7 @@ function ownRecord(value: unknown): Record<string, unknown> {
   }
 }
 
-function ownArray(value: unknown): unknown[] {
+function ownArray(value: unknown, limit = Infinity): unknown[] {
   if (nodeTypes.isProxy(value)) return invalidSnapshot();
   if (!Array.isArray(value)) return invalidSnapshot();
   try {
@@ -182,6 +186,7 @@ function ownArray(value: unknown): unknown[] {
     if (!lengthDescriptor || !("value" in lengthDescriptor) || !Number.isSafeInteger(lengthDescriptor.value)
       || lengthDescriptor.value < 0) return invalidSnapshot();
     const length = lengthDescriptor.value as number;
+    if (length > limit) return invalidSnapshot();
     for (const key of Reflect.ownKeys(value)) {
       if (key === "length") continue;
       if (typeof key !== "string" || !/^(0|[1-9][0-9]*)$/u.test(key)) return invalidSnapshot();
@@ -215,9 +220,10 @@ function normalizeData(value: unknown, schema: DataSchema): unknown {
     }
     return invalidSnapshot();
   }
-  if ("array" in schema) return ownArray(value).map((entry) => normalizeData(entry, schema.array));
+  const limit = "limit" in schema && typeof schema.limit === "number" ? schema.limit : undefined;
+  if ("array" in schema) return ownArray(value, limit).map((entry) => normalizeData(entry, schema.array));
   if ("map" in schema) {
-    const source = ownRecord(value);
+    const source = ownRecord(value, limit);
     const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
     for (const key of Object.keys(source)) result[key] = normalizeData(source[key], schema.map);
     return result;
@@ -292,6 +298,10 @@ const routerSnapshotSchema: DataSchema = {
       sourceOrder: { map: stringArray }, admission: { array: reserveRuleSchema },
       preference: { billingClass: scalar }, tierOverrides: { map: { map: { reserveRatio: scalar, unknown: scalar } } },
       observations: { array: economicSignalSchema },
+      dimout: { enabled: scalar, tiers: { limit: MAX_DIMOUT_RULES, map: {
+        scopeRef: scalar, windowId: scalar, alternatives: { array: scalar, limit: MAX_DIMOUT_ALTERNATIVES },
+        remainingRatioAtOrBelow: scalar, minimumAuthority: scalar, maxAgeMs: scalar,
+      } } },
     },
     snapshot: {
       revision: scalar, signals: { array: economicSignalSchema },
@@ -643,11 +653,16 @@ function checkSnapshot(snapshot: RouterSnapshot): void {
     throw new Error("Router affinity input requires affinity observation mode.");
   }
   if (snapshot.affinity !== undefined) checkedAffinitySnapshot(snapshot.affinity, snapshot.now);
-  if (snapshot.economic) {
-    const policy = validateEconomicPolicy(snapshot.economic.policy);
-    const facts = validateEconomicSnapshot(snapshot.economic.snapshot, snapshot.economic.policy, snapshot.now);
-    if (!policy.valid || !facts.valid) throw new Error("Invalid router economic snapshot.");
-  }
+  if (snapshot.economic) checkEconomicSnapshot(snapshot, snapshot.economic);
+}
+
+function checkEconomicSnapshot(snapshot: RouterSnapshot, economic: RouterEconomicSnapshot): void {
+  const { policy, snapshot: facts } = economic;
+  const inspection = inspectEconomicComposition(policy, snapshot.config.models ?? {});
+  if (inspection.invalidDimout || inspection.diagnostics.length
+    || (inspection.dimout && (snapshot.config.schemaVersion ?? 1) < 2)) throw new Error("Invalid router economic snapshot.");
+  const validateFacts = inspection.dimout ? validateEconomicEvidenceSnapshot : validateEconomicSnapshot;
+  if (!validateFacts(facts, policy, snapshot.now).valid) throw new Error("Invalid router economic snapshot.");
 }
 
 /** Create an experimental, resolve-only router over explicit read-only snapshots.

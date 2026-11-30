@@ -2,12 +2,14 @@ import type {
   EconomicConfig,
   EconomicDiagnostic,
   EconomicSnapshot,
+  EconomicSignal,
   EconomicSource,
   ReservePolicy,
 } from "./contracts.ts";
 import { cloneEconomicSignal, deepFreeze } from "./immutability.ts";
 import { normalizeEconomicPolicy } from "./normalize.ts";
-import { emptyEconomicSnapshot, publishEconomicObservation } from "./publication.ts";
+import { emptyEconomicSnapshot, publishEconomicEvidence, publishEconomicObservation } from "./publication.ts";
+import { validateEconomicEvidencePolicy, type EconomicEvidencePolicy } from "./policy-validation.ts";
 import type { EconomicScope } from "./scope.ts";
 
 export interface EconomicSnapshotReconciliation {
@@ -34,13 +36,40 @@ export function reconcileEconomicSnapshot(
   const policy = normalizeEconomicPolicy(nextConfig);
   if (!policy) return disabledReconciliation(prior, previousPolicy, previousQuarantine);
 
+  const evidence = reconcileBindings(prior, previousPolicy, { kind: "legacy", policy }, nextConfig?.observations, previousQuarantine);
+  return { ...evidence, policy, historyPolicy: policy };
+}
+
+type Binding = { kind: "legacy"; policy: ReservePolicy } | { kind: "evidence"; policy: EconomicEvidencePolicy };
+type ReconciledFacts = Pick<EconomicSnapshotReconciliation, "snapshot" | "diagnostics" | "quarantinedSourceRevisions">;
+
+export function reconcileEconomicEvidence(
+  previous: EconomicSnapshot | undefined,
+  previousPolicy: EconomicEvidencePolicy | undefined,
+  next: EconomicEvidencePolicy & { readonly observations?: readonly EconomicSignal[] },
+  previousQuarantine: ReadonlyMap<string, number> = new Map(),
+): ReconciledFacts {
+  const prior = previous ?? emptyEconomicSnapshot();
+  const validation = validateEconomicEvidencePolicy(next);
+  if (!validation.valid) return { snapshot: prior, diagnostics: validation.diagnostics, quarantinedSourceRevisions: previousQuarantine };
+  return reconcileBindings(prior, previousPolicy, { kind: "evidence", policy: next }, next.observations, previousQuarantine);
+}
+
+function reconcileBindings(
+  prior: EconomicSnapshot,
+  previousPolicy: EconomicEvidencePolicy | undefined,
+  binding: Binding,
+  observations: readonly EconomicSignal[] | undefined,
+  previousQuarantine: ReadonlyMap<string, number>,
+): ReconciledFacts {
+  const { policy } = binding;
   const diagnostics: EconomicDiagnostic[] = [];
   const quarantinedSourceRevisions = new Map(previousQuarantine);
   const compatibleSources = compatibleSourceIds(previousPolicy, policy);
   quarantineInvalidatedBindings(prior, previousPolicy, policy, quarantinedSourceRevisions, diagnostics);
-  let snapshot = retainCompatibleSnapshot(prior, policy, compatibleSources);
-  snapshot = replayConfiguredObservations(snapshot, policy, nextConfig, quarantinedSourceRevisions, diagnostics);
-  return { snapshot, diagnostics, policy, historyPolicy: policy, quarantinedSourceRevisions };
+  const retained = retainCompatibleSnapshot(prior, policy, compatibleSources);
+  const snapshot = replayConfiguredObservations(retained, binding, observations, quarantinedSourceRevisions, diagnostics);
+  return { snapshot, diagnostics, quarantinedSourceRevisions };
 }
 
 function disabledReconciliation(
@@ -57,8 +86,8 @@ function disabledReconciliation(
 }
 
 function compatibleSourceIds(
-  previousPolicy: ReservePolicy | undefined,
-  nextPolicy: ReservePolicy,
+  previousPolicy: EconomicEvidencePolicy | undefined,
+  nextPolicy: EconomicEvidencePolicy,
 ): Set<string> {
   return new Set(nextPolicy.sources
     .filter((source) => isCompatibleSource(source, previousPolicy, nextPolicy))
@@ -67,8 +96,8 @@ function compatibleSourceIds(
 
 function isCompatibleSource(
   source: EconomicSource,
-  previousPolicy: ReservePolicy | undefined,
-  nextPolicy: ReservePolicy,
+  previousPolicy: EconomicEvidencePolicy | undefined,
+  nextPolicy: EconomicEvidencePolicy,
 ): boolean {
   const oldSource = previousPolicy?.sources.find((candidate) => candidate.id === source.id && candidate.scopeRef === source.scopeRef);
   if (!oldSource) return false;
@@ -79,8 +108,8 @@ function isCompatibleSource(
 
 function quarantineInvalidatedBindings(
   prior: EconomicSnapshot,
-  previousPolicy: ReservePolicy | undefined,
-  nextPolicy: ReservePolicy,
+  previousPolicy: EconomicEvidencePolicy | undefined,
+  nextPolicy: EconomicEvidencePolicy,
   quarantine: Map<string, number>,
   diagnostics: EconomicDiagnostic[],
 ): void {
@@ -109,7 +138,7 @@ function bindingInvalidated(sourceId: string, scopeRef: string): EconomicDiagnos
 
 function retainCompatibleSnapshot(
   prior: EconomicSnapshot,
-  policy: ReservePolicy,
+  policy: EconomicEvidencePolicy,
   compatibleSources: ReadonlySet<string>,
 ): EconomicSnapshot {
   const signals = prior.signals.filter((signal) => {
@@ -125,19 +154,19 @@ function retainCompatibleSnapshot(
 
 function replayConfiguredObservations(
   prior: EconomicSnapshot,
-  policy: ReservePolicy,
-  nextConfig: EconomicConfig | undefined,
+  binding: Binding,
+  observations: readonly EconomicSignal[] | undefined,
   quarantine: Map<string, number>,
   diagnostics: EconomicDiagnostic[],
 ): EconomicSnapshot {
   let snapshot = prior;
-  for (const observation of nextConfig?.observations ?? []) {
+  for (const observation of observations ?? []) {
     const quarantineRevision = quarantine.get(observation.sourceId);
     if (quarantineRevision !== undefined && observation.revision <= quarantineRevision) {
       diagnostics.push(bindingInvalidated(observation.sourceId, observation.scopeRef));
       continue;
     }
-    const result = publishEconomicObservation(snapshot, policy, observation);
+    const result = publishBoundObservation(snapshot, binding, observation);
     if (result.accepted) {
       snapshot = result.snapshot;
       quarantine.delete(observation.sourceId);
@@ -146,6 +175,12 @@ function replayConfiguredObservations(
     }
   }
   return snapshot;
+}
+
+function publishBoundObservation(snapshot: EconomicSnapshot, binding: Binding, observation: EconomicSignal) {
+  return binding.kind === "legacy"
+    ? publishEconomicObservation(snapshot, binding.policy, observation)
+    : publishEconomicEvidence(snapshot, binding.policy, observation);
 }
 
 function sameScope(left: EconomicScope | undefined, right: EconomicScope | undefined): boolean {
