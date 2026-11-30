@@ -15,13 +15,13 @@ Local boundaries:
   order, strict policy validation, validated-policy normalization and the domain deep-freeze helper.
 - Preserve strict policy validation's diagnostic order, safe detail, own-key checks and policy
   purpose requirements. Do not add a validation bypass.
-- Own observation/window and snapshot-shape validation plus pure snapshot publication and
-  watermark progression. Configuration loading, reserve decisions, billing projection, freshness,
-  source precedence, conflict resolution, reconciliation orchestration and dispatch stay with
-  their existing owners.
-  `sameScope` belongs to reconciliation and is not `matchScope`; do not merge them.
-- Do not move reconciliation here while it calls the root publisher. There is no reverse
-  import and no injected publisher.
+- Own observation/window and snapshot-shape validation, pure snapshot publication and watermark
+  progression, plus pure snapshot reconciliation. Configuration loading, reserve decisions,
+  billing projection, freshness, source precedence, conflict resolution and dispatch stay with
+  their existing owners. Reconciliation composes the module's canonical publication,
+  normalization and copy/freeze owners directly; it must not import root modules or introduce an
+  injected publisher. `sameScope` compares declared bindings and is not `matchScope`; do not
+  merge them.
 - Do not implement allowance-aware graceful degradation (pressure preference) here. It is not
   implemented yet.
 - Preserve the exact matching outcomes: provider-first account checks, `"unsupported"` for an

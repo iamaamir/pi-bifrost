@@ -1,10 +1,10 @@
 # Economics: shared economic contracts and validation
 
-Economics is Bifrost's shared economic infrastructure. It owns the contract types, scope matching,
+Economics is Bifrost's shared economic infrastructure. It owns contract types, scope matching,
 the declared source-authority order, strict policy validation, observation and snapshot shape
-validation, pure observation publication and watermark progression, validated-policy normalization
-and the copy/freeze helper. Reserve evaluation, billing projection and reconciliation decisions
-remain with their existing root owners.
+validation, pure observation publication and watermark progression, snapshot reconciliation,
+validated-policy normalization and the copy/freeze helper. Reserve evaluation and billing
+projection remain with their existing root owners.
 
 Allowance-aware graceful degradation ("dimout") is a future, optional consumer of these contracts.
 It is **not implemented** here or anywhere in Stage A: nothing in this module observes live usage,
@@ -22,19 +22,21 @@ Economics owns:
 - strict policy validation, including source-order and tier-override bindings
 - observation/window and snapshot shape validation, including strict policy/shape/clock composition
 - pure snapshot publication, prior-signal comparison and monotonic watermark progression
+- pure snapshot reconciliation: source/scope binding compatibility, quarantine, compatible fact
+  and watermark retention, and ordered replay of configured observations
 - normalized-policy copying, safe signal cloning and the domain deep-freeze helper
 
 It does not own: configuration loading, schema checks, storage or freshness policy, source
-precedence, conflict resolution, reserve decisions, billing projection, reconciliation
-orchestration, candidate eligibility, dispatch, lifecycle, retries or pressure behavior. The root
-configuration layer owns loading static observations; reconciliation consumes the publication
-contract but remains outside this module.
+precedence, conflict resolution, reserve decisions, billing projection, candidate eligibility,
+dispatch, lifecycle, retries or pressure behavior. The root configuration layer owns loading and
+validating static observations; it calls the Economics reconciler to construct the next snapshot.
 
 ## Layout and dependency direction
 
 ```mermaid
 flowchart LR
   root["root economic modules"]
+  root --> reconciliation
   root --> contracts
   root --> scope
   root --> authority
@@ -49,6 +51,7 @@ flowchart LR
   observationValidation --> contracts & validationPrimitives
   snapshotValidation --> contracts & observationValidation & policyValidation & validationPrimitives
   publication --> contracts & immutability & observationValidation & policyValidation & snapshotValidation & validationPrimitives
+  reconciliation --> contracts & immutability & normalize & publication & scope
   validationPrimitives --> contracts & scope
   contracts --> scope
   contracts --> authority
@@ -61,9 +64,14 @@ Arrows point from dependent to dependency. Root economic modules (`economic-sign
 imports a root module, the host runtime, configuration loading or test tooling. `publication.ts`
 composes policy, signal and snapshot validators before it compares prior facts or constructs a new
 snapshot. Rejected publications return the original snapshot; accepted publications clone and deeply
-freeze their data without freezing caller-owned objects. The root compatibility facade retains the
-existing `emptyEconomicSnapshot`, `publishEconomicObservation` and `validateEconomicSnapshot`
-exports and signatures.
+freeze their data without freezing caller-owned objects. `reconciliation.ts` composes canonical
+normalization, publication and copy/freeze owners. Without a policy, it returns the prior snapshot
+and quarantine map by identity and retains prior policy history. With a policy, it retains facts
+only for compatible source bindings, keeps watermarks for configured source/alias keys, quarantines
+invalidated revisions, then replays configured observations in order. Accepted observations clear
+quarantine; equal-or-older quarantined revisions do not publish. Root compatibility facades retain
+the existing `emptyEconomicSnapshot`, `publishEconomicObservation`, `validateEconomicSnapshot`,
+`normalizeEconomicPolicy` and `reconcileEconomicSnapshot` exports and signatures.
 
 ## Example: one scope, one candidate
 
@@ -132,7 +140,8 @@ facts, fetch live usage or make routing decisions.
 
 `config.ts` still exports `EconomicConfig`; `economic-signals.ts` still exports `validateEconomicPolicy`
 and the other moved types; `economic-preferences.ts` still exports `PreferredBillingClass`; and `economic-config.ts`
-still exports `normalizeEconomicPolicy`. Existing imports keep resolving through those re-exports.
+still exports `normalizeEconomicPolicy`, `reconcileEconomicSnapshot` and
+`EconomicSnapshotReconciliation`. Existing imports keep resolving through those re-exports.
 
 The files ship through the existing `modules/**/*.ts` packlist, so they are importable from the
 published package through the `./*` subpath mapping. That is an artifact of the existing wildcard,
@@ -150,8 +159,11 @@ The module tests use hardcoded expectations, not values derived from the impleme
 quick and full tiers discover them through the module test globs. Publisher coverage includes
 validation order, exact duplicate comparison, revision/period monotonicity, omitted-window
 watermark retention, atomic failure identity, copy/freeze behavior and the reachable watermark
-capacity boundary. The 256-signal publisher limit is unreachable under the current maximum of 16
-registered source entries and the snapshot's unique signal-key requirement.
+capacity boundary. Reconciliation tests call the canonical module directly and cover binding
+compatibility, quarantine transitions, disable/re-enable history, watermark retention/drop, ordered
+replay, identity and input immutability; root and packed consumers retain compatibility tests. The
+256-signal publisher limit is unreachable under the current maximum of 16 registered source entries
+and the snapshot's unique signal-key requirement.
 
 ## Extending or replacing
 

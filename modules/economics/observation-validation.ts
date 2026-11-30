@@ -1,7 +1,7 @@
 import type { AllowanceWindow, EconomicDiagnostic, EconomicSignal, ReservePolicy } from "./contracts.ts";
 import { MAX_SCOPE_ALIASES, boundedId, diagnostic, safeEpoch, safeRevision } from "./validation-primitives.ts";
 
-const MAX_WINDOWS_PER_SIGNAL = 16;
+export const MAX_WINDOWS_PER_ECONOMIC_SIGNAL = 16;
 const MAX_CURRENCY_CODE = 3;
 export const REPAIR_OBSERVATION = "Discard this observation and request a fresh, correctly ordered source snapshot.";
 
@@ -83,7 +83,7 @@ function validateSignalFacts(signal: EconomicSignal, detail: { sourceId: string;
 }
 
 function validateSignalWindows(signal: EconomicSignal, detail: { sourceId: string; scopeRef: string }): EconomicDiagnostic[] {
-  if (!Array.isArray(signal?.windows) || signal.windows.length > MAX_WINDOWS_PER_SIGNAL) {
+  if (!Array.isArray(signal?.windows) || signal.windows.length > MAX_WINDOWS_PER_ECONOMIC_SIGNAL) {
     return [observationDiagnostic("observation.window_limit", detail)];
   }
   const diagnostics: EconomicDiagnostic[] = [];

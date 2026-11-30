@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { AllowanceWindow, EconomicSignal, EconomicSnapshot, ReservePolicy } from "../contracts.ts";
 import { emptyEconomicSnapshot, publishEconomicObservation } from "../publication.ts";
+import { MAX_WINDOWS_PER_ECONOMIC_SIGNAL } from "../observation-validation.ts";
 import { MAX_ECONOMIC_SIGNALS, MAX_ECONOMIC_WATERMARKS } from "../snapshot-validation.ts";
 import { validateEconomicPolicy } from "../policy-validation.ts";
 
@@ -177,6 +178,13 @@ it("accepts the watermark limit and rejects only a valid insertion beyond it", (
     sourceId: source.id, scopeRef: source.scopeRef, windowId: `w${index}`, periodId: "period", periodSequence: 1, revision: 1,
   })));
   const full = { revision: 0, signals: [], watermarks } as const;
+  const atCapacity = publishEconomicObservation(full, limitPolicy, {
+    sourceId: "src0", scopeRef: "scope0", billing: "subscription", observedAt: 1, expiresAt: 10, revision: 1,
+    windows: [window("w255", 1, "period")],
+  });
+  assert.equal(atCapacity.accepted, true);
+  assert.equal(atCapacity.snapshot.watermarks.length, MAX_ECONOMIC_WATERMARKS);
+  assert.equal(atCapacity.snapshot.watermarks.at(-1)?.windowId, "w255");
   const overflow = publishEconomicObservation(full, limitPolicy, {
     sourceId: "src0", scopeRef: "scope0", billing: "subscription", observedAt: 1, expiresAt: 10, revision: 1,
     windows: [window("new-window")],
@@ -186,6 +194,7 @@ it("accepts the watermark limit and rejects only a valid insertion beyond it", (
   assert.deepEqual(overflow.diagnostics.map((item) => item.code), ["snapshot.watermark_limit"]);
   assert.equal(full.watermarks.length, MAX_ECONOMIC_WATERMARKS);
   assert.equal(MAX_ECONOMIC_SIGNALS, 256);
+  assert.equal(MAX_ECONOMIC_WATERMARKS, MAX_ECONOMIC_SIGNALS * MAX_WINDOWS_PER_ECONOMIC_SIGNAL);
   const overSourceLimit: ReservePolicy = {
     mode: "observe",
     scopes: Object.fromEntries(Array.from({ length: 17 }, (_, index) => [`s${index}`, { kind: "provider" as const, provider: `p${index}` }])),
