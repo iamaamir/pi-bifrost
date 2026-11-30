@@ -127,6 +127,7 @@ export function validateCompleteProbeReport(
       if (row[field] !== undefined && (typeof row[field] !== "number" || !Number.isFinite(row[field]))) return undefined;
     }
     if (row.error !== undefined && typeof row.error !== "string") return undefined;
+    // SAFETY: Preserve the existing cache contract; missing numeric fields and optional metadata are not validated here.
     results.push(row as unknown as ProbeResult);
   }
   return seen.size === expected.size ? results : undefined;
@@ -269,19 +270,32 @@ export async function runProbe(
 
   const { onProgress, promptWithSession = promptWithMinimalSession, sessionFallback = true, persist = true, timeoutMs = PROBE_TIMEOUT_MS, concurrency = DEFAULT_PROBE_CONCURRENCY, signal, shouldProbe } = options;
 
+  const failureController = new AbortController();
+  const workerSignal = signal
+    ? AbortSignal.any([signal, failureController.signal])
+    : failureController.signal;
+
   async function worker() {
-    while (cursor < total && !signal?.aborted) {
+    while (cursor < total && !workerSignal.aborted) {
       const i = cursor++;
       const model = available[i];
       let eligible = true;
       try { eligible = shouldProbe?.(model) ?? true; }
       catch { eligible = false; }
-      results[i] = eligible
-        ? await probeOne(ctx, model, promptWithSession, timeoutMs, signal, sessionFallback)
+      const result: ProbeResult = eligible
+        ? await probeOne(ctx, model, promptWithSession, timeoutMs, workerSignal, sessionFallback)
         : { provider: model.provider, model: model.id, cost_input: model.cost?.input ?? 0, cost_output: model.cost?.output ?? 0, status: "skipped", duration_ms: 0, error: "model is no longer eligible" };
+      // Failed runs no longer own progress, even if a transport settles late.
+      if (failureController.signal.aborted) return;
+      results[i] = result;
       completed++;
-      reportProbeResult(runId, results[i]);
-      onProgress?.(completed, total, results[i]);
+      reportProbeResult(runId, result);
+      try { onProgress?.(completed, total, result); }
+      catch (error) {
+        // A synchronous callback failure must revoke authority before another worker starts.
+        if (!failureController.signal.aborted) failureController.abort(error);
+        throw error;
+      }
     }
   }
 
@@ -291,6 +305,8 @@ export async function runProbe(
   try {
     await Promise.all(workers);
   } catch (error) {
+    // Abort races the provider response, so workers finish locally even if transport ignores abort.
+    await Promise.allSettled(workers);
     const partial = results.filter((result): result is ProbeResult => result !== undefined);
     reportProbeCompletion(runId, partial, catalog.length, { cache: "not_written", cacheReason: "worker_failed" });
     throw error;
@@ -354,6 +370,7 @@ async function probeOne(
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const rejectOnAbort = (reject: (error: DOMException) => void) => {
       const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+      if (controller.signal.aborted) { onAbort(); return () => {}; }
       controller.signal.addEventListener("abort", onAbort, { once: true });
       return () => controller.signal.removeEventListener("abort", onAbort);
     };
@@ -374,6 +391,10 @@ async function probeOne(
         stream.result(),
         new Promise<never>((_, reject) => { removeAbortListener = rejectOnAbort(reject); }),
       ]);
+      if (controller.signal.aborted) {
+        base.status = signal?.aborted ? "skipped" : "timeout";
+        return base;
+      }
       if (response.stopReason === "error") {
         base.status = "error";
         base.error = boundProbeError(response.errorMessage ?? "model error");
@@ -386,11 +407,16 @@ async function probeOne(
         return base;
       }
       if (!text) {
-        const fallbackText = await promptWithSession(model, PROBE_PROMPT, {
-          cwd: ctx.cwd,
-          systemPrompt: "You are a model probe. Reply with only the result.",
-          signal: controller.signal,
-        });
+        removeAbortListener();
+        // An uncooperative session may outlive this probe; its owner disposes it after prompt settlement.
+        const fallbackText = await Promise.race([
+          promptWithSession(model, PROBE_PROMPT, {
+            cwd: ctx.cwd,
+            systemPrompt: "You are a model probe. Reply with only the result.",
+            signal: controller.signal,
+          }),
+          new Promise<never>((_, reject) => { removeAbortListener = rejectOnAbort(reject); }),
+        ]);
         if (controller.signal.aborted) {
           base.status = signal?.aborted ? "skipped" : "timeout";
           return base;
