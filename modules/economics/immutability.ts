@@ -1,13 +1,6 @@
 import type { EconomicSignal } from "./contracts.ts";
 
-/**
- * Recursive freeze for economic DTO copies.
- *
- * Publication, policy normalization and reconciliation exchange frozen DTOs.
- * This is the single owner of that copy discipline for the economic domain. It
- * freezes only objects the caller has already copied; it must never be pointed
- * at caller-owned configuration or observation records.
- */
+/** Copy a signal and its mutable nested window records. */
 export function cloneEconomicSignal(signal: EconomicSignal): EconomicSignal {
   return {
     ...signal,
@@ -15,6 +8,10 @@ export function cloneEconomicSignal(signal: EconomicSignal): EconomicSignal {
   };
 }
 
+/**
+ * Recursively freeze copied economic DTOs; never pass caller-owned records.
+ * Publication, normalization and reconciliation use this shared copy discipline.
+ */
 export function deepFreeze<T>(value: T): T {
   if (value && typeof value === "object" && !Object.isFrozen(value)) {
     Object.freeze(value);

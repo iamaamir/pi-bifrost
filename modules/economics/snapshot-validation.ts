@@ -1,10 +1,10 @@
 import type { AllowanceWindow, EconomicDiagnostic, EconomicSignal, EconomicSnapshot, EconomicValidationResult, EconomicWindowWatermark, ReservePolicy } from "./contracts.ts";
 import { diagnostic, safeEpoch, safeRevision, boundedId, MAX_SCOPE_ALIASES } from "./validation-primitives.ts";
-import { validateEconomicSignal } from "./observation-validation.ts";
+import { MAX_WINDOWS_PER_ECONOMIC_SIGNAL, validateEconomicSignal } from "./observation-validation.ts";
 import { validateEconomicPolicy } from "./policy-validation.ts";
 
 export const MAX_ECONOMIC_SIGNALS = 256;
-export const MAX_ECONOMIC_WATERMARKS = 4096;
+export const MAX_ECONOMIC_WATERMARKS = MAX_ECONOMIC_SIGNALS * MAX_WINDOWS_PER_ECONOMIC_SIGNAL;
 
 export function watermarkKey(value: Pick<EconomicWindowWatermark, "sourceId" | "scopeRef" | "windowId">): string {
   return JSON.stringify([value.sourceId, value.scopeRef, value.windowId]);

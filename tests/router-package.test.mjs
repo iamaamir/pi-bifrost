@@ -160,6 +160,9 @@ const LEGACY_TYPES_CONSUMER = `
     DispatchScope, EconomicAuthority, EconomicScope,
     EconomicSignal, EconomicSnapshot, ReservePolicy,
   } from "pi-bifrost/economic-signals.ts";
+  import type { EconomicSnapshotReconciliation } from "pi-bifrost/economic-config.ts";
+  declare const legacyReconciliation: EconomicSnapshotReconciliation;
+  void legacyReconciliation;
   const legacyScope: EconomicScope = { kind: "provider", provider: "fixture" };
   const legacyCandidate: DispatchScope = { model: "fixture/small", provider: "fixture" };
   const legacyAuthority: EconomicAuthority = "estimated";
@@ -344,6 +347,9 @@ describe("packed experimental router consumer", () => {
         const piExtension = await jiti.import("pi-bifrost/index.ts");
         assert.equal(typeof piExtension.default, "function");
         const economics = await jiti.import("pi-bifrost/economic-signals.ts");
+        const economicConfig = await jiti.import("pi-bifrost/economic-config.ts");
+        assert.equal(typeof economicConfig.normalizeEconomicPolicy, "function");
+        assert.equal(typeof economicConfig.reconcileEconomicSnapshot, "function");
         const economicPolicy = {
           mode: "observe", scopes: { selected: { kind: "provider", provider: "fixture" } },
           sources: [{ id: "api", scopeRef: "selected", authority: "declared" }], admission: [],
@@ -357,6 +363,13 @@ describe("packed experimental router consumer", () => {
         assert.equal(publication.snapshot.revision, 1);
         assert.equal(economics.validateEconomicSnapshot(publication.snapshot, economicPolicy, 50).valid, true,
           "the legacy packed strict snapshot validator export remains callable");
+        const reconciliation = economicConfig.reconcileEconomicSnapshot(undefined, undefined, {
+          ...economicPolicy,
+          observations: [{ sourceId: "api", scopeRef: "selected", billing: "subscription", observedAt: 0,
+            expiresAt: 100, revision: 1, windows: [] }],
+        });
+        assert.equal(reconciliation.snapshot.revision, 1, "the legacy packed reconciler export remains callable");
+        assert.equal(reconciliation.snapshot.signals[0]?.sourceId, "api");
         const model = { provider: "fixture", id: "small", cost: { input: 0.1, output: 0.2 }, contextWindow: 32000 };
         const largeModel = { provider: "fixture", id: "large", cost: { input: 0.3, output: 0.4 }, contextWindow: 64000 };
         const router = createRouter({
