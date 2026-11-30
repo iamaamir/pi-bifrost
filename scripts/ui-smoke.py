@@ -877,19 +877,19 @@ def capture(
 
         time.sleep(2.0)
         raw = log_path.read_text(errors="ignore") if log_path.exists() else ""
+        screen = Screen(*size)
+        screen.parse(raw)
         if native_retry:
             generation_models = [f'{entry["provider"]}/{entry["model"]}' for entry in fake_stats(FAKE_PORT)["stats"][len(before["stats"]):]
                                  if entry["kind"] == "generation"]
             expected_routes = ["fake/fail"] if name == "native-failover-exhausted" else ["fake/fail", "fake-backup/healthy"]
             if generation_models != expected_routes:
                 raise AssertionError(f"native retry generation sequence: {generation_models}, expected {expected_routes}")
-            text = " ".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw).split())
+            text = " ".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", raw).split())
             notice = ("Pi retry selected fake-backup/healthy after fake/fail failed"
                       if name != "native-failover-exhausted" else "No other eligible model for this turn. No alternate was sent for this retry. Review /bifrost reliability")
             if notice not in text:
                 raise AssertionError(f"native retry notice missing: {notice}")
-        screen = Screen(*size)
-        screen.parse(raw)
 
         if native_cancel:
             visible = " ".join(" ".join(screen.lines()).split())
@@ -900,7 +900,7 @@ def capture(
 
         if name == "native-failover-success":
             visible = " ".join(" ".join(screen.lines()).split())
-            for required in ("Pi retry selected", "fake-backup/healthy", "fake/fail", "(fake-backup) healthy"):
+            for required in ("Pi retry selected fake-backup/healthy after fake/fail failed.", "(bifrost) auto", "→ healthy"):
                 if required not in visible:
                     raise AssertionError(f"narrow native recovery lost {required!r}: {visible}")
 
