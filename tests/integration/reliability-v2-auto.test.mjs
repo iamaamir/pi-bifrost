@@ -332,6 +332,8 @@ const nativePolicyCases = [
     expected: [nativeA, nativeC], success: false },
   { name: "native enabled with terminal allowance retry off", models: { quick: ["fake/usage-exhausted", nativeB] },
     retryEnabled: false, expected: ["fake/usage-exhausted"], success: false, notice: "Terminal allowance retry is off. No further automatic retry was sent." },
+  { name: "native allowance retry with terminal recovery off", models: { quick: ["fake/usage-exhausted", nativeB] },
+    expected: ["fake/usage-exhausted", nativeB], success: true, intermediateAllowance: true },
   { name: "native failover cannot stack terminal allowance retry", models: { quick: [nativeA, "fake-limited/usage-exhausted", nativeB] },
     retryOnAllowanceExhausted: true, expected: [nativeA, "fake-limited/usage-exhausted"], success: false },
   { name: "partial output never changes model", models: { quick: ["fake/partial-allowance", nativeB] },
@@ -393,6 +395,11 @@ function assertNativePolicyOutcome(work, mode, scenario, result, generations, ou
   assert.equal(result.code === 0, scenario.success, result.stderr);
   assertNativeRatePause(work, scenario);
   if (scenario.notice) assert.ok(result.stderr.includes(scenario.notice), result.stderr);
+  if (scenario.intermediateAllowance) {
+    assert.match(result.stderr, /Pi retry selected fake-backup\/healthy after fake\/usage-exhausted failed/);
+    assert.doesNotMatch(result.stderr, /No further automatic retry was sent|No eligible terminal allowance retry was available/);
+    if (mode === "v2") assert.match(result.stderr, /fake\/usage-exhausted hit a billing or usage limit; paused until/);
+  }
   if (scenario.name === "qualified inferred rate pause excludes same-provider sibling") {
     assert.match(result.stderr, /Pi retry selected fake-backup\/healthy after fake\/rate-limit-429 failed/);
   }

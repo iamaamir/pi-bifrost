@@ -1988,7 +1988,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     }
 
     if (receipt) {
-      if (!await settleV2Receipt(ctx, receipt, "failure", true)) return undefined;
+      if (!await settleV2Receipt(ctx, receipt, "failure", "none")) return undefined;
     } else {
       const saved = state.reliabilityStore.recordFailure(
         failedModelKey,
@@ -2073,7 +2073,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     ctx: ExtensionContext,
     receipt: AutoDispatchReceipt,
     kind: "success" | "failure" | "cancelled",
-    suppressAllowanceNotice = false,
+    allowanceNotice: "terminal" | "native" | "none" = "terminal",
     requireFreshSettlement = false,
   ): Promise<boolean> {
     receipt.finalizing = true;
@@ -2136,7 +2136,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           try { log(ctx, `Bifrost reliability v2 could not confirm receipt settlement (${result.status}); inspect local reliability state.`, "warning"); } catch { /* best effort */ }
         }
       });
-      if (!suppressAllowanceNotice && kind === "failure" && settlementConfirmed && budgetLimitFailure) {
+      if (allowanceNotice !== "none" && kind === "failure" && settlementConfirmed && budgetLimitFailure) {
         const enabled = state.config.reliability?.enabled !== false;
         const cooldownEnabled = state.config.reliability?.cooldownOnAllowanceExhausted !== false;
         let openUntil: number | undefined;
@@ -2150,9 +2150,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           const until = Number.isSafeInteger(openUntil) && openUntil <= 8.64e15 ? new Date(openUntil).toISOString() : "the configured cooldown";
           try {
             const retryEnabled = state.config.reliability?.retryOnAllowanceExhausted === true;
-            const action = takeAllowanceRetryStopReason(ctx)
+            // Native settlement reports the pause without claiming the retry has ended.
+            const action = allowanceNotice === "native" ? "" : takeAllowanceRetryStopReason(ctx)
               ?? (retryEnabled ? "No eligible terminal allowance retry was available. Review the turn, select another model, or resubmit." : allowanceRetryOffNotice());
-            log(ctx, `Bifrost: ${providerScoped ? `provider ${receipt.modelKey.slice(0, receipt.modelKey.indexOf("/"))} is paused` : `${receipt.modelKey} hit a billing or usage limit`}; paused until ${until}. ${action}`, "warning");
+            log(ctx, `Bifrost: ${providerScoped ? `provider ${receipt.modelKey.slice(0, receipt.modelKey.indexOf("/"))} is paused` : `${receipt.modelKey} hit a billing or usage limit`}; paused until ${until}.${action ? ` ${action}` : ""}`, "warning");
           } catch { /* best effort */ }
         } else if (!cooldownEnabled) {
           try { log(ctx, `Bifrost: ${receipt.modelKey} returned a billing or usage limit. Terminal allowance retry requires reliability and allowance cooldowns to be enabled.`, "warning"); } catch { /* best effort */ }
@@ -2876,7 +2877,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       if (!receipt || receipt.modelKey !== proof.modelKey || receipt.outcome !== "failure" || receipt.finalizing || receipt.finalized
         || receipt.renewalFailed || receipt.configGeneration !== proof.configGeneration) return false;
       // Duplicate is not fresh settlement authority for a changed-model dispatch.
-      return settleV2Receipt(ctx, receipt, "failure", false, true);
+      return settleV2Receipt(ctx, receipt, "failure", "native", true);
     }
     const failure = trackerFor(ctx).failureFor(proof.modelKey);
     if (!failure) return false;

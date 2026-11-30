@@ -668,7 +668,7 @@ def capture(
     agent_dir = home / ".pi" / "agent"
     assert FAKE_PORT is not None
     native_retry = name in ("native-failover-success", "native-failover-exhausted")
-    write_agent_fixture(agent_dir, FAKE_PORT, model_inventory, only_models, name == "allowance-recovery")
+    write_agent_fixture(agent_dir, FAKE_PORT, model_inventory, only_models, name in ("allowance-recovery", "native-failover-success"))
     if native_retry:
         (agent_dir / "settings.json").write_text(json.dumps({
             "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 1,
@@ -861,17 +861,24 @@ def capture(
         time.sleep(2.0)
         raw = log_path.read_text(errors="ignore") if log_path.exists() else ""
         if native_retry:
-            generation_models = [entry["model"] for entry in fake_stats(FAKE_PORT)["stats"][len(before["stats"]):]
+            generation_models = [f'{entry["provider"]}/{entry["model"]}' for entry in fake_stats(FAKE_PORT)["stats"][len(before["stats"]):]
                                  if entry["kind"] == "generation"]
-            if generation_models != expected:
-                raise AssertionError(f"native retry generation sequence: {generation_models}, expected {expected}")
+            expected_routes = ["fake/fail", "fake-backup/healthy"] if name == "native-failover-success" else ["fake/fail"]
+            if generation_models != expected_routes:
+                raise AssertionError(f"native retry generation sequence: {generation_models}, expected {expected_routes}")
             text = " ".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw).split())
-            notice = ("Pi retry selected fake/healthy after fake/fail failed"
+            notice = ("Pi retry selected fake-backup/healthy after fake/fail failed"
                       if name == "native-failover-success" else "No other eligible model for this turn. No alternate was sent for this retry. Review /bifrost reliability")
             if notice not in text:
                 raise AssertionError(f"native retry notice missing: {notice}")
         screen = Screen(*size)
         screen.parse(raw)
+
+        if name == "native-failover-success":
+            visible = " ".join(" ".join(screen.lines()).split())
+            for required in ("Pi retry selected", "fake-backup/healthy", "fake/fail", "(fake-backup) healthy"):
+                if required not in visible:
+                    raise AssertionError(f"narrow native recovery lost {required!r}: {visible}")
 
         if name == "probe-consent-narrow":
             # Real Pi rendered the shipped bifrost_config probe consent dialog in a
@@ -963,9 +970,9 @@ def main() -> int:
         (
             "native-failover-success", True, [(1.0, "native retry demonstration\r")],
             {"strategy": "first", "categoryStrategies": {"general": "first"},
-             "models": {"general": ["fake/fail", "fake/healthy"]},
+             "models": {"general": ["fake/fail", "fake-backup/healthy"]},
              "reliability": {"failover": True, "failureThreshold": 3, "retryOnAllowanceExhausted": False}},
-            ["fail"],
+            ["fail"], False, False, False, None, None, False, (60, 24),
         ),
         (
             "native-failover-exhausted", True, [(1.0, "native retry without another model\r")],
