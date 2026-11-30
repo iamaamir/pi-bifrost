@@ -343,6 +343,20 @@ describe("packed experimental router consumer", () => {
         assert.equal(jiti.esmResolve("@earendil-works/pi-ai"), import.meta.resolve("@earendil-works/pi-ai"));
         const piExtension = await jiti.import("pi-bifrost/index.ts");
         assert.equal(typeof piExtension.default, "function");
+        const economics = await jiti.import("pi-bifrost/economic-signals.ts");
+        const economicPolicy = {
+          mode: "observe", scopes: { selected: { kind: "provider", provider: "fixture" } },
+          sources: [{ id: "api", scopeRef: "selected", authority: "declared" }], admission: [],
+        };
+        const emptyEconomicSnapshot = economics.emptyEconomicSnapshot();
+        const publication = economics.publishEconomicObservation(emptyEconomicSnapshot, economicPolicy, {
+          sourceId: "api", scopeRef: "selected", billing: "subscription", observedAt: 0, expiresAt: 100,
+          revision: 1, windows: [],
+        });
+        assert.equal(publication.accepted, true, "the legacy packed publisher export remains callable");
+        assert.equal(publication.snapshot.revision, 1);
+        assert.equal(economics.validateEconomicSnapshot(publication.snapshot, economicPolicy, 50).valid, true,
+          "the legacy packed strict snapshot validator export remains callable");
         const model = { provider: "fixture", id: "small", cost: { input: 0.1, output: 0.2 }, contextWindow: 32000 };
         const largeModel = { provider: "fixture", id: "large", cost: { input: 0.3, output: 0.4 }, contextWindow: 64000 };
         const router = createRouter({

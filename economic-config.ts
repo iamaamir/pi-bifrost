@@ -7,7 +7,7 @@ import type {
   EconomicSource,
   ReservePolicy,
 } from "./modules/economics/contracts.ts";
-import { deepFreeze } from "./modules/economics/immutability.ts";
+import { cloneEconomicSignal, deepFreeze } from "./modules/economics/immutability.ts";
 import { normalizeEconomicPolicy } from "./modules/economics/normalize.ts";
 import type { EconomicScope } from "./modules/economics/scope.ts";
 
@@ -70,7 +70,7 @@ export function reconcileEconomicSnapshot(
     const source = policy.sources.find((candidate) => candidate.id === signal.sourceId && candidate.scopeRef === signal.scopeRef);
     const keep = Boolean(source && compatibleSources.has(source.id));
     return keep;
-  }).map(cloneSignal);
+  }).map(cloneEconomicSignal);
   const nextSourceKeys = new Set(policy.sources.map((source) => `${source.id}\u0000${source.scopeRef}`));
   const watermarks = prior.watermarks
     .filter((item) => nextSourceKeys.has(`${item.sourceId}\u0000${item.scopeRef}`))
@@ -99,11 +99,4 @@ function sameScope(left: EconomicScope | undefined, right: EconomicScope | undef
   if (left.kind === "provider" && right.kind === "provider") return left.provider === right.provider;
   return left.kind === "account" && right.kind === "account"
     && left.provider === right.provider && left.accountRef === right.accountRef && left.epoch === right.epoch;
-}
-
-function cloneSignal(signal: EconomicSignal): EconomicSignal {
-  return {
-    ...signal,
-    windows: signal.windows.map((window) => ({ ...window, period: { ...window.period } })),
-  };
 }

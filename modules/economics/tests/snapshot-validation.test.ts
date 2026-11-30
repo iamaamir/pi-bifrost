@@ -3,7 +3,7 @@ import { it } from "node:test";
 import type { EconomicDiagnostic, EconomicSignal, EconomicSnapshot, ReservePolicy } from "../contracts.ts";
 import { validateEconomicSnapshotShape } from "../snapshot-validation.ts";
 import { validateEconomicPolicy } from "../policy-validation.ts";
-import { validateEconomicSnapshot, emptyEconomicSnapshot, publishEconomicObservation } from "../../../economic-signals.ts";
+import { validateEconomicSnapshot } from "../snapshot-validation.ts";
 
 const policy: ReservePolicy = {
   mode: "observe",
@@ -88,7 +88,7 @@ it("validates watermark collections and exact count limits", () => {
   assert.deepEqual(codes(snapshot({ signals: [], watermarks: Array.from({ length: 4097 }, (_, i) => ({ ...watermark, windowId: String(i) })) }))[0], diagnostic("snapshot.watermark_limit"));
 });
 
-it("returns policy diagnostic before malformed snapshot shape", () => {
+it("returns shape diagnostics in legacy order for malformed snapshot data", () => {
   const invalid = { ...policy, mode: "bad" } as unknown as ReservePolicy;
   assert.deepEqual(codes({ revision: -1, signals: [null], watermarks: [null] } as unknown as EconomicSnapshot, invalid), [
     diagnostic("snapshot.invalid_revision"), diagnostic("snapshot.invalid_signal"), diagnostic("snapshot.invalid_watermark"),
@@ -99,11 +99,10 @@ it("returns policy diagnostic before malformed snapshot shape", () => {
   ]);
   const invalidAdmission = validateEconomicPolicy({ mode: "policy", scopes: {}, sources: [], admission: [] });
   assert.deepEqual(invalidAdmission.diagnostics.map((item) => item.code), ["policy.empty_admission"]);
-  const strict = validateEconomicSnapshot({ revision: -1, signals: [], watermarks: [] }, policy, -1);
+  const invalidSnapshot = { revision: -1, signals: [], watermarks: [] } as unknown as EconomicSnapshot;
+  const strict = validateEconomicSnapshot(invalidSnapshot, policy, -1);
   assert.deepEqual(strict.diagnostics.map((item) => item.code), ["snapshot.invalid_revision", "snapshot.invalid_clock"]);
-  const empty = emptyEconomicSnapshot();
-  const rejected = publishEconomicObservation(empty, policy, { ...signal, windows: [{ ...window, remaining: 2 }] });
-  assert.equal(rejected.accepted, false);
-  assert.equal(rejected.snapshot, empty);
-  assert.deepEqual(rejected.diagnostics.map((item) => item.code), ["observation.invalid_ratio"]);
+
+  const invalidPolicy = { ...policy, mode: "bad" } as unknown as ReservePolicy;
+  assert.deepEqual(validateEconomicSnapshot(invalidSnapshot, invalidPolicy, -1).diagnostics.map((item) => item.code), ["policy.invalid_mode"]);
 });

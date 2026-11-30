@@ -1,9 +1,10 @@
-import type { EconomicDiagnostic, EconomicSnapshot, EconomicWindowWatermark, ReservePolicy } from "./contracts.ts";
-import { diagnostic, safeRevision, boundedId, MAX_SCOPE_ALIASES } from "./validation-primitives.ts";
-import { validateEconomicSignal, MAX_WINDOWS_PER_ECONOMIC_SIGNAL } from "./observation-validation.ts";
+import type { AllowanceWindow, EconomicDiagnostic, EconomicSignal, EconomicSnapshot, EconomicValidationResult, EconomicWindowWatermark, ReservePolicy } from "./contracts.ts";
+import { diagnostic, safeEpoch, safeRevision, boundedId, MAX_SCOPE_ALIASES } from "./validation-primitives.ts";
+import { validateEconomicSignal } from "./observation-validation.ts";
+import { validateEconomicPolicy } from "./policy-validation.ts";
 
-const MAX_SIGNALS = 256;
-const MAX_WATERMARKS = MAX_SIGNALS * MAX_WINDOWS_PER_ECONOMIC_SIGNAL;
+export const MAX_ECONOMIC_SIGNALS = 256;
+export const MAX_ECONOMIC_WATERMARKS = 4096;
 
 export function watermarkKey(value: Pick<EconomicWindowWatermark, "sourceId" | "scopeRef" | "windowId">): string {
   return JSON.stringify([value.sourceId, value.scopeRef, value.windowId]);
@@ -43,24 +44,24 @@ function validateWatermarks(snapshot: EconomicSnapshot, policy: ReservePolicy): 
   return diagnostics;
 }
 
-function matchingWatermark(signal: EconomicSnapshot["signals"][number], window: EconomicSnapshot["signals"][number]["windows"][number], watermarks: EconomicSnapshot["watermarks"]) {
+function matchingWatermark(signal: EconomicSignal, window: AllowanceWindow, watermarks: EconomicSnapshot["watermarks"]) {
   return watermarks.find((item) => item && typeof item === "object" && !Array.isArray(item)
     && watermarkKey(item) === watermarkKey({ sourceId: signal.sourceId, scopeRef: signal.scopeRef, windowId: window.id }));
 }
 
-function missingWatermark(signal: EconomicSnapshot["signals"][number], window: EconomicSnapshot["signals"][number]["windows"][number], watermarks: EconomicSnapshot["watermarks"]): boolean {
+function missingWatermark(signal: EconomicSignal, window: AllowanceWindow, watermarks: EconomicSnapshot["watermarks"]): boolean {
   const watermark = matchingWatermark(signal, window, watermarks);
   return !watermark || !window.period || watermark.periodId !== window.period.id
     || watermark.periodSequence !== window.period.sequence || watermark.revision < signal.revision;
 }
 
-function signalWatermarkDiagnostic(signal: EconomicSnapshot["signals"][number], window: EconomicSnapshot["signals"][number]["windows"][number]): EconomicDiagnostic {
+function signalWatermarkDiagnostic(signal: EconomicSignal, window: AllowanceWindow): EconomicDiagnostic {
   return diagnostic("snapshot.watermark_missing", "error", { sourceId: signal.sourceId, scopeRef: signal.scopeRef, windowId: window.id });
 }
 
 function validateSignalWatermarkWindow(
-  signal: EconomicSnapshot["signals"][number],
-  window: EconomicSnapshot["signals"][number]["windows"][number],
+  signal: EconomicSignal,
+  window: AllowanceWindow,
   watermarks: EconomicSnapshot["watermarks"],
 ): EconomicDiagnostic[] {
   if (!window || typeof window !== "object" || !boundedId(window.id)) return [];
@@ -96,8 +97,8 @@ function validateSignals(snapshot: EconomicSnapshot, policy: ReservePolicy): Eco
 function validateSnapshotHeader(snapshot: EconomicSnapshot): EconomicDiagnostic[] {
   const diagnostics: EconomicDiagnostic[] = [];
   if (!safeRevision(snapshot?.revision)) diagnostics.push(diagnostic("snapshot.invalid_revision"));
-  if (!Array.isArray(snapshot?.signals) || snapshot.signals.length > MAX_SIGNALS) diagnostics.push(diagnostic("snapshot.signal_limit"));
-  if (!Array.isArray(snapshot?.watermarks) || snapshot.watermarks.length > MAX_WATERMARKS) diagnostics.push(diagnostic("snapshot.watermark_limit"));
+  if (!Array.isArray(snapshot?.signals) || snapshot.signals.length > MAX_ECONOMIC_SIGNALS) diagnostics.push(diagnostic("snapshot.signal_limit"));
+  if (!Array.isArray(snapshot?.watermarks) || snapshot.watermarks.length > MAX_ECONOMIC_WATERMARKS) diagnostics.push(diagnostic("snapshot.watermark_limit"));
   return diagnostics;
 }
 
@@ -111,4 +112,14 @@ export function validateEconomicSnapshotShape(snapshot: EconomicSnapshot, policy
   ];
 }
 
-export const SNAPSHOT_VALIDATION_LIMITS = { maxSignals: MAX_SIGNALS, maxWatermarks: MAX_WATERMARKS, maxWindowsPerSignal: MAX_WINDOWS_PER_ECONOMIC_SIGNAL };
+export function validateEconomicSnapshot(
+  snapshot: EconomicSnapshot,
+  policy: ReservePolicy,
+  now: number,
+): EconomicValidationResult {
+  const policyResult = validateEconomicPolicy(policy, { accountDispatch: true });
+  if (!policyResult.valid) return policyResult;
+  const diagnostics = [...policyResult.diagnostics, ...validateEconomicSnapshotShape(snapshot, policy)];
+  if (!safeEpoch(now)) diagnostics.push(diagnostic("snapshot.invalid_clock"));
+  return { valid: diagnostics.length === 0, diagnostics };
+}
