@@ -1,10 +1,11 @@
-export type EconomicScope =
-  | { readonly kind: "model"; readonly model: string }
-  | { readonly kind: "provider"; readonly provider: string }
-  | { readonly kind: "account"; readonly provider: string; readonly accountRef: string; readonly epoch: string };
+import { AUTHORITY_RANK, type EconomicAuthority } from "./modules/dimout/authority.ts";
+import { matchScope, type DispatchScope, type EconomicHostCapabilities, type EconomicScope } from "./modules/dimout/scope.ts";
+
+// Compatibility boundary: canonical definitions live in modules/dimout.
+export type { EconomicAuthority } from "./modules/dimout/authority.ts";
+export type { DispatchScope, EconomicHostCapabilities, EconomicScope } from "./modules/dimout/scope.ts";
 
 export type AllowanceUnit = "requests" | "tokens" | "credits" | "ratio" | "currency";
-export type EconomicAuthority = "authoritative" | "declared" | "estimated";
 export type BillingMode = "subscription" | "metered" | "free" | "unknown";
 export type PreferredBillingClass = Exclude<BillingMode, "unknown">;
 export type UnknownHandling = "block" | "ignore";
@@ -80,10 +81,6 @@ export interface ReservePolicy {
   readonly tierOverrides?: Readonly<Record<string, Readonly<Record<string, Partial<Pick<ReserveRule, "reserveRatio" | "unknown">>>>>>;
 }
 
-export interface EconomicHostCapabilities {
-  readonly accountDispatch: boolean;
-}
-
 export interface EconomicDiagnostic {
   readonly code: string;
   readonly severity: "error" | "warning";
@@ -104,12 +101,6 @@ export interface PublishObservationResult {
   readonly code: "observation_accepted" | "observation_duplicate" | "observation_stale" | "observation_period_conflict" | "observation_revision_conflict" | "observation_invalid" | "snapshot_full";
   readonly snapshot: EconomicSnapshot;
   readonly diagnostics: readonly EconomicDiagnostic[];
-}
-
-export interface DispatchScope {
-  readonly model: string;
-  readonly provider: string;
-  readonly accountBinding?: { readonly accountRef: string; readonly epoch: string };
 }
 
 export interface EvaluateReservesInput {
@@ -156,12 +147,6 @@ const MAX_CURRENCY_CODE = 3;
 const MAX_DATE_EPOCH = 8.64e15;
 const REPAIR_POLICY = "Check the local economic source, scope, and admission policy.";
 const REPAIR_OBSERVATION = "Discard this observation and request a fresh, correctly ordered source snapshot.";
-
-const authorityRank: Record<EconomicAuthority, number> = {
-  authoritative: 3,
-  declared: 2,
-  estimated: 1,
-};
 
 export function hasHardEconomicAdmission(policy: ReservePolicy | undefined): boolean {
   return policy?.mode === "policy" && Array.isArray(policy.admission) && policy.admission.length > 0;
@@ -304,7 +289,7 @@ export function validateEconomicPolicy(
     }
     if (!boundedId(source.id, MAX_SCOPE_ALIASES) || !boundedId(source.scopeRef, MAX_SCOPE_ALIASES)
       || !Object.hasOwn(scopes, source.scopeRef)
-      || !Object.hasOwn(authorityRank, source.authority)
+      || !Object.hasOwn(AUTHORITY_RANK, source.authority)
       || sourcesById.has(source.id)) {
       diagnostics.push(diagnostic("policy.invalid_source", "error", { sourceId: source.id, scopeRef: source.scopeRef }));
       continue;
@@ -600,16 +585,6 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
-function scopeMatches(scope: EconomicScope, candidate: DispatchScope, capabilities: EconomicHostCapabilities): boolean | "unsupported" {
-  if (scope.kind === "model") return scope.model === candidate.model && scope.model.slice(0, scope.model.indexOf("/")) === candidate.provider;
-  if (scope.kind === "provider") return scope.provider === candidate.provider;
-  if (scope.provider !== candidate.provider) return false;
-  if (!capabilities.accountDispatch) return "unsupported";
-  const binding = candidate.accountBinding;
-  if (!binding) return "unsupported";
-  return scope.accountRef === binding.accountRef && scope.epoch === binding.epoch;
-}
-
 function windowFresh(signal: EconomicSignal, window: AllowanceWindow, now: number): boolean {
   if (!safeEpoch(now) || now < signal.observedAt || now >= signal.expiresAt) return false;
   return window.resetsAt === undefined || now < window.resetsAt;
@@ -660,8 +635,8 @@ function selectWindowFact(
     }
     return "missing_fact";
   }
-  const highest = Math.max(...usable.map((entry) => authorityRank[entry.authority]));
-  const top = usable.filter((entry) => authorityRank[entry.authority] === highest);
+  const highest = Math.max(...usable.map((entry) => AUTHORITY_RANK[entry.authority]));
+  const top = usable.filter((entry) => AUTHORITY_RANK[entry.authority] === highest);
   const [chosen, ...rest] = top;
   if (rest.some((entry) => !sameComparableFact(chosen.window, entry.window))) {
     return chosen.window.period.id !== rest[0]?.window.period.id || chosen.window.period.sequence !== rest[0]?.window.period.sequence
@@ -680,7 +655,7 @@ function applyTierOverride(rule: ReserveRule, tier: string, policy: ReservePolic
 function effectiveRules(input: EvaluateReservesInput): ReserveRule[] {
   const matched = input.policy.admission.filter((rule) => {
     const scope = ownValue(input.policy.scopes, rule.scopeRef);
-    const match = scope && scopeMatches(scope, input.candidate, input.hostCapabilities);
+    const match = scope && matchScope(scope, input.candidate, input.hostCapabilities);
     return match === true || match === "unsupported";
   });
   return matched.map((base) => {
@@ -698,7 +673,7 @@ function evaluateRule(
 ): ReserveRuleResult {
   const scope = ownValue(input.policy.scopes, rule.scopeRef);
   if (!scope) return { ruleId: rule.id, scopeRef: rule.scopeRef, windowId: rule.windowId, status: "unknown", reason: "invalid_fact", unknownHandling: rule.unknown };
-  const matched = scopeMatches(scope, input.candidate, input.hostCapabilities);
+  const matched = matchScope(scope, input.candidate, input.hostCapabilities);
   if (matched === "unsupported") return { ruleId: rule.id, scopeRef: rule.scopeRef, windowId: rule.windowId, status: "unknown", reason: "unsupported_scope", unknownHandling: rule.unknown };
   if (!matched) return { ruleId: rule.id, scopeRef: rule.scopeRef, windowId: rule.windowId, status: "pass", reason: "above_reserve", unknownHandling: rule.unknown };
   const selected = selectWindowFact(input.snapshot, input.policy, rule.scopeRef, rule.windowId, input.now);
