@@ -9,6 +9,7 @@ import type { DebugConfig } from "./debug.ts";
 import type { ReliabilityConfig } from "./reliability.ts";
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, type ClassifierBackend, type TierCriterion } from "./classifier-backends.ts";
 import { emptyEconomicSnapshot, publishEconomicObservation, validateEconomicPolicy, type EconomicSignal, type ReservePolicy } from "./economic-signals.ts";
+import type { EconomicConfig } from "./modules/dimout/contracts.ts";
 import { SUPPORTED_SCHEMA_VERSIONS, schemaVersionAtLeast } from "./schema-version.ts";
 import { mergeRoutingScope, routingScopeConflicts, type RoutingScope } from "./routing-scope.ts";
 import { ALL_STRATEGIES } from "./modules/strategies/selection.ts";
@@ -16,6 +17,8 @@ import { ALL_STRATEGIES } from "./modules/strategies/selection.ts";
 export { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL } from "./classifier-backends.ts";
 export type { ClassifierBackend, TierCriterion } from "./classifier-backends.ts";
 export type { RoutingScope, RoutingScopeTier } from "./routing-scope.ts";
+// Compatibility boundary: the canonical economic policy type lives in modules/dimout.
+export type { EconomicConfig } from "./modules/dimout/contracts.ts";
 
 export const MAX_CONFIG_SOURCE_BYTES = 10_000_000;
 
@@ -66,11 +69,6 @@ export interface ProbeConfig {
 
 export interface TierPolicy {
   fallbackTiers: string[];
-}
-
-export interface EconomicConfig extends ReservePolicy {
-  /** User-entered static/manual observations. No source adapter is inferred. */
-  observations?: readonly EconomicSignal[];
 }
 
 export interface AffinityConfig {

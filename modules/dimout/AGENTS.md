@@ -5,14 +5,21 @@ first. They define the capability contract, and the repository rules still apply
 
 Local boundaries:
 
-- Keep this capability pure: no imports from root modules, the host runtime,
-  configuration loading, tests, scripts or fixtures. No barrel and no package manifest.
-- Own only scope shapes, scope-to-candidate matching and the declared authority order.
-  Reserve thresholds, billing preference projection, freshness, source precedence,
-  conflict resolution, validation, reconciliation and dispatch stay with their owners.
-- Preserve the exact matching outcomes: provider-first account checks, `"unsupported"`
-  for an account scope the host cannot evaluate, and `false` for a provider mismatch even
-  when account dispatch is unavailable.
+- Keep this capability dependency-free toward root: no imports from root modules, the host
+  runtime, configuration loading, tests, scripts or fixtures. Sibling module imports are
+  allowed only inside the module, as `contracts.ts` does for scope and authority types.
+- Own canonical economic contract types, scope shapes and matching, the declared authority
+  order, validated-policy normalization and the domain deep-freeze helper. Nothing else.
+- Reserve decisions, billing projection, publication, observation freshness, source
+  precedence, conflict resolution, validation, reconciliation and dispatch stay with their
+  owners. `sameScope` belongs to reconciliation and is not `matchScope`; do not merge them.
+- Do not move reconciliation here while it calls the root publisher. There is no reverse
+  import and no injected publisher.
+- Do not implement allowance-aware graceful degradation (pressure preference) here. It is not
+  implemented yet.
+- Preserve the exact matching outcomes: provider-first account checks, `"unsupported"` for an
+  account scope the host cannot evaluate, and `false` for a provider mismatch even when
+  account dispatch is unavailable.
 - Keep `AUTHORITY_RANK` frozen and limited to the declared authority values. Never derive
   authority from observation content.
 - Never derive module test expectations from the implementation. Use hardcoded,
@@ -21,7 +28,8 @@ Local boundaries:
 Verify with:
 
 ```
-node --test --experimental-strip-types modules/dimout/tests/scope.test.ts
-node --test --experimental-strip-types modules/dimout/tests/authority.test.ts
+node --test --experimental-strip-types modules/dimout/tests/scope.test.ts \
+  modules/dimout/tests/authority.test.ts modules/dimout/tests/normalize.test.ts \
+  modules/dimout/tests/immutability.test.ts
 npm run typecheck
 ```
