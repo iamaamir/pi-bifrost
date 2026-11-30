@@ -318,6 +318,10 @@ const nativeA = "fake/tpm-request-too-large";
 const nativeB = "fake-backup/healthy";
 const nativeC = "fake-middle/fail";
 const nativePolicyCases = [
+  { name: "qualified inferred rate pause excludes same-provider sibling", models: { quick: ["fake/rate-limit-429", "fake/healthy", nativeB] },
+    expected: ["fake/rate-limit-429", nativeB], success: true, ratePaused: true },
+  { name: "unqualified failure does not pause provider", models: { quick: ["fake/fail", "fake/healthy", nativeB] },
+    expected: ["fake/fail", "fake/healthy"], success: true, ratePaused: false },
   { name: "provider retry recovers without changed-model admission", models: { quick: ["fake/native-provider-v1", nativeB] },
     providerRetries: 1, expected: ["fake/native-provider-v1", "fake/native-provider-v1"], success: true, singleReceipt: true },
   { name: "provider retry exhaustion precedes native switch", models: { quick: ["fake/fail", nativeB] },
@@ -380,6 +384,7 @@ function assertNativePolicyOutcome(work, mode, scenario, result, generations, ou
     assert.deepEqual(sequence, expected, `native policy must preserve exact generation sequence: ${scenario.name}\n${result.stderr}`);
   }
   assert.equal(result.code === 0, scenario.success, result.stderr);
+  assertNativeRatePause(work, scenario);
   assert.equal(outcome.userCount, prompts.length, "native retry must never enqueue another user message");
   if (scenario.singleReceipt) assert.equal(outcome.assistants.length, 1, "provider-level retry must not create a failed assistant attempt");
   if (mode === "v2") {
@@ -392,6 +397,14 @@ function assertNativePolicyOutcome(work, mode, scenario, result, generations, ou
     assert.ok(receipts.every(r => r.settledKind !== undefined), "all owned receipts must settle");
     assert.ok(Object.values(state.scopes).every(scope => scope.lease === undefined), "no model lease may survive settlement");
   }
+}
+
+function assertNativeRatePause(work, scenario) {
+  if (scenario.ratePaused === undefined) return;
+  const path = join(work, ".pi", "bifrost-provider-reliability.json");
+  const state = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : { scopes: {} };
+  const scope = state.scopes[modelScopeKey(providerScopeModelKey("rate", "fake"))];
+  assert.equal(typeof scope?.openUntil === "number", scenario.ratePaused, "only qualified rate evidence persists a provider pause");
 }
 
 function nativePolicyScenario(configured, mode) {

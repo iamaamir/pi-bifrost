@@ -2349,6 +2349,30 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       : store.pauseRate(provider, intent.observation.retryAt, now);
   }
 
+  async function persistInferredRatePause(ctx: ExtensionContext, provider: string): Promise<boolean> {
+    try {
+      // Text inference authorizes only the existing short rate pause.
+      await state.providerCooldownStore!.pauseRate(provider);
+      log(ctx, `Bifrost paused provider ${provider} for 5 seconds: rate limit inferred from error text.`, "warning");
+      return true;
+    } catch {
+      providerCooldownWriteFailed = true;
+      log(ctx, "Bifrost could not save the inferred provider cooldown; routing is blocked.", "warning");
+      return false;
+    }
+  }
+
+  async function confirmNativeInferredRate(ctx: ExtensionContext, request: ModelRouteRequest): Promise<boolean> {
+    const pending = pendingInferredRateBySession.get(ctx.sessionManager);
+    pendingInferredRateBySession.delete(ctx.sessionManager);
+    if (!pending || !request.failed || !providerCooldownsEnabled()
+      || pending.configGeneration !== (state.configGeneration ?? 0)
+      || pending.provider !== request.failed.model.provider) return true;
+    const matched = ctx.sessionManager.getBranch().some(entry =>
+      entry.type === "message" && entry.id === pending.entryId && entry.message === request.failed!.message);
+    return !matched || persistInferredRatePause(ctx, pending.provider);
+  }
+
   async function recordClassifierProviderFailure(
     model: Pick<Model<Api>, "provider" | "id">,
     httpStatus?: number,
@@ -3230,7 +3254,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             throw new Error("Bifrost: native failover stopped; failed dispatch settlement or routing authority could not be confirmed.");
           }
           pendingAllowanceFailureBySession.delete(ctx.sessionManager);
-          pendingInferredRateBySession.delete(ctx.sessionManager);
+          const pauseConfirmed = await confirmNativeInferredRate(ctx, currentRequest);
+          if (!pauseConfirmed || nativeRetryProof(ctx, currentRequest, boundary) !== proof) {
+            throw new Error("Bifrost: native failover stopped; provider pause or routing authority could not be confirmed.");
+          }
           nativeSource = proof;
           const currentSignIn = await prepareSignInEligibility(ctx);
           assertNativeTransitionCurrent();
@@ -3611,7 +3638,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           if (v2Active) {
             if (dispatchReceipt) {
               if (dispatchReceipt.providerTrialClaim) {
-                await finishProviderDispatch(ctx, key, undefined, false, dispatchReceipt.providerTrialClaim);
+                try { await finishProviderDispatch(ctx, key, undefined, false, dispatchReceipt.providerTrialClaim); }
+                catch { log(ctx, `Bifrost could not confirm recovery-trial release for provider ${model.provider}.`, "warning"); }
                 dispatchReceipt.providerTrialClaim = undefined;
               }
               await settleV2Receipt(ctx, dispatchReceipt, "cancelled");
@@ -4027,14 +4055,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       && inferredRate.configGeneration === (state.configGeneration ?? 0)
       && event.context.contextEntries.some((entry) => entry.sourceEntry.id === inferredRate.entryId
         && entry.messages.some((message) => message.role === "assistant" && message.stopReason === "error"))) {
-      try {
-        // Pi exposes only error text here, so keep the cooldown short and label it as inferred.
-        await state.providerCooldownStore!.pauseRate(inferredRate.provider);
-        log(ctx, `Bifrost paused provider ${inferredRate.provider} for 5 seconds: rate limit inferred from error text.`, "warning");
-      } catch {
-        providerCooldownWriteFailed = true;
-        log(ctx, "Bifrost could not save the inferred provider cooldown; routing is blocked.", "warning");
-      }
+      await persistInferredRatePause(ctx, inferredRate.provider);
     }
     const pending = pendingAllowanceFailureBySession.get(ctx.sessionManager);
     if (!pending) return;

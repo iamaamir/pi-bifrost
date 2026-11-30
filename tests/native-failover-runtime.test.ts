@@ -19,7 +19,7 @@ import { errorMessage, makeModel, makeRegistry } from "./helpers.ts";
 // The pinned-Pi integration suite separately establishes the host callback shape.
 type NativeProjection = "exact" | "wrongOmission" | "partialOutput" | "compaction" | "toolHistory";
 
-async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<void>, stateVersion: 1 | 2 = 2, projection: NativeProjection = "exact") {
+async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<void>, stateVersion: 1 | 2 = 2, projection: NativeProjection = "exact", failureText = "temporary retryable failure") {
   const cwd = mkdtempSync(join(tmpdir(), "bifrost-native-runtime-"));
   const previousCwd = process.cwd();
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -70,7 +70,7 @@ async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<voi
     const route = definition.route as (request: ModelRouteRequest, ctx: ExtensionContext) => Promise<{ model: unknown }>;
     const request = { model: ctx.model, reason: "user", thinkingLevel: "low", messages: [user] } as unknown as ModelRouteRequest;
     assert.equal((await route(request, ctx)).model, a);
-    const failed = errorMessage({ provider: a.provider, model: a.id, errorMessage: "temporary retryable failure",
+    const failed = errorMessage({ provider: a.provider, model: a.id, errorMessage: failureText,
       ...(projection === "partialOutput" ? { content: [{ type: "text", text: "partial output" }] } : {}),
     });
     if (projection === "compaction") branch.push({ type: "compaction", id: "compaction", parentId: "user" } as never);
@@ -125,6 +125,19 @@ function receipts(store: ReliabilityV2Store) {
 }
 
 const settlementRejected = /failed dispatch settlement or routing authority could not be confirmed/;
+
+for (const mode of [1, 2] as const) {
+  test(`native V${mode} adapter stops if the required inferred rate pause cannot be saved`, async t => {
+    await withNativeRetry(async ({ retry, store }) => {
+      const fault = t.mock.method(ProviderCooldownStore.prototype, "pauseRate", async () => {
+        throw new Error("fixture provider pause write failed");
+      });
+      await assert.rejects(retry, /provider pause or routing authority could not be confirmed/, "unconfirmed provider pause must prevent alternate admission");
+      assert.equal(fault.mock.callCount(), 1);
+      if (mode === 2) assert.deepEqual(receipts(store), [["fixture-a/failed", "failure"]]);
+    }, mode, "exact", "429 Too many requests");
+  });
+}
 
 test("native adapter admits B only after fresh A settlement", async () => {
   await withNativeRetry(async ({ b, retry, store }) => {

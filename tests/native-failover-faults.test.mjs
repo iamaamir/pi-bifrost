@@ -9,6 +9,14 @@ const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const adapter = "tests/native-failover-runtime.test.ts";
 const proofs = [
   {
+    guard: "nativeInferredRatePause",
+    testFile: "tests/integration/reliability-v2-auto.test.mjs",
+    testName: "registered v2 native policy: qualified inferred rate pause excludes same-provider sibling",
+    before: "const pauseConfirmed = await confirmNativeInferredRate(ctx, currentRequest);",
+    after: "const pauseConfirmed = true;",
+    redAssertionMessage: "native policy must preserve exact generation sequence: qualified inferred rate pause excludes same-provider sibling",
+  },
+  {
     guard: "nativeExactProjection",
     testFile: adapter,
     testName: "native adapter never changes model for wrongOmission projection",
