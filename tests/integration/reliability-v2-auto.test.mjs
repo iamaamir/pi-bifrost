@@ -330,6 +330,8 @@ const nativePolicyCases = [
     expected: [nativeA], success: false },
   { name: "host budget exhausted with eligible candidate", models: { quick: [nativeA, nativeC, nativeB] },
     expected: [nativeA, nativeC], success: false },
+  { name: "native enabled with terminal allowance retry off", models: { quick: ["fake/usage-exhausted", nativeB] },
+    retryEnabled: false, expected: ["fake/usage-exhausted"], success: false, notice: "Terminal allowance retry is off. No further automatic retry was sent." },
   { name: "native failover cannot stack terminal allowance retry", models: { quick: [nativeA, "fake-limited/usage-exhausted", nativeB] },
     retryOnAllowanceExhausted: true, expected: [nativeA, "fake-limited/usage-exhausted"], success: false },
   { name: "partial output never changes model", models: { quick: ["fake/partial-allowance", nativeB] },
@@ -390,6 +392,10 @@ function assertNativePolicyOutcome(work, mode, scenario, result, generations, ou
   }
   assert.equal(result.code === 0, scenario.success, result.stderr);
   assertNativeRatePause(work, scenario);
+  if (scenario.notice) assert.ok(result.stderr.includes(scenario.notice), result.stderr);
+  if (scenario.name === "qualified inferred rate pause excludes same-provider sibling") {
+    assert.match(result.stderr, /Pi retry selected fake-backup\/healthy after fake\/rate-limit-429 failed/);
+  }
   assert.equal(outcome.userCount, prompts.length, "native retry must never enqueue another user message");
   if (scenario.singleReceipt) assert.equal(outcome.assistants.length, 1, "provider-level retry must not create a failed assistant attempt");
   if (mode === "v2") {

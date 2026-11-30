@@ -1909,11 +1909,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     const failureCategory = observation.category;
     const approvedAssistantEntryIds = isSideEffectFreeAllowanceFailure(ctx, assistantMessage, pending.assistantEntryId, boundary, failedModelKey);
     if (reliability?.retryOnAllowanceExhausted !== true) {
-      setAllowanceRetryStopReason(ctx, "Automatic retry is off.");
+      setAllowanceRetryStopReason(ctx, allowanceRetryOffNotice());
       return undefined;
     }
     if (reliability?.enabled === false || reliability?.cooldownOnAllowanceExhausted === false) {
-      setAllowanceRetryStopReason(ctx, "Automatic retry requires reliability and allowance cooldowns to be enabled.");
+      setAllowanceRetryStopReason(ctx, "Terminal allowance retry requires reliability and allowance cooldowns to be enabled.");
       return undefined;
     }
     if (!approvedAssistantEntryIds) {
@@ -2151,11 +2151,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           try {
             const retryEnabled = state.config.reliability?.retryOnAllowanceExhausted === true;
             const action = takeAllowanceRetryStopReason(ctx)
-              ?? (retryEnabled ? "No eligible retry was available. Review the turn, select another model, or resubmit." : "Automatic retry is off.");
+              ?? (retryEnabled ? "No eligible terminal allowance retry was available. Review the turn, select another model, or resubmit." : allowanceRetryOffNotice());
             log(ctx, `Bifrost: ${providerScoped ? `provider ${receipt.modelKey.slice(0, receipt.modelKey.indexOf("/"))} is paused` : `${receipt.modelKey} hit a billing or usage limit`}; paused until ${until}. ${action}`, "warning");
           } catch { /* best effort */ }
         } else if (!cooldownEnabled) {
-          try { log(ctx, `Bifrost: ${receipt.modelKey} returned a billing or usage limit. Automatic retry requires reliability and allowance cooldowns to be enabled.`, "warning"); } catch { /* best effort */ }
+          try { log(ctx, `Bifrost: ${receipt.modelKey} returned a billing or usage limit. Terminal allowance retry requires reliability and allowance cooldowns to be enabled.`, "warning"); } catch { /* best effort */ }
         }
       }
       if (kind === "success" && settlementConfirmed) promoteV2ReceiptAffinity(ctx, receipt);
@@ -2774,6 +2774,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       tier: token.requestedTier,
       reason,
     });
+  }
+
+  function allowanceRetryOffNotice(): string {
+    return state.config.reliability?.failover === true
+      ? "Terminal allowance retry is off. No further automatic retry was sent."
+      : "Automatic retry is off.";
   }
 
   function setAllowanceRetryStopReason(ctx: ExtensionContext, reason: string): void {
@@ -3576,7 +3582,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           const key = modelKey(model);
           if (nativeTransition) {
             recordAutoRouteProof(ctx.sessionManager, nativeTransition);
-            log(ctx, `Bifrost: native retry selecting ${key} (${nativeTransition.selectedTier}).`, "warning");
+            log(ctx, `Bifrost: Pi retry selected ${key} after ${nativeSource!.modelKey} failed.`, "warning");
           }
           debugLifecycle("virtual", "dispatch", ctx.sessionManager, correlationTurn, {
             request_correlation_id: requestCorrelationId ?? null,
@@ -4151,10 +4157,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           const until = new Date(openUntil).toISOString();
           const retryEnabled = state.config.reliability?.retryOnAllowanceExhausted === true;
           const action = takeAllowanceRetryStopReason(ctx)
-            ?? (retryEnabled ? "No eligible retry was available. Review the turn, select another model, or resubmit." : "Automatic retry is off.");
+            ?? (retryEnabled ? "No eligible terminal allowance retry was available. Review the turn, select another model, or resubmit." : allowanceRetryOffNotice());
           log(ctx, `Bifrost: ${providerScoped ? `provider ${outcome.model.slice(0, outcome.model.indexOf("/"))} is paused` : `${outcome.model} hit a billing or usage limit`}; paused until ${until}. ${action}`, "warning");
         } else if (allowanceObservation) {
-          log(ctx, `Bifrost: ${outcome.model} hit a provider billing or usage limit. Automatic retry requires reliability and allowance cooldowns to be enabled.`, "warning");
+          log(ctx, `Bifrost: ${outcome.model} hit a provider billing or usage limit. Terminal allowance retry requires reliability and allowance cooldowns to be enabled.`, "warning");
         } else {
           log(ctx, `Bifrost: recorded provider failure for ${outcome.model}; future prompts may route around it.`, "warning");
         }

@@ -667,14 +667,20 @@ def capture(
     home = workspace / "isolated-home"
     agent_dir = home / ".pi" / "agent"
     assert FAKE_PORT is not None
+    native_retry = name in ("native-failover-success", "native-failover-exhausted")
     write_agent_fixture(agent_dir, FAKE_PORT, model_inventory, only_models, name == "allowance-recovery")
+    if native_retry:
+        (agent_dir / "settings.json").write_text(json.dumps({
+            "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 1,
+                      "provider": {"maxRetries": 0, "maxRetryDelayMs": 1000}},
+        }) + "\n")
     if name in ("fresh-physical", "fresh-auto"):
         assert_fake_only_inventory(home, workspace, agent_dir, FAKE_PORT)
 
     before = fake_stats(FAKE_PORT)
     previous_attempts = before.get("attempts", {})
     attempts_before = previous_attempts if isinstance(previous_attempts, dict) else {}
-    provider, model = ("bifrost", "auto") if launch_auto or name in ("allowance-recovery", "auto-large-pool") else ("fake", "healthy")
+    provider, model = ("bifrost", "auto") if launch_auto or native_retry or name in ("allowance-recovery", "auto-large-pool") else ("fake", "healthy")
     if name == "probe-consent-narrow":
         provider, model = "fake", "config-consent"
     proc, master = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size)
@@ -729,6 +735,9 @@ def capture(
                 ("usage-exhausted",),
             )
             wait_for_provider_request(FAKE_PORT, "fake-backup", "healthy")
+        if native_retry:
+            expected = ["fail", "healthy"] if name == "native-failover-success" else ["fail"]
+            wait_for_model_attempts(FAKE_PORT, attempts_before, expected)
         if name == "auto-large-pool":
             wait_for_model_attempts(FAKE_PORT, attempts_before, ("pool-000",))
             stats = fake_stats(FAKE_PORT)
@@ -851,6 +860,16 @@ def capture(
 
         time.sleep(2.0)
         raw = log_path.read_text(errors="ignore") if log_path.exists() else ""
+        if native_retry:
+            generation_models = [entry["model"] for entry in fake_stats(FAKE_PORT)["stats"][len(before["stats"]):]
+                                 if entry["kind"] == "generation"]
+            if generation_models != expected:
+                raise AssertionError(f"native retry generation sequence: {generation_models}, expected {expected}")
+            text = " ".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw).split())
+            notice = ("Pi retry selected fake/healthy after fake/fail failed"
+                      if name == "native-failover-success" else "no eligible unattempted model for this native retry")
+            if notice not in text:
+                raise AssertionError(f"native retry notice missing: {notice}")
         screen = Screen(*size)
         screen.parse(raw)
 
@@ -940,6 +959,20 @@ def main() -> int:
                 "models": {"general": ["fake/usage-exhausted", "fake-backup/healthy"]},
                 "reliability": {"retryOnAllowanceExhausted": True},
             },
+        ),
+        (
+            "native-failover-success", True, [(1.0, "native retry demonstration\r")],
+            {"strategy": "first", "categoryStrategies": {"general": "first"},
+             "models": {"general": ["fake/fail", "fake/healthy"]},
+             "reliability": {"failover": True, "failureThreshold": 3, "retryOnAllowanceExhausted": False}},
+            ["fail"],
+        ),
+        (
+            "native-failover-exhausted", True, [(1.0, "native retry without another model\r")],
+            {"strategy": "first", "categoryStrategies": {"general": "first"},
+             "models": {"general": ["fake/fail"]},
+             "reliability": {"failover": True, "failureThreshold": 3, "retryOnAllowanceExhausted": False}},
+            ["fail"],
         ),
         ("dashboard", True, [(1.0, "/bifrost\r")]),
         ("classifier-picker", True, [(0.5, "/bifrost classifier\r")], {"classifier": {"enabled": False, "backend": "prompt"}}),
