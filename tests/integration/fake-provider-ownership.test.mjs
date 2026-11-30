@@ -212,8 +212,14 @@ function ownedServerPid(receipt, owned) {
 // Terminate one owned provider recorded in a validated receipt, then verify death.
 async function killOwnedProvider(receipt, owned) {
   const serverPid = ownedServerPid(receipt, owned);
-  if (owned?.provider) assert.equal(receipt.serverPid, serverPid, "receipt provider pid must match the owned handle");
-  if (receipt.owner === "bypass" || owned?.provider) {
+  if (owned?.provider) {
+    assert.equal(receipt.serverPid, serverPid, "receipt provider pid must match the owned handle");
+    // Only the owned handle may terminate this group; it skips exited handles
+    // so a second visit cannot signal a reused pid (Crux-03).
+    await reclaimDetachedProvider(owned.provider);
+    return;
+  }
+  if (receipt.owner === "bypass") {
     assert.equal(await terminateProcessGroup({ pid: serverPid }, { graceMs: 100, cleanupTimeoutMs: 2_000 }), true);
   } else {
     process.kill(serverPid, "SIGKILL");
@@ -528,6 +534,33 @@ it("reclaim is idempotent for an already-exited provider (E07)", { skip: WIN32, 
   } finally {
     const failures = await reclaimAllProviders(runs, scratch, ownedProviders);
     if (failures.length > 0) throw new AggregateError(failures, `unverified provider cleanup; retained ${scratch}`);
+  }
+});
+
+it("sends no group signal for an already-exited owned handle (AXIOM-408-01 negative)", { skip: WIN32, timeout: 60_000 }, async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "bifrost-ownership-exited-signal-"));
+  try {
+    const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+    await waitForProviderExit(child);
+    assert.equal(providerExited(child), true, "owned handle must have exited before the affected path runs");
+    const receiptPath = join(scratch, "receipt.json");
+    const receipt = { ownerPid: 101, serverPid: child.pid, port: 1, owner: "bypass" };
+    writeFileSync(receiptPath, JSON.stringify(receipt));
+    const owned = { provider: child, receiptPath };
+    const groupSignals = [];
+    const originalKill = process.kill;
+    process.kill = (pid, signal) => {
+      if (pid < 0) groupSignals.push({ pid, signal });
+      return originalKill.call(process, pid, signal);
+    };
+    try {
+      await killOwnedProvider(readPublicationReceipt(owned), owned);
+    } finally {
+      process.kill = originalKill;
+    }
+    assert.deepEqual(groupSignals, [], "an exited owned handle must never receive a group signal");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 });
 
