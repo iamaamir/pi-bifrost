@@ -3,6 +3,10 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { validateEconomicConfig, type BifrostConfig } from "../config.ts";
 import { normalizeEconomicPolicy, reconcileEconomicSnapshot } from "../economic-config.ts";
+import type { EconomicSnapshotReconciliation as RootReconciliation } from "../economic-config.ts";
+import { normalizeEconomicPolicy as normalizeEconomicPolicyOwner } from "../modules/economics/normalize.ts";
+import { reconcileEconomicSnapshot as reconcileEconomicSnapshotOwner } from "../modules/economics/reconciliation.ts";
+import type { EconomicSnapshotReconciliation as ModuleReconciliation } from "../modules/economics/reconciliation.ts";
 import type { EconomicConfig } from "../config.ts";
 import type { EconomicSignal } from "../economic-signals.ts";
 import { hasHardEconomicAdmission } from "../economic-signals.ts";
@@ -27,6 +31,14 @@ function config(overrides: Partial<EconomicConfig> = {}): EconomicConfig {
 }
 
 describe("economic config integration", () => {
+  it("retains root compatibility exports as the canonical Economics owners", () => {
+    assert.equal(normalizeEconomicPolicy, normalizeEconomicPolicyOwner);
+    assert.equal(reconcileEconomicSnapshot, reconcileEconomicSnapshotOwner);
+    const rootResult: RootReconciliation = reconcileEconomicSnapshotOwner(undefined, undefined, config({ observations: [] }));
+    const moduleResult: ModuleReconciliation = rootResult;
+    assert.equal(moduleResult.policy, rootResult.policy);
+  });
+
   it("requires schema version 2 and rejects account, authoritative, adapter, and unknown namespace fields", () => {
     const missingVersion = validateEconomicConfig({ economics: config() });
     assert.ok(missingVersion.some((issue) => issue.code === "config.economics_requires_v2"));
