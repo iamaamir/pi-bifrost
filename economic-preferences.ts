@@ -1,15 +1,16 @@
-import {
-  validateEconomicPolicy,
-  validateEconomicSnapshot,
-  type BillingMode,
-  type EconomicSignal,
-  type EconomicSnapshot,
-  type ReservePolicy,
-} from "./economic-signals.ts";
+import { validateEconomicPolicy, validateEconomicSnapshot } from "./economic-signals.ts";
 import { AUTHORITY_RANK, type EconomicAuthority } from "./modules/dimout/authority.ts";
+import type {
+  BillingMode,
+  EconomicSignal,
+  EconomicSnapshot,
+  PreferredBillingClass,
+  ReservePolicy,
+} from "./modules/dimout/contracts.ts";
 import { matchScope, type DispatchScope, type EconomicHostCapabilities } from "./modules/dimout/scope.ts";
 
-export type PreferredBillingClass = Exclude<BillingMode, "unknown">;
+// Compatibility boundary: the canonical billing-class type lives in modules/dimout.
+export type { PreferredBillingClass } from "./modules/dimout/contracts.ts";
 export type BillingPreferenceFreshness =
   | "fresh"
   | "stale"

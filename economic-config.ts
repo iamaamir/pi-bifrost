@@ -1,14 +1,18 @@
-import {
-  emptyEconomicSnapshot,
-  publishEconomicObservation,
-  type EconomicDiagnostic,
-  type EconomicScope,
-  type EconomicSignal,
-  type EconomicSnapshot,
-  type EconomicSource,
-  type ReservePolicy,
-} from "./economic-signals.ts";
-import type { EconomicConfig } from "./config.ts";
+import { emptyEconomicSnapshot, publishEconomicObservation } from "./economic-signals.ts";
+import type {
+  EconomicConfig,
+  EconomicDiagnostic,
+  EconomicSignal,
+  EconomicSnapshot,
+  EconomicSource,
+  ReservePolicy,
+} from "./modules/dimout/contracts.ts";
+import { deepFreeze } from "./modules/dimout/immutability.ts";
+import { normalizeEconomicPolicy } from "./modules/dimout/normalize.ts";
+import type { EconomicScope } from "./modules/dimout/scope.ts";
+
+// Compatibility boundary: normalization lives in modules/dimout.
+export { normalizeEconomicPolicy } from "./modules/dimout/normalize.ts";
 
 export interface EconomicSnapshotReconciliation {
   readonly snapshot: EconomicSnapshot;
@@ -17,20 +21,6 @@ export interface EconomicSnapshotReconciliation {
   /** Last active binding used only to reconcile facts across a disabled period. */
   readonly historyPolicy?: ReservePolicy;
   readonly quarantinedSourceRevisions: ReadonlyMap<string, number>;
-}
-
-/** Remove config-only observation data and freeze a core policy DTO copy. */
-export function normalizeEconomicPolicy(config: EconomicConfig | undefined): ReservePolicy | undefined {
-  if (!config) return undefined;
-  return deepFreeze({
-    mode: config.mode,
-    scopes: Object.fromEntries(Object.entries(config.scopes).map(([key, scope]) => [key, { ...scope }])),
-    sources: config.sources.map((source) => ({ ...source })),
-    ...(config.preference ? { preference: { ...config.preference } } : {}),
-    ...(config.sourceOrder ? { sourceOrder: Object.fromEntries(Object.entries(config.sourceOrder).map(([key, value]) => [key, [...value]])) } : {}),
-    admission: config.admission.map((rule) => ({ ...rule })),
-    ...(config.tierOverrides ? { tierOverrides: cloneTierOverrides(config.tierOverrides) } : {}),
-  });
 }
 
 /**
@@ -111,26 +101,9 @@ function sameScope(left: EconomicScope | undefined, right: EconomicScope | undef
     && left.provider === right.provider && left.accountRef === right.accountRef && left.epoch === right.epoch;
 }
 
-function cloneTierOverrides(
-  overrides: NonNullable<EconomicConfig["tierOverrides"]>,
-): NonNullable<ReservePolicy["tierOverrides"]> {
-  return Object.fromEntries(Object.entries(overrides).map(([tier, rules]) => [
-    tier,
-    Object.fromEntries(Object.entries(rules).map(([rule, value]) => [rule, { ...value }])),
-  ]));
-}
-
 function cloneSignal(signal: EconomicSignal): EconomicSignal {
   return {
     ...signal,
     windows: signal.windows.map((window) => ({ ...window, period: { ...window.period } })),
   };
-}
-
-function deepFreeze<T>(value: T): T {
-  if (value && typeof value === "object" && !Object.isFrozen(value)) {
-    Object.freeze(value);
-    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
-  }
-  return value;
 }
