@@ -289,11 +289,17 @@ test("Pi compatibility uses explicit matrix pins with an isolated install", () =
   const block = compatibilityJobs["pi-compatibility"];
   const matrix = block.match(/strategy:\n[\t ]*fail-fast[^\n]*\n[\t ]*matrix:\n[\t ]*pi:\n((?:[\t ]+- .+\n)+)/u);
   assert.ok(matrix, "compatibility matrix must declare pi pins");
-  assert.deepEqual([...matrix[1].matchAll(/^[\t ]+- "([^"]+)"$/gmu)].map((entry) => entry[1]), ["1.3.0", "1.4.0"]);
+  assert.deepEqual([...matrix[1].matchAll(/^[\t ]+- "([^"]+)"$/gmu)].map((entry) => entry[1]), ["1.0.1", "1.3.0", "1.4.0"]);
   assert.match(block, /npm install --no-save --package-lock=false/u, "install must not edit tracked dependency files");
   assert.match(block, /if \[ "\$PI_VERSION" != "1\.4\.0" \]; then\n[\s\S]*?npm install[\s\S]*?\n          fi/u, "baseline must retain npm ci locked transitive dependencies");
   assert.match(block, /@earendil-works\/pi-ai@\$PI_VERSION/u);
-  assert.match(block, /@earendil-works\/pi-coding-agent@\$PI_VERSION/u);
+  for (const name of ["pi-ai", "pi-coding-agent", "pi-agent-core", "pi-codemode", "pi-mcp", "pi-telemetry", "pi-tui"]) {
+    assert.ok(block.includes(`@earendil-works/${name}@$PI_VERSION`), `missing exact family pin: ${name}`);
+  }
+  assert.match(block, /if \[ "\$PI_VERSION" = "1\.0\.1" \]; then\n[\s\S]*?@earendil-works\/chord@\$PI_VERSION/u);
+  const validate = block.indexOf("npm query '*' --json | node scripts/check-pi-compatibility.mjs");
+  assert.ok(validate >= 0 && validate < block.indexOf("npm run typecheck"), "installed graph validation must precede behavioral tests");
+  assert.match(block, /shell: bash/u, "pipe failures must fail the validation step");
   assert.doesNotMatch(block, /@(latest|\*|next|beta)/u, "compatibility installs must not float");
   assert.match(block, /git status --porcelain/u, "the job must prove tracked files stayed untouched");
   assert.match(block, /npm run typecheck\n/u);
