@@ -173,7 +173,7 @@ test("native adapter rejects duplicate A settlement instead of admitting B", asy
 });
 
 test("native adapter rejects an unconfirmed A settlement without admitting B", async t => {
-  await withNativeRetry(async ({ retry, store }) => {
+  await withNativeRetry(async ({ retry, store, settle: settleAgent }) => {
     const settle = ReliabilityV2Store.prototype.settle;
     const fault = t.mock.method(ReliabilityV2Store.prototype, "settle", async function (this: ReliabilityV2Store, request: Parameters<typeof settle>[0]) {
       const lock = this.lockPath;
@@ -184,6 +184,10 @@ test("native adapter rejects an unconfirmed A settlement without admitting B", a
     await assert.rejects(retry, settlementRejected);
     assert.equal(fault.mock.callCount(), 1, "fault must reach the actual settlement owner");
     assert.deepEqual(receipts(store), [["fixture-a/failed", undefined]]);
+    fault.mock.restore();
+    await settleAgent();
+    assert.deepEqual(receipts(store), [["fixture-a/failed", "failure"]]);
+    assert.ok(Object.values(store.readSnapshot().scopes).every(scope => scope.lease === undefined));
   });
 });
 
@@ -327,10 +331,12 @@ test("native adapter cancels B receipt even when its provider trial release fail
     const foreignLease = providerLease(provider, "fixture-other");
     const claimTrial = ProviderCooldownStore.prototype.claimTrial;
     const releaseTrial = ProviderCooldownStore.prototype.releaseTrial;
+    let acquiredExpiry: number | undefined;
     const acquired = t.mock.method(ProviderCooldownStore.prototype, "claimTrial", async function (this: ProviderCooldownStore, ...args: Parameters<typeof claimTrial>) {
       const result = await claimTrial.apply(this, args);
       assert.equal(args[0], "fixture-b");
       assert.ok(result.allowed && result.claim);
+      acquiredExpiry = result.claim.leases[0]?.expiresAt;
       queue(); // Provider claim remains valid; the native authority does not.
       return result;
     });
@@ -345,7 +351,7 @@ test("native adapter cancels B receipt even when its provider trial release fail
       assert.deepEqual(receipts(store), [["fixture-a/failed", "failure"], ["fixture-b/healthy", "cancelled"]]);
       assert.ok(Object.values(store.readSnapshot().scopes).every(scope => scope.lease === undefined));
       const owned = providerLease(provider, "fixture-b");
-      assert.ok(owned && owned.expiresAt <= Date.now() + 120_000, "unconfirmed provider release must leave only a bounded trial");
+      assert.ok(owned && acquiredExpiry !== undefined && owned.expiresAt === acquiredExpiry, "unconfirmed release must preserve the acquired trial expiry");
       assert.deepEqual(providerLease(provider, "fixture-other"), foreignLease);
     } finally {
       release.mock.restore();

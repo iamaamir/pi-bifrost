@@ -31,6 +31,7 @@ describe("native failover decision", () => {
     const exhausted = select(["p/a", "p/b", "p/c"]);
     assert.equal(exhausted.selected, undefined);
     assert.equal(exhausted.fallbackReason, "request_candidates_exhausted");
+    assert.deepEqual([...new Set(exhausted.skipped.map(e => e.key))].sort(), ["p/a", "p/b", "p/c"]);
     assert.ok(exhausted.skipped.every(e => e.reason === "request_attempted"));
   });
 });

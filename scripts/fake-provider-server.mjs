@@ -145,7 +145,9 @@ function simpleFixture(response, model, payload, generationAttempt) {
   }
   if (model === "native-tool-then-tpm" || model === "native-tool-then-stop") {
     // Use the actual tool result, not a shared generation counter.
-    const hasToolResult = (payload.messages ?? []).some(message => message.role === "tool");
+    const messages = payload.messages ?? [];
+    const latestUser = messages.findLastIndex(message => message.role === "user");
+    const hasToolResult = messages.slice(latestUser + 1).some(message => message.role === "tool");
     if (!hasToolResult) toolCallSse(response);
     else if (model === "native-tool-then-tpm") simpleFixture(response, "tpm-request-too-large", payload);
     else sse(response, "synthetic continuation complete");
@@ -323,6 +325,7 @@ const server = http.createServer((request, response) => {
       error: { message: "synthetic fixture model is registered but inaccessible" },
     });
     if (simpleFixture(response, model, payload, generationAttempt)) return;
+    if (provider === "fake-backup" && userMessages.at(-1) === "native retry demonstration") return sse(response, "native recovery completed");
     return sse(response, "healthy");
   });
 });

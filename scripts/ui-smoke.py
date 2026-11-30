@@ -10,6 +10,7 @@ import select
 import signal
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import threading
@@ -478,6 +479,18 @@ def wait_for_model_attempts(port: int, before: dict[str, int], models: tuple[str
     raise TimeoutError(f"expected bounded fake-provider requests were not observed for {', '.join(models)}")
 
 
+def wait_for_closed_alternate(port: int, start: int, timeout: float = 25.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        requests = fake_stats(port)["stats"][start:]
+        held = [entry for entry in requests if entry["kind"] == "generation"
+                and entry["provider"] == "fake-backup" and entry["model"] == "healthy"]
+        if len(held) == 1 and held[0].get("clientClosed") and not held[0].get("completed"):
+            return
+        time.sleep(0.1)
+    raise AssertionError("Escape did not close the held alternate without completing")
+
+
 def wait_for_provider_request(port: int, provider: str, model: str, timeout: float = 25.0) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -754,6 +767,9 @@ def capture(
             if native_cancel:
                 # Cancel only after the alternate has reached the held provider.
                 send(master, "\x1b")
+                wait_for_closed_alternate(FAKE_PORT, len(before["stats"]))
+                wait_stable(log_path)
+            elif name == "native-failover-success":
                 wait_stable(log_path)
         if name == "auto-large-pool":
             wait_for_model_attempts(FAKE_PORT, attempts_before, ("pool-000",))
@@ -895,12 +911,12 @@ def capture(
             visible = " ".join(" ".join(screen.lines()).split())
             if not re.search(r"abort|cancel", visible, re.IGNORECASE):
                 raise AssertionError(f"cancelled native recovery did not show a stop: {visible}")
-            if "No further automatic retry was sent" in text or "gate released" in text:
+            if "No further automatic retry was sent" in text:
                 raise AssertionError("cancelled alternate reported a contradictory stop or a reply")
 
         if name == "native-failover-success":
             visible = " ".join(" ".join(screen.lines()).split())
-            for required in ("Pi retry selected fake-backup/healthy after fake/fail failed.", "(bifrost) auto", "→ healthy"):
+            for required in ("Pi retry selected fake-backup/healthy after fake/fail failed.", "(bifrost) auto", "→ healthy", "native recovery completed"):
                 if required not in visible:
                     raise AssertionError(f"narrow native recovery lost {required!r}: {visible}")
 
@@ -957,9 +973,16 @@ def capture(
                 os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         with suppress(OSError):
             os.close(master)
-        if native_cancel:
-            set_generation_gate(FAKE_PORT, "release", "healthy")
-        tmp.cleanup()
+        capture_error = sys.exc_info()[1]
+        try:
+            if native_cancel:
+                set_generation_gate(FAKE_PORT, "release", "healthy")
+        except Exception as release_error:
+            if capture_error is None:
+                raise
+            print(f"generation gate cleanup failed: {release_error}", file=sys.stderr)
+        finally:
+            tmp.cleanup()
 
 
 def main() -> int:

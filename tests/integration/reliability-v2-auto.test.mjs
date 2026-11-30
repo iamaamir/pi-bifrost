@@ -415,6 +415,10 @@ function assertNativePolicyOutcome(work, mode, scenario, result, generations, ou
       assert.equal(receipts.length, 1, "provider-level retry must share the original receipt");
       assert.equal(receipts[0].settledKind, "success");
     }
+    if (scenario.intermediateAllowance) {
+      assert.deepEqual(receipts.map(r => [r.scopes[0]?.modelKey, r.settledKind]).sort(),
+        [[nativeB, "success"], ["fake/usage-exhausted", "failure"]].sort(), "both native allowance receipts must be durably settled");
+    }
     assert.ok(receipts.every(r => r.settledKind !== undefined), "all owned receipts must settle");
     assert.ok(Object.values(state.scopes).every(scope => scope.lease === undefined), "no model lease may survive settlement");
   }

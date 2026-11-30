@@ -60,7 +60,7 @@ import {
 } from "./routing.ts";
 import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
 import { reconcileEconomicSnapshot } from "./economic-config.ts";
-import { emptyEconomicSnapshot, hasHardEconomicAdmission } from "./economic-signals.ts";
+import { emptyEconomicSnapshot, evaluateReserves, hasHardEconomicAdmission } from "./economic-signals.ts";
 import { ReliabilityStore } from "./reliability-store.ts";
 import type { ReliabilityV2Store } from "./reliability-v2-store.ts";
 import { getCircuitState, hasActiveAllowanceCooldown } from "./reliability.ts";
@@ -2080,9 +2080,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     const failureObservation = receipt.failureObservation;
     const budgetLimitFailure = currentReceiptAllowance(ctx, receipt);
     let settlementConfirmed = false;
+    let releaseConfirmed = false;
     try {
       await serializeReceiptOperation(receipt, async () => {
-        if (receipt.finalized) return;
+        if (receipt.finalized) { releaseConfirmed = true; return; }
         if (receipt.providerTrialClaim) {
           try {
             await finishProviderDispatch(
@@ -2105,7 +2106,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             status: result.status === "abandoned" || result.status === "duplicate" ? "confirmed" : "rejected",
             category: result.status === "abandoned" || result.status === "duplicate" ? "receipt_released" : "receipt_release_unconfirmed",
           });
-          if (result.status !== "abandoned" && result.status !== "duplicate") {
+          releaseConfirmed = result.status === "abandoned" || result.status === "duplicate";
+          if (!releaseConfirmed) {
             try { log(ctx, `Bifrost reliability v2 could not confirm receipt release (${result.status}); inspect local reliability state.`, "warning"); } catch { /* best effort */ }
           }
           return;
@@ -2120,6 +2122,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             ...(recordedObservation ? { observation: recordedObservation } : {}),
             ...(policyAllowanceEvidence ? { allowanceExhaustion: policyAllowanceEvidence } : {}),
           } });
+        releaseConfirmed = result.status === "settled" || result.status === "duplicate";
         settlementConfirmed = result.status === "settled" || (!requireFreshSettlement && result.status === "duplicate");
         debugLifecycle("reliability", "receipt_settled", ctx.sessionManager, receipt.userMessage.deref(), {
           model: receipt.modelKey,
@@ -2169,7 +2172,13 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       });
       try { log(ctx, "Bifrost reliability v2 could not confirm receipt settlement; inspect local reliability state.", "warning"); } catch { /* no throw from receipt cleanup */ }
     } finally {
-      v2Receipts.remove(ctx.sessionManager, receipt);
+      // Keep an unconfirmed native settlement owned for terminal cleanup. It
+      // cannot renew or authorize another dispatch while finalizing.
+      if (releaseConfirmed || !requireFreshSettlement) v2Receipts.remove(ctx.sessionManager, receipt);
+      else {
+        if (receipt.timer) clearInterval(receipt.timer);
+        receipt.timer = undefined;
+      }
     }
     return settlementConfirmed;
   }
@@ -2366,13 +2375,13 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     try {
       // Text inference authorizes only the existing short rate pause.
       await state.providerCooldownStore!.pauseRate(provider);
-      log(ctx, `Bifrost paused provider ${provider} for 5 seconds: rate limit inferred from error text.`, "warning");
-      return true;
     } catch {
       providerCooldownWriteFailed = true;
-      log(ctx, "Bifrost could not save the inferred provider cooldown; routing is blocked.", "warning");
+      try { log(ctx, "Bifrost could not save the inferred provider cooldown; routing is blocked.", "warning"); } catch { /* best effort */ }
       return false;
     }
+    try { log(ctx, `Bifrost paused provider ${provider} for 5 seconds: rate limit inferred from error text.`, "warning"); } catch { /* best effort */ }
+    return true;
   }
 
   async function confirmNativeInferredRate(ctx: ExtensionContext, request: ModelRouteRequest): Promise<boolean> {
@@ -3000,11 +3009,25 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       let dispatchRecoveryToken: AllowanceRetryToken | undefined;
       let nativeTransition: AutoRouteProof | undefined;
       let nativeSource: AutoRouteProof | undefined;
+      function assertNativeReserveCurrent(): void {
+        if (!nativeTransition || !hasHardEconomicAdmission(state.economicPolicy)) return;
+        const policy = state.economicPolicy!;
+        const snapshot = state.economicSnapshot;
+        const key = nativeTransition.modelKey;
+        if (!state.economicPolicyValid || !snapshot || evaluateReserves({
+          snapshot, policy, candidate: { model: key, provider: key.slice(0, key.indexOf("/")) },
+          requestedTier: nativeTransition.requestedTier, evaluatedTier: nativeTransition.selectedTier,
+          hostCapabilities: { accountDispatch: false }, now: Date.now(),
+        }).disposition === "rejected") {
+          throw new Error("Bifrost: native failover reserve evidence no longer admits the alternate; no alternate was dispatched.");
+        }
+      }
       const assertNativeTransitionCurrent = () => {
         if (!nativeSource) return;
         if (!autoBoundary || nativeRetryProof(ctx, request, autoBoundary) !== nativeSource) {
           throw new Error("Bifrost: native failover authority or projection changed; no alternate was dispatched.");
         }
+        assertNativeReserveCurrent();
       };
       let rejectionCategory = "preflight_rejection";
       let terminalRouteCategory: string | undefined;
