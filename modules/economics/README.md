@@ -1,16 +1,17 @@
-# Dimout economic contracts and matching
+# Economics: shared economic contracts and matching
 
-Dimout is Bifrost's configured, declared-allowance infrastructure. This capability currently owns
-the shared economic contract types, scope-to-candidate matching, the declared source-authority
-order, and the copy of a validated policy into the core DTO.
+Economics is Bifrost's shared economic infrastructure. It owns the contract types, scope matching,
+the declared source-authority order, validated-policy normalization and the copy/freeze helper used
+by reserve evaluation, billing projection, publication and reconciliation. Those consumers keep
+their own decisions at root; this module holds no routing, admission or freshness policy.
 
-Allowance-aware graceful degradation — the "dimout" pressure preference that would reduce work as
-allowances deplete — is **not implemented**. Nothing here observes live usage, estimates pressure
-or changes routing on it.
+Allowance-aware graceful degradation ("dimout") is a future, optional consumer of these contracts.
+It is **not implemented** here or anywhere in Stage A: nothing in this module observes live usage,
+estimates pressure or changes routing on it.
 
 ## Ownership
 
-This capability owns:
+Economics owns:
 
 - the economic contract types: facts (signals, allowance windows, snapshots and watermarks),
   policy (scopes, sources, admission rules, preferences, configuration) and shared
@@ -22,7 +23,8 @@ This capability owns:
 It does not own: configuration loading, schema or policy validation, observation storage and
 freshness, period ordering, conflict resolution, configured source precedence, reserve decisions,
 billing projection, publication, reconciliation orchestration, candidate eligibility, dispatch,
-lifecycle, retries or pressure behavior.
+lifecycle, retries or pressure behavior. Dimout pressure rules belong to the future Stage B
+consumer, not to this capability.
 
 ## Layout and dependency direction
 
@@ -112,9 +114,9 @@ supported Router SDK surface (`pi-bifrost/router`) is unchanged.
 ## Verification
 
 ```
-node --test --experimental-strip-types modules/dimout/tests/scope.test.ts \
-  modules/dimout/tests/authority.test.ts modules/dimout/tests/normalize.test.ts \
-  modules/dimout/tests/immutability.test.ts
+node --test --experimental-strip-types modules/economics/tests/scope.test.ts \
+  modules/economics/tests/authority.test.ts modules/economics/tests/normalize.test.ts \
+  modules/economics/tests/immutability.test.ts
 npm run typecheck
 ```
 

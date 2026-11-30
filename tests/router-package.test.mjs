@@ -180,7 +180,7 @@ const TYPES_CONSUMER = `
     modelContextSize, modelCost, modelInputCost, modelOutputCost, selectModel,
     type RoutingModelBase, type RoutingStrategy,
   } from "pi-bifrost/dist/router/routing.js";
-  // Canonical economic types moved into modules/dimout. The packed declaration
+  // Canonical economic types moved into modules/economics. The packed declaration
   // graph must still expose them through config.ts and economic-signals.ts.
   import type { EconomicConfig } from "pi-bifrost/dist/router/config.js";
   import type {

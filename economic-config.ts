@@ -6,13 +6,13 @@ import type {
   EconomicSnapshot,
   EconomicSource,
   ReservePolicy,
-} from "./modules/dimout/contracts.ts";
-import { deepFreeze } from "./modules/dimout/immutability.ts";
-import { normalizeEconomicPolicy } from "./modules/dimout/normalize.ts";
-import type { EconomicScope } from "./modules/dimout/scope.ts";
+} from "./modules/economics/contracts.ts";
+import { deepFreeze } from "./modules/economics/immutability.ts";
+import { normalizeEconomicPolicy } from "./modules/economics/normalize.ts";
+import type { EconomicScope } from "./modules/economics/scope.ts";
 
-// Compatibility boundary: normalization lives in modules/dimout.
-export { normalizeEconomicPolicy } from "./modules/dimout/normalize.ts";
+// Compatibility boundary: normalization lives in modules/economics.
+export { normalizeEconomicPolicy } from "./modules/economics/normalize.ts";
 
 export interface EconomicSnapshotReconciliation {
   readonly snapshot: EconomicSnapshot;
