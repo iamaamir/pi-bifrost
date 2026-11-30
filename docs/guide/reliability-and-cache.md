@@ -32,13 +32,24 @@ An `allowance_exhausted` result means a provider reported that usage or credit i
 
 Set `reliability.allowanceCooldownScope` to `model` to limit usage and billing pauses to the reported model. Changing this setting does not expand a saved model cooldown to other models. Existing provider pauses keep their saved expiry and scope.
 
-Generic HTTP 429 rate limits remain provider-scoped. A validated retry time can pause that provider for up to five minutes. Without one, the pause is five seconds. A rate-limit pause applies to later turns; the current prompt ends at the provider error. HTTP 5xx responses follow normal model failure handling.
+Generic HTTP 429 rate limits remain provider-scoped. A validated retry time can pause that provider for up to five minutes. Without one, the pause is five seconds. A rate-limit pause excludes that provider from later selections, including an eligible native failover within the current turn. Without eligible native failover, Bifrost does not switch models to recover a rate-limited turn. HTTP 5xx responses follow normal model failure handling.
 
 Usage and billing pauses last for `cooldownMinutes`, which defaults to 60. Set `cooldownOnAllowanceExhausted: false` to disable these pauses. Set `retryOnAllowanceExhausted: true` to opt in to the one Auto retry while keeping the pause. `/bifrost reliability` shows active provider pauses and recovery trials. Use `/bifrost reliability reset --provider <id>` to clear one provider pause. Model reliability records stay unchanged.
 
-In Pi Auto, an explicit usage or billing rejection can trigger one attempt on another configured model only when `retryOnAllowanceExhausted` is `true`. The pause applies first. Pi must prove that every failed response was empty and came from the same model. Pi must also omit its earlier failed responses from the next request. The turn must have no tool calls, tool results, queued work, or other activity.
+### Auto recovery options
 
-Retries apply only to Auto turns with an explicit usage or billing rejection and no output or activity. Physical routing, direct model bindings, exhausted fallback boundaries, tool continuations, unsafe turns, and turns with no eligible alternate end at the rejection. An explicit tier prefix can recover only when the initial selection stayed in that tier, and its alternate must also come from that tier. If the initial selection fell back to another tier or the requested tier has no eligible alternate, recovery stops even when a general fallback is configured. Unprefixed Auto keeps its existing fallback behavior. Pi can make its own bounded retry first. Recovery reuses the original turn and sends no extra classifier or probe request. See [ADR 0023](../adr/0023-bounded-allowance-recovery.md) and [provider pauses](../adr/0024-provider-usage-and-rate-pauses.md).
+Bifrost has two separate opt-in recovery settings. Both require Auto routing and enabled reliability.
+
+| Setting | When another model can be selected |
+| --- | --- |
+| `reliability.failover` (default `false`, draft) | Within a Pi-owned retry, when Pi has retries enabled and a retry remains, the failed attempt has no output or side effects, the turn remains unchanged, failure settlement is confirmed, and an eligible alternate exists. Bifrost does not schedule or extend Pi retries. |
+| `reliability.retryOnAllowanceExhausted` | Once after Pi retries finish, for an explicit usage or billing rejection that meets the allowance recovery conditions below. |
+
+Both preserve explicit model and tier boundaries and reject changed-model recovery after partial output or tool activity. Native failover excludes models already attempted in the turn and does not stack terminal allowance recovery. Turning native failover off does not disable Pi's own retries or separately enabled terminal allowance recovery. Native failover is not approved for release. See [ADR 0030](../adr/0030-native-auto-failover.md).
+
+For terminal allowance recovery, an explicit usage or billing rejection can trigger one attempt on another configured model only when `retryOnAllowanceExhausted` is `true`. The pause applies first. Pi must prove that every failed response was empty and came from the same model. Pi must also omit its earlier failed responses from the next request. The turn must have no tool calls, tool results, queued work, or other activity.
+
+Terminal allowance retries apply only to Auto turns with an explicit usage or billing rejection and no output or activity. Physical routing, direct model bindings, exhausted fallback boundaries, tool continuations, unsafe turns, and turns with no eligible alternate end at the rejection. An explicit tier prefix can recover only when the initial selection stayed in that tier, and its alternate must also come from that tier. If the initial selection fell back to another tier or the requested tier has no eligible alternate, recovery stops even when a general fallback is configured. Unprefixed Auto keeps its existing fallback behavior. Pi can make its own bounded retry first. Recovery reuses the original turn and sends no extra classifier or probe request. See [ADR 0023](../adr/0023-bounded-allowance-recovery.md) and [provider pauses](../adr/0024-provider-usage-and-rate-pauses.md).
 
 ## Existing users: migrate reliability state
 

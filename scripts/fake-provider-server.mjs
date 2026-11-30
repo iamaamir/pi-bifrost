@@ -125,7 +125,48 @@ function failureAuthorityFixture(response, model) {
   return true;
 }
 
-function simpleFixture(response, model) {
+function nativeOverflowFixture(response, payload) {
+  const context = JSON.stringify(payload.messages ?? []);
+  if (context.includes("native overflow trigger") && !context.includes("synthetic overflow summary")) {
+    return json(response, 400, { error: { code: "context_length_exceeded", message: "Your input exceeds the context window of this model" } });
+  }
+  return sse(response, "synthetic response");
+}
+
+function defaultGenerationReply(provider, prompt) {
+  return provider === "fake-backup" && prompt === "native retry demonstration"
+    ? "native recovery completed"
+    : "healthy";
+}
+
+function simpleFixture(response, model, payload, generationAttempt) {
+  if (model === "native-provider-v1" || model === "native-provider-v2") {
+    if (generationAttempt === 1) json(response, 429, { error: { message: "Too many requests" } });
+    else sse(response, "provider retry succeeded");
+    return true;
+  }
+  if (model === "native-overflow") {
+    nativeOverflowFixture(response, payload);
+    return true;
+  }
+  if (model === "native-tool-then-tpm" || model === "native-tool-then-stop") {
+    // Use the actual tool result, not a shared generation counter.
+    const messages = payload.messages ?? [];
+    const latestUser = messages.findLastIndex(message => message.role === "user");
+    const hasToolResult = messages.slice(latestUser + 1).some(message => message.role === "tool");
+    if (!hasToolResult) toolCallSse(response);
+    else if (model === "native-tool-then-tpm") simpleFixture(response, "tpm-request-too-large", payload);
+    else sse(response, "synthetic continuation complete");
+    return true;
+  }
+  if (model === "tpm-request-too-large") {
+    json(response, 429, {
+      error: {
+        message: "Request too large for tpm-request-too-large on tokens per min (TPM): Limit 60000, Requested 74499. The input or output tokens must be reduced in order to run successfully.",
+      },
+    });
+    return true;
+  }
   if (failureAuthorityFixture(response, model)) return true;
   if (model === "probe-background-slow-fail") {
     setTimeout(() => sse(response, "slow-generation-done"), 4_000);
@@ -289,8 +330,8 @@ const server = http.createServer((request, response) => {
     if (model === "registered-inaccessible") return json(response, 403, {
       error: { message: "synthetic fixture model is registered but inaccessible" },
     });
-    if (simpleFixture(response, model)) return;
-    return sse(response, "healthy");
+    if (simpleFixture(response, model, payload, generationAttempt)) return;
+    return sse(response, defaultGenerationReply(provider, userMessages.at(-1)));
   });
 });
 

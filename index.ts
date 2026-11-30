@@ -60,8 +60,9 @@ import {
 } from "./routing.ts";
 import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
 import { reconcileEconomicSnapshot } from "./economic-config.ts";
-import { emptyEconomicSnapshot, hasHardEconomicAdmission } from "./economic-signals.ts";
+import { emptyEconomicSnapshot, evaluateReserves, hasHardEconomicAdmission } from "./economic-signals.ts";
 import { ReliabilityStore } from "./reliability-store.ts";
+import type { ReliabilityV2Store } from "./reliability-v2-store.ts";
 import { getCircuitState, hasActiveAllowanceCooldown } from "./reliability.ts";
 import { projectReliabilityV2ForRouting } from "./reliability-v2-routing.ts";
 import { projectProviderCooldownsForRouting, type ProviderTrialClaim } from "./provider-cooldowns.ts";
@@ -89,6 +90,7 @@ import { BIFROST_AUTO_ID, BIFROST_AUTO_PROVIDER, isBifrostAuto, isVirtualModel }
 import { createDispatchOwnership, RuntimeReliabilityTracker } from "./runtime-reliability.ts";
 import { VirtualOverride } from "./virtual-override.ts";
 import { createVirtualRoute, noModelError, poolProblem } from "./virtual-routing.ts";
+import { provesNativeRetryLineage, type RetryLineageFact } from "./failover.ts";
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_API_KEY_ENV } from "./classifier-backends.ts";
 import { createTypeSafeClassifier, resolveTypeSafeApiKey } from "./typesafe-classifier.ts";
 import { createPiNativeClassifier, piClassificationSupported } from "./classifier-pi-native.ts";
@@ -1686,6 +1688,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     readonly requestedTier: string;
     readonly selectedTier: string;
     readonly explicitTier: boolean;
+    readonly nativeFailoverOrigin?: "automatic" | "explicit_tier";
+    readonly attemptedModels?: readonly string[];
+    readonly signInExclusions?: ReadonlySet<string>;
   }
 
   interface PendingAllowanceFailure extends Omit<AutoUserBoundary, "message"> {
@@ -1904,11 +1909,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     const failureCategory = observation.category;
     const approvedAssistantEntryIds = isSideEffectFreeAllowanceFailure(ctx, assistantMessage, pending.assistantEntryId, boundary, failedModelKey);
     if (reliability?.retryOnAllowanceExhausted !== true) {
-      setAllowanceRetryStopReason(ctx, "Automatic retry is off.");
+      setAllowanceRetryStopReason(ctx, allowanceRetryOffNotice());
       return undefined;
     }
     if (reliability?.enabled === false || reliability?.cooldownOnAllowanceExhausted === false) {
-      setAllowanceRetryStopReason(ctx, "Automatic retry requires reliability and allowance cooldowns to be enabled.");
+      setAllowanceRetryStopReason(ctx, "Terminal allowance retry requires reliability and allowance cooldowns to be enabled.");
       return undefined;
     }
     if (!approvedAssistantEntryIds) {
@@ -1921,6 +1926,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     }
     if (event.context.pendingMessages.length > 0) {
       setAllowanceRetryStopReason(ctx, "Automatic retry stopped because this turn has queued work.");
+      return undefined;
+    }
+    const nativeProof = uniqueV1RouteProof(ctx, boundary, failedModelKey);
+    if ((nativeProof?.attemptedModels?.length ?? 0) > 1) {
+      setAllowanceRetryStopReason(ctx, "Native failover already changed the model; no extra terminal retry was sent.");
       return undefined;
     }
     const previousAttempt = allowanceRetryAttemptBySession.get(ctx.sessionManager);
@@ -1978,7 +1988,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     }
 
     if (receipt) {
-      if (!await settleV2Receipt(ctx, receipt, "failure", true)) return undefined;
+      if (!await settleV2Receipt(ctx, receipt, "failure", "none")) return undefined;
     } else {
       const saved = state.reliabilityStore.recordFailure(
         failedModelKey,
@@ -2063,15 +2073,17 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     ctx: ExtensionContext,
     receipt: AutoDispatchReceipt,
     kind: "success" | "failure" | "cancelled",
-    suppressAllowanceNotice = false,
+    allowanceNotice: "terminal" | "native" | "none" = "terminal",
+    requireFreshSettlement = false,
   ): Promise<boolean> {
     receipt.finalizing = true;
     const failureObservation = receipt.failureObservation;
     const budgetLimitFailure = currentReceiptAllowance(ctx, receipt);
     let settlementConfirmed = false;
+    let releaseConfirmed = false;
     try {
       await serializeReceiptOperation(receipt, async () => {
-        if (receipt.finalized) return;
+        if (receipt.finalized) { releaseConfirmed = true; return; }
         if (receipt.providerTrialClaim) {
           try {
             await finishProviderDispatch(
@@ -2094,7 +2106,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             status: result.status === "abandoned" || result.status === "duplicate" ? "confirmed" : "rejected",
             category: result.status === "abandoned" || result.status === "duplicate" ? "receipt_released" : "receipt_release_unconfirmed",
           });
-          if (result.status !== "abandoned" && result.status !== "duplicate") {
+          releaseConfirmed = result.status === "abandoned" || result.status === "duplicate";
+          if (!releaseConfirmed) {
             try { log(ctx, `Bifrost reliability v2 could not confirm receipt release (${result.status}); inspect local reliability state.`, "warning"); } catch { /* best effort */ }
           }
           return;
@@ -2109,7 +2122,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             ...(recordedObservation ? { observation: recordedObservation } : {}),
             ...(policyAllowanceEvidence ? { allowanceExhaustion: policyAllowanceEvidence } : {}),
           } });
-        settlementConfirmed = result.status === "settled" || result.status === "duplicate";
+        releaseConfirmed = result.status === "settled" || result.status === "duplicate";
+        settlementConfirmed = result.status === "settled" || (!requireFreshSettlement && result.status === "duplicate");
         debugLifecycle("reliability", "receipt_settled", ctx.sessionManager, receipt.userMessage.deref(), {
           model: receipt.modelKey,
           outcome: kind,
@@ -2125,7 +2139,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           try { log(ctx, `Bifrost reliability v2 could not confirm receipt settlement (${result.status}); inspect local reliability state.`, "warning"); } catch { /* best effort */ }
         }
       });
-      if (!suppressAllowanceNotice && kind === "failure" && settlementConfirmed && budgetLimitFailure) {
+      if (allowanceNotice !== "none" && kind === "failure" && settlementConfirmed && budgetLimitFailure) {
         const enabled = state.config.reliability?.enabled !== false;
         const cooldownEnabled = state.config.reliability?.cooldownOnAllowanceExhausted !== false;
         let openUntil: number | undefined;
@@ -2139,12 +2153,13 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           const until = Number.isSafeInteger(openUntil) && openUntil <= 8.64e15 ? new Date(openUntil).toISOString() : "the configured cooldown";
           try {
             const retryEnabled = state.config.reliability?.retryOnAllowanceExhausted === true;
-            const action = takeAllowanceRetryStopReason(ctx)
-              ?? (retryEnabled ? "No eligible retry was available. Review the turn, select another model, or resubmit." : "Automatic retry is off.");
-            log(ctx, `Bifrost: ${providerScoped ? `provider ${receipt.modelKey.slice(0, receipt.modelKey.indexOf("/"))} is paused` : `${receipt.modelKey} hit a billing or usage limit`}; paused until ${until}. ${action}`, "warning");
+            // Native settlement reports the pause without claiming the retry has ended.
+            const action = allowanceNotice === "native" ? "" : takeAllowanceRetryStopReason(ctx)
+              ?? (retryEnabled ? "No eligible terminal allowance retry was available. Review the turn, select another model, or resubmit." : allowanceRetryOffNotice());
+            log(ctx, `Bifrost: ${providerScoped ? `provider ${receipt.modelKey.slice(0, receipt.modelKey.indexOf("/"))} is paused` : `${receipt.modelKey} hit a billing or usage limit`}; paused until ${until}.${action ? ` ${action}` : ""}`, "warning");
           } catch { /* best effort */ }
         } else if (!cooldownEnabled) {
-          try { log(ctx, `Bifrost: ${receipt.modelKey} returned a billing or usage limit. Automatic retry requires reliability and allowance cooldowns to be enabled.`, "warning"); } catch { /* best effort */ }
+          try { log(ctx, `Bifrost: ${receipt.modelKey} returned a billing or usage limit. Terminal allowance retry requires reliability and allowance cooldowns to be enabled.`, "warning"); } catch { /* best effort */ }
         }
       }
       if (kind === "success" && settlementConfirmed) promoteV2ReceiptAffinity(ctx, receipt);
@@ -2157,7 +2172,13 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       });
       try { log(ctx, "Bifrost reliability v2 could not confirm receipt settlement; inspect local reliability state.", "warning"); } catch { /* no throw from receipt cleanup */ }
     } finally {
-      v2Receipts.remove(ctx.sessionManager, receipt);
+      // Keep an unconfirmed native settlement owned for terminal cleanup. It
+      // cannot renew or authorize another dispatch while finalizing.
+      if (releaseConfirmed || !requireFreshSettlement) v2Receipts.remove(ctx.sessionManager, receipt);
+      else {
+        if (receipt.timer) clearInterval(receipt.timer);
+        receipt.timer = undefined;
+      }
     }
     return settlementConfirmed;
   }
@@ -2348,6 +2369,30 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     if (!store || !providerCooldownsEnabled()) throw new Error("Provider cooldown state is unavailable.");
     return intent.kind === "usage" ? store.pauseUsage(provider, now)
       : store.pauseRate(provider, intent.observation.retryAt, now);
+  }
+
+  async function persistInferredRatePause(ctx: ExtensionContext, provider: string): Promise<boolean> {
+    try {
+      // Text inference authorizes only the existing short rate pause.
+      await state.providerCooldownStore!.pauseRate(provider);
+    } catch {
+      providerCooldownWriteFailed = true;
+      try { log(ctx, "Bifrost could not save the inferred provider cooldown; routing is blocked.", "warning"); } catch { /* best effort */ }
+      return false;
+    }
+    try { log(ctx, `Bifrost paused provider ${provider} for 5 seconds: rate limit inferred from error text.`, "warning"); } catch { /* best effort */ }
+    return true;
+  }
+
+  async function confirmNativeInferredRate(ctx: ExtensionContext, request: ModelRouteRequest): Promise<boolean> {
+    const pending = pendingInferredRateBySession.get(ctx.sessionManager);
+    pendingInferredRateBySession.delete(ctx.sessionManager);
+    if (!pending || !request.failed || !providerCooldownsEnabled()
+      || pending.configGeneration !== (state.configGeneration ?? 0)
+      || pending.provider !== request.failed.model.provider) return true;
+    const matched = ctx.sessionManager.getBranch().some(entry =>
+      entry.type === "message" && entry.id === pending.entryId && entry.message === request.failed!.message);
+    return !matched || persistInferredRatePause(ctx, pending.provider);
   }
 
   async function recordClassifierProviderFailure(
@@ -2665,6 +2710,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     bypassV2Snapshot = false,
     random?: () => number,
     preparedSignIn?: ReadonlySet<string>,
+    excludedRequestModels?: ReadonlySet<string>,
   ): ConfiguredTierResolution<Model<Api>> {
     let reliabilityState = reliabilityV2Enabled() && !bypassV2Snapshot
       ? projectReliabilityV2ForRouting(
@@ -2699,6 +2745,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       random,
       affinityContext,
       signInExclusionFor(ctx, preparedSignIn),
+      excludedRequestModels,
     );
   }
 
@@ -2751,6 +2798,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     });
   }
 
+  function allowanceRetryOffNotice(): string {
+    return state.config.reliability?.failover === true
+      ? "Terminal allowance retry is off. No further automatic retry was sent."
+      : "Automatic retry is off.";
+  }
+
   function setAllowanceRetryStopReason(ctx: ExtensionContext, reason: string): void {
     allowanceRetryStopReasonBySession.set(ctx.sessionManager, reason);
   }
@@ -2787,6 +2840,13 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     return token;
   }
 
+  function matchesPreparedAllowanceBoundary(
+    tokens: readonly (AllowanceRetryToken | undefined)[],
+    boundary: AutoUserBoundary,
+  ): boolean {
+    return tokens.some(token => token?.entryId === boundary.entryId && token.userMessage.deref() === boundary.message);
+  }
+
   function allowanceRetryBoundaryStillSafe(ctx: ExtensionContext, token: AllowanceRetryToken, message: IdentityObject): boolean {
     if (ctx.signal?.aborted || ctx.hasPendingMessages?.() || !state.enabled || state.pinned
       || state.config.reliability?.enabled === false || state.config.reliability?.cooldownOnAllowanceExhausted === false
@@ -2796,6 +2856,66 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     return !!assistant && assistant.type === "message"
       && !!isSideEffectFreeAllowanceFailure(ctx, assistant.message, token.assistantEntryId,
         { entryId: token.entryId, message }, token.failedModelKey, [], [], token.approvedAssistantEntryIds, true);
+  }
+
+  function nativeFailoverCurrent(ctx: ExtensionContext, request: ModelRouteRequest, proof: AutoRouteProof, boundary: AutoUserBoundary): boolean {
+    return state.config.reliability?.failover === true && state.config.reliability?.enabled !== false
+      && !ctx.signal?.aborted && !request.signal?.aborted && !ctx.hasPendingMessages?.()
+      && autoBoundaryStillActive(ctx, { ...proof, message: boundary.message })
+      && !routingPolicyInvalid(state) && !providerCooldownWriteFailed;
+  }
+
+  function nativeRetryFacts(ctx: ExtensionContext, request: ModelRouteRequest, boundary: AutoUserBoundary): RetryLineageFact[] | undefined {
+    const activity = allowanceActivityBySession.get(ctx.sessionManager);
+    if (!activity || activity.multipleUsers || activity.firstUser !== boundary.message || !request.failed) return undefined;
+    const branch = ctx.sessionManager.getBranch();
+    const start = branch.findIndex(entry => entry.type === "message" && entry.id === boundary.entryId && entry.message === boundary.message);
+    if (start < 0 || request.messages.some(message => message === request.failed!.message)) return undefined;
+    return branch.slice(start + 1).map((entry): RetryLineageFact => {
+      if (entry.type === "context_edit" && entry.replacement === null) return { kind: "omission", target: entry.targetId };
+      if (entry.type === "message" && entry.message.role === "assistant" && entry.message.stopReason === "error"
+        && Array.isArray(entry.message.content) && entry.message.content.length === 0) {
+        return { kind: "failure", id: entry.id, model: `${entry.message.provider}/${entry.message.model}`,
+          matchesLatest: entry.message === request.failed!.message };
+      }
+      return { kind: "other" };
+    });
+  }
+
+  function nativeRetryProof(ctx: ExtensionContext, request: ModelRouteRequest, boundary: AutoUserBoundary): AutoRouteProof | undefined {
+    if (request.reason !== "retry" || !request.failed || isVirtualModel(request.failed.model)) return undefined;
+    const failedKey = modelKey(request.failed.model);
+    const proof = uniqueV1RouteProof(ctx, boundary, failedKey);
+    if (!proof?.nativeFailoverOrigin || !proof.attemptedModels || !nativeFailoverCurrent(ctx, request, proof, boundary)) return undefined;
+    if (proof.explicitTier && proof.selectedTier !== proof.requestedTier) return undefined;
+    if (allowanceRetryAttemptBySession.has(ctx.sessionManager)) return undefined;
+    const facts = nativeRetryFacts(ctx, request, boundary);
+    return facts && provesNativeRetryLineage(facts, proof.attemptedModels) ? proof : undefined;
+  }
+
+  async function settleNativeFailure(ctx: ExtensionContext, proof: AutoRouteProof, receipt: AutoDispatchReceipt | undefined): Promise<boolean> {
+    if (reliabilityV2Enabled()) {
+      if (!receipt || receipt.modelKey !== proof.modelKey || receipt.outcome !== "failure" || receipt.finalizing || receipt.finalized
+        || receipt.renewalFailed || receipt.configGeneration !== proof.configGeneration) return false;
+      // Duplicate is not fresh settlement authority for a changed-model dispatch.
+      return settleV2Receipt(ctx, receipt, "failure", "native", true);
+    }
+    const failure = trackerFor(ctx).failureFor(proof.modelKey);
+    if (!failure) return false;
+    const allowanceEvidence = runtimeAllowanceEvidence(failure.allowanceEvidence, {
+      modelKey: proof.modelKey, attribution: "legacy-terminal", now: Date.now(),
+    });
+    const saved = state.reliabilityStore.recordFailure(
+      proof.modelKey, "agent_settled",
+      allowanceEvidence ? "allowance_exhausted" : failure.reason ?? "provider request failed",
+      undefined, failure.failureObservation,
+      allowanceEvidence && state.config.reliability?.allowanceCooldownScope === "model"
+        ? allowanceEvidence : undefined,
+    );
+    // The V1 store updates its in-memory state even when persistence fails.
+    // Do not count this outcome again at agent settlement.
+    trackerFor(ctx).release(proof.modelKey);
+    return saved;
   }
 
   function recordAutoRouteProof(session: IdentityObject, proof: AutoRouteProof): void {
@@ -2887,20 +3007,35 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       let activeRouteRequestedTier: string | undefined;
       let activeRouteExplicitTier = false;
       let dispatchRecoveryToken: AllowanceRetryToken | undefined;
+      let nativeTransition: AutoRouteProof | undefined;
+      let nativeSource: AutoRouteProof | undefined;
+      function assertNativeReserveCurrent(): void {
+        if (!nativeTransition || !hasHardEconomicAdmission(state.economicPolicy)) return;
+        const policy = state.economicPolicy!;
+        const snapshot = state.economicSnapshot;
+        const key = nativeTransition.modelKey;
+        if (!state.economicPolicyValid || !snapshot || evaluateReserves({
+          snapshot, policy, candidate: { model: key, provider: key.slice(0, key.indexOf("/")) },
+          requestedTier: nativeTransition.requestedTier, evaluatedTier: nativeTransition.selectedTier,
+          hostCapabilities: { accountDispatch: false }, now: Date.now(),
+        }).disposition === "rejected") {
+          throw new Error("Bifrost: native failover reserve evidence no longer admits the alternate; no alternate was dispatched.");
+        }
+      }
+      const assertNativeTransitionCurrent = () => {
+        if (!nativeSource) return;
+        if (!autoBoundary || nativeRetryProof(ctx, request, autoBoundary) !== nativeSource) {
+          throw new Error("Bifrost: native failover authority or projection changed; no alternate was dispatched.");
+        }
+        assertNativeReserveCurrent();
+      };
       let rejectionCategory = "preflight_rejection";
       let terminalRouteCategory: string | undefined;
       let activeRouteOrigin = request.reason === "direct" ? "direct" : request.reason === "retry" ? "retry" : request.reason === "continuation" ? "continuation" : "automatic";
       let classifierDispatchGeneration: number | undefined;
       let classifierDispatchSession: ClassifierSessionRuntime | undefined;
       let classifierDispatchGuardEnabled = false;
-      try {
-      if (requestReason === "user" && state.enabled && !state.pinned) await joinAutoBootstrap(ctx);
-      // Cached: the first Auto request in a session pays for one resolution per
-      // configured provider, later requests reuse it for the TTL. Only a new
-      // user turn selects a model; continuations, retries, and direct requests
-      // dispatch the sticky or fallback model, so those waits would buy nothing.
-      if (requestReason === "user" && state.enabled && !state.pinned) turnSignInExclusions = await prepareSignInEligibility(ctx);
-      if (v2Active) {
+      function assertV2RouteAvailable(): void {
         if (!state.reliabilityV2ConfigValid) {
           rejectionCategory = "reliability_config_invalid";
           throw new Error("Bifrost reliability v2 config is invalid; fix it and run /bifrost reload.");
@@ -2922,6 +3057,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           rejectionCategory = "direct_unsupported";
           throw new Error("Bifrost reliability v2 does not support direct utility requests; select Auto for a user turn or use reliability stateVersion 1.");
         }
+      }
+
+      async function prepareV2RouteBoundary(): Promise<void> {
+        assertV2RouteAvailable();
         autoBoundary = findAutoUserBoundary(ctx, request);
         if (!autoBoundary) {
           rejectionCategory = "boundary_unproven";
@@ -2965,9 +3104,18 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             rejectionCategory = "receipt_invalid";
             throw new Error("Bifrost reliability v2 receipt is no longer valid; the continuation was not sent.");
           }
-          dispatchReceipt.outcome = undefined;
+          if (request.reason !== "retry" || state.config.reliability?.failover !== true) dispatchReceipt.outcome = undefined;
         }
       }
+
+      try {
+      if (requestReason === "user" && state.enabled && !state.pinned) await joinAutoBootstrap(ctx);
+      // Cached: the first Auto request in a session pays for one resolution per
+      // configured provider, later requests reuse it for the TTL. New user
+      // turns prepare eligibility here. A proven changed-model retry refreshes
+      // eligibility separately; sticky continuations do not select again.
+      if (requestReason === "user" && state.enabled && !state.pinned) turnSignInExclusions = await prepareSignInEligibility(ctx);
+      if (v2Active) await prepareV2RouteBoundary();
       const canProveAffinityBoundary = typeof ctx.sessionManager?.getHeader === "function"
         && typeof ctx.sessionManager?.getBranch === "function";
       if (request.reason === "user" && canProveAffinityBoundary && !autoBoundary) {
@@ -3005,14 +3153,191 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         begin: (key) => trackerFor(ctx).begin(key),
         release: (key) => trackerFor(ctx).release(key),
       });
-      const assertContinuationReceipt = () => {
+      function assertContinuationReceipt(): void {
         if (!autoBoundary || !dispatchReceipt || !continuationReceiptActive(ctx, autoBoundary, dispatchReceipt)) {
           terminalRouteCategory = "receipt_invalid";
           throw new Error("Bifrost reliability v2 receipt is no longer valid; the continuation was not sent.");
         }
-      };
+      }
+
+      function assertClassifierCurrent(): void {
+        if (classifierDispatchGuardEnabled
+          && (classifierDispatchGeneration === undefined || !classifierDispatchSession
+            || !classifierSessionIsCurrent(ctx.sessionManager, classifierDispatchSession, classifierDispatchGeneration))) {
+          terminalRouteCategory = "classifier_state_changed";
+          throw new Error("Bifrost classifier settings changed before dispatch; no model was sent. Resubmit after repair.");
+        }
+      }
+
+      async function prepareV1Dispatch(model: Model<Api>, currentRequest: ModelRouteRequest): Promise<void> {
+        if (!isVirtualModel(model)) await claimProviderDispatch(ctx, model);
+        assertClassifierCurrent();
+        assertNativeTransitionCurrent();
+        if (affinityStore && state.enabled && !state.pinned && activeRouteOrigin === "automatic" && (currentRequest.reason === "user" || nativeTransition) && autoBoundary && !isVirtualModel(model)) {
+          pendingAffinity(ctx.sessionManager, true)!.set(autoBoundary.entryId, {
+            userEntryId: autoBoundary.entryId,
+            userMessage: new WeakRef(autoBoundary.message),
+            modelKey: modelKey(model),
+            dispatchId: randomUUID(),
+          });
+        }
+      }
+
+      // A changed-model retry owns a new receipt. Never renew the failed model's receipt for its alternate.
+      async function admitNewV2Receipt(model: Model<Api>, boundary: AutoUserBoundary, store: ReliabilityV2Store): Promise<void> {
+        const key = modelKey(model);
+        if (!activeRouteTier) throw new Error("Bifrost reliability v2 could not bind the selected model to a configured tier.");
+        const receipt = v2Receipts.create({
+          session: ctx.sessionManager,
+          sessionId: boundary.sessionId,
+          userEntryId: boundary.entryId,
+          userMessage: boundary.message,
+          configGeneration: boundary.configGeneration,
+          modelKey: key,
+          requestedTier: activeRouteRequestedTier ?? activeRouteTier,
+          tier: activeRouteTier,
+          explicitTier: activeRouteExplicitTier,
+          affinityEligible: state.enabled && !state.pinned && activeRouteOrigin === "automatic",
+          retryEligible: activeRouteOrigin === "automatic" || activeRouteOrigin === "explicit_tier",
+          observationsEnabled: state.config.reliability?.observations?.enabled === true,
+          admittedAt: Date.now(),
+          proofUntil: Date.now() + V2_MAX_DISPATCH_LIFETIME_MS,
+          leases: [],
+          store,
+        });
+        dispatchReceipt = receipt;
+        debugLifecycle("reliability", "admission_started", ctx.sessionManager, boundary.message, {
+          request_correlation_id: requestCorrelationId ?? null,
+          model: key,
+          tier: receipt.tier,
+          reason: requestReason,
+        });
+        const admission = await store.admit({
+          ownerToken: receipt.ownerToken, dispatchId: receipt.dispatchId, outcomeId: receipt.outcomeId,
+          modelKeys: [key],
+        });
+        if (admission.status !== "admitted") {
+          terminalRouteCategory = "admission_rejected";
+          v2Receipts.remove(ctx.sessionManager, receipt);
+          dispatchReceipt = undefined;
+          debugLifecycle("reliability", "admission_blocked", ctx.sessionManager, boundary.message, {
+            request_correlation_id: requestCorrelationId ?? null,
+            model: key,
+            tier: receipt.tier,
+            status: admission.status,
+            category: "admission_rejected",
+          });
+          const reason = admission.status === "blocked" ? "a circuit is open or another trial owns it" : "reliability state rejected admission";
+          throw new Error(`Bifrost reliability v2 blocked ${key}: ${reason}. No provider request was sent.`);
+        }
+        receipt.leases = admission.leases ?? [];
+        receipt.proofUntil = admission.state.dispatches[receipt.dispatchId]?.proofUntil ?? receipt.proofUntil;
+        assertClassifierCurrent();
+        debugLifecycle("reliability", "admitted", ctx.sessionManager, boundary.message, {
+          request_correlation_id: requestCorrelationId ?? null,
+          model: key,
+          tier: receipt.tier,
+          status: "admitted",
+        });
+        if (!autoBoundaryStillActive(ctx, boundary) || state.reliabilityV2Store !== store) {
+          terminalRouteCategory = "boundary_changed_during_admission";
+          await settleV2Receipt(ctx, receipt, "cancelled");
+          dispatchReceipt = undefined;
+          throw new Error("Bifrost Auto boundary or configuration changed during admission; the turn was not sent.");
+        }
+        if (dispatchRecoveryToken && !allowanceRetryBoundaryStillSafe(ctx, dispatchRecoveryToken, boundary.message)) {
+          terminalRouteCategory = "allowance_retry_boundary_changed_during_admission";
+          await settleV2Receipt(ctx, receipt, "cancelled");
+          dispatchReceipt = undefined;
+          throw new Error("Bifrost: the prepared usage-limit retry was cancelled because the turn changed; no model was dispatched.");
+        }
+        assertNativeTransitionCurrent();
+        receipt.providerTrialClaim = await claimProviderDispatch(ctx, model);
+        assertNativeTransitionCurrent();
+        if (receipt.providerTrialClaim?.renewalFailed) {
+          terminalRouteCategory = "provider_trial_renewal_failed";
+          throw new Error("Bifrost provider recovery-trial renewal failed; the continuation was not sent.");
+        }
+        assertClassifierCurrent();
+        startV2Heartbeat(ctx, receipt);
+      }
+
+      async function renewOwnedV2Receipt(model: Model<Api>, boundary: AutoUserBoundary): Promise<void> {
+        assertContinuationReceipt();
+        const receipt = dispatchReceipt!;
+        const pool = state.config.models?.[receipt.tier];
+        const bindingStillConfigured = pool !== undefined && findCandidates(ctx, pool).some((candidate) => modelKey(candidate) === receipt.modelKey);
+        if (receipt.modelKey !== modelKey(model) || !bindingStillConfigured) {
+          terminalRouteCategory = "receipt_invalid";
+          throw new Error("Bifrost reliability v2 receipt is no longer valid; the continuation was not sent.");
+        }
+        const claim = await claimProviderDispatch(ctx, model);
+        if (!continuationReceiptActive(ctx, boundary, receipt)) {
+          if (claim && receipt.providerTrialClaim !== claim) {
+            try { await finishProviderDispatch(ctx, receipt.modelKey, undefined, false, claim); }
+            catch { /* preserve the stale-receipt rejection */ }
+          }
+          assertContinuationReceipt();
+        }
+        receipt.providerTrialClaim = claim;
+        if (receipt.providerTrialClaim?.renewalFailed) {
+          terminalRouteCategory = "provider_trial_renewal_failed";
+          throw new Error("Bifrost provider recovery-trial renewal failed; the continuation was not sent.");
+        }
+        await renewV2Receipt(ctx, receipt);
+        assertContinuationReceipt();
+        if (receipt.providerTrialClaim?.renewalFailed) {
+          terminalRouteCategory = "provider_trial_renewal_failed";
+          throw new Error("Bifrost provider recovery-trial renewal failed; the continuation was not sent.");
+        }
+        if (dispatchRecoveryToken && !allowanceRetryBoundaryStillSafe(ctx, dispatchRecoveryToken, boundary.message)) {
+          terminalRouteCategory = "allowance_retry_boundary_changed_during_admission";
+          throw new Error("Bifrost: the prepared usage-limit retry was cancelled because the turn changed; no model was dispatched.");
+        }
+        if (receipt.renewalFailed) {
+          terminalRouteCategory = "lease_renewal_failed";
+          throw new Error("Bifrost reliability v2 could not renew this turn's lease; the continuation was not sent.");
+        }
+        assertClassifierCurrent();
+      }
+
       const route = createVirtualRoute({
         overrides: overrideFor(ctx),
+        retryAlternate: async (currentRequest) => {
+          if (state.config.reliability?.failover !== true || state.config.reliability?.enabled === false) return undefined;
+          const boundary = autoBoundary ?? findAutoUserBoundary(ctx, currentRequest);
+          const proof = boundary && nativeRetryProof(ctx, currentRequest, boundary);
+          if (!boundary || !proof) { if (dispatchReceipt) dispatchReceipt.outcome = undefined; return undefined; }
+          autoBoundary = boundary;
+          correlationTurn = boundary.message;
+          const settled = await settleNativeFailure(ctx, proof, dispatchReceipt);
+          if (v2Active) dispatchReceipt = undefined;
+          if (!settled || nativeRetryProof(ctx, currentRequest, boundary) !== proof) {
+            throw new Error("Bifrost: native failover stopped; failed dispatch settlement or routing authority could not be confirmed.");
+          }
+          pendingAllowanceFailureBySession.delete(ctx.sessionManager);
+          const pauseConfirmed = await confirmNativeInferredRate(ctx, currentRequest);
+          if (!pauseConfirmed || nativeRetryProof(ctx, currentRequest, boundary) !== proof) {
+            throw new Error("Bifrost: native failover stopped; provider pause or routing authority could not be confirmed.");
+          }
+          nativeSource = proof;
+          const currentSignIn = await prepareSignInEligibility(ctx);
+          assertNativeTransitionCurrent();
+          turnSignInExclusions = new Set([...(proof.signInExclusions ?? []), ...(currentSignIn ?? [])]);
+          const excluded = new Set(proof.attemptedModels);
+          const resolved = resolveForTier(ctx, proof.requestedTier, undefined, false, undefined, turnSignInExclusions, excluded).resolution;
+          const candidate = resolved.selected;
+          const selectedTier = resolved.selectedTier ?? proof.requestedTier;
+          if (!candidate || excluded.has(modelKey(candidate)) || (proof.explicitTier && selectedTier !== proof.requestedTier)) {
+            throw new Error("Bifrost: No other eligible model for this turn. No alternate was sent for this retry. Review /bifrost reliability or select another eligible model before retrying.");
+          }
+          nativeTransition = { ...proof, modelKey: modelKey(candidate), selectedTier, attemptedModels: [...excluded, modelKey(candidate)], signInExclusions: turnSignInExclusions };
+          activeRouteOrigin = proof.nativeFailoverOrigin!;
+          activeRouteTier = selectedTier;
+          activeRouteRequestedTier = proof.requestedTier;
+          activeRouteExplicitTier = proof.explicitTier;
+          return candidate;
+        },
         fallback: () => routeFailure?.explicitBoundary || v2Active ? undefined : lastDispatchedPhysical(ctx) ?? (state.config.default ? resolveForTier(ctx, state.config.default, undefined, false, undefined, turnSignInExclusions).resolution.selected : undefined),
         sticky: () => routeFailure?.explicitBoundary || v2Active ? undefined : lastDispatchedPhysical(ctx),
         select: async (prompt, forcedTier, signal) => {
@@ -3044,8 +3369,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
               clearAllowanceRetry(ctx.sessionManager, "explicit_tier_override");
               terminalRouteCategory = "allowance_retry_tier_changed";
               throw new Error("Bifrost: the prepared usage-limit retry was cancelled because the requested tier changed; no model was dispatched.");
-            } else if ([prepared, cancelled].some((candidate) => candidate?.entryId === autoBoundary.entryId
-              && candidate.userMessage.deref() === autoBoundary.message)) {
+            } else if (matchesPreparedAllowanceBoundary([prepared, cancelled], autoBoundary)) {
               terminalRouteCategory = "allowance_retry_boundary_changed";
               throw new Error("Bifrost: the prepared usage-limit retry was cancelled because the turn changed; no model was dispatched.");
             }
@@ -3289,6 +3613,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
               requestedTier: classification.tier,
               selectedTier: activeRouteTier,
               explicitTier: activeRouteExplicitTier,
+              ...(activeRouteOrigin === "automatic" || activeRouteOrigin === "explicit_tier"
+                ? { nativeFailoverOrigin: activeRouteOrigin, attemptedModels: [modelKey(model)], signInExclusions: turnSignInExclusions } : {}),
             });
           }
           if (activeRecoveryToken) {
@@ -3308,13 +3634,13 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         },
         onDispatch: (model, thinkingLevel, intent) => {
           if (v2Active && request.reason !== "user") assertContinuationReceipt();
-          if (classifierDispatchGuardEnabled
-            && (classifierDispatchGeneration === undefined || !classifierDispatchSession
-              || !classifierSessionIsCurrent(ctx.sessionManager, classifierDispatchSession, classifierDispatchGeneration))) {
-            terminalRouteCategory = "classifier_state_changed";
-            throw new Error("Bifrost classifier settings changed before dispatch; no model was sent. Resubmit after repair.");
-          }
+          assertNativeTransitionCurrent();
+          assertClassifierCurrent();
           const key = modelKey(model);
+          if (nativeTransition) {
+            recordAutoRouteProof(ctx.sessionManager, nativeTransition);
+            log(ctx, `Bifrost: Pi retry selected ${key} after ${nativeSource!.modelKey} failed.`, "warning");
+          }
           debugLifecycle("virtual", "dispatch", ctx.sessionManager, correlationTurn, {
             request_correlation_id: requestCorrelationId ?? null,
             model: key,
@@ -3339,16 +3665,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           }
           debug("virtual", "dispatch", { model: key, thinkingLevel });
         },
-        beforeDispatch: async (model, currentRequest, intent) => {
-          const assertClassifierCurrent = () => {
-            if (classifierDispatchGuardEnabled
-              && (classifierDispatchGeneration === undefined || !classifierDispatchSession
-                || !classifierSessionIsCurrent(ctx.sessionManager, classifierDispatchSession, classifierDispatchGeneration))) {
-              terminalRouteCategory = "classifier_state_changed";
-              throw new Error("Bifrost classifier settings changed before dispatch; no model was sent. Resubmit after repair.");
-            }
-          };
+        beforeDispatch: async (model, currentRequest) => {
           assertClassifierCurrent();
+          assertNativeTransitionCurrent();
           if (dispatchRecoveryToken) {
             const recoveryUser = dispatchRecoveryToken.userMessage.deref();
             if (!recoveryUser || !allowanceRetryBoundaryStillSafe(ctx, dispatchRecoveryToken, recoveryUser)) {
@@ -3357,17 +3676,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             }
           }
           if (!v2Active) {
-            if (!isVirtualModel(model)) await claimProviderDispatch(ctx, model);
-            assertClassifierCurrent();
-            if (affinityStore && state.enabled && !state.pinned && activeRouteOrigin === "automatic" && currentRequest.reason === "user" && autoBoundary && !isVirtualModel(model)) {
-              pendingAffinity(ctx.sessionManager, true)!.set(autoBoundary.entryId, {
-                userEntryId: autoBoundary.entryId,
-                userMessage: new WeakRef(autoBoundary.message),
-                modelKey: modelKey(model),
-                dispatchId: randomUUID(),
-              });
-            }
-            void intent;
+            await prepareV1Dispatch(model, currentRequest);
             return;
           }
           const boundary = autoBoundary;
@@ -3380,118 +3689,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             terminalRouteCategory = "boundary_changed";
             throw new Error("Bifrost Auto boundary changed before admission; the turn was not sent.");
           }
-          if (currentRequest.reason === "user") {
-            const key = modelKey(model);
-            if (!activeRouteTier) throw new Error("Bifrost reliability v2 could not bind the selected model to a configured tier.");
-            const receipt = v2Receipts.create({
-              session: ctx.sessionManager,
-              sessionId: boundary.sessionId,
-              userEntryId: boundary.entryId,
-              userMessage: boundary.message,
-              configGeneration: boundary.configGeneration,
-              modelKey: key,
-              requestedTier: activeRouteRequestedTier ?? activeRouteTier,
-              tier: activeRouteTier,
-              explicitTier: activeRouteExplicitTier,
-              affinityEligible: state.enabled && !state.pinned && activeRouteOrigin === "automatic",
-              retryEligible: activeRouteOrigin === "automatic" || activeRouteOrigin === "explicit_tier",
-              observationsEnabled: state.config.reliability?.observations?.enabled === true,
-              admittedAt: Date.now(),
-              proofUntil: Date.now() + V2_MAX_DISPATCH_LIFETIME_MS,
-              leases: [],
-              store,
-            });
-            dispatchReceipt = receipt;
-            debugLifecycle("reliability", "admission_started", ctx.sessionManager, boundary.message, {
-              request_correlation_id: requestCorrelationId ?? null,
-              model: key,
-              tier: receipt.tier,
-              reason: requestReason,
-            });
-            const admission = await store.admit({
-              ownerToken: receipt.ownerToken, dispatchId: receipt.dispatchId, outcomeId: receipt.outcomeId,
-              modelKeys: [key],
-            });
-            if (admission.status !== "admitted") {
-              terminalRouteCategory = "admission_rejected";
-              v2Receipts.remove(ctx.sessionManager, receipt);
-              dispatchReceipt = undefined;
-              debugLifecycle("reliability", "admission_blocked", ctx.sessionManager, boundary.message, {
-                request_correlation_id: requestCorrelationId ?? null,
-                model: key,
-                tier: receipt.tier,
-                status: admission.status,
-                category: "admission_rejected",
-              });
-              const reason = admission.status === "blocked" ? "a circuit is open or another trial owns it" : "reliability state rejected admission";
-              throw new Error(`Bifrost reliability v2 blocked ${key}: ${reason}. No provider request was sent.`);
-            }
-            receipt.leases = admission.leases ?? [];
-            receipt.proofUntil = admission.state.dispatches[receipt.dispatchId]?.proofUntil ?? receipt.proofUntil;
-            assertClassifierCurrent();
-            debugLifecycle("reliability", "admitted", ctx.sessionManager, boundary.message, {
-              request_correlation_id: requestCorrelationId ?? null,
-              model: key,
-              tier: receipt.tier,
-              status: "admitted",
-            });
-            if (!autoBoundaryStillActive(ctx, boundary) || state.reliabilityV2Store !== store) {
-              terminalRouteCategory = "boundary_changed_during_admission";
-              await settleV2Receipt(ctx, receipt, "cancelled");
-              dispatchReceipt = undefined;
-              throw new Error("Bifrost Auto boundary or configuration changed during admission; the turn was not sent.");
-            }
-            if (dispatchRecoveryToken && !allowanceRetryBoundaryStillSafe(ctx, dispatchRecoveryToken, boundary.message)) {
-              terminalRouteCategory = "allowance_retry_boundary_changed_during_admission";
-              await settleV2Receipt(ctx, receipt, "cancelled");
-              dispatchReceipt = undefined;
-              throw new Error("Bifrost: the prepared usage-limit retry was cancelled because the turn changed; no model was dispatched.");
-            }
-            receipt.providerTrialClaim = await claimProviderDispatch(ctx, model);
-            if (receipt.providerTrialClaim?.renewalFailed) {
-              terminalRouteCategory = "provider_trial_renewal_failed";
-              throw new Error("Bifrost provider recovery-trial renewal failed; the continuation was not sent.");
-            }
-            assertClassifierCurrent();
-            startV2Heartbeat(ctx, receipt);
-            return;
+          if (currentRequest.reason === "user" || nativeTransition) {
+            await admitNewV2Receipt(model, boundary, store);
+          } else {
+            await renewOwnedV2Receipt(model, boundary);
           }
-          assertContinuationReceipt();
-          const receipt = dispatchReceipt!;
-          const pool = state.config.models?.[receipt.tier];
-          const bindingStillConfigured = pool !== undefined && findCandidates(ctx, pool).some((candidate) => modelKey(candidate) === receipt.modelKey);
-          if (receipt.modelKey !== modelKey(model) || !bindingStillConfigured) {
-            terminalRouteCategory = "receipt_invalid";
-            throw new Error("Bifrost reliability v2 receipt is no longer valid; the continuation was not sent.");
-          }
-          const claim = await claimProviderDispatch(ctx, model);
-          if (!continuationReceiptActive(ctx, boundary, receipt)) {
-            if (claim && receipt.providerTrialClaim !== claim) {
-              try { await finishProviderDispatch(ctx, receipt.modelKey, undefined, false, claim); }
-              catch { /* preserve the stale-receipt rejection */ }
-            }
-            assertContinuationReceipt();
-          }
-          receipt.providerTrialClaim = claim;
-          if (receipt.providerTrialClaim?.renewalFailed) {
-            terminalRouteCategory = "provider_trial_renewal_failed";
-            throw new Error("Bifrost provider recovery-trial renewal failed; the continuation was not sent.");
-          }
-          await renewV2Receipt(ctx, receipt);
-          assertContinuationReceipt();
-          if (receipt.providerTrialClaim?.renewalFailed) {
-            terminalRouteCategory = "provider_trial_renewal_failed";
-            throw new Error("Bifrost provider recovery-trial renewal failed; the continuation was not sent.");
-          }
-          if (dispatchRecoveryToken && !allowanceRetryBoundaryStillSafe(ctx, dispatchRecoveryToken, boundary.message)) {
-            terminalRouteCategory = "allowance_retry_boundary_changed_during_admission";
-            throw new Error("Bifrost: the prepared usage-limit retry was cancelled because the turn changed; no model was dispatched.");
-          }
-          if (receipt.renewalFailed) {
-            terminalRouteCategory = "lease_renewal_failed";
-            throw new Error("Bifrost reliability v2 could not renew this turn's lease; the continuation was not sent.");
-          }
-          assertClassifierCurrent();
         },
         onDispatchFailed: async (model) => {
           const key = modelKey(model);
@@ -3499,7 +3701,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           if (v2Active) {
             if (dispatchReceipt) {
               if (dispatchReceipt.providerTrialClaim) {
-                await finishProviderDispatch(ctx, key, undefined, false, dispatchReceipt.providerTrialClaim);
+                try { await finishProviderDispatch(ctx, key, undefined, false, dispatchReceipt.providerTrialClaim); }
+                catch { log(ctx, `Bifrost could not confirm recovery-trial release for provider ${model.provider}.`, "warning"); }
                 dispatchReceipt.providerTrialClaim = undefined;
               }
               await settleV2Receipt(ctx, dispatchReceipt, "cancelled");
@@ -3510,6 +3713,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           try { await finishProviderDispatch(ctx, key, undefined, false); }
           catch { log(ctx, `Bifrost could not confirm recovery-trial release for provider ${model.provider}.`, "warning"); }
           // Release only the bookkeeping this dispatch owns.
+          if (nativeTransition && autoBoundary) pendingAffinity(ctx.sessionManager)?.delete(autoBoundary.entryId);
           ownership.fail(key);
         },
         onDegrade: (model) => {
@@ -3914,14 +4118,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       && inferredRate.configGeneration === (state.configGeneration ?? 0)
       && event.context.contextEntries.some((entry) => entry.sourceEntry.id === inferredRate.entryId
         && entry.messages.some((message) => message.role === "assistant" && message.stopReason === "error"))) {
-      try {
-        // Pi exposes only error text here, so keep the cooldown short and label it as inferred.
-        await state.providerCooldownStore!.pauseRate(inferredRate.provider);
-        log(ctx, `Bifrost paused provider ${inferredRate.provider} for 5 seconds: rate limit inferred from error text.`, "warning");
-      } catch {
-        providerCooldownWriteFailed = true;
-        log(ctx, "Bifrost could not save the inferred provider cooldown; routing is blocked.", "warning");
-      }
+      await persistInferredRatePause(ctx, inferredRate.provider);
     }
     const pending = pendingAllowanceFailureBySession.get(ctx.sessionManager);
     if (!pending) return;
@@ -4017,10 +4214,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           const until = new Date(openUntil).toISOString();
           const retryEnabled = state.config.reliability?.retryOnAllowanceExhausted === true;
           const action = takeAllowanceRetryStopReason(ctx)
-            ?? (retryEnabled ? "No eligible retry was available. Review the turn, select another model, or resubmit." : "Automatic retry is off.");
+            ?? (retryEnabled ? "No eligible terminal allowance retry was available. Review the turn, select another model, or resubmit." : allowanceRetryOffNotice());
           log(ctx, `Bifrost: ${providerScoped ? `provider ${outcome.model.slice(0, outcome.model.indexOf("/"))} is paused` : `${outcome.model} hit a billing or usage limit`}; paused until ${until}. ${action}`, "warning");
         } else if (allowanceObservation) {
-          log(ctx, `Bifrost: ${outcome.model} hit a provider billing or usage limit. Automatic retry requires reliability and allowance cooldowns to be enabled.`, "warning");
+          log(ctx, `Bifrost: ${outcome.model} hit a provider billing or usage limit. Terminal allowance retry requires reliability and allowance cooldowns to be enabled.`, "warning");
         } else {
           log(ctx, `Bifrost: recorded provider failure for ${outcome.model}; future prompts may route around it.`, "warning");
         }
