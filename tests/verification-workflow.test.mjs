@@ -349,10 +349,10 @@ test("the schedule is bounded to one daily run and needs no secrets", () => {
 test("verification campaign docs state the default-branch schedule boundary", () => {
   const doc = readFileSync(new URL("../docs/verification-campaign.md", import.meta.url), "utf8");
   assert.match(doc, /default branch/u, "docs must explain where scheduled runs execute");
-  assert.match(doc, /Scheduled workflows will only run\s+on the default branch/u, "docs must quote the only-default-branch rule");
-  assert.match(doc, /`v2` is not the default branch/u, "docs must state that v2 is not the default branch");
-  assert.match(doc, /pending/u, "docs must state pending activation");
-  assert.match(doc, /no\s+active\s+cron/u, "docs must not claim a live nightly run");
+  assert.match(doc, /GitHub runs\s+scheduled workflows from the default\s+branch/u, "docs must quote the only-default-branch rule");
+  assert.match(doc, /cron: "23 4 \* \* \*"/u, "docs must state the configured cron");
+  assert.match(doc, /configured trigger, not\s+proof of a completed run/u, "docs must distinguish configuration from execution");
+  assert.match(doc, /Check the Actions history/u, "docs must point to execution history");
 });
 
 test("reliability campaign includes the receipt state machine", () => {
