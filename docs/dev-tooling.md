@@ -112,8 +112,8 @@ We turn off `eslint(no-control-regex)` for the whole repository. Twenty uses
 match ANSI escape codes or reject control characters in model IDs and
 configuration values.
 
-PR 331 applies the mechanical fixes from `oxlint --fix`. Until it lands, you
-will see more warning categories. None of them stop CI.
+PR 331 applied the mechanical fixes from `oxlint --fix` on 2026-11-23. The
+warning categories listed above are the current ones. None of them stop CI.
 
 The architecture rules encode existing seams: the resolve-only router may use
 Pi types but not the Pi runtime, host UI modules are imported only by the Pi
@@ -350,7 +350,7 @@ marker to the budget reddened only the report bound, at 121 lines.
 
 | Workflow | Trigger | Checks |
 | --- | --- | --- |
-| [`static-analysis.yml`](../.github/workflows/static-analysis.yml) | Pull request, push to `main`/`v2` | Oxlint, package metadata (publint), architecture, dead code, ast-grep, actionlint, Zizmor, Semgrep (baseline diff), Gitleaks, OSV (diff) |
+| [`static-analysis.yml`](../.github/workflows/static-analysis.yml) | Pull request, push to `main` | Oxlint, package metadata (publint), architecture, dead code, ast-grep, actionlint, Zizmor, Semgrep (baseline diff), Gitleaks, OSV (diff) |
 | [`security-audit.yml`](../.github/workflows/security-audit.yml) | Manual dispatch | full-history Gitleaks, full Semgrep, full OSV, actionlint, Zizmor; SARIF uplink for Gitleaks and Semgrep |
 | [`verification.yml`](../.github/workflows/verification.yml) | Pull request, push, schedule | existing acceptance, UI, compatibility, and mutation gates |
 | [`complexity-gate.yml`](../.github/workflows/complexity-gate.yml) | `pull_request_target` | trusted complexity judge from the protected base branch; PR delta and proposed merge-result evidence |
@@ -390,8 +390,22 @@ Two findings are ignored inline with a written reason:
 - `acceptance-report.yml` uses `workflow_run` as a trusted publisher. It runs
   default-branch code, validates artifact metadata, and never runs pull-request
   code.
-- `verification.yml` installs an alternate Pi version for the compatibility
-  matrix without a lockfile, then asserts the tree is unchanged.
+- `pi-compatibility.yml` installs alternate Pi versions for the compatibility
+  matrix without changing the tracked lockfile, then asserts the tree is
+  unchanged.
+
+The opt-in compatibility matrix covers Pi 1.0.1, 1.3.0 and pinned 1.4.0.
+Alternate installs pin all seven Pi-family packages to the selected version.
+Pi 1.0.1 also requires the version-matched `@earendil-works/chord` package;
+later hosts do not depend on it. The pinned baseline retains `npm ci`. Before typechecking or native tests,
+`npm query` inventories the installed dependency tree and
+`scripts/check-pi-compatibility.mjs` rejects missing root packages or any
+conflicting Pi-family or chord version, including nested installations. The uploaded
+JSON receipt records source revision, Node/npm versions, package locations,
+versions and validation errors. A rejected installation is an environment
+failure, not a behavioral compatibility verdict. This checks Pi-family
+coherence, not reproducibility of every unrelated transitive package or
+coverage of every production route.
 
 ## Performance work
 

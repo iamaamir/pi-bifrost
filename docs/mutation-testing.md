@@ -48,17 +48,18 @@ reliability.ts          1.0m  shards 1 ->  1.0m/leg
 reliability-v2.ts       4.8m  shards 1 ->  4.8m/leg
 routing.ts             13.6m  shards 1 -> 13.6m/leg   (TAP: production engine)
 scripts/toolbox.mjs      2.1m  shards 1 ->  2.1m/leg   (in place: reads git ls-files)
+modules/commands/catalog.ts       1.0m  shards 1 ->  1.0m/leg
 modules/rules/rules.ts           1.0m  shards 1 ->  1.0m/leg   (TAP: production engine)
 modules/rules/safety.ts         10.6m  shards 1 -> 10.6m/leg   (TAP: production engine)
 modules/strategies/selection.ts   1.0m  shards 1 ->  1.0m/leg
 ```
 
-Real `node mutation/workflow.mjs plan` output:
+Output of `node mutation/workflow.mjs plan` at base `ed87438`:
 
 ```
-targets: cache.ts, classifier-semantics.ts, inline-override.ts, reliability.ts, reliability-v2.ts, routing.ts, scripts/toolbox.mjs, modules/rules/rules.ts, modules/rules/safety.ts, modules/strategies/selection.ts
-matrix legs: 10 (concurrency 4)
-projected wall clock: 25.6m of the 60m planning budget, 2 wave(s) of 10 leg(s) across 8 lanes (per-leg hard bound 48m)
+targets: cache.ts, classifier-semantics.ts, inline-override.ts, reliability.ts, reliability-v2.ts, routing.ts, scripts/toolbox.mjs, modules/commands/catalog.ts, modules/rules/rules.ts, modules/rules/safety.ts, modules/strategies/selection.ts
+matrix legs: 11 (concurrency 4)
+projected wall clock: 25.6m of the 60m planning budget, 2 wave(s) of 11 leg(s) across 8 lanes (per-leg hard bound 48m)
 the projection is a planning objective, not a deadline: GitHub enforces no workflow-wide wall clock
   cache.ts: mutate cache.ts
   classifier-semantics.ts: mutate classifier-semantics.ts
@@ -67,13 +68,14 @@ the projection is a planning objective, not a deadline: GitHub enforces no workf
   reliability-v2.ts: mutate reliability-v2.ts
   routing.ts: mutate routing.ts
   scripts/toolbox.mjs: mutate scripts/toolbox.mjs
+  modules/commands/catalog.ts: mutate modules/commands/catalog.ts
   modules/rules/rules.ts: mutate modules/rules/rules.ts
   modules/rules/safety.ts: mutate modules/rules/safety.ts
   modules/strategies/selection.ts: mutate modules/strategies/selection.ts
 ```
 
-Sharding is currently unused. Ten legs fit in two waves across eight lanes, so
-the plan projects 25.6 minutes. The machinery stays because a future module can
+Sharding is currently unused. Eleven legs fit in two waves across eight lanes,
+so the plan projects 25.6 minutes. The machinery stays because a future module can
 outgrow the budget. The plan switches to shards automatically when a module
 outgrows it.
 
@@ -114,19 +116,19 @@ result, this calculation is a projection assumption, not a dispatch guarantee. A
 different order can take longer than the projection. The previous formula was
 `max(leg) + reserve`. That formula assumed that every leg started at the same
 time. It is exact only while the leg count is at or below the lane count. With
-four shards per target the plan produces 40 legs. The plan lists the legs of the
+four shards per target the plan produces 44 legs. The plan lists the legs of the
 large modules last, so under the modeled order they start after the earlier
 waves drain:
 
 ```
-node mutation/workflow.mjs plan            # SHARDS=4
-targets: cache.ts, classifier-semantics.ts, inline-override.ts, reliability.ts, reliability-v2.ts, routing.ts, scripts/toolbox.mjs, modules/rules/rules.ts, modules/rules/safety.ts, modules/strategies/selection.ts
-matrix legs: 40 (concurrency 4)
-projected wall clock: 17.1m of the 60m planning budget, 5 wave(s) of 40 leg(s) across 8 lanes (per-leg hard bound 48m)
+SHARDS=4 node mutation/workflow.mjs plan
+targets: cache.ts, classifier-semantics.ts, inline-override.ts, reliability.ts, reliability-v2.ts, routing.ts, scripts/toolbox.mjs, modules/commands/catalog.ts, modules/rules/rules.ts, modules/rules/safety.ts, modules/strategies/selection.ts
+matrix legs: 44 (concurrency 4)
+projected wall clock: 17.4m of the 60m planning budget, 6 wave(s) of 44 leg(s) across 8 lanes (per-leg hard bound 48m)
 ```
 
-`max(leg) + reserve` gives 15.4m. The difference is the wait before the plan
-dispatches the long legs. A test asserts that `MATRIX.maxParallel` matches
+The old `max(leg) + reserve` formula counts only the longest leg and the
+reserve. The difference is the wait before the plan dispatches the long legs. A test asserts that `MATRIX.maxParallel` matches
 `strategy.max-parallel` in the workflow. As a result, the two values cannot
 drift apart.
 
@@ -616,7 +618,7 @@ A first dispatch is useful in all cases, because it calibrates
 
 ## Local runs
 
-Prerequisites: Node (24 in CI) and Bun 1.4.0. Six of the seven targets run
+Prerequisites: Node (24 in CI) and Bun 1.4.0. Six of the seven central targets run
 under `bun test`, which is the default runner, so `bun` must be on `PATH`. The
 workflow installs it with `oven-sh/setup-bun`. `routing.ts` uses the TAP runner
 (Node) and does not need Bun. There is no flag to pick a runner for one invocation. The
@@ -755,7 +757,7 @@ Stryker copies the tree into `.stryker-tmp/`. Four items matter:
 ## Limitations
 
 - Coverage granularity depends on the runner. Bun attributes coverage per test,
-  and the TAP fallback attributes it per test file. Six of the seven targets use
+  and the TAP fallback attributes it per test file. Six of the seven central targets use
   Bun. `routing.ts` uses TAP because its verdict depends on the regex engine.
 - Concurrency has almost no gain. Under TAP, throughput measured 1.61 s/mutant at
   6 workers and 1.67 at 4 (ratio 0.97). The cost was process startup for each

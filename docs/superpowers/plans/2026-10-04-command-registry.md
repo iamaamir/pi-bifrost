@@ -1,5 +1,7 @@
 # Command Registry Implementation Plan
 
+> **Historical record — completed.** Delivered by merged [PR #21](https://github.com/iamaamir/pi-bifrost/pull/21) on 2026-10-05. The task steps and sub-skill instructions below are the original plan. They do not describe current work.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make each command's description and argument hint have exactly one owner, so a route physically cannot carry a stale copy.

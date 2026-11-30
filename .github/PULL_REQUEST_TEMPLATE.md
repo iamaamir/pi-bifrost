@@ -50,6 +50,9 @@ what it catches that the others do not:
 ## Verification
 
 <!--
-Commands run and their results. `npm test` and `npm run typecheck` are the
-floor; name any check you could not run and why.
+Commands run and their results. `npm run test:quick` (typecheck plus the default
+local tier) is the floor. Add affected tests outside that tier and applicable
+fast quality checks. See the local feedback and CI qualification section of
+[`docs/testing-coverage.md`](../docs/testing-coverage.md#local-feedback-and-ci-qualification).
+Name any check you could not run and why.
 -->

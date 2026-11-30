@@ -289,11 +289,17 @@ test("Pi compatibility uses explicit matrix pins with an isolated install", () =
   const block = compatibilityJobs["pi-compatibility"];
   const matrix = block.match(/strategy:\n[\t ]*fail-fast[^\n]*\n[\t ]*matrix:\n[\t ]*pi:\n((?:[\t ]+- .+\n)+)/u);
   assert.ok(matrix, "compatibility matrix must declare pi pins");
-  assert.deepEqual([...matrix[1].matchAll(/^[\t ]+- "([^"]+)"$/gmu)].map((entry) => entry[1]), ["1.3.0", "1.4.0"]);
+  assert.deepEqual([...matrix[1].matchAll(/^[\t ]+- "([^"]+)"$/gmu)].map((entry) => entry[1]), ["1.0.1", "1.3.0", "1.4.0"]);
   assert.match(block, /npm install --no-save --package-lock=false/u, "install must not edit tracked dependency files");
   assert.match(block, /if \[ "\$PI_VERSION" != "1\.4\.0" \]; then\n[\s\S]*?npm install[\s\S]*?\n          fi/u, "baseline must retain npm ci locked transitive dependencies");
   assert.match(block, /@earendil-works\/pi-ai@\$PI_VERSION/u);
-  assert.match(block, /@earendil-works\/pi-coding-agent@\$PI_VERSION/u);
+  for (const name of ["pi-ai", "pi-coding-agent", "pi-agent-core", "pi-codemode", "pi-mcp", "pi-telemetry", "pi-tui"]) {
+    assert.ok(block.includes(`@earendil-works/${name}@$PI_VERSION`), `missing exact family pin: ${name}`);
+  }
+  assert.match(block, /if \[ "\$PI_VERSION" = "1\.0\.1" \]; then\n[\s\S]*?@earendil-works\/chord@\$PI_VERSION/u);
+  const validate = block.indexOf("npm query '*' --json | node scripts/check-pi-compatibility.mjs");
+  assert.ok(validate >= 0 && validate < block.indexOf("npm run typecheck"), "installed graph validation must precede behavioral tests");
+  assert.match(block, /shell: bash/u, "pipe failures must fail the validation step");
   assert.doesNotMatch(block, /@(latest|\*|next|beta)/u, "compatibility installs must not float");
   assert.match(block, /git status --porcelain/u, "the job must prove tracked files stayed untouched");
   assert.match(block, /npm run typecheck\n/u);
@@ -349,10 +355,10 @@ test("the schedule is bounded to one daily run and needs no secrets", () => {
 test("verification campaign docs state the default-branch schedule boundary", () => {
   const doc = readFileSync(new URL("../docs/verification-campaign.md", import.meta.url), "utf8");
   assert.match(doc, /default branch/u, "docs must explain where scheduled runs execute");
-  assert.match(doc, /Scheduled workflows will only run\s+on the default branch/u, "docs must quote the only-default-branch rule");
-  assert.match(doc, /`v2` is not the default branch/u, "docs must state that v2 is not the default branch");
-  assert.match(doc, /pending/u, "docs must state pending activation");
-  assert.match(doc, /no\s+active\s+cron/u, "docs must not claim a live nightly run");
+  assert.match(doc, /GitHub runs\s+scheduled workflows from the default\s+branch/u, "docs must quote the only-default-branch rule");
+  assert.match(doc, /cron: "23 4 \* \* \*"/u, "docs must state the configured cron");
+  assert.match(doc, /configured trigger, not\s+proof of a completed run/u, "docs must distinguish configuration from execution");
+  assert.match(doc, /Check the Actions history/u, "docs must point to execution history");
 });
 
 test("reliability campaign includes the receipt state machine", () => {
