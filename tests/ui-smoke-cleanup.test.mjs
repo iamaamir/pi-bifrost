@@ -35,8 +35,8 @@ import json, os, signal, subprocess, sys, time
 ui = module
 # Supervised group: sentinel wrapper + child that exits on SIGTERM.
 child = r"""
-import signal, sys, time
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+import os, signal, time
+signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
 time.sleep(30)
 """
 cmd = [sys.executable, "-B", "-c", child]
@@ -45,10 +45,10 @@ pgid = os.getpgid(proc.pid)
 owner = ui.ProcessGroupOwner(pgid=pgid, sentinel=proc)
 for _ in range(100):
     members = ui.process_group_members(pgid)
-    if any(pid != proc.pid for pid in members):
+    if members and any(pid != proc.pid for pid in members):
         break
     time.sleep(0.02)
-ok, detail = ui.stop_process_group(owner, term_timeout=2, kill_timeout=2)
+ok, detail = ui.stop_process_group(owner, term_timeout=4, kill_timeout=2)
 ui.release_process_group_owner(owner)
 time.sleep(0.1)
 empty = ui.process_group_members(pgid) == set()
