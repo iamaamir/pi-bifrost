@@ -2289,6 +2289,18 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     }
   }
 
+  function continuationReceiptActive(ctx: ExtensionContext, boundary: AutoUserBoundary, receipt: AutoDispatchReceipt): boolean {
+    const owner = v2Receipts.forSession(ctx.sessionManager);
+    return !receipt.finalizing && !receipt.finalized && !receipt.renewalFailed
+      && !ctx.signal?.aborted && receipt.store === state.reliabilityV2Store
+      && receipt.configGeneration === (state.configGeneration ?? 0)
+      && receipt.branchEpoch === owner.branchEpoch && receipt.manualGeneration === owner.manualGeneration
+      && owner.receipts.get(boundary.entryId) === receipt
+      && receipt.userMessage.deref() === boundary.message
+      && receipt.sessionId === boundary.sessionId && autoBoundaryStillActive(ctx, boundary)
+      && Date.now() < receipt.proofUntil;
+  }
+
   function startV2Heartbeat(ctx: ExtensionContext, receipt: AutoDispatchReceipt): void {
     if (receipt.leases.length === 0 || receipt.timer) return;
     receipt.timer = setInterval(() => { void renewV2Receipt(ctx, receipt).catch(() => { receipt.renewalFailed = true; }); }, V2_RENEW_INTERVAL_MS);
@@ -2949,6 +2961,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             rejectionCategory = "receipt_stale";
             throw new Error("Bifrost reliability v2 receipt is stale or expired; this continuation was not sent. Start a new user turn.");
           }
+          if (!continuationReceiptActive(ctx, autoBoundary, dispatchReceipt)) {
+            rejectionCategory = "receipt_invalid";
+            throw new Error("Bifrost reliability v2 receipt is no longer valid; the continuation was not sent.");
+          }
           dispatchReceipt.outcome = undefined;
         }
       }
@@ -2989,6 +3005,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         begin: (key) => trackerFor(ctx).begin(key),
         release: (key) => trackerFor(ctx).release(key),
       });
+      const assertContinuationReceipt = () => {
+        if (!autoBoundary || !dispatchReceipt || !continuationReceiptActive(ctx, autoBoundary, dispatchReceipt)) {
+          terminalRouteCategory = "receipt_invalid";
+          throw new Error("Bifrost reliability v2 receipt is no longer valid; the continuation was not sent.");
+        }
+      };
       const route = createVirtualRoute({
         overrides: overrideFor(ctx),
         fallback: () => routeFailure?.explicitBoundary || v2Active ? undefined : lastDispatchedPhysical(ctx) ?? (state.config.default ? resolveForTier(ctx, state.config.default, undefined, false, undefined, turnSignInExclusions).resolution.selected : undefined),
@@ -3285,6 +3307,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           return model;
         },
         onDispatch: (model, thinkingLevel, intent) => {
+          if (v2Active && request.reason !== "user") assertContinuationReceipt();
           if (classifierDispatchGuardEnabled
             && (classifierDispatchGeneration === undefined || !classifierDispatchSession
               || !classifierSessionIsCurrent(ctx.sessionManager, classifierDispatchSession, classifierDispatchGeneration))) {
@@ -3433,20 +3456,29 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             startV2Heartbeat(ctx, receipt);
             return;
           }
-          const receipt = dispatchReceipt;
-          const pool = receipt ? state.config.models?.[receipt.tier] : undefined;
-          const bindingStillConfigured = receipt && pool !== undefined && findCandidates(ctx, pool).some((candidate) => modelKey(candidate) === receipt.modelKey);
-          if (!receipt || receipt.modelKey !== modelKey(model) || receipt.renewalFailed
-            || Date.now() >= receipt.proofUntil || !autoBoundarySessionManualBranchActive(ctx, boundary) || !bindingStillConfigured) {
+          assertContinuationReceipt();
+          const receipt = dispatchReceipt!;
+          const pool = state.config.models?.[receipt.tier];
+          const bindingStillConfigured = pool !== undefined && findCandidates(ctx, pool).some((candidate) => modelKey(candidate) === receipt.modelKey);
+          if (receipt.modelKey !== modelKey(model) || !bindingStillConfigured) {
             terminalRouteCategory = "receipt_invalid";
             throw new Error("Bifrost reliability v2 receipt is no longer valid; the continuation was not sent.");
           }
-          receipt.providerTrialClaim = await claimProviderDispatch(ctx, model);
+          const claim = await claimProviderDispatch(ctx, model);
+          if (!continuationReceiptActive(ctx, boundary, receipt)) {
+            if (claim && receipt.providerTrialClaim !== claim) {
+              try { await finishProviderDispatch(ctx, receipt.modelKey, undefined, false, claim); }
+              catch { /* preserve the stale-receipt rejection */ }
+            }
+            assertContinuationReceipt();
+          }
+          receipt.providerTrialClaim = claim;
           if (receipt.providerTrialClaim?.renewalFailed) {
             terminalRouteCategory = "provider_trial_renewal_failed";
             throw new Error("Bifrost provider recovery-trial renewal failed; the continuation was not sent.");
           }
           await renewV2Receipt(ctx, receipt);
+          assertContinuationReceipt();
           if (receipt.providerTrialClaim?.renewalFailed) {
             terminalRouteCategory = "provider_trial_renewal_failed";
             throw new Error("Bifrost provider recovery-trial renewal failed; the continuation was not sent.");
