@@ -172,7 +172,11 @@ source; the module itself owns no random state.
 
 The strategy type and metric/selection functions remain available through the existing
 `routing.ts` compatibility boundary, which preserves its published host-model signatures.
-`config.ts` re-exports `ALL_STRATEGIES`. Configuration names and defaults are unchanged.
+Issue #355 keeps both compatibility re-exports: `routing.ts` re-exports `RoutingStrategy`
+because the packed consumer test imports it from that subpath, and `config.ts` re-exports
+`ALL_STRATEGIES` because `pi-bifrost/config.ts` is a published subpath with possible
+installed callers beyond this repository. New code should import from
+`modules/strategies/selection.ts`. Configuration names and defaults are unchanged.
 
 ## Verification
 

@@ -19,6 +19,8 @@ import {
 // `RoutingModelBase`, so the published signatures compiled consumers import do
 // not change with the capability's wider structural input; the generic keeps
 // the caller's candidate type (and its extra fields) through inference.
+// #355 keeps this type re-export: the packed consumer test imports it from
+// `pi-bifrost/dist/router/routing.js` to pin the `selectModel` signature.
 export type { RoutingStrategy };
 
 /**
