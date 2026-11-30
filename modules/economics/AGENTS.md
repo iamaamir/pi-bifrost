@@ -12,10 +12,12 @@ Local boundaries:
   runtime, configuration loading, tests, scripts or fixtures. Sibling module imports are
   allowed only inside the module, as `contracts.ts` does for scope and authority types.
 - Own canonical economic contract types, scope shapes and matching, the declared authority
-  order, validated-policy normalization and the domain deep-freeze helper. Nothing else.
-- Reserve decisions, billing projection, publication, observation freshness, source
-  precedence, conflict resolution, validation, reconciliation and dispatch stay with their
-  owners. `sameScope` belongs to reconciliation and is not `matchScope`; do not merge them.
+  order, strict policy validation, validated-policy normalization and the domain deep-freeze helper.
+- Preserve strict policy validation's diagnostic order, safe detail, own-key checks and policy
+  purpose requirements. Do not add a validation bypass.
+- Reserve decisions, billing projection, publication, observation and snapshot validation, freshness,
+  source precedence, conflict resolution, reconciliation and dispatch stay with their owners.
+  `sameScope` belongs to reconciliation and is not `matchScope`; do not merge them.
 - Do not move reconciliation here while it calls the root publisher. There is no reverse
   import and no injected publisher.
 - Do not implement allowance-aware graceful degradation (pressure preference) here. It is not
@@ -31,8 +33,6 @@ Local boundaries:
 Verify with:
 
 ```
-node --test --experimental-strip-types modules/economics/tests/scope.test.ts \
-  modules/economics/tests/authority.test.ts modules/economics/tests/normalize.test.ts \
-  modules/economics/tests/immutability.test.ts
+node --test --experimental-strip-types modules/economics/tests/*.test.ts
 npm run typecheck
 ```
