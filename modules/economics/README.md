@@ -3,8 +3,7 @@
 Economics is Bifrost's shared economic infrastructure. It owns contract types, scope matching,
 the declared source-authority order, strict policy validation, observation and snapshot shape
 validation, pure observation publication and watermark progression, snapshot reconciliation,
-validated-policy normalization and the copy/freeze helper. Reserve evaluation and billing
-projection remain with their existing root owners.
+validated-policy normalization and the copy/freeze helper, and reserve evaluation. Billing projection remains with its root owner.
 
 Allowance-aware graceful degradation ("dimout") is a future, optional consumer of these contracts.
 It is **not implemented** here or anywhere in Stage A: nothing in this module observes live usage,
@@ -24,10 +23,10 @@ Economics owns:
 - pure snapshot publication, prior-signal comparison and monotonic watermark progression
 - pure snapshot reconciliation: source/scope binding compatibility, quarantine, compatible fact
   and watermark retention, and ordered replay of configured observations
+- reserve evaluation: context checks, effective tier rules, allowance-window selection and rule outcomes
 - normalized-policy copying, safe signal cloning and the domain deep-freeze helper
 
-It does not own: configuration loading, schema checks, storage or freshness policy, source
-precedence, conflict resolution, reserve decisions, billing projection, candidate eligibility,
+It does not own: configuration loading, schema checks, storage, billing projection, candidate eligibility,
 dispatch, lifecycle, retries or pressure behavior. The root configuration layer owns loading and
 validating static observations; it calls the Economics reconciler to construct the next snapshot.
 
@@ -47,6 +46,9 @@ flowchart LR
   root --> snapshotValidation["snapshot-validation"]
   root --> validationPrimitives["validation-primitives"]
   root --> publication
+  root --> reserveEvaluation["reserve-evaluation"]
+  reserveEvaluation --> allowanceWindowSelection["allowance-window-selection"] & scope & policyValidation & snapshotValidation & validationPrimitives
+  allowanceWindowSelection --> contracts & authority & validationPrimitives
   policyValidation --> contracts & authority & scope & validationPrimitives
   observationValidation --> contracts & validationPrimitives
   snapshotValidation --> contracts & observationValidation & policyValidation & validationPrimitives
@@ -136,10 +138,15 @@ rejection it returns the exact input snapshot reference. On acceptance it return
 frozen snapshot and leaves all caller-owned data unchanged. It does not load configuration, persist
 facts, fetch live usage or make routing decisions.
 
+Reserve evaluation reports admission without dispatching. Window selection checks freshness,
+then uses explicit source order if present; otherwise it compares facts at the highest authority.
+Requested and evaluated tier rules use the stricter reserve and unknown handling. Observe mode
+reports the same rule outcomes without changing admission.
+
 ## Compatibility
 
 `config.ts` still exports `EconomicConfig`; `economic-signals.ts` still exports `validateEconomicPolicy`
-and the other moved types; `economic-preferences.ts` still exports `PreferredBillingClass`; and `economic-config.ts`
+and the other moved types, `evaluateReserves` and `hasHardEconomicAdmission`; `economic-preferences.ts` still exports `PreferredBillingClass`; and `economic-config.ts`
 still exports `normalizeEconomicPolicy`, `reconcileEconomicSnapshot` and
 `EconomicSnapshotReconciliation`. Existing imports keep resolving through those re-exports.
 

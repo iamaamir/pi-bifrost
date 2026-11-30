@@ -7,7 +7,7 @@
 // fixture config; expected pools come from the independent oracle below, never
 // from production code.
 //
-// Controlled fault: the final case copies index.ts/routing.ts/economic-signals.ts
+// Controlled fault: the final case copies the root TypeScript and Economics module graph
 // into a private scratch tree, flips the reserve equality guard (`<=` -> `<`)
 // there, and proves the named equality assertion turns RED. The committed
 // index.ts must stay byte-identical to the copy captured when the module loaded.
@@ -25,6 +25,7 @@ import bifrostExtension from "../../index.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const PRODUCTION_INDEX_SHA256 = createHash("sha256").update(readFileSync(join(ROOT, "index.ts"), "utf8")).digest("hex");
+const RESERVE_EVALUATION_PATH = "modules/economics/reserve-evaluation.ts";
 const RESERVE_EQUALITY_GUARD = "remainingRatio <= rule.reserveRatio";
 
 function sha256(text) {
@@ -201,14 +202,27 @@ async function assertReserveEqualityRejects(harness) {
 function createIsolatedCopy(prefix) {
   const scratch = mkdtempSync(join(tmpdir(), prefix));
   for (const entry of readdirSync(ROOT)) {
-    if (["node_modules", "index.ts", "routing.ts", "economic-signals.ts"].includes(entry)) continue;
-    symlinkSync(join(ROOT, entry), join(scratch, entry));
+    const source = join(ROOT, entry);
+    const target = join(scratch, entry);
+    // Keep root importers and Economics in the same private module graph.
+    if (entry === "modules" || entry.endsWith(".ts")) cpSync(source, target, { recursive: true });
+    else symlinkSync(source, target);
   }
-  symlinkSync(join(ROOT, "node_modules"), join(scratch, "node_modules"));
-  cpSync(join(ROOT, "index.ts"), join(scratch, "index.ts"));
-  cpSync(join(ROOT, "routing.ts"), join(scratch, "routing.ts"));
-  cpSync(join(ROOT, "economic-signals.ts"), join(scratch, "economic-signals.ts"));
   return scratch;
+}
+
+async function assertReserveEqualityInCopy(scratch) {
+  const extension = (await import(pathToFileURL(join(scratch, "index.ts")).href)).default;
+  const harness = makeHarness(
+    baseConfig(reserveEconomics({ observations: [ratioObservation({ remaining: 0.2 })] })),
+    [makeModel("fixture", "a")],
+    { extension },
+  );
+  try {
+    await assertReserveEqualityRejects(harness);
+  } finally {
+    harness.cleanup();
+  }
 }
 
 // ── Network fence ──────────────────────────────────────────────────────────
@@ -391,29 +405,20 @@ describe("G06 economic policy acceptance", { timeout: 60_000 }, () => {
   it("fails the named reserve-equality assertion under a hard-filter-bypass fault in an isolated copy", async () => {
     const pristineIndex = readFileSync(join(ROOT, "index.ts"), "utf8");
     const pristineRouting = readFileSync(join(ROOT, "routing.ts"), "utf8");
-    const pristineSignals = readFileSync(join(ROOT, "economic-signals.ts"), "utf8");
+    const pristineReserve = readFileSync(join(ROOT, RESERVE_EVALUATION_PATH), "utf8");
     assert.equal(sha256(pristineIndex), PRODUCTION_INDEX_SHA256, "must be unchanged since this test module loaded");
     const pristineScratch = createIsolatedCopy("bifrost-g06-economic-pristine-");
     const mutantScratch = createIsolatedCopy("bifrost-g06-economic-mutant-");
+    let restoredScratch;
     try {
       // GREEN: the pristine copy must satisfy the same named assertion.
-      const pristineExtension = (await import(pathToFileURL(join(pristineScratch, "index.ts")).href)).default;
-      const pristineHarness = makeHarness(
-        baseConfig(reserveEconomics({ observations: [ratioObservation({ remaining: 0.2 })] })),
-        [makeModel("fixture", "a")],
-        { extension: pristineExtension },
-      );
-      try {
-        await assertReserveEqualityRejects(pristineHarness);
-      } finally {
-        pristineHarness.cleanup();
-      }
+      await assertReserveEqualityInCopy(pristineScratch);
 
       // MUTATE: hard-filter bypass — equality is admitted instead of rejected.
-      const mutantSignals = pristineSignals.replace(RESERVE_EQUALITY_GUARD, "remainingRatio < rule.reserveRatio");
-      assert.notEqual(mutantSignals, pristineSignals, "the reserve equality guard anchor must exist in economic-signals.ts");
-      writeFileSync(join(mutantScratch, "economic-signals.ts"), mutantSignals);
-      assert.notEqual(sha256(mutantSignals), sha256(pristineSignals), "the mutant source must differ from the pristine source");
+      const mutantReserve = pristineReserve.replace(RESERVE_EQUALITY_GUARD, "remainingRatio < rule.reserveRatio");
+      assert.notEqual(mutantReserve, pristineReserve, "the reserve equality guard anchor must exist in reserve-evaluation.ts");
+      writeFileSync(join(mutantScratch, RESERVE_EVALUATION_PATH), mutantReserve);
+      assert.notEqual(sha256(mutantReserve), sha256(pristineReserve), "the mutant source must differ from the pristine source");
 
       // RED: a fresh module graph must fail the named assertion meaningfully.
       const mutatedExtension = (await import(pathToFileURL(join(mutantScratch, "index.ts")).href)).default;
@@ -433,14 +438,19 @@ describe("G06 economic policy acceptance", { timeout: 60_000 }, () => {
       }
 
       // RESTORE: the mutant scratch copy returns to the pristine bytes.
-      writeFileSync(join(mutantScratch, "economic-signals.ts"), pristineSignals);
-      assert.equal(sha256(readFileSync(join(mutantScratch, "economic-signals.ts"), "utf8")), sha256(pristineSignals));
+      writeFileSync(join(mutantScratch, RESERVE_EVALUATION_PATH), pristineReserve);
+      assert.equal(sha256(readFileSync(join(mutantScratch, RESERVE_EVALUATION_PATH), "utf8")), sha256(pristineReserve));
+      // Use a fresh path so ESM cannot reuse the cached mutant.
+      restoredScratch = createIsolatedCopy("bifrost-g06-economic-restored-");
+      cpSync(join(mutantScratch, RESERVE_EVALUATION_PATH), join(restoredScratch, RESERVE_EVALUATION_PATH));
+      await assertReserveEqualityInCopy(restoredScratch);
     } finally {
       rmSync(pristineScratch, { recursive: true, force: true });
       rmSync(mutantScratch, { recursive: true, force: true });
+      if (restoredScratch) rmSync(restoredScratch, { recursive: true, force: true });
     }
     assert.equal(sha256(readFileSync(join(ROOT, "index.ts"), "utf8")), PRODUCTION_INDEX_SHA256, "the committed index.ts must be untouched");
     assert.equal(sha256(readFileSync(join(ROOT, "routing.ts"), "utf8")), sha256(pristineRouting));
-    assert.equal(sha256(readFileSync(join(ROOT, "economic-signals.ts"), "utf8")), sha256(pristineSignals));
+    assert.equal(sha256(readFileSync(join(ROOT, RESERVE_EVALUATION_PATH), "utf8")), sha256(pristineReserve));
   });
 });
