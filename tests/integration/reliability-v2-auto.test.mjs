@@ -345,12 +345,17 @@ const nativePolicyCases = [
     prompts: ["quick native-policy request"], expected: [nativeA, nativeB], success: true },
   { name: "automatic strict fallback cannot widen", models: { quick: [nativeA], general: [nativeB] },
     tierPolicies: { quick: { fallbackTiers: [] } }, expected: [nativeA], success: false },
-  { name: "successful alternate becomes next-turn affinity anchor", models: { quick: [nativeA, nativeB] },
+  // Use a retryable failure without a provider pause so affinity and the next
+  // turn's host budget, rather than cooldown eligibility, determine the route.
+  { name: "successful alternate becomes next-turn affinity anchor", models: { quick: ["fake/fail", nativeB] },
     affinity: { mode: "retain-within-tier" }, prompts: ["native-policy first", "native-policy second"],
-    expected: [nativeA, nativeB, nativeB], success: true },
-  { name: "new turn receives fresh host retry budget without affinity", models: { quick: [nativeA, nativeB] },
+    expected: ["fake/fail", nativeB, nativeB], success: true, ratePaused: false },
+  { name: "new turn receives fresh host retry budget without affinity", models: { quick: ["fake/fail", nativeB] },
     affinity: { mode: "off" }, prompts: ["native-policy first", "native-policy second"],
-    expected: [nativeA, nativeB, nativeA, nativeB], success: true },
+    expected: ["fake/fail", nativeB, "fake/fail", nativeB], success: true, ratePaused: false },
+  { name: "explicit tier alternate does not establish automatic affinity", models: { quick: ["fake/fail", nativeB] },
+    affinity: { mode: "retain-within-tier" }, prompts: ["quick native-policy first", "native-policy second"],
+    expected: ["fake/fail", nativeB, "fake/fail", nativeB], success: true, ratePaused: false },
 ];
 
 function writeNativePolicyFixture(home, work, port, mode, scenario) {
