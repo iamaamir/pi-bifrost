@@ -1,9 +1,9 @@
-# Economics: shared economic contracts and matching
+# Economics: shared economic contracts and validation
 
 Economics is Bifrost's shared economic infrastructure. It owns the contract types, scope matching,
-the declared source-authority order, validated-policy normalization and the copy/freeze helper used
-by reserve evaluation, billing projection, publication and reconciliation. Those consumers keep
-their own decisions at root; this module holds no routing, admission or freshness policy.
+the declared source-authority order, strict policy validation, validated-policy normalization and
+the copy/freeze helper. Reserve evaluation, billing projection, publication and reconciliation
+still make their decisions in the root modules.
 
 Allowance-aware graceful degradation ("dimout") is a future, optional consumer of these contracts.
 It is **not implemented** here or anywhere in Stage A: nothing in this module observes live usage,
@@ -18,10 +18,11 @@ Economics owns:
   validation, publication and evaluation results
 - the scope shapes and the single scope-to-candidate matching policy (`matchScope`)
 - the authority vocabulary and its fixed order (`AUTHORITY_RANK`)
+- strict policy validation, including source-order and tier-override bindings
 - normalized-policy copying and the domain deep-freeze helper
 
-It does not own: configuration loading, schema or policy validation, observation storage and
-freshness, period ordering, conflict resolution, configured source precedence, reserve decisions,
+It does not own: configuration loading, schema checks, observation or snapshot validation, storage
+and freshness, period ordering, conflict resolution, applying source precedence, reserve decisions,
 billing projection, publication, reconciliation orchestration, candidate eligibility, dispatch,
 lifecycle, retries or pressure behavior. Dimout pressure rules belong to the future Stage B
 consumer, not to this capability.
@@ -36,6 +37,10 @@ flowchart LR
   root --> authority
   root --> normalize
   root --> immutability
+  root --> policyValidation["policy-validation"]
+  root --> validationPrimitives["validation-primitives"]
+  policyValidation --> contracts & authority & scope & validationPrimitives
+  validationPrimitives --> contracts & scope
   contracts --> scope
   contracts --> authority
   normalize --> contracts
@@ -97,13 +102,16 @@ while `"ignore"` leaves the candidate eligible.
 
 `normalizeEconomicPolicy` copies a validated configuration into the core reserve-policy DTO, drops
 config-only observations, and deep-freezes the copy. It never freezes caller-owned configuration or
-observation records and performs no validation. The contract types are types only; this capability
-adds no runtime shape checking.
+observation records and performs no validation.
+
+`validateEconomicPolicy` returns ordered diagnostics without making routing decisions. It rejects
+account scopes unless the caller enables account dispatch. In `policy` mode, an empty admission
+list requires a valid billing preference.
 
 ## Compatibility
 
-`config.ts` still exports `EconomicConfig`; `economic-signals.ts` still exports the other moved
-types; `economic-preferences.ts` still exports `PreferredBillingClass`; and `economic-config.ts`
+`config.ts` still exports `EconomicConfig`; `economic-signals.ts` still exports `validateEconomicPolicy`
+and the other moved types; `economic-preferences.ts` still exports `PreferredBillingClass`; and `economic-config.ts`
 still exports `normalizeEconomicPolicy`. Existing imports keep resolving through those re-exports.
 
 The files ship through the existing `modules/**/*.ts` packlist, so they are importable from the
@@ -114,9 +122,7 @@ supported Router SDK surface (`pi-bifrost/router`) is unchanged.
 ## Verification
 
 ```
-node --test --experimental-strip-types modules/economics/tests/scope.test.ts \
-  modules/economics/tests/authority.test.ts modules/economics/tests/normalize.test.ts \
-  modules/economics/tests/immutability.test.ts
+node --test --experimental-strip-types modules/economics/tests/*.test.ts
 npm run typecheck
 ```
 
@@ -125,8 +131,6 @@ quick and full tiers discover them through the module test globs.
 
 ## Extending or replacing
 
-To add a scope kind, update the `EconomicScope` union and `matchScope` here, then update the
-configuration schema and policy validation in their existing owners. Preserve the account-scope
-outcomes, provider-first precedence and authority order. Do not move freshness, source precedence,
-conflict resolution, validation, reconciliation orchestration or pressure decisions into this
-capability. See [AGENTS.md](AGENTS.md).
+To add a scope kind, update the `EconomicScope` union, `matchScope` and strict policy validation here,
+then update the configuration schema in its existing owner. Preserve the account-scope outcomes,
+provider-first precedence and authority order. See [AGENTS.md](AGENTS.md).

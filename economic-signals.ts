@@ -1,11 +1,11 @@
 import { AUTHORITY_RANK } from "./modules/economics/authority.ts";
+import { validateEconomicPolicy } from "./modules/economics/policy-validation.ts";
+import { MAX_ID, MAX_SCOPE_ALIASES, boundedId, canonicalModelId, diagnostic, safeDiagnosticId, validScope } from "./modules/economics/validation-primitives.ts";
 import {
   type AllowanceWindow,
   type EconomicDiagnostic,
-  type EconomicPreference,
   type EconomicSignal,
   type EconomicSnapshot,
-  type EconomicSource,
   type EconomicValidationResult,
   type EconomicWindowWatermark,
   type EvaluateReservesInput,
@@ -18,7 +18,7 @@ import {
   type UnknownHandling,
 } from "./modules/economics/contracts.ts";
 import { deepFreeze } from "./modules/economics/immutability.ts";
-import { matchScope, type DispatchScope, type EconomicHostCapabilities, type EconomicScope } from "./modules/economics/scope.ts";
+import { matchScope, type DispatchScope, type EconomicScope } from "./modules/economics/scope.ts";
 
 // Compatibility boundary: canonical definitions live in modules/economics.
 export type { EconomicAuthority } from "./modules/economics/authority.ts";
@@ -45,56 +45,21 @@ export type {
   UnknownHandling,
 } from "./modules/economics/contracts.ts";
 export type { DispatchScope, EconomicHostCapabilities, EconomicScope } from "./modules/economics/scope.ts";
+export { validateEconomicPolicy } from "./modules/economics/policy-validation.ts";
 
-const MAX_SOURCES = 16;
 const MAX_SIGNALS = 256;
 const MAX_WINDOWS_PER_SIGNAL = 16;
 const MAX_WATERMARKS = MAX_SIGNALS * MAX_WINDOWS_PER_SIGNAL;
-const MAX_ADMISSION_RULES = 128;
-const MAX_SCOPE_ALIASES = 64;
-const MAX_ID = 128;
-const MAX_PROVIDER_MODEL_ID = 256;
 const MAX_CURRENCY_CODE = 3;
 const MAX_DATE_EPOCH = 8.64e15;
-const REPAIR_POLICY = "Check the local economic source, scope, and admission policy.";
 const REPAIR_OBSERVATION = "Discard this observation and request a fresh, correctly ordered source snapshot.";
 
 export function hasHardEconomicAdmission(policy: ReservePolicy | undefined): boolean {
   return policy?.mode === "policy" && Array.isArray(policy.admission) && policy.admission.length > 0;
 }
 
-function validEconomicPreference(value: unknown): value is EconomicPreference {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const preference = value as Record<string, unknown>;
-  return Object.keys(preference).length === 1
-    && Object.hasOwn(preference, "billingClass")
-    && ["subscription", "metered", "free"].includes(String(preference.billingClass));
-}
-
 export function emptyEconomicSnapshot(): EconomicSnapshot {
   return { revision: 0, signals: [], watermarks: [] };
-}
-
-function diagnostic(
-  code: string,
-  severity: EconomicDiagnostic["severity"] = "error",
-  detail: Partial<Pick<EconomicDiagnostic, "sourceId" | "scopeRef" | "windowId" | "ruleId">> = {},
-  repair = REPAIR_POLICY,
-): EconomicDiagnostic {
-  const safeDetail: { sourceId?: string; scopeRef?: string; windowId?: string; ruleId?: string } = {};
-  if (safeDiagnosticId(detail.sourceId, MAX_SCOPE_ALIASES)) safeDetail.sourceId = detail.sourceId;
-  if (safeDiagnosticId(detail.scopeRef, MAX_SCOPE_ALIASES)) safeDetail.scopeRef = detail.scopeRef;
-  if (safeDiagnosticId(detail.windowId)) safeDetail.windowId = detail.windowId;
-  if (safeDiagnosticId(detail.ruleId)) safeDetail.ruleId = detail.ruleId;
-  return { code, severity, repair, ...safeDetail };
-}
-
-function boundedId(value: unknown, max = MAX_ID): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= max;
-}
-
-function safeDiagnosticId(value: unknown, max = MAX_ID): value is string {
-  return boundedId(value, max) && /^[A-Za-z0-9._:/-]+$/.test(value);
 }
 
 function ownValue<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
@@ -140,130 +105,8 @@ function safeEpoch(value: unknown): value is number {
   return Number.isSafeInteger(value) && typeof value === "number" && value >= 0 && value <= MAX_DATE_EPOCH;
 }
 
-function canonicalModelId(value: unknown): value is string {
-  if (!boundedId(value, MAX_PROVIDER_MODEL_ID)) return false;
-  const separator = value.indexOf("/");
-  return separator > 0 && separator < value.length - 1
-    && boundedId(value.slice(0, separator), MAX_ID)
-    && boundedId(value.slice(separator + 1), MAX_PROVIDER_MODEL_ID);
-}
-
 function safeRevision(value: unknown): value is number {
   return Number.isSafeInteger(value) && typeof value === "number" && value >= 0;
-}
-
-function validScope(scope: EconomicScope): boolean {
-  if (!scope || typeof scope !== "object") return false;
-  if (scope.kind === "model") return canonicalModelId(scope.model);
-  if (scope.kind === "provider") return boundedId(scope.provider, MAX_ID);
-  return scope.kind === "account"
-    && boundedId(scope.provider, MAX_ID)
-    && boundedId(scope.accountRef, MAX_ID)
-    && boundedId(scope.epoch, MAX_ID);
-}
-
-function validRuleShape(rule: ReserveRule): boolean {
-  return boundedId(rule.id, MAX_ID)
-    && boundedId(rule.scopeRef, MAX_SCOPE_ALIASES)
-    && boundedId(rule.windowId, MAX_ID)
-    && Number.isFinite(rule.reserveRatio)
-    && rule.reserveRatio >= 0
-    && rule.reserveRatio <= 1
-    && (rule.unknown === "block" || rule.unknown === "ignore");
-}
-
-export function validateEconomicPolicy(
-  policy: ReservePolicy,
-  hostCapabilities: EconomicHostCapabilities = { accountDispatch: false },
-): EconomicValidationResult {
-  const diagnostics: EconomicDiagnostic[] = [];
-  if (!policy || (policy.mode !== "observe" && policy.mode !== "policy")) {
-    diagnostics.push(diagnostic("policy.invalid_mode"));
-    return { valid: false, diagnostics };
-  }
-  const scopes = policy.scopes && typeof policy.scopes === "object" && !Array.isArray(policy.scopes) ? policy.scopes : {};
-  const scopeRefs = Object.keys(scopes);
-  if (scopeRefs.length > MAX_SCOPE_ALIASES) diagnostics.push(diagnostic("policy.scope_limit"));
-  if (!policy.scopes || typeof policy.scopes !== "object" || Array.isArray(policy.scopes)) diagnostics.push(diagnostic("policy.invalid_scopes"));
-  for (const [scopeRef, scope] of Object.entries(scopes)) {
-    if (!boundedId(scopeRef, MAX_SCOPE_ALIASES) || !validScope(scope)) diagnostics.push(diagnostic("scope.invalid", "error", { scopeRef }));
-    if (scope?.kind === "account" && !hostCapabilities.accountDispatch) {
-      diagnostics.push(diagnostic("policy.unsupported_account_scope", "error", { scopeRef }));
-    }
-  }
-  if (!Array.isArray(policy.sources) || policy.sources.length > MAX_SOURCES) diagnostics.push(diagnostic("policy.source_limit"));
-  const sourcesById = new Map<string, EconomicSource>();
-  for (const source of Array.isArray(policy.sources) ? policy.sources : []) {
-    if (!source || typeof source !== "object" || Array.isArray(source)) {
-      diagnostics.push(diagnostic("policy.invalid_source"));
-      continue;
-    }
-    if (!boundedId(source.id, MAX_SCOPE_ALIASES) || !boundedId(source.scopeRef, MAX_SCOPE_ALIASES)
-      || !Object.hasOwn(scopes, source.scopeRef)
-      || !Object.hasOwn(AUTHORITY_RANK, source.authority)
-      || sourcesById.has(source.id)) {
-      diagnostics.push(diagnostic("policy.invalid_source", "error", { sourceId: source.id, scopeRef: source.scopeRef }));
-      continue;
-    }
-    sourcesById.set(source.id, source);
-  }
-  if (!Array.isArray(policy.admission) || policy.admission.length > MAX_ADMISSION_RULES) diagnostics.push(diagnostic("policy.rule_limit"));
-  const rulesById = new Map<string, ReserveRule>();
-  for (const rule of Array.isArray(policy.admission) ? policy.admission : []) {
-    if (!rule || typeof rule !== "object" || Array.isArray(rule)) {
-      diagnostics.push(diagnostic("policy.invalid_rule"));
-      continue;
-    }
-    if (!validRuleShape(rule) || !Object.hasOwn(scopes, rule.scopeRef) || rulesById.has(rule.id)) {
-      diagnostics.push(diagnostic("policy.invalid_rule", "error", { scopeRef: rule.scopeRef, ruleId: rule.id }));
-      continue;
-    }
-    rulesById.set(rule.id, rule);
-  }
-  if (policy.preference !== undefined && !validEconomicPreference(policy.preference)) {
-    diagnostics.push(diagnostic("policy.invalid_preference"));
-  }
-  if (policy.mode === "policy" && (policy.admission?.length ?? 0) === 0 && !validEconomicPreference(policy.preference)) {
-    diagnostics.push(diagnostic("policy.empty_admission"));
-  }
-  const sourceOrder = policy.sourceOrder && typeof policy.sourceOrder === "object" && !Array.isArray(policy.sourceOrder) ? policy.sourceOrder : {};
-  if (policy.sourceOrder !== undefined && (!policy.sourceOrder || typeof policy.sourceOrder !== "object" || Array.isArray(policy.sourceOrder))) diagnostics.push(diagnostic("policy.invalid_source_order"));
-  for (const [scopeRef, order] of Object.entries(sourceOrder)) {
-    if (!Object.hasOwn(scopes, scopeRef) || !Array.isArray(order) || order.length > MAX_SOURCES) {
-      diagnostics.push(diagnostic("policy.invalid_source_order", "error", { scopeRef }));
-      continue;
-    }
-    const seen = new Set<string>();
-    for (const sourceId of order) {
-      const source = sourcesById.get(sourceId);
-      if (!source || source.scopeRef !== scopeRef || seen.has(sourceId)) {
-        diagnostics.push(diagnostic("policy.invalid_source_order", "error", { sourceId, scopeRef }));
-      }
-      seen.add(sourceId);
-    }
-  }
-  const tierOverrides = policy.tierOverrides && typeof policy.tierOverrides === "object" && !Array.isArray(policy.tierOverrides) ? policy.tierOverrides : {};
-  if (policy.tierOverrides !== undefined && (!policy.tierOverrides || typeof policy.tierOverrides !== "object" || Array.isArray(policy.tierOverrides))) diagnostics.push(diagnostic("policy.invalid_tier_override"));
-  for (const [tier, overrides] of Object.entries(tierOverrides)) {
-    if (!boundedId(tier, MAX_ID)) diagnostics.push(diagnostic("policy.invalid_tier_override"));
-    if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) {
-      diagnostics.push(diagnostic("policy.invalid_tier_override"));
-      continue;
-    }
-    for (const [ruleId, override] of Object.entries(overrides)) {
-      if (!override || typeof override !== "object" || Array.isArray(override)) {
-        diagnostics.push(diagnostic("policy.invalid_tier_override", "error", { ruleId }));
-        continue;
-      }
-      if (!rulesById.has(ruleId)
-        || (override.reserveRatio !== undefined && (!Number.isFinite(override.reserveRatio) || override.reserveRatio < 0 || override.reserveRatio > 1))
-        || (override.unknown !== undefined && override.unknown !== "block" && override.unknown !== "ignore")
-        || Object.keys(override).some((key) => key !== "reserveRatio" && key !== "unknown")) {
-        diagnostics.push(diagnostic("policy.invalid_tier_override", "error", { ruleId }));
-      }
-    }
-  }
-  return { valid: diagnostics.length === 0, diagnostics };
 }
 
 function validateWindow(window: AllowanceWindow, detail: { sourceId: string; scopeRef: string }): EconomicDiagnostic[] {
