@@ -68,6 +68,76 @@ function installLateClaimGate(admissionGate: ReturnType<typeof gate>) {
   return () => assert.ok(released, "exact claim released by its original owner");
 }
 
+async function verifyReplacement(route: () => Promise<unknown>, settle: () => Promise<unknown>, shutdown: () => Promise<unknown>) {
+  const delayed = gate();
+  const acquired = gate();
+  const released = gate();
+  const replacement = gate();
+  const claimTrial = ProviderCooldownStore.prototype.claimTrial;
+  const releaseTrial = ProviderCooldownStore.prototype.releaseTrial;
+  let calls = 0;
+  let replacementReleases = 0;
+  let oldClaim: Parameters<typeof releaseTrial>[0] | undefined;
+  ProviderCooldownStore.prototype.claimTrial = async function (...args) {
+    const first = ++calls === 1;
+    if (first) { delayed.enter(); await delayed.resumed; }
+    const result = await claimTrial.apply(this, args);
+    assert.ok(result.allowed && result.claim, "real provider trial acquired");
+    if (!first) { oldClaim = result.claim; acquired.enter(); await acquired.resumed; }
+    return result;
+  };
+  ProviderCooldownStore.prototype.releaseTrial = async function (claim) {
+    if (claim === oldClaim) {
+      await releaseTrial.call(this, claim);
+      released.enter();
+      await released.resumed;
+    } else if (++replacementReleases === 1) {
+      replacement.enter();
+      await replacement.resumed;
+      await releaseTrial.call(this, claim);
+    } else {
+      await releaseTrial.call(this, claim);
+    }
+  };
+  const newer = assert.rejects(route(), /receipt is no longer valid/);
+  const wait = (barrier: ReturnType<typeof gate>, attempt: Promise<unknown>) => Promise.race([
+    barrier.entered, attempt.then(() => assert.fail("route ended before reaching barrier")),
+  ]);
+  let older: Promise<void> | undefined;
+  try {
+    await wait(delayed, newer);
+    older = assert.rejects(route(), /receipt is no longer valid/);
+    await wait(acquired, older);
+    await settle();
+    acquired.release();
+    await wait(released, older);
+    delayed.release();
+    await wait(replacement, newer);
+    released.release();
+    await older;
+    assert.equal(replacementReleases, 1, "old cleanup did not release the replacement");
+    await shutdown();
+    assert.equal(replacementReleases, 2, "shutdown still owns the replacement in the same slot");
+  } finally {
+    delayed.release(); acquired.release(); released.release(); replacement.release();
+    await Promise.allSettled([newer, older]);
+  }
+}
+
+function restoreProcess(cwd: string, agentDir: string | undefined) {
+  process.chdir(cwd);
+  if (agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = agentDir;
+}
+
+function clearTrackedIntervals(intervals: Set<ReturnType<typeof setInterval>>, clear: typeof clearInterval) {
+  for (const timer of intervals) clear(timer);
+}
+
+function needsLateClaim(scenario: string) {
+  return scenario === "late-claim" || scenario === "replacement";
+}
+
 function installFinalFenceChange(ctx: ExtensionContext, renew: typeof ReliabilityV2Store.prototype.renew) {
   ReliabilityV2Store.prototype.renew = async function (...args) {
     const result = await renew.apply(this, args);
@@ -122,7 +192,7 @@ async function finishAttempt(args: {
 }
 
 describe("registered Auto receipt continuation authority", () => {
-  for (const scenario of ["active", "closing", "retired", "admission", "late-claim", "renewal", "parked-cancel", "parked-owner", "final-fence", "owner", "cancelled"] as const) {
+  for (const scenario of ["active", "closing", "retired", "admission", "late-claim", "replacement", "renewal", "parked-cancel", "parked-owner", "final-fence", "owner", "cancelled"] as const) {
     it(`guards ${scenario} receipt continuation without stale effects`, async () => {
       const cwd = mkdtempSync(join(tmpdir(), "bifrost-closure-"));
       directories.push(cwd);
@@ -161,6 +231,18 @@ describe("registered Auto receipt continuation authority", () => {
       } as unknown as ExtensionAPI;
       const previousCwd = process.cwd();
       const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+      const intervals = new Set<ReturnType<typeof setInterval>>();
+      const setIntervalOriginal = globalThis.setInterval;
+      const clearIntervalOriginal = globalThis.clearInterval;
+      globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
+        const timer = setIntervalOriginal(...args);
+        intervals.add(timer);
+        return timer;
+      }) as typeof setInterval;
+      globalThis.clearInterval = ((timer: ReturnType<typeof setInterval>) => {
+        intervals.delete(timer);
+        clearIntervalOriginal(timer);
+      }) as typeof clearInterval;
       const originalClaim = ProviderCooldownStore.prototype.claimTrial;
       const originalRead = ProviderCooldownStore.prototype.read;
       const originalRelease = ProviderCooldownStore.prototype.releaseTrial;
@@ -184,7 +266,7 @@ describe("registered Auto receipt continuation authority", () => {
           pauseSnapshot.scopes[usageKey]!.openUntil = Date.now() - 1;
           writeFileSync(providerReliabilityPath(cwd), JSON.stringify(pauseSnapshot));
         };
-        if (scenario !== "late-claim") await seedProviderTrial();
+        if (!needsLateClaim(scenario)) await seedProviderTrial();
         // Both model and provider enter half-open recovery: route owns real leases.
         const snapshot = new ReliabilityV2Store({ path: reliabilityV2Path(cwd), config: reliabilityV2Config(config.reliability), requireInitialized: true });
         const seeded = structuredClone(snapshot.readSnapshot());
@@ -202,7 +284,7 @@ describe("registered Auto receipt continuation authority", () => {
         assert.ok(firstState.scopes[modelKey]?.lease, "actual half-open model lease acquired");
         const providerStore = provider.store;
         const unrelated = scenario === "late-claim" ? await claimUnrelatedTrial(provider, providerReliabilityPath(cwd)) : undefined;
-        if (scenario === "late-claim") await seedProviderTrial();
+        if (needsLateClaim(scenario)) await seedProviderTrial();
         else assert.ok(providerStore.readSnapshot().scopes[modelScopeKey(providerScopeModelKey("trial", "fixture"))]?.lease,
           "actual half-open provider claim acquired");
         const continuation = { model: ctx.model, reason: "continuation", thinkingLevel: "low", messages: [user], previous: { model, thinkingLevel: "low" } } as unknown as ModelRouteRequest;
@@ -239,8 +321,12 @@ describe("registered Auto receipt continuation authority", () => {
           (ctx.sessionManager as { getHeader: () => { id: string } }).getHeader = () => ({ id: "session-2" });
         }
         if (scenario === "cancelled") controller.abort();
-        const attempt = route(continuation);
-        await finishAttempt({ scenario, attempt, model, settle, closingGate, admissionGate, renewalGate, controller, ctx, settling });
+        if (scenario === "replacement") {
+          await verifyReplacement(() => route(continuation), settle, () => handlers.get("session_shutdown")!({} as never, ctx));
+        } else {
+          const attempt = route(continuation);
+          await finishAttempt({ scenario, attempt, model, settle, closingGate, admissionGate, renewalGate, controller, ctx, settling });
+        }
         await assertAffinityUnchanged(scenario, command!, ctx, affinityBefore);
         assertLateRelease();
         if (unrelated) {
@@ -253,15 +339,17 @@ describe("registered Auto receipt continuation authority", () => {
         admissionGate.release(); renewalGate.release(); closingGate.release();
         try {
           await handlers.get("session_shutdown")?.({} as never, ctx);
+          assert.equal(intervals.size, 0, "shutdown clears every fixture heartbeat");
         } finally {
+          globalThis.setInterval = setIntervalOriginal;
+          globalThis.clearInterval = clearIntervalOriginal;
+          clearTrackedIntervals(intervals, clearIntervalOriginal);
           ProviderCooldownStore.prototype.claimTrial = originalClaim;
           ProviderCooldownStore.prototype.read = originalRead;
           ProviderCooldownStore.prototype.releaseTrial = originalRelease;
           ReliabilityV2Store.prototype.renew = originalRenew;
           ReliabilityV2Store.prototype.abandon = originalAbandon;
-          process.chdir(previousCwd);
-          if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-          else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+          restoreProcess(previousCwd, previousAgentDir);
         }
       }
     });
