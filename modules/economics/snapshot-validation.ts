@@ -1,0 +1,114 @@
+import type { EconomicDiagnostic, EconomicSnapshot, EconomicWindowWatermark, ReservePolicy } from "./contracts.ts";
+import { diagnostic, safeRevision, boundedId, MAX_SCOPE_ALIASES } from "./validation-primitives.ts";
+import { validateEconomicSignal, MAX_WINDOWS_PER_ECONOMIC_SIGNAL } from "./observation-validation.ts";
+
+const MAX_SIGNALS = 256;
+const MAX_WATERMARKS = MAX_SIGNALS * MAX_WINDOWS_PER_ECONOMIC_SIGNAL;
+
+export function watermarkKey(value: Pick<EconomicWindowWatermark, "sourceId" | "scopeRef" | "windowId">): string {
+  return JSON.stringify([value.sourceId, value.scopeRef, value.windowId]);
+}
+
+function registeredWatermark(watermark: EconomicWindowWatermark, policy: ReservePolicy): boolean {
+  return (Array.isArray(policy.sources) ? policy.sources : [])
+    .some((source) => source?.id === watermark.sourceId && source?.scopeRef === watermark.scopeRef);
+}
+
+function malformedWatermark(watermark: EconomicWindowWatermark): boolean {
+  return !safeRevision(watermark.periodSequence) || !safeRevision(watermark.revision)
+    || !boundedId(watermark.sourceId, MAX_SCOPE_ALIASES)
+    || !boundedId(watermark.scopeRef, MAX_SCOPE_ALIASES)
+    || !boundedId(watermark.windowId) || !boundedId(watermark.periodId);
+}
+
+function invalidWatermark(watermark: EconomicWindowWatermark, policy: ReservePolicy): boolean {
+  return malformedWatermark(watermark) || !registeredWatermark(watermark, policy);
+}
+
+function validateWatermarks(snapshot: EconomicSnapshot, policy: ReservePolicy): EconomicDiagnostic[] {
+  const diagnostics: EconomicDiagnostic[] = [];
+  const keys = new Set<string>();
+  for (const watermark of Array.isArray(snapshot?.watermarks) ? snapshot.watermarks : []) {
+    if (!watermark || typeof watermark !== "object" || Array.isArray(watermark)) {
+      diagnostics.push(diagnostic("snapshot.invalid_watermark"));
+      continue;
+    }
+    const key = watermarkKey(watermark);
+    if (invalidWatermark(watermark, policy)) {
+      diagnostics.push(diagnostic("snapshot.invalid_watermark", "error", { sourceId: watermark.sourceId, scopeRef: watermark.scopeRef, windowId: watermark.windowId }));
+    }
+    if (keys.has(key)) diagnostics.push(diagnostic("snapshot.duplicate_watermark", "error", { sourceId: watermark.sourceId, scopeRef: watermark.scopeRef, windowId: watermark.windowId }));
+    keys.add(key);
+  }
+  return diagnostics;
+}
+
+function matchingWatermark(signal: EconomicSnapshot["signals"][number], window: EconomicSnapshot["signals"][number]["windows"][number], watermarks: EconomicSnapshot["watermarks"]) {
+  return watermarks.find((item) => item && typeof item === "object" && !Array.isArray(item)
+    && watermarkKey(item) === watermarkKey({ sourceId: signal.sourceId, scopeRef: signal.scopeRef, windowId: window.id }));
+}
+
+function missingWatermark(signal: EconomicSnapshot["signals"][number], window: EconomicSnapshot["signals"][number]["windows"][number], watermarks: EconomicSnapshot["watermarks"]): boolean {
+  const watermark = matchingWatermark(signal, window, watermarks);
+  return !watermark || !window.period || watermark.periodId !== window.period.id
+    || watermark.periodSequence !== window.period.sequence || watermark.revision < signal.revision;
+}
+
+function signalWatermarkDiagnostic(signal: EconomicSnapshot["signals"][number], window: EconomicSnapshot["signals"][number]["windows"][number]): EconomicDiagnostic {
+  return diagnostic("snapshot.watermark_missing", "error", { sourceId: signal.sourceId, scopeRef: signal.scopeRef, windowId: window.id });
+}
+
+function validateSignalWatermarkWindow(
+  signal: EconomicSnapshot["signals"][number],
+  window: EconomicSnapshot["signals"][number]["windows"][number],
+  watermarks: EconomicSnapshot["watermarks"],
+): EconomicDiagnostic[] {
+  if (!window || typeof window !== "object" || !boundedId(window.id)) return [];
+  return missingWatermark(signal, window, watermarks) ? [signalWatermarkDiagnostic(signal, window)] : [];
+}
+
+function validateSignalWatermarks(snapshot: EconomicSnapshot): EconomicDiagnostic[] {
+  const diagnostics: EconomicDiagnostic[] = [];
+  const watermarks = Array.isArray(snapshot?.watermarks) ? snapshot.watermarks : [];
+  for (const signal of Array.isArray(snapshot?.signals) ? snapshot.signals : []) {
+    if (!signal || typeof signal !== "object" || !Array.isArray(signal.windows)) continue;
+    for (const window of signal.windows) diagnostics.push(...validateSignalWatermarkWindow(signal, window, watermarks));
+  }
+  return diagnostics;
+}
+
+function validateSignals(snapshot: EconomicSnapshot, policy: ReservePolicy): EconomicDiagnostic[] {
+  const diagnostics: EconomicDiagnostic[] = [];
+  const signalKeys = new Set<string>();
+  for (const signal of Array.isArray(snapshot?.signals) ? snapshot.signals : []) {
+    if (!signal || typeof signal !== "object" || Array.isArray(signal)) {
+      diagnostics.push(diagnostic("snapshot.invalid_signal"));
+      continue;
+    }
+    diagnostics.push(...validateEconomicSignal(signal, policy));
+    const key = JSON.stringify([signal.sourceId, signal.scopeRef]);
+    if (signalKeys.has(key)) diagnostics.push(diagnostic("snapshot.duplicate_signal", "error", { sourceId: signal.sourceId, scopeRef: signal.scopeRef }));
+    signalKeys.add(key);
+  }
+  return diagnostics;
+}
+
+function validateSnapshotHeader(snapshot: EconomicSnapshot): EconomicDiagnostic[] {
+  const diagnostics: EconomicDiagnostic[] = [];
+  if (!safeRevision(snapshot?.revision)) diagnostics.push(diagnostic("snapshot.invalid_revision"));
+  if (!Array.isArray(snapshot?.signals) || snapshot.signals.length > MAX_SIGNALS) diagnostics.push(diagnostic("snapshot.signal_limit"));
+  if (!Array.isArray(snapshot?.watermarks) || snapshot.watermarks.length > MAX_WATERMARKS) diagnostics.push(diagnostic("snapshot.watermark_limit"));
+  return diagnostics;
+}
+
+export function validateEconomicSnapshotShape(snapshot: EconomicSnapshot, policy: ReservePolicy): EconomicDiagnostic[] {
+  if (!policy || typeof policy !== "object") return [diagnostic("snapshot.invalid_policy")];
+  return [
+    ...validateSnapshotHeader(snapshot),
+    ...validateSignals(snapshot, policy),
+    ...validateWatermarks(snapshot, policy),
+    ...validateSignalWatermarks(snapshot),
+  ];
+}
+
+export const SNAPSHOT_VALIDATION_LIMITS = { maxSignals: MAX_SIGNALS, maxWatermarks: MAX_WATERMARKS, maxWindowsPerSignal: MAX_WINDOWS_PER_ECONOMIC_SIGNAL };

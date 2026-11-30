@@ -1,9 +1,9 @@
 # Economics: shared economic contracts and validation
 
 Economics is Bifrost's shared economic infrastructure. It owns the contract types, scope matching,
-the declared source-authority order, strict policy validation, validated-policy normalization and
-the copy/freeze helper. Reserve evaluation, billing projection, publication and reconciliation
-still make their decisions in the root modules.
+the declared source-authority order, strict policy validation, observation and snapshot shape
+validation, validated-policy normalization and the copy/freeze helper. Reserve evaluation, billing
+projection, publication and reconciliation still make their decisions in the root modules.
 
 Allowance-aware graceful degradation ("dimout") is a future, optional consumer of these contracts.
 It is **not implemented** here or anywhere in Stage A: nothing in this module observes live usage,
@@ -19,13 +19,13 @@ Economics owns:
 - the scope shapes and the single scope-to-candidate matching policy (`matchScope`)
 - the authority vocabulary and its fixed order (`AUTHORITY_RANK`)
 - strict policy validation, including source-order and tier-override bindings
+- observation/window and snapshot shape validation
 - normalized-policy copying and the domain deep-freeze helper
 
-It does not own: configuration loading, schema checks, observation or snapshot validation, storage
-and freshness, period ordering, conflict resolution, applying source precedence, reserve decisions,
-billing projection, publication, reconciliation orchestration, candidate eligibility, dispatch,
-lifecycle, retries or pressure behavior. Dimout pressure rules belong to the future Stage B
-consumer, not to this capability.
+It does not own: configuration loading, schema checks, storage and freshness, period ordering,
+conflict resolution, applying source precedence, reserve decisions, billing projection, publication,
+reconciliation orchestration, candidate eligibility, dispatch, lifecycle, retries or pressure
+behavior. Dimout pressure rules belong to the future Stage B consumer, not to this capability.
 
 ## Layout and dependency direction
 
@@ -38,8 +38,12 @@ flowchart LR
   root --> normalize
   root --> immutability
   root --> policyValidation["policy-validation"]
+  root --> observationValidation["observation-validation"]
+  root --> snapshotValidation["snapshot-validation"]
   root --> validationPrimitives["validation-primitives"]
   policyValidation --> contracts & authority & scope & validationPrimitives
+  observationValidation --> contracts & validationPrimitives
+  snapshotValidation --> contracts & observationValidation & validationPrimitives
   validationPrimitives --> contracts & scope
   contracts --> scope
   contracts --> authority
@@ -49,8 +53,7 @@ flowchart LR
 
 Arrows point from dependent to dependency. Root economic modules (`economic-signals.ts`,
 `economic-preferences.ts`, `economic-config.ts`, `config.ts`) import this capability; no file here
-imports a root module, the host runtime, configuration loading or test tooling. `contracts.ts` and
-`normalize.ts` import sibling module types; nothing in the module imports outside it.
+imports a root module, the host runtime, configuration loading or test tooling.
 
 ## Example: one scope, one candidate
 

@@ -1,13 +1,13 @@
 import { AUTHORITY_RANK } from "./modules/economics/authority.ts";
 import { validateEconomicPolicy } from "./modules/economics/policy-validation.ts";
-import { MAX_ID, MAX_SCOPE_ALIASES, boundedId, canonicalModelId, diagnostic, safeDiagnosticId, validScope } from "./modules/economics/validation-primitives.ts";
+import { validateEconomicSignal } from "./modules/economics/observation-validation.ts";
+import { validateEconomicSnapshotShape, SNAPSHOT_VALIDATION_LIMITS, watermarkKey } from "./modules/economics/snapshot-validation.ts";
+import { MAX_ID, boundedId, canonicalModelId, diagnostic, safeDiagnosticId, safeEpoch, validScope } from "./modules/economics/validation-primitives.ts";
 import {
   type AllowanceWindow,
-  type EconomicDiagnostic,
   type EconomicSignal,
   type EconomicSnapshot,
   type EconomicValidationResult,
-  type EconomicWindowWatermark,
   type EvaluateReservesInput,
   type PublishObservationResult,
   type ReserveEvaluation,
@@ -47,11 +47,7 @@ export type {
 export type { DispatchScope, EconomicHostCapabilities, EconomicScope } from "./modules/economics/scope.ts";
 export { validateEconomicPolicy } from "./modules/economics/policy-validation.ts";
 
-const MAX_SIGNALS = 256;
-const MAX_WINDOWS_PER_SIGNAL = 16;
-const MAX_WATERMARKS = MAX_SIGNALS * MAX_WINDOWS_PER_SIGNAL;
-const MAX_CURRENCY_CODE = 3;
-const MAX_DATE_EPOCH = 8.64e15;
+const { maxSignals: MAX_SIGNALS, maxWatermarks: MAX_WATERMARKS } = SNAPSHOT_VALIDATION_LIMITS;
 const REPAIR_OBSERVATION = "Discard this observation and request a fresh, correctly ordered source snapshot.";
 
 export function hasHardEconomicAdmission(policy: ReservePolicy | undefined): boolean {
@@ -97,136 +93,6 @@ function invalidEvaluation(
   return { mode, disposition: mode === "observe" ? "observed" : "rejected", wouldReject: true, results };
 }
 
-function finiteNonnegative(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-
-function safeEpoch(value: unknown): value is number {
-  return Number.isSafeInteger(value) && typeof value === "number" && value >= 0 && value <= MAX_DATE_EPOCH;
-}
-
-function safeRevision(value: unknown): value is number {
-  return Number.isSafeInteger(value) && typeof value === "number" && value >= 0;
-}
-
-function validateWindow(window: AllowanceWindow, detail: { sourceId: string; scopeRef: string }): EconomicDiagnostic[] {
-  const diagnostics: EconomicDiagnostic[] = [];
-  const windowDetail = { ...detail, windowId: window?.id };
-  if (!boundedId(window?.id)) diagnostics.push(diagnostic("observation.invalid_window_id", "error", windowDetail, REPAIR_OBSERVATION));
-  if (!boundedId(window?.period?.id) || !safeRevision(window?.period?.sequence)) {
-    diagnostics.push(diagnostic("observation.invalid_period", "error", windowDetail, REPAIR_OBSERVATION));
-  }
-  if (!["requests", "tokens", "credits", "ratio", "currency"].includes(window?.unit)) {
-    diagnostics.push(diagnostic("observation.invalid_unit", "error", windowDetail, REPAIR_OBSERVATION));
-  }
-  if (!finiteNonnegative(window?.remaining)) diagnostics.push(diagnostic("observation.invalid_remaining", "error", windowDetail, REPAIR_OBSERVATION));
-  if (window?.limit !== undefined && (!Number.isFinite(window.limit) || window.limit <= 0 || window.remaining > window.limit)) {
-    diagnostics.push(diagnostic("observation.invalid_limit", "error", windowDetail, REPAIR_OBSERVATION));
-  }
-  if (window?.unit === "ratio" && (window.remaining > 1 || window.limit !== undefined)) {
-    diagnostics.push(diagnostic("observation.invalid_ratio", "error", windowDetail, REPAIR_OBSERVATION));
-  }
-  if (window?.unit === "currency") {
-    if (!boundedId(window.currency, MAX_CURRENCY_CODE) || !/^[A-Z]{3}$/.test(window.currency)) {
-      diagnostics.push(diagnostic("observation.invalid_currency", "error", windowDetail, REPAIR_OBSERVATION));
-    }
-  } else if (window?.currency !== undefined) {
-    diagnostics.push(diagnostic("observation.incompatible_currency", "error", windowDetail, REPAIR_OBSERVATION));
-  }
-  if (window?.resetsAt !== undefined && !safeEpoch(window.resetsAt)) {
-    diagnostics.push(diagnostic("observation.invalid_reset", "error", windowDetail, REPAIR_OBSERVATION));
-  }
-  return diagnostics;
-}
-
-function validateSignal(signal: EconomicSignal, policy: ReservePolicy): EconomicDiagnostic[] {
-  const diagnostics: EconomicDiagnostic[] = [];
-  const detail = { sourceId: signal?.sourceId, scopeRef: signal?.scopeRef };
-  const sources = Array.isArray(policy?.sources) ? policy.sources : [];
-  const source = sources.find((entry) => entry?.id === signal?.sourceId);
-  if (!source || source.scopeRef !== signal?.scopeRef || !Object.hasOwn(policy.scopes ?? {}, signal?.scopeRef)) {
-    diagnostics.push(diagnostic("observation.unknown_source", "error", detail, REPAIR_OBSERVATION));
-  }
-  if (!boundedId(signal?.sourceId, MAX_SCOPE_ALIASES) || !boundedId(signal?.scopeRef, MAX_SCOPE_ALIASES)) {
-    diagnostics.push(diagnostic("observation.invalid_binding", "error", detail, REPAIR_OBSERVATION));
-  }
-  if (!(["subscription", "metered", "free", "unknown"] as const).includes(signal?.billing)) {
-    diagnostics.push(diagnostic("observation.invalid_billing", "error", detail, REPAIR_OBSERVATION));
-  }
-  if (!safeEpoch(signal?.observedAt) || !safeEpoch(signal?.expiresAt) || signal.expiresAt <= signal.observedAt) {
-    diagnostics.push(diagnostic("observation.invalid_freshness", "error", detail, REPAIR_OBSERVATION));
-  }
-  if (!safeRevision(signal?.revision)) diagnostics.push(diagnostic("observation.invalid_revision", "error", detail, REPAIR_OBSERVATION));
-  if (!Array.isArray(signal?.windows) || signal.windows.length > MAX_WINDOWS_PER_SIGNAL) {
-    diagnostics.push(diagnostic("observation.window_limit", "error", detail, REPAIR_OBSERVATION));
-  } else {
-    const seen = new Set<string>();
-    for (const window of signal.windows) {
-      diagnostics.push(...validateWindow(window, { sourceId: signal.sourceId, scopeRef: signal.scopeRef }));
-      if (window && typeof window === "object" && boundedId(window.id)) {
-        if (seen.has(window.id)) diagnostics.push(diagnostic("observation.duplicate_window", "error", { ...detail, windowId: window.id }, REPAIR_OBSERVATION));
-        seen.add(window.id);
-      }
-    }
-  }
-  return diagnostics;
-}
-
-function watermarkKey(value: Pick<EconomicWindowWatermark, "sourceId" | "scopeRef" | "windowId">): string {
-  return JSON.stringify([value.sourceId, value.scopeRef, value.windowId]);
-}
-
-function validateSnapshotShape(snapshot: EconomicSnapshot, policy: ReservePolicy): EconomicDiagnostic[] {
-  const diagnostics: EconomicDiagnostic[] = [];
-  if (!policy || typeof policy !== "object") return [diagnostic("snapshot.invalid_policy")];
-  if (!safeRevision(snapshot?.revision)) diagnostics.push(diagnostic("snapshot.invalid_revision"));
-  if (!Array.isArray(snapshot?.signals) || snapshot.signals.length > MAX_SIGNALS) diagnostics.push(diagnostic("snapshot.signal_limit"));
-  if (!Array.isArray(snapshot?.watermarks) || snapshot.watermarks.length > MAX_WATERMARKS) diagnostics.push(diagnostic("snapshot.watermark_limit"));
-  const signalKeys = new Set<string>();
-  for (const signal of Array.isArray(snapshot?.signals) ? snapshot.signals : []) {
-    if (!signal || typeof signal !== "object" || Array.isArray(signal)) {
-      diagnostics.push(diagnostic("snapshot.invalid_signal"));
-      continue;
-    }
-    diagnostics.push(...validateSignal(signal, policy));
-    const key = JSON.stringify([signal.sourceId, signal.scopeRef]);
-    if (signalKeys.has(key)) diagnostics.push(diagnostic("snapshot.duplicate_signal", "error", { sourceId: signal.sourceId, scopeRef: signal.scopeRef }));
-    signalKeys.add(key);
-  }
-  const watermarkKeys = new Set<string>();
-  for (const watermark of Array.isArray(snapshot?.watermarks) ? snapshot.watermarks : []) {
-    if (!watermark || typeof watermark !== "object" || Array.isArray(watermark)) {
-      diagnostics.push(diagnostic("snapshot.invalid_watermark"));
-      continue;
-    }
-    const key = watermarkKey(watermark);
-    if (!safeRevision(watermark.periodSequence) || !safeRevision(watermark.revision)
-      || !boundedId(watermark.sourceId, MAX_SCOPE_ALIASES)
-      || !boundedId(watermark.scopeRef, MAX_SCOPE_ALIASES)
-      || !boundedId(watermark.windowId)
-      || !boundedId(watermark.periodId)
-      || !(Array.isArray(policy.sources) ? policy.sources : []).some((source) => source?.id === watermark.sourceId && source?.scopeRef === watermark.scopeRef)) {
-      diagnostics.push(diagnostic("snapshot.invalid_watermark", "error", { sourceId: watermark.sourceId, scopeRef: watermark.scopeRef, windowId: watermark.windowId }));
-    }
-    if (watermarkKeys.has(key)) diagnostics.push(diagnostic("snapshot.duplicate_watermark", "error", { sourceId: watermark.sourceId, scopeRef: watermark.scopeRef, windowId: watermark.windowId }));
-    watermarkKeys.add(key);
-  }
-  const watermarkList = Array.isArray(snapshot?.watermarks) ? snapshot.watermarks : [];
-  for (const signal of Array.isArray(snapshot?.signals) ? snapshot.signals : []) {
-    if (!signal || typeof signal !== "object" || !Array.isArray(signal.windows)) continue;
-    for (const window of signal.windows) {
-      if (!window || typeof window !== "object" || !boundedId(window.id)) continue;
-      const watermark = watermarkList.find((item) => item && typeof item === "object" && !Array.isArray(item)
-        && watermarkKey(item) === watermarkKey({ sourceId: signal.sourceId, scopeRef: signal.scopeRef, windowId: window.id }));
-      if (!watermark || !window.period || watermark.periodId !== window.period.id
-        || watermark.periodSequence !== window.period.sequence || watermark.revision < signal.revision) {
-        diagnostics.push(diagnostic("snapshot.watermark_missing", "error", { sourceId: signal.sourceId, scopeRef: signal.scopeRef, windowId: window.id }));
-      }
-    }
-  }
-  return diagnostics;
-}
-
 export function validateEconomicSnapshot(
   snapshot: EconomicSnapshot,
   policy: ReservePolicy,
@@ -234,7 +100,7 @@ export function validateEconomicSnapshot(
 ): EconomicValidationResult {
   const policyResult = validateEconomicPolicy(policy, { accountDispatch: true });
   if (!policyResult.valid) return policyResult;
-  const diagnostics = [...policyResult.diagnostics, ...validateSnapshotShape(snapshot, policy)];
+  const diagnostics = [...policyResult.diagnostics, ...validateEconomicSnapshotShape(snapshot, policy)];
   if (!safeEpoch(now)) diagnostics.push(diagnostic("snapshot.invalid_clock"));
   return { valid: diagnostics.length === 0, diagnostics };
 }
@@ -246,8 +112,8 @@ export function publishEconomicObservation(
 ): PublishObservationResult {
   const validation = validateEconomicPolicy(policy, { accountDispatch: true });
   if (!validation.valid) return { accepted: false, code: "observation_invalid", snapshot, diagnostics: validation.diagnostics };
-  const shapeDiagnostics = validateSnapshotShape(snapshot, policy);
-  const observationDiagnostics = validateSignal(observation, policy);
+  const shapeDiagnostics = validateEconomicSnapshotShape(snapshot, policy);
+  const observationDiagnostics = validateEconomicSignal(observation, policy);
   const initialDiagnostics = [...validation.diagnostics, ...shapeDiagnostics, ...observationDiagnostics];
   if (initialDiagnostics.length > 0) {
     return { accepted: false, code: "observation_invalid", snapshot, diagnostics: initialDiagnostics };
@@ -461,7 +327,7 @@ export function evaluateReserves(input: EvaluateReservesInput): ReserveEvaluatio
   // An account scope can be a valid declared policy while this host cannot
   // dispatch it. Preserve that as an explicit per-rule unknown result below.
   const policyValidation = validateEconomicPolicy(input.policy, { accountDispatch: true });
-  const snapshotValidation = validateSnapshotShape(input.snapshot, input.policy);
+  const snapshotValidation = validateEconomicSnapshotShape(input.snapshot, input.policy);
   if (policyValidation.diagnostics.length > 0 || snapshotValidation.length > 0 || !safeEpoch(input.now)) {
     const failed = (Array.isArray(input.policy.admission) ? input.policy.admission : []).filter((rule) => rule && typeof rule === "object").map((rule): ReserveRuleResult => ({
       ruleId: safeResultId(rule.id),

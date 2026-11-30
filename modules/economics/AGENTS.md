@@ -15,8 +15,9 @@ Local boundaries:
   order, strict policy validation, validated-policy normalization and the domain deep-freeze helper.
 - Preserve strict policy validation's diagnostic order, safe detail, own-key checks and policy
   purpose requirements. Do not add a validation bypass.
-- Reserve decisions, billing projection, publication, observation and snapshot validation, freshness,
-  source precedence, conflict resolution, reconciliation and dispatch stay with their owners.
+- Reserve decisions, billing projection, publication, freshness, source precedence, conflict
+  resolution, reconciliation and dispatch stay with their owners. Observation and snapshot shape
+  validation belong here; live observation and snapshot publication stay with their owners.
   `sameScope` belongs to reconciliation and is not `matchScope`; do not merge them.
 - Do not move reconciliation here while it calls the root publisher. There is no reverse
   import and no injected publisher.
