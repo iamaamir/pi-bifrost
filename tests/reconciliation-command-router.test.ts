@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { createPipeline } from "../classification-pipeline.ts";
 import { BIFROST_COMMAND_OPTIONS, BIFROST_JSON_PREFIX, createCommandRouter, type BifrostState } from "../commands.ts";
 import { loadConfigForReload, loadRules } from "../config-load.ts";
+import { reconcileComposedEconomics } from "../economic-composition.ts";
 import { BUNDLED_PUBLIC_INIT_DEFAULTS, DEFAULT_RULES } from "../config.ts";
 import { buildInitOwnershipReceipt } from "../reconciliation-command.ts";
 import { makeModel } from "./helpers.ts";
@@ -94,6 +95,37 @@ function makeHarness(options: {
   };
   return { state: state as unknown as BifrostState, ctx: ctx as never, registry };
 }
+
+function expectedObservationDiagnostics(code?: string): string[] {
+  return code ? [code] : [];
+}
+
+it("distinguishes saved authored facts from accepted live evidence across reload", async () => withCwd(async (cwd) => {
+  const h = makeHarness({});
+  fs.mkdirSync(join(cwd, ".pi"), { recursive: true });
+  const now = Date.now();
+  const fact = { sourceId: "manual", scopeRef: "premium", billing: "subscription" as const, observedAt: now - 10,
+    expiresAt: now + 60_000, revision: 2, windows: [{ id: "week", period: { id: "p1", sequence: 1 }, unit: "ratio" as const, remaining: 0.2 }] };
+  const economics = { mode: "policy" as const, scopes: { premium: { kind: "model" as const, model: "manual/model" } },
+    sources: [{ id: "manual", scopeRef: "premium", authority: "declared" as const }], admission: [],
+    dimout: { tiers: { general: { scopeRef: "premium", windowId: "week", alternatives: ["openai/new-model"] } } }, observations: [fact] };
+  h.state.config = { ...h.state.config, schemaVersion: 2, economics };
+  const original = reconcileComposedEconomics(undefined, undefined, economics, h.state.config.models ?? {});
+  Object.assign(h.state, { economicSnapshot: original.snapshot, economicPolicy: original.policy, economicHistoryPolicy: original.historyPolicy,
+    economicQuarantinedSourceRevisions: original.quarantinedSourceRevisions, dimoutPolicy: original.dimout, economicPolicyValid: true });
+  const dispatch = createCommandRouter(h.state);
+  for (const [revision, remaining, expectedRevision, diagnostic] of [
+    [1, 0.8, 2, "observation.stale_signal"], [2, 0.8, 2, "observation.equal_revision_conflict"],
+    [2, 0.2, 2, undefined], [3, 0.8, 3, undefined],
+  ] as const) {
+    fs.writeFileSync(join(cwd, ".pi", "bifrost.json"), JSON.stringify({ ...h.state.config,
+      economics: { ...economics, observations: [{ ...fact, revision, windows: [{ ...fact.windows[0], remaining }] }] } }));
+    await captureStderr(() => dispatch("reload", h.ctx));
+    assert.equal(h.state.economicSnapshot?.signals[0]?.revision, expectedRevision);
+    assert.equal(h.state.economicSnapshot?.signals[0]?.windows[0]?.remaining, ({ 2: 0.2, 3: 0.8 })[expectedRevision]);
+    assert.deepEqual(h.state.economicDiagnostics?.map(({ code }) => code), expectedObservationDiagnostics(diagnostic));
+  }
+}));
 
 async function captureStderr(run: () => Promise<void>): Promise<string[]> {
   const original = console.error;

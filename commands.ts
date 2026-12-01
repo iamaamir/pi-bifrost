@@ -242,6 +242,7 @@ export interface BifrostState {
   ) => void;
   /** Read-only projection of the current branch-local successful Auto anchor. */
   getAffinityAnchor?: (ctx: ExtensionContext) => AffinityAnchor | undefined;
+  isBootstrapSelectionActive?: (ctx: ExtensionContext) => boolean;
   /**
    * Providers Auto would currently skip for sign-in reasons, read from the
    * session cache. Absent until a turn has resolved it, so a view can say the
@@ -3262,8 +3263,9 @@ function hasInvalidRoutingConfig(
   );
 }
 
-function previewDimoutIntent(state: BifrostState, config: BifrostConfig, generation: number | undefined, classification: ClassificationResult, signal?: AbortSignal): DimoutIntent {
-  if (state.config !== config || state.configGeneration !== generation || !state.enabled || state.pinned || signal?.aborted) return "bypass";
+function previewDimoutIntent(state: BifrostState, config: BifrostConfig, generation: number | undefined, classification: ClassificationResult, ctx: ExtensionContext): DimoutIntent {
+  if (state.isBootstrapSelectionActive?.(ctx)) return "bypass";
+  if (state.config !== config || state.configGeneration !== generation || !state.enabled || state.pinned || ctx.signal?.aborted) return "bypass";
   return classification.kind === "classified" && classification.source !== "inline" && Object.hasOwn(config.models ?? {}, classification.tier)
     ? "automatic_classified_tier" : "bypass";
 }
@@ -3367,7 +3369,7 @@ async function handlePreview(
     classification.kind === "classified" && classification.source === "inline"
       ? "explicit_tier"
       : "automatic",
-    previewDimoutIntent(state, previewConfig, previewGeneration, classification, ctx.signal),
+    previewDimoutIntent(state, previewConfig, previewGeneration, classification, ctx),
   );
   if (trace) {
     const options = buildTierResolutionOptions(classification.tier, state.config);

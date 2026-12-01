@@ -1099,6 +1099,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     classifierMetricsStore,
     extensionDir,
     getAffinityAnchor: affinityAnchor,
+    isBootstrapSelectionActive: (ctx) => bootstrapVerifiedSelectionConfig(ctx) !== undefined,
     // Read-only: a command view never triggers a credential resolution.
     getSignInExclusions: cachedSignInExclusions,
     effectiveClassifierBackend: (targetConfig, ctx) => ctx
@@ -4897,6 +4898,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     })();
 
     try {
+    if (result?.action === "handled") dimoutInputs.delete(ctx.sessionManager);
     const isUserTurn = event.source !== "extension" && event.text.trim() !== "" && !event.text.trim().startsWith("/");
     const acceptedAction = result && typeof result === "object"
       && (result.action === "continue" || result.action === "transform");

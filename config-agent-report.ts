@@ -284,6 +284,7 @@ function renderPreview(result: ConfigAgentPreviewResult): string {
   lines.push("tier assignments (forced tier resolution, deterministic):");
   for (const tier of result.tiers) {
     lines.push(`  requested ${tier.requestedTier ?? tier.tier} (${tier.strategy}) -> ${tier.selectedTier ?? tier.tier}: ${tier.selected ?? "nothing resolved"}`);
+    lines.push(...dimoutPreviewLines(tier.dimout, true));
     if (tier.fallbackReason) lines.push(`    fallback: ${tier.fallbackReason}`);
     for (const excluded of tier.excluded) lines.push(`    excluded: ${excluded.model} (${excluded.exclusion})`);
     if (tier.unknownUnavailable.length > 0) lines.push(`    known but unavailable: ${tier.unknownUnavailable.join(", ")}`);
@@ -292,6 +293,7 @@ function renderPreview(result: ConfigAgentPreviewResult): string {
     lines.push("representative prompts:");
     for (const entry of result.cases) {
       lines.push(`  "${entry.prompt.slice(0, 80)}" -> ${entry.decidedBy} / ${entry.confidence}: requested=${entry.tier ?? "none"}; selected=${entry.selected ? `${entry.selectedTier ?? "unknown"} => ${entry.selected}` : "none"}`);
+      lines.push(...dimoutPreviewLines(entry.dimout));
       if (entry.fallbackReason) lines.push(`    fallback: ${entry.fallbackReason}`);
       for (const excluded of entry.excluded) lines.push(`    excluded: ${excluded.model} (${excluded.exclusion})`);
       if (entry.unavailable.length > 0) lines.push(`    known but unavailable: ${entry.unavailable.join(", ")}`);
@@ -300,6 +302,11 @@ function renderPreview(result: ConfigAgentPreviewResult): string {
   const noteLines = result.notes.map((note) => `note: ${note.replace(/\r\n|\r|\n/g, "\\n")}`);
   const tail = [...noteLines, ...digestLines(result.proposalDigest, result.guards), "-------------------------------------------"];
   return boundedWithTail(lines, tail).join("\n");
+}
+
+function dimoutPreviewLines(dimout: ConfigAgentPreviewResult["cases"][number]["dimout"], forced = false): string[] {
+  if (!dimout) return [];
+  return [`    Dimout: ${dimout.status} (${dimout.reason.replaceAll("_", " ")})${forced ? "; forced-tier inventory bypass" : ""}${dimout.alternativeCount === undefined ? "" : `; eligible alternatives=${dimout.alternativeCount}`}`];
 }
 
 function renderApply(result: ConfigAgentApplyResult): string {

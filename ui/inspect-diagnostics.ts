@@ -184,6 +184,10 @@ function dimoutRows(dimout: NonNullable<InspectReport["economics"]>["dimout"]): 
   return dimout ? [{ id: "dimout", label: `Dimout: ${dimout.enabled ? "enabled" : "disabled"} (${dimout.tierCount} configured tiers)` }] : [];
 }
 
+function economicPolicyLabel(economics: NonNullable<InspectReport["economics"]>): string {
+  return `${economics.dimout ? "Economics policy" : "Reserve policy"} · ${economics.mode}`;
+}
+
 export function diagnosticsRow(report: InspectReport): ExpandableRow {
   return {
     id: "diagnostics",
@@ -196,7 +200,7 @@ export function diagnosticsRow(report: InspectReport): ExpandableRow {
         ? [
             {
               id: "reserve",
-              label: `Reserve policy · ${report.economics.mode}`,
+              label: economicPolicyLabel(report.economics),
               children: [
                 ...dimoutRows(report.economics.dimout),
                 ...report.economics.sources.map((source, i) => ({

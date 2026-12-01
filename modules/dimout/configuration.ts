@@ -25,7 +25,7 @@ export interface DimoutPolicy {
   readonly tiers: Readonly<Record<string, NormalizedRule>>;
 }
 
-type Inspection = { readonly valid: false }
+type Inspection = { readonly valid: false; readonly field?: string }
   | { readonly valid: true; readonly policy: DimoutPolicy; readonly hasRules: boolean };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -73,19 +73,20 @@ export function inspectDimoutConfig(raw: unknown, scopes: EconomicEvidencePolicy
     return { valid: true, hasRules: false, policy: Object.freeze({ enabled, tiers: Object.freeze(Object.create(null)) }) };
   }
   const normalized = normalizeRules(rules, scopes, tiers);
-  return normalized ? { valid: true, hasRules: true, policy: Object.freeze({ enabled, tiers: normalized }) } : { valid: false };
+  return typeof normalized === "string" ? { valid: false, field: normalized }
+    : { valid: true, hasRules: Object.keys(normalized).length > 0, policy: Object.freeze({ enabled, tiers: normalized }) };
 }
 
 function normalizeRules(raw: unknown, scopes: EconomicEvidencePolicy["scopes"], tiers?: Readonly<Record<string, unknown>>) {
-  if (!record(raw)) return;
+  if (!record(raw)) return "tiers";
   const rules = raw;
   const normalized: Record<string, NormalizedRule> = Object.create(null);
   const names = Object.keys(rules);
-  if (!names.length || names.length > MAX_DIMOUT_RULES) return;
+  if (!names.length || names.length > MAX_DIMOUT_RULES) return "tiers";
   for (const name of names) {
-    if (!boundedId(name) || (tiers && !Object.hasOwn(tiers, name))) return;
+    if (!boundedId(name) || (tiers && !Object.hasOwn(tiers, name))) return "tiers.*";
     const rule = normalizeRule(rules[name], scopes);
-    if (!rule) return;
+    if (!rule) return "tiers.*.scopeRef/windowId/alternatives/remainingRatioAtOrBelow/minimumAuthority/maxAgeMs";
     normalized[name] = rule;
   }
   return Object.freeze(normalized);

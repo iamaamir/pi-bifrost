@@ -5,9 +5,8 @@ the declared source-authority order, strict policy validation, observation and s
 validation, pure observation publication and watermark progression, snapshot reconciliation,
 validated-policy normalization and the copy/freeze helper, reserve evaluation and billing projection.
 
-Allowance-aware graceful degradation ("dimout") is a future, optional consumer of these contracts.
-It is **not implemented** here or anywhere in Stage A: nothing in this module observes live usage,
-estimates pressure or changes routing on it.
+[Dimout](../dimout/README.md) is an optional sibling consumer. Economics does not import it,
+observe live usage, or authorize pressure-based routing. The existing resolver composes both.
 
 ## Ownership
 
@@ -150,6 +149,12 @@ reports the same rule outcomes without changing admission.
 Billing preference uses its own identity, freshness and conflict rules. It returns frozen traces
 and can narrow the supplied pool only to a nonempty preferred subset in policy mode. Observe
 mode and neutral outcomes preserve the supplied order; the routing resolver still selects the model.
+
+Evidence operations accept registered scopes, sources and source order, plus a snapshot or observation.
+They validate those inputs without requiring a reserve or billing purpose. Rejected publication and
+invalid evidence reconciliation retain the original snapshot. Accepted observations create immutable
+copies with monotonic watermarks. Outer config/SDK composition must validate full policy purpose
+before using these operations. Legacy standalone adapters remain strict.
 
 ## Compatibility
 
