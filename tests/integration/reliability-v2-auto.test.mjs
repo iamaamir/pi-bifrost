@@ -660,7 +660,115 @@ function registerNativeFailoverCases(getPort) {
   }
 }
 
+function pressureRetryFixture(mode, kind) {
+  const native = kind === "native";
+  const baseline = "fake-backup/healthy";
+  const failure = { native: "tpm-request-too-large", allowance: "usage-exhausted", failed: "fail" }[kind];
+  const relief = `fake/${failure}`;
+  const unused = "fake-middle/healthy";
+  const now = Date.now();
+  const prompt = "exercise pressure retry";
+  return {
+    prompt, baseline, failure, relief,
+    models: [{ provider: "fake-backup", id: "healthy", reasoning: false }, { id: failure, reasoning: false },
+      { provider: "fake-middle", id: "healthy", reasoning: false }],
+    retry: { enabled: native, maxRetries: 1, baseDelayMs: 1, provider: { maxRetries: 0 } },
+    bifrost: {
+      schemaVersion: 2, enabled: true, default: "quick", strategy: "first", classifier: { enabled: false },
+      models: { quick: [baseline, relief, unused] }, rules: [{ pattern: `^${prompt}$`, model: "quick" }],
+      reliability: { enabled: true, failureThreshold: 3, failover: native, retryOnAllowanceExhausted: !native,
+        ...(mode === "v2" ? { stateVersion: 2 } : {}) },
+      economics: {
+        mode: "policy", scopes: { premium: { kind: "model", model: baseline } }, admission: [],
+        sources: [{ id: "declared", scopeRef: "premium", authority: "declared" }],
+        dimout: { tiers: { quick: { scopeRef: "premium", windowId: "week", alternatives: [relief, unused] } } },
+        observations: [{ sourceId: "declared", scopeRef: "premium", billing: "subscription", observedAt: now - 1, expiresAt: now + 60_000,
+          revision: 1, windows: [{ id: "week", period: { id: "p1", sequence: 1 }, unit: "ratio", remaining: 0.2 }] }],
+      },
+    },
+  };
+}
+
+function assertPressureRetrySettlement(work, config, mode) {
+  if (mode === "v1") {
+    const durable = JSON.parse(readFileSync(join(work, ".pi", "bifrost-reliability.json"), "utf8"));
+    assert.equal(durable.models[config.relief].failures.length, 1);
+    assert.ok(Object.values(durable.models).every((record) => !record.trialActive));
+    return;
+  }
+  const durable = JSON.parse(readFileSync(join(work, ".pi", "bifrost-reliability-v2.json"), "utf8"));
+  const receipts = Object.values(durable.dispatches);
+  assert.deepEqual(receipts.map((r) => [r.scopes[0].modelKey, r.settledKind]), [[config.relief, "failure"], [config.baseline, "success"]]);
+  assert.equal(new Set(receipts.map((r) => r.outcomeId)).size, 2);
+  assert.ok(Object.values(durable.scopes).every((scope) => scope.lease === undefined));
+}
+
+async function assertPressureRetryBypass(server, mode, kind) {
+  const scratch = mkdtempSync(join(tmpdir(), "bifrost-pressure-retry-"));
+  const home = join(scratch, "home"), work = join(scratch, "work");
+  const config = pressureRetryFixture(mode, kind);
+  try {
+    writeFixture({ ...config, home, work, port: server.port });
+    const before = await fakeStats(server.port);
+    const observer = writeOutcomeObserver(work);
+    const result = await runPi({ home, work, extraExtensions: [observer.extension],
+      messages: [...(mode === "v2" ? ["/bifrost reliability migrate --fresh"] : []), config.prompt] });
+    assert.equal(result.timedOut, false, result.stderr);
+    assert.equal(result.code, 0, result.stderr);
+    const after = await fakeStats(server.port);
+    assert.deepEqual(after.stats.slice(before.stats.length).filter((entry) => entry.kind === "generation")
+      .map(({ provider, model }) => `${provider}/${model}`), [config.relief, config.baseline],
+    `${kind} retry must select the baseline alternate, not the remaining pressure-only relief`);
+    const outcome = JSON.parse(readFileSync(observer.output, "utf8"));
+    assert.equal(outcome.userCount, 1, "no replay of the original user request");
+    const [failed] = outcome.assistants;
+    assert.equal(failed.contentLength, 0);
+    assert.ok(outcome.contextEdits.some((entry) => entry.targetId === failed.id && entry.isNull));
+    assertPressureRetrySettlement(work, config, mode);
+    assertNoBlockedNetwork(home);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 const DIMOUT_FOLLOWUP = "follow up without pressure";
+
+async function assertFailedDimoutDoesNotAnchor(server, mode) {
+  const scratch = mkdtempSync(join(tmpdir(), "bifrost-pressure-failed-affinity-"));
+  const home = join(scratch, "home"), work = join(scratch, "work");
+  const config = pressureRetryFixture(mode, "failed");
+  config.bifrost.reliability.retryOnAllowanceExhausted = false;
+  config.retry.enabled = false;
+  config.bifrost.reliability.failover = false;
+  config.bifrost.models.unpressured = [config.baseline, config.relief];
+  config.bifrost.rules.push({ pattern: `^${DIMOUT_FOLLOWUP}$`, model: "unpressured" });
+  let rpc;
+  try {
+    writeFixture({ ...config, home, work, port: server.port });
+    const before = await fakeStats(server.port);
+    rpc = startRpc({ fixture: { home, work }, server, model: "bifrost/auto", approve: true });
+    if (mode === "v2") assert.equal((await rpc.prompt("/bifrost reliability migrate --fresh")).response.data.disposition, "handled");
+    await rpc.userTurn(config.prompt);
+    const afterFailure = await fakeStats(server.port);
+    assert.deepEqual(afterFailure.stats.slice(before.stats.length).map(({ provider, model }) => `${provider}/${model}`), [config.relief]);
+    const preview = await rpc.prompt(`/bifrost preview --offline --trace --json ${DIMOUT_FOLLOWUP}`);
+    assert.match(preview.stderr, /"model":"fake\/fail","status":"eligible"/, "the failed relief must still be eligible or no-promotion would be vacuous");
+    await assertDimoutAffinityAfterSuccess({ rpc, server, model: "bifrost/auto", expectedModel: config.baseline,
+      previousAttempts: afterFailure.stats.length });
+    assertPressureRetrySettlement(work, config, mode);
+  } finally {
+    const stopped = await rpc?.close();
+    rmSync(scratch, { recursive: true, force: true });
+    assertFixtureRpcClosed(stopped, rpc);
+  }
+}
+
+function assertFixtureRpcClosed(stopped, rpc) {
+  if (!stopped) return;
+  assert.equal(stopped.groupGone, true);
+  assert.equal(stopped.code, 0, rpc.stderr);
+  assert.equal(stopped.violations, "", "Pi attempted a non-fixture connection");
+}
 
 async function assertDimoutAffinityAfterSuccess({ rpc, server, model, expectedModel, previousAttempts }) {
   if (model !== "bifrost/auto") return;
@@ -755,12 +863,22 @@ function registerDimoutDispatchTests(getServer) {
   }
 }
 
+function registerDimoutLifecycleTests(getServer) {
+  for (const mode of ["v1", "v2"]) {
+    it(`Dimout failed relief does not anchor in ${mode}`, () => assertFailedDimoutDoesNotAnchor(getServer(), mode));
+    for (const kind of ["native", "allowance"]) {
+      it(`Dimout ${kind} retry bypass in ${mode}`, () => assertPressureRetryBypass(getServer(), mode, kind));
+    }
+  }
+}
+
 describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 1 }, () => {
   let server;
   before(async () => { server = await startFakeServer(); fakePort = server.port; });
   after(async () => { if (server?.child) await stopChild(server.child); });
 
   registerDimoutDispatchTests(() => server);
+  registerDimoutLifecycleTests(() => server);
 
   it("does not dispatch allowance alternate after abort at deterministic pre-settlement barrier", async () => {
     const home = mkdtempSync(join(tmpdir(), "bifrost-allowance-abort-home-"));

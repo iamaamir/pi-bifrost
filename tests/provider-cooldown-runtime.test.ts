@@ -40,8 +40,8 @@ function pressureFixtureConfig(pressure: { premium: string; relief: string } | u
   return stateVersion2 ? { schemaVersion: 2, rules: [] } : { rules: [] };
 }
 
-function seedHalfOpen(cwd: string, model: string | undefined, config: typeof reliability) {
-  if (!model) return;
+function seedHalfOpen(cwd: string, model: string | undefined, config: typeof reliability & { stateVersion?: 1 | 2 }) {
+  if (!model || config.stateVersion === 2) return;
   const seed = new ReliabilityStore({ cwd, config });
   for (let attempt = 0; attempt < 8; attempt++) seed.recordFailure(model, "fixture", "fixture", Date.now() - 120_000);
   assert.equal(seed.getCircuitState(model).halfOpen, true);
@@ -91,6 +91,7 @@ function fixture(options: {
   process.env.PI_CODING_AGENT_DIR = agentDir;
 
   seedHalfOpen(cwd, options.pressure?.relief, configuredReliability);
+
   const inventory = [...(options.models ?? [makeModel("provider-a", "model-a")]), ...(options.classifierModel ? [options.classifierModel] : [])];
   const handlers = new Map<string, Hook>();
   const notices: string[] = [];
@@ -189,10 +190,11 @@ async function routeAuto(
   ctx: ReturnType<typeof fixture>["primary"],
   message: object,
   reason: "user" | "continuation" = "user",
+  signal?: AbortSignal,
 ) {
   const route = h.routeDefinition()?.route as ((request: ModelRouteRequest, ctx: ExtensionContext) => Promise<{ model: Model<Api> }> ) | undefined;
   assert.ok(route, "the extension must register the Auto route");
-  return route({ model: ctx.ctx.model, reason, thinkingLevel: "low", messages: [message] } as unknown as ModelRouteRequest, ctx.ctx);
+  return route({ model: ctx.ctx.model, reason, thinkingLevel: "low", messages: [message], signal } as unknown as ModelRouteRequest, ctx.ctx);
 }
 
 function addUser(ctx: ReturnType<typeof fixture>["primary"], id: string, text: string) {
@@ -247,6 +249,63 @@ async function seedExpiredUsagePause(cwd: string, provider: string): Promise<voi
 function scopeFromSidecar(cwd: string, kind: "usage" | "rate" | "trial", provider: string): any {
   const sidecar = JSON.parse(readFileSync(providerReliabilityPath(cwd), "utf8"));
   return sidecar.scopes[modelScopeKey(providerScopeModelKey(kind, provider))];
+}
+
+async function assertLateDimoutAbort(stateVersion2: boolean) {
+  const premium = makeModel("provider-a", "premium");
+  const relief = makeModel("provider-b", "relief");
+  const auto = { ...makeModel(BIFROST_AUTO_PROVIDER, BIFROST_AUTO_ID), api: "pi-virtual" } as Model<Api>;
+  const h = fixture({ models: [premium, relief], activeModel: auto, defaultTier: "quick", stateVersion2,
+    pressure: { premium: "provider-a/premium", relief: "provider-b/relief" } });
+  let release!: () => void;
+  let reached!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const started = new Promise<void>((resolve) => { reached = resolve; });
+  const cancel = new AbortController();
+  const originalClaim = ProviderCooldownStore.prototype.claimTrial;
+  const originalAdmit = ReliabilityV2Store.prototype.admit;
+  let owned: { store: ReliabilityV2Store; id: string } | undefined;
+  try {
+    if (stateVersion2) await initializeV2(h);
+    await seedExpiredUsagePause(h.cwd, relief.provider);
+    await seedExpiredUsagePause(h.cwd, "foreign");
+    const cooldowns = createProviderCooldownStore(h.cwd, reliability);
+    const foreign = await cooldowns.claimTrial("foreign");
+    assert.ok(foreign.allowed && foreign.claim);
+    ReliabilityV2Store.prototype.admit = async function (...args) {
+      const result = await originalAdmit.apply(this, args);
+      if (args[0].modelKeys?.includes("provider-b/relief")) {
+        assert.equal(result.status, "admitted");
+        owned = { store: this, id: args[0].dispatchId };
+      }
+      return result;
+    };
+    ProviderCooldownStore.prototype.claimTrial = async function (...args) {
+      const result = await originalClaim.apply(this, args);
+      if (args[0] === relief.provider) { reached(); await gate; }
+      return result;
+    };
+    const user = addUser(h.primary, "pressure-abort", "pressure request");
+    const pending = routeAuto(h, h.primary, user.message, "user", cancel.signal);
+    await Promise.race([started, pending.then(() => assert.fail("provider handoff preceded the owned admission barrier"))]);
+    assert.equal(cooldowns.read(relief.provider).trialActive, true);
+    cancel.abort();
+    release();
+    await assert.rejects(pending, /Dimout routing became stale/);
+    assert.equal(cooldowns.read(relief.provider).trialActive, false, "owned provider claim was released");
+    assert.equal(cooldowns.read("foreign").trialActive, true, "foreign provider claim was not released");
+    if (stateVersion2) {
+      assert.ok(owned);
+      assert.equal(owned.store.readSnapshot().dispatches[owned.id]?.settledKind, "cancelled");
+    }
+    const next = addUser(h.primary, "unpressured", "ordinary request");
+    assert.equal((await routeAuto(h, h.primary, next.message)).model, premium, "rejected relief cannot establish an affinity anchor");
+  } finally {
+    release();
+    ProviderCooldownStore.prototype.claimTrial = originalClaim;
+    ReliabilityV2Store.prototype.admit = originalAdmit;
+    h.cleanup();
+  }
 }
 
 describe("provider cooldowns through registered Pi runtime hooks", { concurrency: false }, () => {
@@ -491,6 +550,9 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
       h.cleanup();
     }
   });
+
+  it("rejects request abort after owned Auto V1 Dimout admission", () => assertLateDimoutAbort(false));
+  it("rejects request abort after owned Auto V2 Dimout admission", () => assertLateDimoutAbort(true));
 
   it("releases the pressure-selected model trial when the last physical admission rejects", async () => {
     const premium = makeModel("provider-a", "premium");
