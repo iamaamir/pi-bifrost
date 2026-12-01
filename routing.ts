@@ -289,12 +289,11 @@ function billingPool<M extends RoutingModelBase>(
     now: economic.now,
     hostCapabilities: { accountDispatch: false },
   });
-  const usePreferredPool = projection.mode === "policy" && projection.preferredCount > 0;
+  if (projection.mode !== "policy" || projection.preferredCount === 0) {
+    return { candidates: healthyCandidates, billingPreference: projection };
+  }
   const selectionKeys = new Set(projection.selectionModelKeys);
-  const selectionCandidates = usePreferredPool
-    ? healthyCandidates.filter((candidate) => selectionKeys.has(modelKey(candidate)))
-    : healthyCandidates;
-  return { candidates: selectionCandidates, billingPreference: projection };
+  return { candidates: healthyCandidates.filter((candidate) => selectionKeys.has(modelKey(candidate))), billingPreference: projection };
 }
 
 function selectFromHealthyPool<M extends RoutingModelBase>(
@@ -303,6 +302,7 @@ function selectFromHealthyPool<M extends RoutingModelBase>(
   random: () => number,
   economic: (EconomicRouteContext & { readonly evaluatedTier: string }) | undefined,
 ): Pick<HealthyModelResolution<M>, "selected" | "selectionCandidates" | "billingPreference" | "dimout"> {
+  // Billing-only bypass belongs to billingPool: pressure-only policies still reach projection.
   const { candidates, billingPreference } = billingPool(healthyCandidates, economic);
   const dimout = economic?.dimout ? projectDimout({
     ...economic, dimout: economic.dimout, intent: economic.dimoutIntent,
@@ -319,10 +319,16 @@ function selectFromHealthyPool<M extends RoutingModelBase>(
 }
 
 function pressureSubset<M extends RoutingModelBase>(candidates: M[], permitted: readonly string[]): M[] | undefined {
-  const keys = new Set(permitted);
-  const filtered = candidates.filter((candidate) => keys.has(modelKey(candidate)));
-  if (!filtered.length || filtered.length !== keys.size || keys.size !== permitted.length) return undefined;
-  return filtered.every((candidate, index) => modelKey(candidate) === permitted[index]) ? filtered : undefined;
+  const allowed = new Set(permitted);
+  if (!allowed.size || allowed.size !== permitted.length) return undefined;
+  const filtered: M[] = [];
+  for (const candidate of candidates) {
+    const key = modelKey(candidate);
+    if (!allowed.has(key)) continue;
+    if (key !== permitted[filtered.length]) return undefined;
+    filtered.push(candidate);
+  }
+  return filtered.length === permitted.length ? filtered : undefined;
 }
 
 export interface RoutedModelResolution<M extends RoutingModelBase = RoutingModelBase> {

@@ -660,6 +660,17 @@ function registerNativeFailoverCases(getPort) {
   }
 }
 
+const DIMOUT_FOLLOWUP = "follow up without pressure";
+
+async function assertDimoutAffinityAfterSuccess({ rpc, server, model, expectedModel, previousAttempts }) {
+  if (model !== "bifrost/auto") return;
+  const turn = await rpc.userTurn(DIMOUT_FOLLOWUP);
+  assert.equal(turn.response.data.disposition, "started", turn.stderr);
+  const { stats } = await fakeStats(server.port);
+  assert.deepEqual(stats.slice(previousAttempts).map(({ provider, model: id, completed }) => [`${provider}/${id}`, completed]),
+    [[expectedModel, true]], "only successful Auto dispatch can establish the relief anchor for an unpressured turn");
+}
+
 async function assertDimoutProviderDispatch({ server, model, stateVersion, enabled }) {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-dimout-dispatch-"));
   const home = join(scratch, "home");
@@ -681,8 +692,8 @@ async function assertDimoutProviderDispatch({ server, model, stateVersion, enabl
       bifrost: {
         schemaVersion: 2, enabled: true, default: "general", strategy: "first", classifier: { enabled: false },
         // A missed rule or an unlisted outside-scope choice must produce a different dispatch.
-        models: { general: ["fake/dimout-fallback"], routine: [baseline, "fake-backup/dimout-unlisted", relief] },
-        rules: [{ pattern: `^${prompt}$`, model: "routine" }],
+        models: { general: ["fake/dimout-fallback"], routine: [baseline, "fake-backup/dimout-unlisted", relief], unpressured: [baseline, relief] },
+        rules: [{ pattern: `^${prompt}$`, model: "routine" }, { pattern: `^${DIMOUT_FOLLOWUP}$`, model: "unpressured" }],
         reliability: { enabled: true, stateVersion, retryOnAllowanceExhausted: false },
         economics: {
           mode: "policy",
@@ -718,6 +729,7 @@ async function assertDimoutProviderDispatch({ server, model, stateVersion, enabl
       assert.deepEqual(Object.values(durable.dispatches).map((receipt) => [receipt.scopes[0].modelKey, receipt.settledKind]),
         [[expectedModel, "success"]]);
     }
+    await assertDimoutAffinityAfterSuccess({ rpc, server, model, expectedModel, previousAttempts: after.stats.length });
   } finally {
     const stopped = await rpc?.close();
     if (stopped) assert.equal(stopped.groupGone, true, "Pi RPC process group must be gone before fixture cleanup");
