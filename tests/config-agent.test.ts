@@ -1820,7 +1820,11 @@ describe("preview is offline, deterministic, and non-mutating", () => {
     }
   });
 
-  it("previews a pressure-only candidate through the SDK with declared static evidence", async () => {
+  for (const [mode, enabled, expectedStatus, expectedModel] of [
+    ["policy", true, "preferred", "alpha/strong"],
+    ["observe", true, "would_prefer", "beta/code"],
+    ["policy", false, "neutral", "beta/code"],
+  ] as const) it(`explains ${mode}/${enabled} Dimout in agent preview`, async () => {
     const harness = freshHarness();
     const now = Date.now();
     try {
@@ -1834,18 +1838,41 @@ describe("preview is offline, deterministic, and non-mutating", () => {
           classifier: { enabled: false },
           rules: [{ pattern: "implement", model: "implement" }],
           economics: {
-            mode: "policy", admission: [],
+            mode, admission: [],
             scopes: { premium: { kind: "model", model: "beta/code" } },
             sources: [{ id: "manual", scopeRef: "premium", authority: "declared" }],
-            dimout: { enabled: false, tiers: { implement: { scopeRef: "premium", windowId: "day", alternatives: ["alpha/strong"] } } },
+            dimout: { enabled, tiers: { implement: { scopeRef: "premium", windowId: "day", alternatives: ["alpha/strong"] } } },
             observations: [{ sourceId: "manual", scopeRef: "premium", billing: "subscription", observedAt: now - 1,
               expiresAt: now + 60_000, revision: 1, windows: [{ id: "day", period: { id: "p1", sequence: 1 }, unit: "ratio", remaining: 0.1 }] }],
           },
         },
-        prompts: ["implement this"],
+        prompts: ["please implement this", "implement please implement this"],
       }));
-      assert.equal(details.cases[0]?.selected, "beta/code", JSON.stringify(details.notes));
+      assert.equal(details.cases[0]?.selected, expectedModel, JSON.stringify(details.notes));
+      assert.equal(details.cases[0]?.dimout?.status, expectedStatus);
+      assert.equal(details.cases[1]?.selected, "beta/code");
+      assert.equal(details.cases[1]?.dimout?.status, "neutral");
+      assert.equal(details.tiers[0]?.dimout?.status, "neutral");
+      const rendered = reportText(details);
+      assert.match(rendered, new RegExp(`Dimout: ${expectedStatus}`));
+      assert.match(rendered, /forced-tier inventory bypass/);
+      assert.match(rendered, /authored facts only/);
+      assert.doesNotMatch(JSON.stringify(details.cases[0]?.dimout), /manual|premium|remaining/);
       assert.equal(harness.classifyCalls(), 0);
+    } finally { harness.cleanup(); }
+  });
+
+  it("does not equate saved economics with accepted live observations", async () => {
+    const harness = freshHarness();
+    try {
+      const params = { candidate: { schemaVersion: 2, default: "general", models: { general: ["alpha/strong"] },
+        economics: { mode: "observe", scopes: { premium: { kind: "model", model: "alpha/strong" } }, sources: [], admission: [] } } };
+      const { details } = await checkedCandidate(harness, params);
+      const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, params)));
+      assert.equal(applied.status, "ok");
+      assert.equal(applied.reloaded, true);
+      assert.ok(applied.notes.some((note) => note.includes("do not confirm acceptance")));
+      assert.match(reportText(applied), /prior accepted facts may remain active/);
     } finally { harness.cleanup(); }
   });
 

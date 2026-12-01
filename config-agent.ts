@@ -307,7 +307,10 @@ export interface ConfigAgentCheckResult {
   readonly liveProbe?: readonly ConfigAgentProbeResult[];
 }
 
+import type { RouteDecisionSummary } from "./classification-pipeline.ts";
+
 export interface ConfigAgentPreviewCase {
+  readonly dimout?: RouteDecisionSummary["dimout"];
   readonly prompt: string;
   readonly decidedBy: "inline_tier_prefix" | "regex_rule" | "default_tier" | "none";
   /** `deterministic` means no classifier call can change this outcome. */
@@ -321,6 +324,7 @@ export interface ConfigAgentPreviewCase {
 }
 
 export interface ConfigAgentPreviewTier {
+  readonly dimout?: RouteDecisionSummary["dimout"];
   readonly tier: string;
   readonly requestedTier?: string;
   readonly strategy: string;
@@ -1772,6 +1776,7 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
       const requested = decision.requested;
       tiers.push({
         tier,
+        ...(decision.dimout ? { dimout: decision.dimout } : {}),
         ...(requested?.tier ? { requestedTier: requested.tier } : {}),
         strategy: requested?.strategy ?? "first",
         patterns: requested?.patterns ?? [],
@@ -1801,6 +1806,7 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
     const decidedBy = previewDecidedBy(decision);
     cases.push({
       prompt,
+      ...(decision.dimout ? { dimout: decision.dimout } : {}),
       decidedBy,
       confidence: previewCaseConfidence(decision, decidedBy, tierNames, classifiersCanChangeRoutes, afterConfig.signInEligibility),
       ...(decision.classification.tier !== undefined ? { tier: decision.classification.tier } : {}),
@@ -1815,7 +1821,7 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
   }
 
   const notes: string[] = [
-    "Offline preview: no prompt was sent anywhere and no classifier or model was invoked.",
+    "Offline preview uses authored facts only, not retained live observation history. No prompt was sent anywhere and no classifier or model was invoked.",
     "Tier assignments use the configured strategy with a fixed random source, so `random` picks the same candidate every time here.",
     "Preview assumes healthy models: saved circuit breaks and provider cooldowns are not loaded, so live routing may skip a paused model that resolves here.",
   ];
@@ -2260,6 +2266,7 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
   const notes = reloaded
     ? ["Bifrost reloaded the saved configuration."]
     : ["The reviewed configuration is saved, but Bifrost did not activate it. Tell the user to run /bifrost reload and report the reported errors."];
+  if (afterWrite.config.economics) notes.push("Saving and reload do not confirm acceptance of authored economic observations. Run /bifrost inspect to check reconciliation diagnostics and source freshness, then preview the effect; prior accepted facts may remain active.");
   return {
     ...withCheck,
     status: reloaded ? "ok" : "reload_failed",

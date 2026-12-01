@@ -152,7 +152,11 @@ observations. Arrays replace in patches; update the intended observation without
 dropping the others. Across config layers the entire economics block replaces
 the inherited block, so edit the defining source unless the user approves a
 complete effective override. Use inspect, check, offline preview and approved
-apply. Disable by setting `economics.dimout.enabled: false` while preserving
+apply. Apply confirms saving and reload, not acceptance of the new observation.
+Use `/bifrost inspect` to check observation diagnostics and source freshness, then
+preview to check the effect. A stale or conflicting revision can leave the prior
+accepted fact active; do not report the new reading as active without checking.
+Disable by setting `economics.dimout.enabled: false` while preserving
 the full rule payload.
 
 ## Worked examples

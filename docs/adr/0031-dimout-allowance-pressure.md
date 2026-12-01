@@ -1,6 +1,6 @@
 # ADR 0031: Apply Dimout before affinity
 
-**Status:** Accepted design. Delivery qualification pending.
+**Status:** Accepted design; implementation qualified before review, correction qualification and final review pending.
 
 ## Context
 
@@ -12,7 +12,7 @@ Apply hard eligibility, then billing preference, then Dimout, then the existing 
 
 Dimout uses the existing validated allowance facts and clock. It can select only explicitly listed alternatives that are in the current pool and outside the configured pressure scope. If the facts do not support pressure or no eligible alternative exists, keep the current pool. Observe mode reports the preference without applying it.
 
-Keep the affinity anchor if it is still in the final pool. Only successful dispatch can promote a new anchor. Clearing pressure or disabling Dimout does not force a switch back. Pi owns dispatch, admission, and retry execution. The SDK only describes a result from caller-supplied facts.
+Keep the affinity anchor if it is still in the final pool. Only successful dispatch can promote a new anchor. Dimout itself does not force a switch back when pressure clears or it is disabled. Existing configuration reload resets the in-memory affinity anchor; the next turn then uses the configured strategy. Preserving anchors across reload is deferred rather than restoring an unproven anchor. Pi owns dispatch, admission, and retry execution. The SDK only describes a result from caller-supplied facts.
 
 ## Alternatives and consequences
 

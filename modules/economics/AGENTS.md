@@ -3,8 +3,8 @@
 Read the repository [AGENTS.md](../../AGENTS.md) and the local [README.md](README.md)
 first. They define the capability contract, and the repository rules still apply in full.
 
-This capability is feature-independent. Dimout is a future Stage B consumer of these contracts;
-there is no pressure implementation in Stage A.
+This capability is feature-independent. Dimout consumes these contracts as a sibling module;
+Economics must not import Dimout, including type-only imports.
 
 Local boundaries:
 
@@ -23,8 +23,9 @@ Local boundaries:
   normalization and copy/freeze owners directly; it must not import root modules or introduce an
   injected publisher. `sameScope` compares declared bindings and is not `matchScope`; do not
   merge them.
-- Do not implement allowance-aware graceful degradation (pressure preference) here. It is not
-  implemented yet.
+- Keep pressure preference in Dimout. Narrow evidence operations validate source/scope facts;
+  strict legacy adapters also require legacy policy purpose. Outer config/SDK composition validates
+  complete Dimout purpose before calling evidence operations. Never weaken the legacy adapters.
 - Preserve the exact matching outcomes: provider-first account checks, `"unsupported"` for an
   account scope the host cannot evaluate, and `false` for a provider mismatch even when
   account dispatch is unavailable.
