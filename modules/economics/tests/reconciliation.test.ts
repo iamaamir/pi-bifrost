@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { EconomicConfig, EconomicSignal, EconomicSnapshot, EconomicWindowWatermark, ReservePolicy } from "../contracts.ts";
-import { reconcileEconomicSnapshot } from "../reconciliation.ts";
+import { reconcileEconomicEvidence, reconcileEconomicSnapshot } from "../reconciliation.ts";
+import { publishEconomicEvidence } from "../publication.ts";
 
 const modelA = { kind: "model", model: "fixture/a" } as const;
 const modelB = { kind: "model", model: "fixture/b" } as const;
@@ -115,6 +116,29 @@ it("quarantines scope changes at equality, retains same-alias watermarks, and re
   ]);
   assert.equal(result.snapshot.revision, prior.revision);
   assert.notEqual(result.quarantinedSourceRevisions, quarantine);
+});
+
+it("rejects invalid evidence without replacing state and preserves rebind history", () => {
+  const previous = snapshot([signal()], [watermark()]);
+  const binding = policy();
+  const quarantine = new Map([["other", 9]]);
+  const invalid = { ...binding, sourceOrder: { selected: ["unregistered"] } };
+  assert.equal(publishEconomicEvidence(previous, invalid, signal()).snapshot, previous);
+  const rejected = reconcileEconomicEvidence(previous, binding, invalid, quarantine);
+  assert.equal(rejected.snapshot, previous);
+  assert.equal(rejected.quarantinedSourceRevisions, quarantine);
+  assert.deepEqual(rejected.diagnostics.map(({ code }) => code), ["policy.invalid_source_order"]);
+  const rebound = policy({ scope: modelB, observations: [signal()] });
+  const stale = reconcileEconomicEvidence(previous, binding, rebound, quarantine);
+  assert.deepEqual(stale.snapshot.signals, []);
+  assert.deepEqual(stale.snapshot.watermarks, previous.watermarks);
+  assert.equal(stale.quarantinedSourceRevisions.get("manual"), 1);
+  const fresh = reconcileEconomicEvidence(stale.snapshot, rebound, {
+    ...rebound, observations: [signal("manual", "selected", 2, [window("day", 2)])],
+  }, stale.quarantinedSourceRevisions);
+  assert.equal(fresh.snapshot.signals[0]?.revision, 2);
+  assert.equal(fresh.snapshot.watermarks[0]?.periodSequence, 2);
+  assert.deepEqual([...fresh.quarantinedSourceRevisions], [["other", 9]]);
 });
 
 it("quarantines authority changes and drops watermarks when source alias changes", () => {

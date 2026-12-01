@@ -301,6 +301,23 @@ describe("config schema contract", () => {
     });
   });
 
+  it("strips v3 Dimout tier metadata and keeps an inherited own-key tier binding", () => {
+    withTree(({ cwd, extensionDir }) => {
+      const tiers = JSON.parse('{"description":"Weekly allowance preference","constructor":{"scopeRef":"premium","windowId":"weekly","alternatives":["fixture/b"]}}');
+      writeJson(join(cwd, "bifrost.json"), {
+        schemaVersion: 3, default: "constructor", models: { constructor: ["fixture/a", "fixture/b"] },
+      });
+      writeJson(join(cwd, ".pi", "bifrost.json"), {
+        schemaVersion: 3,
+        economics: { mode: "policy", scopes: { premium: { kind: "model", model: "fixture/a" } }, sources: [], admission: [], dimout: { tiers } },
+      });
+      const loaded = loadConfigForReload(cwd, extensionDir);
+      assert.deepEqual(loaded.diagnostics, []);
+      assert.deepEqual(Object.keys(loaded.config.economics?.dimout?.tiers ?? {}), ["constructor"]);
+      assert.ok(Object.hasOwn(loaded.config.models ?? {}, "constructor"), "the tier must exist as an own property");
+    });
+  });
+
   it("keeps an admission rule ID named description in every schema version", () => {
     // economics.tierOverrides.<tier> is keyed by admission rule IDs; a rule
     // named "description" is routing data, not metadata, in versions 1, 2, 3.

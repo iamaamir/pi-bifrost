@@ -5,7 +5,7 @@ import { boundedId, canonicalModelId, MAX_SCOPE_ALIASES } from "../economics/val
 export const MAX_DIMOUT_RULES = 64;
 export const MAX_DIMOUT_ALTERNATIVES = 64;
 
-export interface DimoutRule {
+interface DimoutRule {
   readonly scopeRef: string;
   readonly windowId: string;
   readonly alternatives: readonly string[];
