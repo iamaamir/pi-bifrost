@@ -1,5 +1,6 @@
 import { AUTHORITY_RANK, type EconomicAuthority } from "./authority.ts";
-import type { AllowanceWindow, EconomicSignal, EconomicSnapshot, ReservePolicy, ReserveRuleReason } from "./contracts.ts";
+import type { AllowanceWindow, EconomicSignal, EconomicSnapshot, ReserveRuleReason } from "./contracts.ts";
+import type { EconomicEvidencePolicy } from "./policy-validation.ts";
 import { safeEpoch } from "./validation-primitives.ts";
 
 function windowFresh(signal: EconomicSignal, window: AllowanceWindow, now: number): boolean {
@@ -21,14 +22,21 @@ function sameComparableFact(a: AllowanceWindow, b: AllowanceWindow): boolean {
 
 type SelectedWindow = { signal: EconomicSignal; window: AllowanceWindow };
 type RankedWindow = SelectedWindow & { authority: EconomicAuthority };
+type WinningWindow = RankedWindow & { oldestObservedAt: number };
+
+export function allowanceRatio(window: AllowanceWindow): number | undefined {
+  return window.unit === "ratio"
+    ? window.remaining
+    : window.limit !== undefined && window.limit > 0 ? window.remaining / window.limit : undefined;
+}
 
 export function selectWindowFact(
   snapshot: EconomicSnapshot,
-  policy: ReservePolicy,
+  policy: EconomicEvidencePolicy,
   scopeRef: string,
   windowId: string,
   now: number,
-): SelectedWindow | ReserveRuleReason {
+): WinningWindow | ReserveRuleReason {
   const signals = snapshot.signals.filter((signal) => signal.scopeRef === scopeRef && signal.windows.some((window) => window.id === windowId));
   if (signals.length === 0) return "missing_fact";
   const sources = new Map(policy.sources.map((source) => [source.id, source]));
@@ -48,14 +56,14 @@ export function selectWindowFact(
   if (configuredOrder) {
     for (const sourceId of configuredOrder) {
       const chosen = usable.find((entry) => entry.signal.sourceId === sourceId);
-      if (chosen) return chosen;
+      if (chosen) return { ...chosen, oldestObservedAt: chosen.signal.observedAt };
     }
     return "missing_fact";
   }
   return selectHighestAuthority(usable);
 }
 
-function selectHighestAuthority(usable: readonly RankedWindow[]): SelectedWindow | ReserveRuleReason {
+function selectHighestAuthority(usable: readonly RankedWindow[]): WinningWindow | ReserveRuleReason {
   const highest = Math.max(...usable.map((entry) => AUTHORITY_RANK[entry.authority]));
   const top = usable.filter((entry) => AUTHORITY_RANK[entry.authority] === highest);
   const [chosen, ...rest] = top;
@@ -64,5 +72,5 @@ function selectHighestAuthority(usable: readonly RankedWindow[]): SelectedWindow
       ? "period_conflict"
       : "source_conflict";
   }
-  return chosen;
+  return { ...chosen, oldestObservedAt: Math.min(...top.map(({ signal }) => signal.observedAt)) };
 }
