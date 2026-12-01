@@ -216,8 +216,11 @@ Pick the shape from the goal, then the smallest set of primitives:
 | "Never silently spend more" | Explicit `tierPolicies[tier].fallbackTiers`; an empty list is terminal |
 | Several eligible models in one role | Ordered pool plus `first`, `cheapest`, `largest_context`, or `random` |
 | Long sessions, model continuity | Consider `affinity.mode` and explain its limits; do not promise cache reuse |
+| Preserve a premium allowance for demanding work | `economics.dimout` for named tiers with explicit alternatives; use real user-supplied allowance facts and start in observe mode |
 | Subscription-first with metered fallbacks | `economics.preference.billingClass` with declared observations, and say that it is a preference, not a cap |
 | Mixed requests that need judgment | Keep the classifier enabled and give every custom tier explicit `classifier.criteria` |
+
+For Dimout setup or allowance updates, follow the Economics reference. Use the defining economics layer; effective economics blocks replace whole blocks across layers. Preserve unrelated reserve and billing rules, existing observations and source bindings. Never invent a reading, observation time, expiry, period or revision. Ask for missing facts and preview before requesting approval.
 
 Leave out anything the goal does not need. Do not disable an existing
 classifier only because the goal mentions fixed roles. Disable it only when the

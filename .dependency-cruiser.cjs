@@ -83,6 +83,13 @@ module.exports = {
       to: { path: REPOSITORY_TOOLING },
     },
     {
+      name: "economics-no-dimout",
+      severity: "error",
+      comment: "Economics owns feature-independent facts and contracts. Dimout may consume Economics, but Economics must not import Dimout, including types.",
+      from: { path: "^modules/economics/" },
+      to: { path: "^modules/dimout/" },
+    },
+    {
       name: "no-unresolvable",
       severity: "error",
       comment: "Unresolvable imports break the packed extension or the router build.",
