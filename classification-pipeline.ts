@@ -148,6 +148,7 @@ export interface RouteDecisionSummary {
   readonly classificationOutcome?: ClassificationOutcome;
   readonly classifierAttempt?: ClassifierAttemptSummary;
   readonly affinity?: AffinityRouteObservation;
+  readonly dimout?: { readonly status: "neutral" | "would_prefer" | "preferred"; readonly reason: string; readonly alternativeCount?: number };
 }
 
 export interface RegistryClassifierRef<M extends { readonly id: string } = { readonly id: string }> {
@@ -250,6 +251,12 @@ function summarizePool(
 }
 
 /** Summarize the actual classification and resolver result without retaining prompt or model objects. */
+function summarizeDimout(projection: RoutedModelResolution["primary"]["dimout"]): Pick<RouteDecisionSummary, "dimout"> {
+  if (!projection) return {};
+  const { status, reason } = projection;
+  return { dimout: { status, reason, ...(status !== "neutral" ? { alternativeCount: projection.modelKeys.length } : {}) } };
+}
+
 export function buildRouteDecisionSummary<M extends RoutingModelBase>(
   classification: ClassificationResult,
   route?: ResolvedRouteDecisionInput<M>,
@@ -286,6 +293,7 @@ export function buildRouteDecisionSummary<M extends RoutingModelBase>(
     ...(classification.classificationOutcome ? { classificationOutcome: classification.classificationOutcome } : {}),
     ...(classification.classifierAttempt ? { classifierAttempt: classification.classifierAttempt } : {}),
     ...(resolution?.affinityObservation ? { affinity: resolution.affinityObservation } : {}),
+    ...summarizeDimout(resolution?.primary.dimout),
     ...(resolution && options ? {
       requested: summarizePool(
         options.requestedTier,

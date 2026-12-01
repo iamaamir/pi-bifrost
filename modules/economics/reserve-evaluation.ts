@@ -1,9 +1,8 @@
-import { selectWindowFact } from "./allowance-window-selection.ts";
+import { allowanceRatio, selectWindowFact } from "./allowance-window-selection.ts";
 import { validateEconomicPolicy } from "./policy-validation.ts";
 import { validateEconomicSnapshotShape } from "./snapshot-validation.ts";
 import { MAX_ID, boundedId, canonicalModelId, safeDiagnosticId, safeEpoch, validScope } from "./validation-primitives.ts";
 import {
-  type AllowanceWindow,
   type EvaluateReservesInput,
   type ReserveEvaluation,
   type ReservePolicy,
@@ -170,10 +169,4 @@ function validReserveContext(input: EvaluateReservesInput): boolean {
     && Boolean(input.hostCapabilities && typeof input.hostCapabilities === "object"
       && typeof input.hostCapabilities.accountDispatch === "boolean")
     && boundedId(input.requestedTier) && boundedId(input.evaluatedTier);
-}
-
-function allowanceRatio(window: AllowanceWindow): number | undefined {
-  return window.unit === "ratio"
-    ? window.remaining
-    : window.limit !== undefined && window.limit > 0 ? window.remaining / window.limit : undefined;
 }

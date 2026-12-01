@@ -3,6 +3,8 @@ import { getCircuitState, type ReliabilityConfig, type ReliabilityState } from "
 import { isGenerativeModel } from "./virtual-model.ts";
 import { evaluateReserves, type EconomicSnapshot, type ReserveEvaluation, type ReservePolicy } from "./economic-signals.ts";
 import { projectBillingPreference, type BillingPreferenceProjection } from "./economic-preferences.ts";
+import type { DimoutPolicy } from "./modules/dimout/configuration.ts";
+import { projectDimout, type DimoutIntent, type DimoutProjection } from "./modules/dimout/projection.ts";
 import { observeAffinity, type AffinityAnchor, type AffinityMode, type AffinityRouteObservation, type PiAffinityModeSource } from "./affinity.ts";
 import { checkProviderScope, compileRoutingScope, type CompiledRoutingScope, type RoutingScope, type RoutingScopeOrigin } from "./routing-scope.ts";
 import {
@@ -249,6 +251,7 @@ export interface HealthyModelResolution<M extends RoutingModelBase = RoutingMode
   /** Strategy pool after advisory/opt-in billing preference; never an exclusion list. */
   selectionCandidates?: M[];
   billingPreference?: BillingPreferenceProjection;
+  dimout?: DimoutProjection;
   skipped: SkippedCandidate[];
   discoveryExclusions: readonly CandidateDiscoveryExclusion[];
   unresolvedPatterns: readonly UnresolvedCandidatePattern[];
@@ -267,16 +270,16 @@ export interface EconomicRouteContext {
   readonly now: number;
   /** Direct model/utility requests retain host semantics and bypass soft preference. */
   readonly preferenceBypassed?: boolean;
+  readonly dimout?: DimoutPolicy;
+  readonly dimoutIntent?: DimoutIntent;
 }
 
-function selectFromHealthyPool<M extends RoutingModelBase>(
+function billingPool<M extends RoutingModelBase>(
   healthyCandidates: M[],
-  strategy: RoutingStrategy,
-  random: () => number,
   economic: (EconomicRouteContext & { readonly evaluatedTier: string }) | undefined,
-): Pick<HealthyModelResolution<M>, "selected" | "selectionCandidates" | "billingPreference"> {
+): { candidates: M[]; billingPreference?: BillingPreferenceProjection } {
   if (!economic?.policy.preference || economic.preferenceBypassed) {
-    return { selected: selectModel(healthyCandidates, strategy, random), selectionCandidates: healthyCandidates };
+    return { candidates: healthyCandidates };
   }
   const projection = projectBillingPreference({
     candidates: healthyCandidates.map((candidate) => ({ model: modelKey(candidate), provider: candidate.provider })),
@@ -291,11 +294,35 @@ function selectFromHealthyPool<M extends RoutingModelBase>(
   const selectionCandidates = usePreferredPool
     ? healthyCandidates.filter((candidate) => selectionKeys.has(modelKey(candidate)))
     : healthyCandidates;
+  return { candidates: selectionCandidates, billingPreference: projection };
+}
+
+function selectFromHealthyPool<M extends RoutingModelBase>(
+  healthyCandidates: M[],
+  strategy: RoutingStrategy,
+  random: () => number,
+  economic: (EconomicRouteContext & { readonly evaluatedTier: string }) | undefined,
+): Pick<HealthyModelResolution<M>, "selected" | "selectionCandidates" | "billingPreference" | "dimout"> {
+  const { candidates, billingPreference } = billingPool(healthyCandidates, economic);
+  const dimout = economic?.dimout ? projectDimout({
+    ...economic, dimout: economic.dimout, intent: economic.dimoutIntent,
+    candidates: candidates.map((candidate) => ({ model: modelKey(candidate), provider: candidate.provider })),
+  }) : undefined;
+  const preferred = dimout?.status === "preferred";
+  const subset = preferred ? pressureSubset(candidates, dimout.modelKeys) : undefined;
+  const selectionCandidates = subset ?? candidates;
+  const appliedDimout: DimoutProjection | undefined = preferred && !subset ? { status: "neutral", reason: "invalid_projection" } : dimout;
   return {
-    selected: selectModel(selectionCandidates, strategy, random),
-    selectionCandidates,
-    billingPreference: projection,
+    selected: selectModel(selectionCandidates, strategy, random), selectionCandidates,
+    ...(billingPreference ? { billingPreference } : {}), ...(appliedDimout ? { dimout: appliedDimout } : {}),
   };
+}
+
+function pressureSubset<M extends RoutingModelBase>(candidates: M[], permitted: readonly string[]): M[] | undefined {
+  const keys = new Set(permitted);
+  const filtered = candidates.filter((candidate) => keys.has(modelKey(candidate)));
+  if (!filtered.length || filtered.length !== keys.size || keys.size !== permitted.length) return undefined;
+  return filtered.every((candidate, index) => modelKey(candidate) === permitted[index]) ? filtered : undefined;
 }
 
 export interface RoutedModelResolution<M extends RoutingModelBase = RoutingModelBase> {

@@ -2704,6 +2704,17 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     return (model) => cached.has(model.provider);
   }
 
+  function freshDimoutGeneration(classification: ClassificationResult, config: BifrostConfig, generation: number, bypass: boolean): number | undefined {
+    if (bypass || config !== state.config || !dimoutGenerationCurrent(generation) || !state.dimoutPolicy?.enabled) return;
+    if (classification.kind === "classified" && classification.source !== "inline"
+      && Object.hasOwn(config.models ?? {}, classification.tier)) return generation;
+    return undefined;
+  }
+
+  function dimoutGenerationCurrent(generation: number | undefined, signal?: AbortSignal): boolean {
+    return generation === undefined || (generation === (state.configGeneration ?? 0) && state.enabled && !state.pinned && !signal?.aborted);
+  }
+
   function resolveForTier(
     ctx: ExtensionContext,
     tier: string,
@@ -2712,6 +2723,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     random?: () => number,
     preparedSignIn?: ReadonlySet<string>,
     excludedRequestModels?: ReadonlySet<string>,
+    dimoutGeneration?: number,
   ): ConfiguredTierResolution<Model<Api>> {
     let reliabilityState = reliabilityV2Enabled() && !bypassV2Snapshot
       ? projectReliabilityV2ForRouting(
@@ -2733,15 +2745,18 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           && state.config.reliability?.allowanceCooldownScope !== "model",
       );
     }
+    const bootstrap = bootstrapVerifiedSelectionConfig(ctx);
     return resolveConfiguredTier(
       ctx,
       tier,
-      bootstrapVerifiedSelectionConfig(ctx) ?? state.config,
+      bootstrap ?? state.config,
       reliabilityState,
       state.config.reliability,
       undefined,
       state.config.economics && state.economicPolicyValid && state.economicPolicy && state.economicSnapshot
-        ? { policy: state.economicPolicy, snapshot: state.economicSnapshot }
+        ? { policy: state.economicPolicy, snapshot: state.economicSnapshot, dimout: state.dimoutPolicy,
+          dimoutIntent: !bootstrap && dimoutGeneration !== undefined && dimoutGenerationCurrent(dimoutGeneration, ctx.signal)
+            ? "automatic_classified_tier" : "bypass" }
         : undefined,
       random,
       affinityContext,
@@ -3009,6 +3024,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       let activeRouteExplicitTier = false;
       let dispatchRecoveryToken: AllowanceRetryToken | undefined;
       let nativeTransition: AutoRouteProof | undefined;
+      let dimoutGeneration: number | undefined;
+      const assertDimoutCurrent = () => {
+        if (!dimoutGenerationCurrent(dimoutGeneration, request.signal) || !dimoutGenerationCurrent(dimoutGeneration, ctx.signal)) {
+          throw new Error("Bifrost: Dimout routing became stale; the turn was not sent.");
+        }
+      };
       let nativeSource: AutoRouteProof | undefined;
       function assertNativeReserveCurrent(): void {
         if (!nativeTransition || !hasHardEconomicAdmission(state.economicPolicy)) return;
@@ -3428,6 +3449,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             throw new Error("Bifrost: virtual auto was disabled or pinned during routing; select a physical model");
           }
           const classificationConfig = state.config;
+          const classificationGeneration = state.configGeneration ?? 0;
           const classifierSession = classifierSessionFor(ctx.sessionManager);
           const classifierGeneration = classifierSession.generation;
           const classifierWasEnabled = classifierEnablementFor(ctx).enabled;
@@ -3501,7 +3523,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             });
             throw new Error("Bifrost: the prepared usage-limit retry has no eligible configured model now; no model was dispatched. The failed turn was not replayed.");
           }
-          let attempt = recoveryResolution?.attempt ?? resolveForTier(ctx, classification.tier, affinity, false, undefined, turnSignInExclusions);
+          dimoutGeneration = freshDimoutGeneration(classification, classificationConfig, classificationGeneration, [forcedTier, verifiedBootstrapConfig, activeRecoveryToken].some(Boolean));
+          let attempt = recoveryResolution?.attempt ?? resolveForTier(ctx, classification.tier, affinity, false, undefined, turnSignInExclusions, undefined, dimoutGeneration);
           let routingDurationMs = +(performance.now() - routeStart).toFixed(3);
           let resolved = attempt.resolution;
           if (!activeRecoveryToken && !resolved.selected && resolved.primary.candidates.length === 0) {
@@ -3530,10 +3553,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             // unchecked pool.
             turnSignInExclusions = await prepareSignInEligibility(ctx);
             routeStart = performance.now();
-            attempt = resolveForTier(ctx, classification.tier, affinity, false, undefined, turnSignInExclusions);
+            assertDimoutCurrent();
+            attempt = resolveForTier(ctx, classification.tier, affinity, false, undefined, turnSignInExclusions, undefined, dimoutGeneration);
             routingDurationMs += +(performance.now() - routeStart).toFixed(3);
             resolved = attempt.resolution;
           }
+          dimoutGeneration = resolved.primary.dimout?.status === "preferred" ? dimoutGeneration : undefined;
           if (state.config.debug?.enabled) {
             debugLifecycle("virtual", "route_decision", ctx.sessionManager, correlationTurn, {
               request_correlation_id: requestCorrelationId ?? null,
@@ -3634,6 +3659,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           return model;
         },
         onDispatch: (model, thinkingLevel, intent) => {
+          assertDimoutCurrent();
           if (v2Active && request.reason !== "user") assertContinuationReceipt();
           assertNativeTransitionCurrent();
           assertClassifierCurrent();
@@ -3667,6 +3693,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           debug("virtual", "dispatch", { model: key, thinkingLevel });
         },
         beforeDispatch: async (model, currentRequest) => {
+          assertDimoutCurrent();
           assertClassifierCurrent();
           assertNativeTransitionCurrent();
           if (dispatchRecoveryToken) {
@@ -4322,6 +4349,16 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     const admissionSignal = ctx.signal;
     let admissionClassifier: { session: ClassifierSessionRuntime; generation: number } | undefined;
     let admissionProviderClaim: { key: string; claim: ProviderTrialClaim } | undefined;
+    let dimoutGeneration: number | undefined;
+    let pressureModelKey: string | undefined;
+    const physicalDimoutCurrent = () => dimoutGenerationCurrent(dimoutGeneration, admissionSignal);
+    const physicalRouteCurrent = (enabled: boolean, session: ClassifierSessionRuntime, generation: number) =>
+      physicalDimoutCurrent() && (!enabled || classifierSessionIsCurrent(ctx.sessionManager, session, generation));
+    const physicalAdmissionCurrent = () => physicalDimoutCurrent() && !admissionSignal?.aborted;
+    const recordPressureModel = (resolved: ConfiguredTierResolution<Model<Api>>["resolution"]) => {
+      if (resolved.primary.dimout?.status !== "preferred") dimoutGeneration = undefined;
+      if (dimoutGeneration !== undefined && resolved.selected) pressureModelKey = modelKey(resolved.selected);
+    };
     const result = await (async (): Promise<InputEventResult> => {
     const originalText = event.text;
     const editorTextAtInput = readEditorText(ctx);
@@ -4473,6 +4510,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       setBifrostWorkingMessage(ctx, forcedTier ? `Bifrost using ${forcedTier}...` : "Bifrost classifying...");
       const endClassify = debugMeasure("input", "classify");
       const classificationConfig = state.config;
+      const classificationGeneration = state.configGeneration ?? 0;
       const classifierSession = classifierSessionFor(ctx.sessionManager);
       const classifierGeneration = classifierSession.generation;
       const classifierWasEnabled = classifierEnablementFor(ctx).enabled;
@@ -4559,7 +4597,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         effectiveMode: physicalAffinityMode.mode,
         modeSource: physicalAffinityMode.source,
       };
-      const attempt = resolveForTier(ctx, tier, physicalAffinity);
+      dimoutGeneration = freshDimoutGeneration(classification, classificationConfig, classificationGeneration, [forcedTier, verifiedBootstrapConfig].some(Boolean));
+      const attempt = resolveForTier(ctx, tier, physicalAffinity, false, undefined, undefined, undefined, dimoutGeneration);
       const routingDurationMs = +(performance.now() - routeStart).toFixed(3);
       const options = attempt.options;
       const strategy = options.requestedStrategy;
@@ -4570,6 +4609,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         ? { classifierBackend: classification.judgment.backend, classifierModel: classification.judgment.model }
         : {};
       const resolved = attempt.resolution;
+      recordPressureModel(resolved);
       if (state.config.debug?.enabled) {
         debug("input", "route_decision", {
           decision: buildRouteDecisionSummary(classification, attempt),
@@ -4587,8 +4627,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           endInput({ model: modelKey(model), outcome: "provider_cooldown_blocked" });
           return strictInputHandled(ctx, state, originalText, editorTextAtInput, message);
         }
-        if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
-          return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
+        if (!physicalRouteCurrent(classifierWasEnabled, classifierSession, classifierGeneration)) {
+          return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Routing settings changed; the turn was not sent. Resubmit after repair.");
         }
         const selectedKey = modelKey(model);
         const trial = state.reliabilityStore.tryClaimTrial(selectedKey);
@@ -4728,8 +4768,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         // Key lives only inside the awaited setModel window (see selectPhysicalFromVirtual).
         selfSelect.release(ctx.sessionManager);
       }
-      if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
-        return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
+      if (!physicalRouteCurrent(classifierWasEnabled, classifierSession, classifierGeneration)) {
+        return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Routing settings changed; the turn was not sent. Resubmit after repair.");
       }
       try { endSwitch({ model: modelKey(model), ok }); } catch { /* optional timing output */ }
       try { uiDone(ctx); } catch { /* optional UI output must not suppress an activated turn */ }
@@ -4841,7 +4881,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             && thinkingChange.thinkingLevel === selfSetModelChange.thinkingLevel
             && selfSetModelChange.thinkingLevel === ctx.thinkingLevel
           ));
-        return !admissionSignal?.aborted
+        return physicalAdmissionCurrent()
           && (!admissionClassifier || classifierSessionIsCurrent(admissionSession, admissionClassifier.session, admissionClassifier.generation))
           && ctx.sessionManager === admissionSession
           && ctx.model === activeModel
@@ -4919,6 +4959,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         return strictInputHandled(ctx, state, event.text, readEditorText(ctx),
           "Bifrost routing became stale before provider admission; the turn was not sent.");
       }
+    }
+    if (acceptedAction && !physicalDimoutCurrent()) {
+      if (pressureModelKey) trackerFor(ctx).release(pressureModelKey);
+      return strictInputHandled(ctx, state, event.text, readEditorText(ctx), "Bifrost: Dimout routing became stale; the turn was not sent.");
     }
     return result;
   });

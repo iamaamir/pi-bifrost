@@ -157,6 +157,7 @@ import {
 import type { EconomicDiagnostic, EconomicSnapshot, ReservePolicy } from "./economic-signals.ts";
 import { reconcileComposedEconomics } from "./economic-composition.ts";
 import type { DimoutPolicy } from "./modules/dimout/configuration.ts";
+import type { DimoutIntent } from "./modules/dimout/projection.ts";
 import { resolvePiAffinityMode, type AffinityAnchor } from "./affinity.ts";
 import {
   buildInitOwnershipReceipt,
@@ -569,6 +570,7 @@ export function resolveTierDisplay(
   state: BifrostState,
   ctx: ExtensionContext,
   intrinsicOrigin: string = "automatic",
+  dimoutIntent?: DimoutIntent,
 ): ResolvedTierDisplay {
   const surface = isBifrostAuto(ctx.model) && state.enabled && !state.pinned ? "auto" : "physical";
   const affinityMode = resolvePiAffinityMode(state.config.affinity?.mode, surface);
@@ -617,7 +619,7 @@ export function resolveTierDisplay(
       state.economicPolicyValid &&
       state.economicPolicy &&
       state.economicSnapshot
-      ? { policy: state.economicPolicy, snapshot: state.economicSnapshot }
+      ? { policy: state.economicPolicy, snapshot: state.economicSnapshot, dimout: state.dimoutPolicy, dimoutIntent }
       : undefined,
     undefined,
     affinity,
@@ -3251,6 +3253,12 @@ function hasInvalidRoutingConfig(
   );
 }
 
+function previewDimoutIntent(state: BifrostState, config: BifrostConfig, generation: number | undefined, classification: ClassificationResult, signal?: AbortSignal): DimoutIntent {
+  if (state.config !== config || state.configGeneration !== generation || !state.enabled || state.pinned || signal?.aborted) return "bypass";
+  return classification.kind === "classified" && classification.source !== "inline" && Object.hasOwn(config.models ?? {}, classification.tier)
+    ? "automatic_classified_tier" : "bypass";
+}
+
 async function handlePreview(
   args: string,
   ctx: ExtensionContext,
@@ -3310,6 +3318,8 @@ async function handlePreview(
   }
   setBifrostStatus(ctx, "previewing prompt...", "accent");
   uiBusy(ctx, "Classifying preview prompt...");
+  const previewConfig = state.config;
+  const previewGeneration = state.configGeneration;
   let classification;
   try {
     classification = await state.classifyForSession(ctx, prompt, ctx.signal, { offline });
@@ -3342,6 +3352,7 @@ async function handlePreview(
     classification.kind === "classified" && classification.source === "inline"
       ? "explicit_tier"
       : "automatic",
+    previewDimoutIntent(state, previewConfig, previewGeneration, classification, ctx.signal),
   );
   if (trace) {
     const options = buildTierResolutionOptions(classification.tier, state.config);

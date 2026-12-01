@@ -214,7 +214,10 @@ function createIsolatedCopy(prefix) {
 async function assertReserveEqualityInCopy(scratch) {
   const extension = (await import(pathToFileURL(join(scratch, "index.ts")).href)).default;
   const harness = makeHarness(
-    baseConfig(reserveEconomics({ observations: [ratioObservation({ remaining: 0.2 })] })),
+    baseConfig({
+      ...reserveEconomics({ observations: [ratioObservation({ remaining: 0.2 })] }),
+      dimout: { enabled: false, tiers: { restricted: { scopeRef: "reserved", windowId: "day", alternatives: ["fixture/b"] } } },
+    }),
     [makeModel("fixture", "a")],
     { extension },
   );
@@ -275,6 +278,23 @@ describe("G06 economic policy acceptance", { timeout: 60_000 }, () => {
     } finally {
       harness.cleanup();
     }
+  });
+
+  it("reports and applies the same bounded Dimout preference in preview and input", async () => {
+    const config = baseConfig({
+      ...reserveEconomics({ admission: [], observations: [ratioObservation({ remaining: 0.25 })] }),
+      dimout: { tiers: { restricted: { scopeRef: "reserved", windowId: "day", alternatives: ["fixture/b"] } } },
+    });
+    config.models.restricted.push("fixture/b");
+    const harness = makeHarness(config, [makeModel("fixture", "a"), makeModel("fixture", "b")]);
+    try {
+      const preview = await harness.preview("work task");
+      assert.deepEqual(preview.dimout, { status: "preferred", reason: "pressure_reached", alternativeCount: 1 });
+      assert.equal(preview.selected, "fixture/b");
+      assert.doesNotMatch(JSON.stringify(preview.dimout), /0\.25|manual|reserved/);
+      assert.deepEqual(await harness.run("work task"), { action: "continue" });
+      assert.deepEqual(harness.selected, ["fixture/b"]);
+    } finally { harness.cleanup(); }
   });
 
   it("rejects a candidate whose remaining ratio equals the reserve ratio", async () => {

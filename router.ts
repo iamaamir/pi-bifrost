@@ -7,7 +7,7 @@ import { emptyReliabilityState, type ReliabilityConfig, type ReliabilityState } 
 import { resolveConfiguredTier, type RoutingHostContext, type RoutingModelBase } from "./routing.ts";
 import { hasHardEconomicAdmission, validateEconomicSnapshot, type EconomicSnapshot } from "./economic-signals.ts";
 import { inspectEconomicComposition, type ComposedEconomicPolicy } from "./economic-composition.ts";
-import { MAX_DIMOUT_ALTERNATIVES, MAX_DIMOUT_RULES } from "./modules/dimout/configuration.ts";
+import { MAX_DIMOUT_ALTERNATIVES, MAX_DIMOUT_RULES, type DimoutPolicy } from "./modules/dimout/configuration.ts";
 import { validateEconomicEvidenceSnapshot } from "./modules/economics/snapshot-validation.ts";
 import { observeAffinity, type AffinityAnchor, type AffinityTargetOrigin } from "./affinity.ts";
 
@@ -616,7 +616,7 @@ function createClassifier(
   };
 }
 
-function checkSnapshot(snapshot: RouterSnapshot): void {
+function checkSnapshot(snapshot: RouterSnapshot): DimoutPolicy | undefined {
   if (!Number.isSafeInteger(snapshot.now) || snapshot.now < 0 || snapshot.now > MAX_EPOCH) {
     throw new Error("Invalid router snapshot clock.");
   }
@@ -653,23 +653,30 @@ function checkSnapshot(snapshot: RouterSnapshot): void {
     throw new Error("Router affinity input requires affinity observation mode.");
   }
   if (snapshot.affinity !== undefined) checkedAffinitySnapshot(snapshot.affinity, snapshot.now);
-  if (snapshot.economic) checkEconomicSnapshot(snapshot, snapshot.economic);
+  return snapshot.economic ? checkEconomicSnapshot(snapshot, snapshot.economic) : undefined;
 }
 
-function checkEconomicSnapshot(snapshot: RouterSnapshot, economic: RouterEconomicSnapshot): void {
+function checkEconomicSnapshot(snapshot: RouterSnapshot, economic: RouterEconomicSnapshot): DimoutPolicy | undefined {
   const { policy, snapshot: facts } = economic;
   const inspection = inspectEconomicComposition(policy, snapshot.config.models ?? {});
   if (inspection.invalidDimout || inspection.diagnostics.length
     || (inspection.dimout && (snapshot.config.schemaVersion ?? 1) < 2)) throw new Error("Invalid router economic snapshot.");
   const validateFacts = inspection.dimout ? validateEconomicEvidenceSnapshot : validateEconomicSnapshot;
   if (!validateFacts(facts, policy, snapshot.now).valid) throw new Error("Invalid router economic snapshot.");
+  return inspection.dimout;
+}
+
+function sdkDimoutIntent(classification: ClassificationResult, config: RouterConfigSnapshot, origin?: string) {
+  return classification.kind === "classified" && classification.source !== "inline"
+    && Object.hasOwn(config.models ?? {}, classification.tier) && (origin === undefined || origin === "automatic")
+    ? "automatic_classified_tier" : "bypass";
 }
 
 /** Create an experimental, resolve-only router over explicit read-only snapshots.
  * Results describe only those snapshots and never authorize a later dispatch. */
 export function createRouter(snapshot: RouterSnapshot, options: RouterOptions = {}): Router {
   const normalized = normalizeSnapshot(snapshot);
-  checkSnapshot(normalized);
+  const dimout = checkSnapshot(normalized);
   const capturedOptions = captureRouterOptions(options);
   const now = normalized.now;
   const config = normalized.config;
@@ -725,7 +732,10 @@ export function createRouter(snapshot: RouterSnapshot, options: RouterOptions = 
         reliabilityState,
         config.reliability as ReliabilityConfig | undefined,
         now,
-        economic,
+        economic && dimout ? {
+          ...economic, dimout,
+          dimoutIntent: sdkDimoutIntent(classification, config, affinity?.targetOrigin),
+        } : economic,
         random ?? capturedOptions.random,
         {
           ...(affinity?.targetOrigin !== undefined ? { targetOrigin: affinity.targetOrigin } : {}),

@@ -33,7 +33,7 @@ function reserveConfig(models: string[]): Record<string, unknown> {
   };
 }
 
-function makeHarness(models: string[], available: Model<Api>[], auto = false, configured = reserveConfig(models)) {
+function makeHarness(models: string[], available: Model<Api>[], auto = false, configured = reserveConfig(models), afterActivation?: () => Promise<void>) {
   const previousCwd = process.cwd();
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   const cwd = mkdtempSync(join(tmpdir(), "bifrost-economic-runtime-"));
@@ -69,7 +69,7 @@ function makeHarness(models: string[], available: Model<Api>[], auto = false, co
     registerVirtualModel: (definition: VirtualModelDefinition) => { virtual = definition; },
     registerCommand: (_name: string, options: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) => { command = options.handler; },
     on: (event: string, handler: (event: unknown, ctx: ExtensionContext) => Promise<unknown>) => { if (event === "input") input = handler; return () => {}; },
-    setModel: async (model: Model<Api>) => { selected.push(`${model.provider}/${model.id}`); return true; },
+    setModel: async (model: Model<Api>) => { selected.push(`${model.provider}/${model.id}`); await afterActivation?.(); return true; },
   } as unknown as ExtensionAPI;
   bifrostExtension(pi);
   assert.ok(input);
@@ -187,6 +187,48 @@ describe("economic reserve behavior through registered Pi hooks", () => {
       await harness.command?.("reload", harness.ctx);
       assert.deepEqual(await harness.input(event, harness.ctx), { action: "handled" });
       assert.deepEqual(harness.selected, []);
+    } finally { harness.cleanup(); }
+  });
+
+  it("uses pressure only for fresh classified named tiers with the classifier disabled", async () => {
+    const a = makeModel("fixture", "a");
+    const b = makeModel("fixture", "b");
+    const models = ["fixture/a", "fixture/b"];
+    const configured = reserveConfig(models);
+    Object.assign(configured.economics as Record<string, unknown>, {
+      admission: [], dimout: { tiers: { restricted: { scopeRef: "reserved", windowId: "day", alternatives: ["fixture/b"] } } },
+    });
+    const physical = makeHarness(models, [a, b], false, configured);
+    try {
+      assert.deepEqual(await physical.input({ text: "work on this task", source: "interactive", streamingBehavior: "steer" }, physical.ctx), { action: "continue" });
+      assert.deepEqual(physical.selected, ["fixture/b"]);
+    } finally { physical.cleanup(); }
+    const auto = makeHarness(models, [a, b], true, configured);
+    try {
+      const route = auto.route as unknown as (request: ModelRouteRequest, ctx: ExtensionContext) => Promise<{ model: Model<Api> }>;
+      const request = {
+        model: auto.ctx.model, reason: "user", thinkingLevel: "low",
+        messages: [{ role: "user", content: [{ type: "text", text: "work on this task" }] }],
+      } as unknown as ModelRouteRequest;
+      assert.equal((await route(request, auto.ctx)).model.id, "b");
+    } finally { auto.cleanup(); }
+  });
+
+  it("does not accept a physical input when Dimout is disabled during model activation", async () => {
+    const models = ["fixture/a", "fixture/b"];
+    const configured = reserveConfig(models);
+    const economics = configured.economics as Record<string, unknown>;
+    const tiers = { restricted: { scopeRef: "reserved", windowId: "day", alternatives: ["fixture/b"] } };
+    Object.assign(economics, { admission: [], dimout: { tiers } });
+    const harness = makeHarness(models, [makeModel("fixture", "a"), makeModel("fixture", "b")], false, configured, async () => {
+      economics.dimout = { enabled: false, tiers };
+      writeFileSync(join(harness.ctx.cwd as string, ".pi", "bifrost.json"), JSON.stringify(configured));
+      await harness.command?.("reload", harness.ctx);
+    });
+    try {
+      const response = await harness.input({ text: "work on this task", source: "interactive", streamingBehavior: "steer" }, harness.ctx);
+      assert.deepEqual(harness.selected, ["fixture/b"], "reload must happen during the pressure-selected activation");
+      assert.deepEqual(response, { action: "handled" }, "a stale Dimout grant must not accept the input");
     } finally { harness.cleanup(); }
   });
 
