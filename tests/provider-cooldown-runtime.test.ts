@@ -285,6 +285,7 @@ async function assertLateDimoutAbort(stateVersion2: boolean) {
       if (args[0] === relief.provider) { reached(); await gate; }
       return result;
     };
+    await h.handlers.get("input")!({ text: "pressure request", source: "rpc" }, h.primary.ctx);
     const user = addUser(h.primary, "pressure-abort", "pressure request");
     const pending = routeAuto(h, h.primary, user.message, "user", cancel.signal);
     await Promise.race([started, pending.then(() => assert.fail("provider handoff preceded the owned admission barrier"))]);
@@ -554,7 +555,7 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
   it("rejects request abort after owned Auto V1 Dimout admission", () => assertLateDimoutAbort(false));
   it("rejects request abort after owned Auto V2 Dimout admission", () => assertLateDimoutAbort(true));
 
-  it("releases the pressure-selected model trial when the last physical admission rejects", async () => {
+  for (const reload of [false, true]) it(`stale physical Dimout admission ${reload ? "preserves a new same-key trial after reload" : "releases only its own trial"}`, async () => {
     const premium = makeModel("provider-a", "premium");
     const relief = makeModel("provider-b", "relief");
     const reliefKey = "provider-b/relief";
@@ -564,20 +565,33 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
     const originalClaim = ProviderCooldownStore.prototype.claimTrial;
     let claims = 0;
     const state = () => JSON.parse(readFileSync(reliabilityPath(h.cwd), "utf8"));
+    const originalTryTrial = ReliabilityStore.prototype.tryClaimTrial;
+    let modelStore: ReliabilityStore | undefined;
+    let reacquired = false;
     try {
+      ReliabilityStore.prototype.tryClaimTrial = function (...args) {
+        const result = originalTryTrial.apply(this, args);
+        if (args[0] === reliefKey && result.claimed) modelStore = this;
+        return result;
+      };
       ProviderCooldownStore.prototype.claimTrial = async function (...args) {
         const result = await originalClaim.apply(this, args);
         if (args[0] === relief.provider && ++claims === 2) {
           assert.equal(state().models[reliefKey].trialActive, true, "the model trial must already be owned");
-          cancel.abort();
+          if (reload) {
+            await h.commandHandler()!("reload", h.primary.ctx);
+            reacquired = modelStore?.tryClaimTrial(reliefKey).claimed === true;
+          } else cancel.abort();
         }
         return result;
       };
       assert.deepEqual(await input(h, h.primary, "pressure-cancel", "pressure request"), { action: "handled" });
       assert.equal(claims, 2);
-      assert.equal(state().models[reliefKey].trialActive, false, "rejected physical input must give back its model trial");
+      assert.equal(reacquired, reload, "the newer claim must be acquired before old cleanup resumes");
+      assert.equal(state().models[reliefKey].trialActive, reload, "old cleanup must release only its own model trial");
     } finally {
       ProviderCooldownStore.prototype.claimTrial = originalClaim;
+      ReliabilityStore.prototype.tryClaimTrial = originalTryTrial;
       h.cleanup();
     }
   });

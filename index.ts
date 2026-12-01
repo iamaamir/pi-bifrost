@@ -1,5 +1,5 @@
 import { registerBifrostNotices } from "./ui/notice.ts";
-import type { ExtensionAPI, ExtensionContext, TurnEndEvent, AgentBeforeSettleEvent, SessionMessageEntry, ModelRouteRequest, InputEventResult } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, TurnEndEvent, AgentBeforeSettleEvent, SessionMessageEntry, ModelRouteRequest, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { fileURLToPath } from "node:url";
@@ -718,6 +718,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   // state per session so concurrent sessions cannot consume each other's
   // prompt handoffs or reliability outcomes.
   const overridesBySession = new WeakMap<object, VirtualOverride>();
+  const dimoutInputs = new WeakMap<object, { prompt: string; precedingUserId?: string; generation: number; branchEpoch: number; manualGeneration: number } | null>();
   const trackersBySession = new WeakMap<object, RuntimeReliabilityTracker>();
   const allowanceRetryBySession = new WeakMap<object, AllowanceRetryToken>();
   const allowanceRetryAttemptBySession = new WeakMap<object, AllowanceRetryToken>();
@@ -2704,6 +2705,41 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     return (model) => cached.has(model.provider);
   }
 
+  function latestUserInputs(ctx: ExtensionContext): SessionMessageEntry[] {
+    return ctx.sessionManager.getBranch().filter((entry): entry is SessionMessageEntry => entry.type === "message" && entry.message.role === "user");
+  }
+
+  function recordDimoutInput(ctx: ExtensionContext, event: InputEvent): void {
+    const session = ctx.sessionManager;
+    if (!isBifrostAuto(ctx.model) || !state.dimoutPolicy?.enabled) return;
+    const prompt = event.text.trim();
+    const freshUserSource = event.source === "interactive" || event.source === "rpc";
+    if (dimoutInputs.has(session) || !freshUserSource || event.streamingBehavior || !prompt || prompt.startsWith("/")) {
+      dimoutInputs.set(session, null);
+      return;
+    }
+    const { branchEpoch, manualGeneration } = v2Receipts.forSession(session);
+    dimoutInputs.set(session, { prompt, precedingUserId: latestUserInputs(ctx).at(-1)?.id, generation: state.configGeneration ?? 0, branchEpoch, manualGeneration });
+  }
+
+  function consumeDimoutInput(ctx: ExtensionContext, request: ModelRouteRequest) {
+    if (request.reason !== "user") return undefined;
+    const handoff = dimoutInputs.get(ctx.sessionManager);
+    dimoutInputs.delete(ctx.sessionManager);
+    if (!handoff) return undefined;
+    const users = latestUserInputs(ctx);
+    const user = users.at(-1);
+    if (user && users.at(-2)?.id === handoff.precedingUserId && request.messages.some((message) => message === user.message)) {
+      return { ...handoff, userMessage: user.message };
+    }
+    return undefined;
+  }
+
+  function dimoutInputMatches(input: ReturnType<typeof consumeDimoutInput>, prompt: string, generation: number, boundary?: AutoUserBoundary): boolean {
+    return !!input && !!boundary && input.prompt === prompt.trim() && input.generation === generation
+      && input.userMessage === boundary.message && input.branchEpoch === boundary.branchEpoch && input.manualGeneration === boundary.manualGeneration;
+  }
+
   function freshDimoutGeneration(classification: ClassificationResult, config: BifrostConfig, generation: number, bypass: boolean): number | undefined {
     if (bypass || config !== state.config || !dimoutGenerationCurrent(generation) || !state.dimoutPolicy?.enabled) return;
     if (classification.kind === "classified" && classification.source !== "inline"
@@ -3000,6 +3036,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     name: "Bifrost Auto",
     thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
     async route(request, ctx) {
+      const dimoutInput = consumeDimoutInput(ctx, request);
       const v2Active = reliabilityV2Enabled();
       const requestReason = request.reason === "user" || request.reason === "retry" || request.reason === "continuation" || request.reason === "direct"
         ? request.reason : "unknown";
@@ -3523,7 +3560,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             });
             throw new Error("Bifrost: the prepared usage-limit retry has no eligible configured model now; no model was dispatched. The failed turn was not replayed.");
           }
-          dimoutGeneration = freshDimoutGeneration(classification, classificationConfig, classificationGeneration, [forcedTier, verifiedBootstrapConfig, activeRecoveryToken].some(Boolean));
+          dimoutGeneration = freshDimoutGeneration(classification, classificationConfig, classificationGeneration, [forcedTier, verifiedBootstrapConfig, activeRecoveryToken, !dimoutInputMatches(dimoutInput, prompt, classificationGeneration, autoBoundary)].some(Boolean));
           let attempt = recoveryResolution?.attempt ?? resolveForTier(ctx, classification.tier, affinity, false, undefined, turnSignInExclusions, undefined, dimoutGeneration);
           let routingDurationMs = +(performance.now() - routeStart).toFixed(3);
           let resolved = attempt.resolution;
@@ -3858,6 +3895,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_start", async (_event, ctx) => {
+    dimoutInputs.delete(ctx.sessionManager);
     pendingInferredRateBySession.delete(ctx.sessionManager);
     allowanceActivityBySession.delete(ctx.sessionManager);
     classifierSessionFor(ctx.sessionManager);
@@ -4157,6 +4195,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   });
 
   pi.on("agent_settled", async (_event, ctx) => {
+    dimoutInputs.delete(ctx.sessionManager);
     pendingInferredRateBySession.delete(ctx.sessionManager);
     allowanceActivityBySession.delete(ctx.sessionManager);
     const settled = trackerFor(ctx).settle();
@@ -4335,7 +4374,17 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     );
   });
 
+  function physicalTrialRelease(key: string): () => void {
+    const store = state.reliabilityStore;
+    const ownedRecord = store.getState().models[key];
+    return () => {
+      // Reload or another claim replaces the record, even for the same model key.
+      if (ownedRecord && store.getState().models[key] === ownedRecord) store.abandonTrial(key);
+    };
+  }
+
   pi.on("input", async (event, ctx): Promise<InputEventResult> => {
+    recordDimoutInput(ctx, event);
     installPendingBootstrapConfig(ctx.sessionManager);
     const admissionSession = ctx.sessionManager;
     selfSetModelChangeBySession.delete(admissionSession);
@@ -4351,10 +4400,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     let admissionProviderClaim: { key: string; claim: ProviderTrialClaim } | undefined;
     let dimoutGeneration: number | undefined;
     let pressureModelKey: string | undefined;
-    let deferredPressureDispatch: { key: string; trial?: string } | undefined;
+    let deferredPressureDispatch: { key: string; releaseTrial?: () => void } | undefined;
     let pressureAccepted = false;
-    const beginPhysicalDispatch = (key: string, trial: string | undefined) => {
-      if (key === pressureModelKey) deferredPressureDispatch = { key, trial };
+    const beginPhysicalDispatch = (key: string, releaseTrial: (() => void) | undefined) => {
+      if (key === pressureModelKey) deferredPressureDispatch = { key, releaseTrial };
       else trackerFor(ctx).begin(key);
     };
     const physicalDimoutCurrent = () => dimoutGenerationCurrent(dimoutGeneration, admissionSignal);
@@ -4371,7 +4420,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     let routeBoundary = routingPolicyInvalid(state) || hasExplicitTierPolicies(state.config) || hasHardEconomicAdmission(state.economicPolicy) || hasHardProviderScope(state.config) || reliabilityV2Enabled();
     let strictBoundary = routeBoundary || providerCooldownsEnabled();
     let begunStrictModel: string | undefined;
-    let claimedTrial: string | undefined;
+    let claimedTrial: (() => void) | undefined;
     let claimedProviderTrial: ProviderTrialClaim | undefined;
     try {
     if (event.source === "extension") {
@@ -4669,7 +4718,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           }
           return defaultAction;
         }
-        if (trial.claimed) claimedTrial = modelKey(model);
+        if (trial.claimed) claimedTrial = physicalTrialRelease(selectedKey);
       }
 
       if (!model) {
@@ -4834,7 +4883,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           }
         }
       } catch { providerCooldownWriteFailed = true; }
-      try { if (claimedTrial) state.reliabilityStore.abandonTrial(claimedTrial); } catch { /* best effort */ }
+      try { claimedTrial?.(); } catch { /* best effort */ }
       try { uiDone(ctx); } catch { /* best effort */ }
       try { setBifrostWorkingMessage(ctx, undefined); } catch { /* best effort */ }
       try { syncBifrostModeStatus(ctx, state); } catch { /* best effort */ }
@@ -4842,7 +4891,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     } catch (error) {
       if (!strictBoundary) throw error;
       try { if (begunStrictModel) trackerFor(ctx).release(begunStrictModel); } catch { /* best effort */ }
-      try { if (claimedTrial) state.reliabilityStore.abandonTrial(claimedTrial); } catch { /* best effort */ }
+      try { claimedTrial?.(); } catch { /* best effort */ }
       return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost strict routing failed; the turn was not sent. Resubmit after repair.");
     }
     })();
@@ -4974,9 +5023,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     pressureAccepted = acceptedAction === true;
     return result;
     } finally {
-      if (!pressureAccepted && deferredPressureDispatch?.trial) {
-        state.reliabilityStore.abandonTrial(deferredPressureDispatch.trial);
-      }
+      if (!pressureAccepted) deferredPressureDispatch?.releaseTrial?.();
     }
   });
 }

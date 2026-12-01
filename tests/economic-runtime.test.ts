@@ -190,7 +190,7 @@ describe("economic reserve behavior through registered Pi hooks", () => {
     } finally { harness.cleanup(); }
   });
 
-  it("uses pressure only for fresh classified named tiers with the classifier disabled", async () => {
+  it("uses pressure for physical input but not Auto without input provenance", async () => {
     const a = makeModel("fixture", "a");
     const b = makeModel("fixture", "b");
     const models = ["fixture/a", "fixture/b"];
@@ -210,7 +210,7 @@ describe("economic reserve behavior through registered Pi hooks", () => {
         model: auto.ctx.model, reason: "user", thinkingLevel: "low",
         messages: [{ role: "user", content: [{ type: "text", text: "work on this task" }] }],
       } as unknown as ModelRouteRequest;
-      assert.equal((await route(request, auto.ctx)).model.id, "b");
+      assert.equal((await route(request, auto.ctx)).model.id, "a");
     } finally { auto.cleanup(); }
   });
 

@@ -74,7 +74,8 @@ export function setBifrostWorkingMessage(ctx: ExtensionContext, message?: string
 function economicStatus(state: BifrostModeState): string {
   if (!state.economicMode) return "";
   const reserve = ` · reserve ${state.economicMode}`;
-  return state.dimoutEnabled === undefined ? reserve : `${reserve} · Dimout ${state.dimoutEnabled ? state.economicMode : "off"}`;
+  if (state.dimoutEnabled === undefined) return reserve;
+  return state.dimoutEnabled ? ` · Dimout/reserve ${state.economicMode}` : ` · Dimout off · reserve ${state.economicMode}`;
 }
 
 function modeLabel(state: BifrostModeState): { tone: "warning" | "success" | "error"; text: string } {

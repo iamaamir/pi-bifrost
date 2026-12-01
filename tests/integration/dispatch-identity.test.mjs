@@ -77,7 +77,7 @@ function writeFixture({ home, work, port, bifrost }) {
         baseUrl: `http://127.0.0.1:${port}/v1`,
         api: "openai-completions",
         apiKey: "fixture-only",
-        models: [{ id: "healthy", reasoning: false }],
+        models: [{ id: "healthy", reasoning: false }, { id: "healthy-alt", reasoning: false }],
       },
     },
   }));
@@ -192,6 +192,28 @@ function fixtureConfig() {
   };
 }
 
+function dimoutIdentityConfig() {
+  const now = Date.now();
+  return {
+    ...fixtureConfig(), schemaVersion: 2, affinity: { mode: "off" },
+    models: { quick: ["fake/healthy", "fake/healthy-alt"] },
+    rules: [{ pattern: "identity fixture prompt|unrelated-extension-turn", model: "quick" }],
+    economics: {
+      mode: "policy", admission: [], scopes: { premium: { kind: "model", model: "fake/healthy" } },
+      sources: [{ id: "manual", scopeRef: "premium", authority: "declared" }],
+      dimout: { tiers: { quick: { scopeRef: "premium", windowId: "week", alternatives: ["fake/healthy-alt"] } } },
+      observations: [{ sourceId: "manual", scopeRef: "premium", billing: "subscription", observedAt: now - 1,
+        expiresAt: now + 60_000, revision: 1, windows: [{ id: "week", period: { id: "p1", sequence: 1 }, unit: "ratio", remaining: 0.2 }] }],
+    },
+  };
+}
+
+async function providerAttempts(port) {
+  const response = await fetch(`http://127.0.0.1:${port}/_stats`);
+  assert.equal(response.ok, true);
+  return (await response.json()).stats.filter(({ kind }) => kind === "generation").map(({ model }) => model);
+}
+
 describe("pinned Pi dispatch identity evidence", { timeout: 180_000, concurrency: 1 }, () => {
   let server;
   before(async () => {
@@ -283,7 +305,8 @@ describe("pinned Pi dispatch identity evidence", { timeout: 180_000, concurrency
     const work = mkdtempSync(join(tmpdir(), "bifrost-dispatch-work-"));
     const report = join(work, "identity.jsonl");
     try {
-      writeFixture({ home, work, port: server.port, bifrost: fixtureConfig() });
+      writeFixture({ home, work, port: server.port, bifrost: dimoutIdentityConfig() });
+      const before = await providerAttempts(server.port);
       const result = await runPi({
         home,
         work,
@@ -294,6 +317,8 @@ describe("pinned Pi dispatch identity evidence", { timeout: 180_000, concurrency
       });
       assert.equal(result.code, 0, result.stderr);
 
+      assert.deepEqual((await providerAttempts(server.port)).slice(before.length), ["healthy-alt", "healthy"],
+        "only real user input may grant Dimout; a classified extension turn keeps baseline selection");
       const events = readEvents(report);
       const extensionTurn = events.find((event) => event.type === "extension_turn_requested" && event.accepted);
       assert.ok(extensionTurn,

@@ -658,6 +658,9 @@ function checkSnapshot(snapshot: RouterSnapshot): DimoutPolicy | undefined {
 
 function checkEconomicSnapshot(snapshot: RouterSnapshot, economic: RouterEconomicSnapshot): DimoutPolicy | undefined {
   const { policy, snapshot: facts } = economic;
+  if (snapshot.config.schemaVersion === 3 && Object.hasOwn(policy.dimout?.tiers ?? {}, "description")) {
+    throw new Error("Invalid router economic snapshot.");
+  }
   const inspection = inspectEconomicComposition(policy, snapshot.config.models ?? {});
   if (inspection.invalidDimout || inspection.diagnostics.length
     || (inspection.dimout && (snapshot.config.schemaVersion ?? 1) < 2)) throw new Error("Invalid router economic snapshot.");
