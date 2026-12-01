@@ -11,6 +11,7 @@ import { providerScopeModelKey } from "../../provider-cooldowns.ts";
 import { modelScopeKey } from "../../reliability-v2.ts";
 import { FAULT_PROOFS, NAMED_REPLAY_ASSERTIONS, runReplayGuardFaultProof } from "../fixtures/replay-fault-control.mjs";
 import { writeOutcomeObserver } from "../fixtures/allowance-outcome-observer.mjs";
+import { startRpc } from "../fixtures/http-pi-harness.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..", "..");
@@ -659,10 +660,95 @@ function registerNativeFailoverCases(getPort) {
   }
 }
 
+async function assertDimoutProviderDispatch({ server, model, stateVersion, enabled }) {
+  const scratch = mkdtempSync(join(tmpdir(), "bifrost-dimout-dispatch-"));
+  const home = join(scratch, "home");
+  const work = join(scratch, "work");
+  let rpc;
+  try {
+    const now = Date.now();
+    const prompt = "exercise the dimout dispatch fixture";
+    const baseline = "fake/dimout-premium";
+    const relief = "fake-backup/dimout-standard";
+    writeFixture({
+      home, work, port: server.port,
+      models: [
+        { id: "dimout-fallback", reasoning: false },
+        { id: "dimout-premium", reasoning: false },
+        { provider: "fake-backup", id: "dimout-unlisted", reasoning: false },
+        { provider: "fake-backup", id: "dimout-standard", reasoning: false },
+      ],
+      bifrost: {
+        schemaVersion: 2, enabled: true, default: "general", strategy: "first", classifier: { enabled: false },
+        // A missed rule or an unlisted outside-scope choice must produce a different dispatch.
+        models: { general: ["fake/dimout-fallback"], routine: [baseline, "fake-backup/dimout-unlisted", relief] },
+        rules: [{ pattern: `^${prompt}$`, model: "routine" }],
+        reliability: { enabled: true, stateVersion, retryOnAllowanceExhausted: false },
+        economics: {
+          mode: "policy",
+          scopes: { premium: { kind: "model", model: baseline } },
+          sources: [{ id: "declared", scopeRef: "premium", authority: "declared" }],
+          admission: [],
+          dimout: { enabled, tiers: { routine: { scopeRef: "premium", windowId: "weekly", alternatives: [relief] } } },
+          observations: [{
+            sourceId: "declared", scopeRef: "premium", billing: "subscription", observedAt: now - 1,
+            expiresAt: now + 300_000, revision: 1,
+            windows: [{ id: "weekly", period: { id: "p1", sequence: 1 }, unit: "ratio", remaining: 0.2 }],
+          }],
+        },
+      },
+    });
+    const before = await fakeStats(server.port);
+    rpc = startRpc({ fixture: { home, work }, server, model, approve: true });
+    if (stateVersion === 2) {
+      const migration = await rpc.prompt("/bifrost reliability migrate --fresh");
+      assert.equal(migration.response.data.disposition, "handled");
+    }
+    const turn = await rpc.userTurn(prompt);
+    assert.equal(turn.response.data.disposition, "started", turn.stderr);
+    const after = await fakeStats(server.port);
+    const expectedModel = enabled ? relief : baseline;
+    const promptDigest = createHash("sha256").update(prompt).digest("hex");
+    const attempts = after.stats.slice(before.stats.length).map(({ kind, provider, model, userMessageDigest, completed }) =>
+      [kind, `${provider}/${model}`, userMessageDigest, completed]);
+    assert.deepEqual(attempts, [["generation", expectedModel, promptDigest, true]],
+      "exactly one completed provider attempt for the classified prompt");
+    if (stateVersion === 2) {
+      const durable = JSON.parse(readFileSync(join(work, ".pi", "bifrost-reliability-v2.json"), "utf8"));
+      assert.deepEqual(Object.values(durable.dispatches).map((receipt) => [receipt.scopes[0].modelKey, receipt.settledKind]),
+        [[expectedModel, "success"]]);
+    }
+  } finally {
+    const stopped = await rpc?.close();
+    if (stopped) assert.equal(stopped.groupGone, true, "Pi RPC process group must be gone before fixture cleanup");
+    rmSync(scratch, { recursive: true, force: true });
+    if (stopped) {
+      assert.equal(stopped.code, 0, rpc.stderr);
+      assert.equal(stopped.violations, "", "Pi attempted a non-fixture connection");
+    }
+  }
+}
+
+function registerDimoutDispatchTests(getServer) {
+  for (const { route, model, stateVersion } of [
+    { route: "V1 physical", model: "fake/dimout-fallback", stateVersion: 1 },
+    { route: "V1 Auto", model: "bifrost/auto", stateVersion: 1 },
+    { route: "V2 Auto", model: "bifrost/auto", stateVersion: 2 },
+  ]) {
+    for (const enabled of [true, false]) {
+      it(`Dimout dispatch in ${route} uses ${enabled ? "listed relief" : "baseline when disabled"} for a classified tier`, async () => {
+        await assertDimoutProviderDispatch({ server: getServer(), model, stateVersion, enabled });
+      });
+    }
+  }
+}
+
 describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 1 }, () => {
   let server;
   before(async () => { server = await startFakeServer(); fakePort = server.port; });
   after(async () => { if (server?.child) await stopChild(server.child); });
+
+  registerDimoutDispatchTests(() => server);
 
   it("does not dispatch allowance alternate after abort at deterministic pre-settlement barrier", async () => {
     const home = mkdtempSync(join(tmpdir(), "bifrost-allowance-abort-home-"));
