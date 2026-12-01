@@ -751,7 +751,7 @@ async function assertFailedDimoutDoesNotAnchor(server, mode) {
     await rpc.userTurn(config.prompt);
     const afterFailure = await fakeStats(server.port);
     assert.deepEqual(afterFailure.stats.slice(before.stats.length).map(({ provider, model }) => `${provider}/${model}`), [config.relief]);
-    const preview = await rpc.prompt(`/bifrost preview --offline --trace --json ${DIMOUT_FOLLOWUP}`);
+    const preview = await rpc.prompt(`/bifrost preview --offline --trace --json ${DIMOUT_FOLLOWUP}`, { expectedStderr: "[bifrost-json] " });
     assert.match(preview.stderr, /"model":"fake\/fail","status":"eligible"/, "the failed relief must still be eligible or no-promotion would be vacuous");
     await assertDimoutAffinityAfterSuccess({ rpc, server, model: "bifrost/auto", expectedModel: config.baseline,
       previousAttempts: afterFailure.stats.length });
