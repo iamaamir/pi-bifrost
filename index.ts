@@ -3741,7 +3741,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           try { await finishProviderDispatch(ctx, key, undefined, false); }
           catch { log(ctx, `Bifrost could not confirm recovery-trial release for provider ${model.provider}.`, "warning"); }
           // Release only the bookkeeping this dispatch owns.
-          if (nativeTransition && autoBoundary) pendingAffinity(ctx.sessionManager)?.delete(autoBoundary.entryId);
+          if ((nativeTransition || dimoutGeneration !== undefined) && autoBoundary) pendingAffinity(ctx.sessionManager)?.delete(autoBoundary.entryId);
           ownership.fail(key);
         },
         onDegrade: (model) => {
@@ -4351,6 +4351,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     let admissionProviderClaim: { key: string; claim: ProviderTrialClaim } | undefined;
     let dimoutGeneration: number | undefined;
     let pressureModelKey: string | undefined;
+    let deferredPressureDispatch: { key: string; trial?: string } | undefined;
+    let pressureAccepted = false;
+    const beginPhysicalDispatch = (key: string, trial: string | undefined) => {
+      if (key === pressureModelKey) deferredPressureDispatch = { key, trial };
+      else trackerFor(ctx).begin(key);
+    };
     const physicalDimoutCurrent = () => dimoutGenerationCurrent(dimoutGeneration, admissionSignal);
     const physicalRouteCurrent = (enabled: boolean, session: ClassifierSessionRuntime, generation: number) =>
       physicalDimoutCurrent() && (!enabled || classifierSessionIsCurrent(ctx.sessionManager, session, generation));
@@ -4740,7 +4746,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         debug("input", "model_unchanged", { model: modelKey(model), selectedTier, fallbackReason: resolved.fallbackReason, skipped: resolved.skipped, cacheHit: source === "cache", ...classifierIdentity, thinkingLevel: ctx.thinkingLevel });
         debug("input", "model_selected", { model: modelKey(model), tier: selectedTier, strategy, source, fallbackReason: resolved.fallbackReason, skipped: resolved.skipped, cacheHit: source === "cache", ...classifierIdentity, thinkingLevel: ctx.thinkingLevel });
         begunStrictModel = modelKey(model);
-        trackerFor(ctx).begin(begunStrictModel);
+        beginPhysicalDispatch(begunStrictModel, claimedTrial);
         endInput({ model: modelKey(model), tier: selectedTier, strategy, source, thinkingLevel: ctx.thinkingLevel });
         if (claimedProviderTrial) admissionProviderClaim = { key: modelKey(model), claim: claimedProviderTrial };
         claimedProviderTrial = undefined;
@@ -4800,7 +4806,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         ? `Bifrost: ${tier} → ${modelKey(model)} (${classification.source}${detail ? `; ${detail}` : ""})`
         : `Bifrost: ${tier} → ${modelKey(model)} (fallback${detail ? `; ${detail}` : ""})`;
       begunStrictModel = modelKey(model);
-      trackerFor(ctx).begin(begunStrictModel);
+      beginPhysicalDispatch(begunStrictModel, claimedTrial);
       if (claimedProviderTrial) admissionProviderClaim = { key: modelKey(model), claim: claimedProviderTrial };
       claimedProviderTrial = undefined;
       claimedTrial = undefined;
@@ -4841,6 +4847,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     }
     })();
 
+    try {
     const isUserTurn = event.source !== "extension" && event.text.trim() !== "" && !event.text.trim().startsWith("/");
     const acceptedAction = result && typeof result === "object"
       && (result.action === "continue" || result.action === "transform");
@@ -4961,9 +4968,15 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       }
     }
     if (acceptedAction && !physicalDimoutCurrent()) {
-      if (pressureModelKey) trackerFor(ctx).release(pressureModelKey);
       return strictInputHandled(ctx, state, event.text, readEditorText(ctx), "Bifrost: Dimout routing became stale; the turn was not sent.");
     }
+    if (acceptedAction && deferredPressureDispatch) trackerFor(ctx).begin(deferredPressureDispatch.key);
+    pressureAccepted = acceptedAction === true;
     return result;
+    } finally {
+      if (!pressureAccepted && deferredPressureDispatch?.trial) {
+        state.reliabilityStore.abandonTrial(deferredPressureDispatch.trial);
+      }
+    }
   });
 }

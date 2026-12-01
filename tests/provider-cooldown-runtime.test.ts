@@ -6,6 +6,8 @@ import { describe, it } from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ModelRouteRequest, VirtualModelDefinition } from "@earendil-works/pi-coding-agent";
 import bifrostExtension from "../index.ts";
+import { ReliabilityStore } from "../reliability-store.ts";
+import { reliabilityPath } from "../reliability.ts";
 import { ProviderCooldownStore } from "../provider-cooldowns.ts";
 import { ReliabilityV2Store } from "../reliability-v2-store.ts";
 import { createProviderCooldownStore, providerReliabilityPath, reliabilityV2Config } from "../runtime-reliability-v2.ts";
@@ -23,6 +25,28 @@ const reliability = {
   retryOnAllowanceExhausted: false,
 } as const;
 
+function pressurePolicy({ premium, relief }: { premium: string; relief: string }) {
+  return {
+    mode: "policy", scopes: { premium: { kind: "model", model: premium } },
+    sources: [{ id: "manual", scopeRef: "premium", authority: "declared" }], admission: [],
+    dimout: { tiers: { quick: { scopeRef: "premium", windowId: "week", alternatives: [relief] } } },
+    observations: [{ sourceId: "manual", scopeRef: "premium", billing: "subscription", observedAt: Date.now() - 1,
+      expiresAt: Date.now() + 60_000, revision: 1, windows: [{ id: "week", period: { id: "p1", sequence: 1 }, unit: "ratio", remaining: 0.1 }] }],
+  };
+}
+
+function pressureFixtureConfig(pressure: { premium: string; relief: string } | undefined, stateVersion2?: boolean) {
+  if (pressure) return { schemaVersion: 2, economics: pressurePolicy(pressure), rules: [{ pattern: "pressure", model: "quick" }] };
+  return stateVersion2 ? { schemaVersion: 2, rules: [] } : { rules: [] };
+}
+
+function seedHalfOpen(cwd: string, model: string | undefined, config: typeof reliability) {
+  if (!model) return;
+  const seed = new ReliabilityStore({ cwd, config });
+  for (let attempt = 0; attempt < 8; attempt++) seed.recordFailure(model, "fixture", "fixture", Date.now() - 120_000);
+  assert.equal(seed.getCircuitState(model).halfOpen, true);
+}
+
 function fixture(options: {
   models?: Model<Api>[];
   defaultTier?: string;
@@ -38,6 +62,7 @@ function fixture(options: {
   classifierModel?: Model<Api>;
   streamSimple?: (model: Model<Api>, request: unknown, options: any) => unknown;
   refresh?: () => Promise<unknown>;
+  pressure?: { premium: string; relief: string };
 } = {}) {
   const previousCwd = process.cwd();
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -49,7 +74,7 @@ function fixture(options: {
     ? { ...reliability, stateVersion: 2 as const }
     : reliability;
   const config = {
-    ...(options.stateVersion2 ? { schemaVersion: 2 } : {}),
+    ...pressureFixtureConfig(options.pressure, options.stateVersion2),
     enabled: true,
     ...(options.defaultTier === undefined ? {} : { default: options.defaultTier }),
     strategy: "first",
@@ -58,7 +83,6 @@ function fixture(options: {
       ...(options.classifierModel ? { backend: "prompt", model: `${options.classifierModel.provider}/${options.classifierModel.id}` } : {}),
     },
     models: { quick: (options.models ?? [makeModel("provider-a", "model-a")]).map((model) => `${model.provider}/${model.id}`) },
-    rules: [],
     reliability: options.noReliability ? { enabled: false } : configuredReliability,
   };
   writeFileSync(join(cwd, "bifrost.json"), JSON.stringify(config));
@@ -66,6 +90,7 @@ function fixture(options: {
   process.chdir(cwd);
   process.env.PI_CODING_AGENT_DIR = agentDir;
 
+  seedHalfOpen(cwd, options.pressure?.relief, configuredReliability);
   const inventory = [...(options.models ?? [makeModel("provider-a", "model-a")]), ...(options.classifierModel ? [options.classifierModel] : [])];
   const handlers = new Map<string, Hook>();
   const notices: string[] = [];
@@ -462,6 +487,34 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
       assert.equal(claims, 2, "final admission reached the second provider claim");
     } finally {
       release();
+      ProviderCooldownStore.prototype.claimTrial = originalClaim;
+      h.cleanup();
+    }
+  });
+
+  it("releases the pressure-selected model trial when the last physical admission rejects", async () => {
+    const premium = makeModel("provider-a", "premium");
+    const relief = makeModel("provider-b", "relief");
+    const reliefKey = "provider-b/relief";
+    const h = fixture({ models: [premium, relief], activeModel: premium, defaultTier: "quick", pressure: { premium: "provider-a/premium", relief: reliefKey } });
+    const cancel = new AbortController();
+    Object.defineProperty(h.primary.ctx, "signal", { value: cancel.signal });
+    const originalClaim = ProviderCooldownStore.prototype.claimTrial;
+    let claims = 0;
+    const state = () => JSON.parse(readFileSync(reliabilityPath(h.cwd), "utf8"));
+    try {
+      ProviderCooldownStore.prototype.claimTrial = async function (...args) {
+        const result = await originalClaim.apply(this, args);
+        if (args[0] === relief.provider && ++claims === 2) {
+          assert.equal(state().models[reliefKey].trialActive, true, "the model trial must already be owned");
+          cancel.abort();
+        }
+        return result;
+      };
+      assert.deepEqual(await input(h, h.primary, "pressure-cancel", "pressure request"), { action: "handled" });
+      assert.equal(claims, 2);
+      assert.equal(state().models[reliefKey].trialActive, false, "rejected physical input must give back its model trial");
+    } finally {
       ProviderCooldownStore.prototype.claimTrial = originalClaim;
       h.cleanup();
     }
