@@ -129,8 +129,31 @@ prompt caches.
 `tierOverrides`, `observations` (static declared facts, max 64).
 
 Facts are snapshots. Bifrost does not fetch live quota, does not infer billing
-state, and enforces no spending cap. Admission rules require `mode: "policy"` and
-at least one rule, or an explicit billing preference.
+state, and enforces no spending cap. In policy mode, configure a hard reserve,
+an explicit billing preference, or a complete valid Dimout policy.
+A pressure-only configuration can use `admission: []`.
+
+### Dimout
+
+Use `economics.dimout.tiers[tier]` with `scopeRef`, `windowId` and exact
+`alternatives` from that tier. The defaults are enabled, threshold
+`remainingRatioAtOrBelow: 0.25` and `minimumAuthority: "declared"`; omit these
+unless the user needs different values. Optional `maxAgeMs` limits observation
+age. Start with `economics.mode: "observe"`; policy mode applies the preference
+only to automatically classified named tiers after hard eligibility and billing.
+See [the complete example](../../../examples/economic-dimout.json).
+
+Ask the user for actual allowance facts and their validity period. Do not infer
+quota from catalog prices, model names or subscription status. Derive observation
+timestamps, window period identity/sequence and monotonic revisions from the
+confirmed reading and existing state; do not reset revisions or extend expiry
+to make stale data appear fresh. Preserve existing source bindings and unrelated
+observations. Arrays replace in patches; update the intended observation without
+dropping the others. Across config layers the entire economics block replaces
+the inherited block, so edit the defining source unless the user approves a
+complete effective override. Use inspect, check, offline preview and approved
+apply. Disable by setting `economics.dimout.enabled: false` while preserving
+the full rule payload.
 
 ## Worked examples
 

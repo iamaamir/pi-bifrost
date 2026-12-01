@@ -12,7 +12,7 @@
     "mode": "observe",
     "scopes": { "premium": { "kind": "model", "model": "p/premium" } },
     "sources": [{ "id": "manual", "scopeRef": "premium", "authority": "declared" }],
-    "admission": [{ "id": "hard", "scopeRef": "premium", "windowId": "weekly", "reserveRatio": 0.05, "unknown": "ignore" }],
+    "admission": [],
     "dimout": {
       "tiers": { "routine": { "scopeRef": "premium", "windowId": "weekly", "alternatives": ["q/standard"] } }
     },

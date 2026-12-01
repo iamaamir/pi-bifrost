@@ -139,7 +139,9 @@ Billing class comes only from a fresh explicit declared or estimated signal, not
 
 Dimout can prefer a listed alternative when a fresh allowance fact reaches a threshold. It runs only for an automatically classified request for a named tier. It does not apply to explicit selections, fallback tiers, retries, continuations, or recovery.
 
-Start with [`economic-dimout.json`](../../examples/economic-dimout.json) in observe mode. Replace the example model IDs and timestamps with your own. The example timestamps are historical, so the observation is stale on a current clock. Use `/bifrost preview --offline --trace <prompt>` to simulate a new turn without sending a request. Observe reports what would change; `economics.mode: "policy"` applies the preference.
+Ask your Pi agent to configure Dimout with the `configure-bifrost` skill and `bifrost_config` tool. For example: "Preserve my premium model's weekly allowance. Use my listed alternatives for routine tasks when 25% or less remains. Start in observe mode." Supply the actual allowance reading, observation time and expiry or reset details. The agent can inspect, check, preview offline and apply an approved configuration; it cannot fetch live quota or invent a reading. Ask it to update the declared observation when you have a new reading.
+
+The [`economic-dimout.json`](../../examples/economic-dimout.json) example shows a complete pressure-only configuration without hard reserves. Its model IDs and timestamps are illustrative and its observation is stale on a current clock. Use `/bifrost preview --offline --trace <prompt>` to simulate a new turn without sending a request. Observe reports what would change; `economics.mode: "policy"` applies the preference.
 
 For each tier, name one `scopeRef` and `windowId`, and list the exact `provider/model` alternatives. The default `remainingRatioAtOrBelow` is `0.25`; equality counts. `minimumAuthority` defaults to `declared`. Use `estimated` only if you want estimates to qualify. Optional `maxAgeMs` adds a stricter age limit; it does not extend expiry or reset. Missing, stale, or conflicting facts leave the pool unchanged.
 

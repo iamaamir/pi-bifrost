@@ -433,6 +433,10 @@ test("every committed boundary rule fires on a minimal violating fixture", () =>
       "router.ts": 'import { probe } from "./scripts/probe.mjs";\nexport const value = probe;\n',
       "scripts/probe.mjs": "export const probe = 1;\n",
     }],
+    ["economics-no-dimout", {
+      "modules/economics/facts.ts": 'import { marker } from "../dimout/projection";\nexport const fact = marker;\n',
+      "modules/dimout/projection.ts": "export const marker = 1;\n",
+    }],
     ["no-unresolvable", {
       "router.ts": 'import { missing } from "./missing";\nexport const value = missing;\n',
     }],
@@ -448,6 +452,20 @@ test("every committed boundary rule fires on a minimal violating fixture", () =>
   const configured = [...config.matchAll(/^\s*name:\s*"([a-z-]+)",$/gmu)].map((match) => match[1]);
   assert.deepEqual(fired.sort(), configured.sort(),
     "every configured rule needs a firing fixture, and every fixture needs a configured rule");
+});
+
+test("Economics cannot import Dimout types, but Dimout can import Economics", () => {
+  const forbidden = cruiseFixture({
+    "modules/economics/facts.ts": 'import type { Pressure } from "../dimout/projection";\nexport type Fact = Pressure;\n',
+    "modules/dimout/projection.ts": "export type Pressure = number;\n",
+  });
+  assert.deepEqual(forbidden.map((finding) => finding.rule), ["economics-no-dimout"]);
+
+  const allowed = cruiseFixture({
+    "modules/economics/facts.ts": "export const fact = 1;\nexport type Fact = number;\n",
+    "modules/dimout/projection.ts": 'import { fact } from "../economics/facts";\nimport type { Fact } from "../economics/facts";\nexport const pressure: Fact = fact;\n',
+  });
+  assert.deepEqual(allowed, []);
 });
 
 test("the type-only allowance is load-bearing: removing it turns the passing fixture red", () => {
