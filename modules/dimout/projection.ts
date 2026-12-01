@@ -47,10 +47,16 @@ function pressureFailure(input: PressureInput, rule: Rule): NeutralReason | unde
   return ratio > rule.remainingRatioAtOrBelow ? "above_threshold" : undefined;
 }
 
-function eligibleAlternatives(candidates: readonly DispatchScope[], alternatives: readonly string[], scope: EconomicScope): string[] {
+function scanPool(candidates: readonly DispatchScope[], alternatives: readonly string[], scope: EconomicScope) {
   const allowed = new Set(alternatives);
-  return candidates.filter((candidate) => allowed.has(candidate.model) && matchScope(scope, candidate, host) === false)
-    .map((candidate) => candidate.model);
+  const modelKeys: string[] = [];
+  let pressured = false;
+  for (const candidate of candidates) {
+    const match = matchScope(scope, candidate, host);
+    if (match === true) pressured = true;
+    if (match === false && allowed.delete(candidate.model)) modelKeys.push(candidate.model);
+  }
+  return { pressured, modelKeys };
 }
 
 export function projectDimout(input: PressureInput): DimoutProjection {
@@ -65,10 +71,10 @@ export function projectDimout(input: PressureInput): DimoutProjection {
 }
 
 function projectSupportedScope(input: PressureInput, rule: Rule, scope: EconomicScope): DimoutProjection {
-  if (!input.candidates.some((candidate) => matchScope(scope, candidate, host) === true)) return neutral("no_pressured_candidate");
+  const { pressured, modelKeys } = scanPool(input.candidates, rule.alternatives, scope);
+  if (!pressured) return neutral("no_pressured_candidate");
   const failure = pressureFailure(input, rule);
   if (failure) return neutral(failure);
-  const modelKeys = eligibleAlternatives(input.candidates, rule.alternatives, scope);
   if (!modelKeys.length) return neutral("no_eligible_alternative");
   return { status: input.policy.mode === "policy" ? "preferred" : "would_prefer", reason: "pressure_reached", modelKeys };
 }
