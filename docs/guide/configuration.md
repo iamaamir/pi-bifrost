@@ -135,6 +135,18 @@ An optional `preference.billingClass` can prefer `subscription`, `metered`, or `
 
 Billing class comes only from a fresh explicit declared or estimated signal, not provider naming or a zero catalog price. The same source order and authority rules apply as for reserves. A window reset expires allowance facts for that period; it does not refresh or change the billing-class fact. Routing decision summaries report class, source alias, authority, and freshness without allowance values or account references. This preference orders candidates; it sets no spend cap and promises no savings. See [`economic-reserve-observe.json`](../../examples/economic-reserve-observe.json) and [`economic-billing-preference.json`](../../examples/economic-billing-preference.json).
 
+### Dimout allowance preference (schema version 2 or 3)
+
+Dimout can prefer a listed alternative when a fresh allowance fact reaches a threshold. It runs only for an automatically classified request for a named tier. It does not apply to explicit selections, fallback tiers, retries, continuations, or recovery.
+
+Start with [`economic-dimout.json`](../../examples/economic-dimout.json) in observe mode. Replace the example model IDs and timestamps with your own. The example timestamps are historical, so the observation is stale on a current clock. Use `/bifrost preview --offline --trace <prompt>` to simulate a new turn without sending a request. Observe reports what would change; `economics.mode: "policy"` applies the preference.
+
+For each tier, name one `scopeRef` and `windowId`, and list the exact `provider/model` alternatives. The default `remainingRatioAtOrBelow` is `0.25`; equality counts. `minimumAuthority` defaults to `declared`. Use `estimated` only if you want estimates to qualify. Optional `maxAgeMs` adds a stricter age limit; it does not extend expiry or reset. Missing, stale, or conflicting facts leave the pool unchanged.
+
+Hard eligibility and billing preference run first. An alternative must still be in that pool and outside the declared scope. Strategy and affinity then operate on the remaining pool. Another scope does not prove another account. Dimout does not poll or promise savings.
+
+To disable Dimout, change only `economics.dimout.enabled` to `false` at the layer that defines the economics block. Keep the rules and observations. Economics layers replace whole blocks: if you override an inherited block, copy the complete effective block and change only `enabled`. Do not replace it with a bare disabled block. An invalid reload keeps the last working configuration.
+
 ### Affinity observation and retention
 
 In the Pi extension, Auto uses `retain-within-tier` when the `affinity` namespace is absent. It keeps a proven successful Auto model only when that model remains in the chosen tier's final selection pool. Physical selection stays off by default. The resolve-only API also stays off when affinity is omitted; it uses only the mode explicitly passed in its config.

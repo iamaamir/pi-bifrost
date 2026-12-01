@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 2,
+  "default": "routine",
+  "strategy": "first",
+  "models": {
+    "routine": ["p/premium", "q/standard"],
+    "protected": ["p/premium"]
+  },
+  "classifier": { "enabled": false },
+  "rules": [{ "pattern": "routine", "model": "routine" }],
+  "economics": {
+    "mode": "observe",
+    "scopes": { "premium": { "kind": "model", "model": "p/premium" } },
+    "sources": [{ "id": "manual", "scopeRef": "premium", "authority": "declared" }],
+    "admission": [{ "id": "hard", "scopeRef": "premium", "windowId": "weekly", "reserveRatio": 0.05, "unknown": "ignore" }],
+    "dimout": {
+      "tiers": { "routine": { "scopeRef": "premium", "windowId": "weekly", "alternatives": ["q/standard"] } }
+    },
+    "observations": [{
+      "sourceId": "manual", "scopeRef": "premium", "billing": "subscription",
+      "observedAt": 1000, "expiresAt": 2000, "revision": 1,
+      "windows": [{ "id": "weekly", "period": { "id": "p1", "sequence": 1 }, "unit": "ratio", "remaining": 0.2 }]
+    }]
+  }
+}
