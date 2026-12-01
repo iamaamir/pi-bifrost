@@ -1,50 +1,100 @@
 # Owner-authorized quality policy migration
 
-Status: proposed. Independent Crux challenge and adjudication are required before implementation. This document does not change the accepted verification contract.
+Status: revised proposal after the initial Crux challenge (CX442-01–07). Native authorization feasibility remains unproved. Do not implement production authorization or activate it until the material findings have the required evidence and adjudication. The accepted verification contract remains unchanged.
 
-## Problem
+## Problem and scope
 
-The protected complexity judge rejects changes to hashed policy inputs with `complexity-policy-changed`. This is correct, but recurring owner migrations require removing the required check from the ruleset and restoring it after merge. The interval without the check creates avoidable exposure and administrative work.
+The base-owned complexity judge correctly rejects changes to hashed policy inputs. The recurring owner migration procedure requires temporary changes to required branch protection. Replace this procedure with a single explicit owner approval per fresh migration run, not an exemption based on PR authorship.
 
-The owner configured the GitHub environment `quality-policy-migration`: required reviewer `iamaamir`, self-review permitted, administrator bypass disabled, only branch `main` allowed, no environment secrets or variables. Configuration is owner-reported; verify its effective behavior in a hosted canary.
+The owner configured `quality-policy-migration` with sole required reviewer `iamaamir`, self-review allowed, administrator bypass disabled, only `main` allowed, no secrets or variables. This is owner-reported configuration, not hosted proof.
 
-## Proposed contract
+Keep both required checks, strict freshness, protected data-only complexity analysis, candidate-side release qualification, independent review and human rebase-merge authority. No new dependency, service, privileged candidate execution or authorization store.
 
-Keep the existing required contexts, strict up-to-date rules, protected base-branch analyzer, read-only candidate treatment and independent release verification. Do not authorize a migration from a PR author, label, candidate environment value, candidate script, or untrusted artifact. A repository environment approval is deliberate policy-change authority, not a waiver of measurement, regression findings, release verification, independent review or human merge.
+## Evidence and trust boundaries
 
-Use native Actions job dependencies and an environment-protected approval job. Prefer three jobs in the existing protected workflow:
+- [Accepted #403 D1–D6](https://github.com/iamaamir/pi-bifrost/issues/403#issuecomment-7257722056): retain human merge authority and residual same-app producer risk; controller inactive and unsupported; no cross-attempt evidence reuse.
+- [GitHub approval history API](https://docs.github.com/en/rest/actions/workflow-runs#get-the-review-history-for-a-workflow-run): the run-scoped endpoint returns approval state, reviewer identity and environment identity; it requires Actions read permission. It does not document an attempt ID or revision tuple in each record.
+- [GitHub rerun semantics](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs): jobs not rerun can retain earlier outputs.
+- [GitHub environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments): a missing environment referenced by a workflow can be created without protection.
+- [Environment and branch policy APIs](https://docs.github.com/en/rest/deployments/environments), [branch policies](https://docs.github.com/en/rest/deployments/branch-policies): candidate mechanism for observing actual environment identity and configured reviewers/branch rules.
+- [GitHub context and variables](https://docs.github.com/en/actions/reference/workflows-and-actions/variables): `pull_request_target` uses the base ref; workflow SHA and run attempt are available. Verify these contracts in hosted canaries rather than infer execution from documentation.
 
-1. Resolve the immutable base, head, merge-base and two-parent proposed merge as today. Reject spoofed contexts and invalid revisions. Evaluate both comparisons with the protected analyzer. Classify policy mismatches using the exact structured diagnostic and exit code, not any nonzero exit. For a mismatch, measure with the old analyzer and its existing explicit override as diagnostic evidence; do not publish a passing required verdict yet. Any actual regression, unknown error, malformed or missing report fails closed. Record both comparison results, policy digests and changed policy paths for review.
-2. Only if the trusted measurement job proves a policy migration is needed and both measurements pass, require the owner approval job using `quality-policy-migration`. Make the exact reviewed revision tuple and run/attempt visible before approval. The job does not execute candidate code or require a secret.
-3. Preserve `complexity-trusted` as a single unconditional terminal verdict job. Explicitly distinguish successful ordinary measurement with approval not required from successful migration measurement with successful protected approval. A skipped, failed, rejected, cancelled or missing approval must never satisfy the migration branch. Any failed, cancelled, missing or inconsistent upstream result fails closed. Bind evidence to the same run/attempt and revision tuple; reject reused approval on a rerun that cannot prove the binding. Revalidate the current base/head/merge identity before success. Retain the existing replayable delta and merge evidence and add explicit migration disposition and approval provenance.
+The protected workflow must reject unauthorized migration evidence independently of candidate-produced checks. Preserve the existing literal context-spoof scan. It does not authenticate every producer of the required check. Do not claim comprehensive protection against same-app false checks; human review of the transitive verification surface remains required under D4.
 
-This is a design candidate, not a claim that GitHub job/deployment/rerun semantics already prove these invariants. If the native approach cannot prove binding or fail-closed required-status behavior, stop and reassess. Do not weaken protections to make the candidate pass.
+An authenticated owner account approval is the observable authority. GitHub cannot prove that the physical human, rather than an agent using the owner's credentials, clicked approve. Agents must not approve migrations on the owner's behalf. No PR author, label, comment, candidate environment value or job exit alone grants this authority.
 
-## Existing authority boundaries
+## Proposed native workflow
 
-The bootstrap/static checks may still use the existing `quality-policy-change` label for local/candidate evidence; it is never the protected authority. Check if that label can be eliminated without changing other gate contracts, but keep this delivery narrow.
+Prefer three jobs in the existing protected workflow; retain only the smallest topology that proves the following contracts.
 
-The merge controller currently requires an exact successful protected run, identical verification workflow bytes and a strict non-bypassable ruleset. Preserve its rejection of policy-changing verification workflow bytes unless a separately adjudicated contract permits otherwise. Human merge for such PRs is acceptable. Verify that ordinary eligible PRs still work with the terminal job and evidence contract; do not add a merge-controller bypass.
+### 1. Protected measurement
 
-Required status context identity is a known existing limitation: workflow name spoofing is not fully prevented by the literal context scan. Do not claim that the proposed environment fixes this limitation. Verify that the environment branch restriction and protected workflow source prevent candidate jobs from using the approval as trusted authority, and keep the existing spoofing defense.
+Resolve repository/PR identity, workflow source SHA, base, head, merge-base and exact two-parent merge. Check out the immutable protected source; verify the analyzer is from that source and that it matches the base being qualified. Fetch candidate Git objects as data. Preserve spoof checks and both comparisons.
 
-## Acceptance and adversarial evidence
+Classify policy mismatch only from the exact structured diagnostic and expected exit code. For that mismatch, use the old analyzer's explicit override for measurement, not for authorization. Both comparisons must pass; genuine regressions, unexpected errors, malformed or incomplete reports fail closed. Publish policy differences, all resolved revisions, measured input/policy digests and run ID/attempt in a trusted summary before requesting approval.
 
-- Ordinary PR: no approval prompt, both trusted measurements pass, required context succeeds.
-- Policy-only change to verification wiring: measurements pass under the old judge; required context waits; owner approves; exact tuple passes without modifying repository rules.
-- A policy change mixed with an actual complexity regression fails even after an approval attempt; ordinary regressions and analyzer errors fail.
-- Author identity, label, candidate workflow, candidate analyzer, duplicate context, forged outputs and artifacts cannot grant authority.
-- Missing, denied, skipped, cancelled or stale approval cannot pass. New head, advanced base, stale merge ref, rerun and partial rerun are tested against exact tuple and attempt semantics.
-- Verify hosted GitHub behavior with the actual main-only environment and protected trigger; a mock or local workflow rehearsal alone cannot establish hosted approval authority. Confirm the environment configuration and applicable event policy.
-- Existing release-gates, local verification, static checks and merge-controller ordinary path stay intact. Review all consumers of complexity evidence.
-- Reconcile accepted ADR 0027, developer tooling, existing complexity design record, analyzer diagnostic, tests and evidence consumers only after adjudication. Keep no new dependencies or duplicate authorization store.
+For migrations, read the environment and branch configuration from GitHub before the approval job is eligible. Require the expected environment name and numeric ID, sole expected personal repository owner (stable numeric GitHub ID, not PR author), required reviewer configuration, self-review permitted, bypass disabled and main-only rule. Verify which configuration fields are observable with read-only APIs; missing or unverifiable required evidence blocks activation. Never rely on automatic environment creation. A configured environment ID and policy snapshot must remain the same through final qualification.
 
-## Delivery and bootstrap
+### 2. Owner authorization
 
-Read the live main revision and applicable governance. Obtain independent Crux challenge and resolve findings before implementing the workflow. Add deterministic boundary tests and discriminating faults; run quick tests, full local release verification and applicable quality checks. Run the exact-head evidence checker before independent Axiom and applicable Prism review.
+Only a passing trusted measurement that requires migration may enter the fixed environment job. Expose the exact PR/revision tuple and run/attempt via the preceding trusted summary. The protected job must not check out or execute candidate code, read secrets, accept untrusted outputs or publish a required verdict.
 
-The old protected judge will reject the introducing PR. The owner must use the existing documented one-time migration procedure, capture old/new judge evidence and restore and verify the ruleset immediately. Do not change repository settings automatically. After activation, prove hosted normal and migration cases, including denial/staleness, before declaring this mechanism operational. No routine ruleset changes should remain necessary once qualified.
+For migration runs, require `GITHUB_RUN_ATTEMPT == 1` in every relevant job and the final validator. **No reruns of migration runs, including full reruns.** The run-scoped history cannot safely distinguish old approval from a new attempt. Recovery is a fresh workflow run ID via a supported fresh PR event (such as edit/reopen/update, prove on hosted GitHub); the approval must happen again. Ordinary PRs retain the existing full-rerun fallback from D5.
 
-## Non-goals
+After the environment job succeeds, obtain approval history directly from GitHub for the current repository and run, with least-privilege read-only access. Require a positive approved record for the expected numeric owner and exact environment name/ID captured before the job. Require exactly the supported unambiguous approval history for that environment; reject missing, denied, conflicting, malformed, unexpected or unverified evidence. Do not trust a candidate receipt, job result alone, actor, or triggering actor. Confirm run attempt, environment configuration and current PR identity again. Prove hosted that an unprotected environment cannot produce an acceptable history; if that cannot be proven, do not activate.
 
-No automatic approval based on owner identity, blanket bypass, admin credential automation, reduced thresholds, new GitHub App, external service, candidate execution in the trusted workflow, or runtime routing change.
+### 3. Required terminal verdict
+
+Keep one `complexity-trusted` required context. Schedule the final validator even on upstream non-success; do not allow an if/skip path to be a passing required check. Prove actual cancellation and skip behavior on hosted Actions. Explicitly allow only:
+
+| Measurement | Migration | Authorization | Verdict |
+| --- | --- | --- | --- |
+| Passed | No | Not required | Pass |
+| Passed | Yes | Positive, current, same first attempt, activation enabled | Pass |
+| Anything else | Any | Any | Non-passing |
+
+For both passing paths validate same-attempt evidence and fresh base/head/merge refs; for migrations validate approval and configuration as above. Re-fetch exact live PR/base/merge identity before publishing success; require the tuple to match the measured tuple and merge parents. A fresh run is required after a changed revision. Native strict rules and human freshness review still apply at merge time; terminal validation cannot eliminate later races.
+
+Retain delta and merge reports and add explicit migration disposition, GitHub approval provenance, environment ID/configuration evidence, workflow source identity, run/attempt and terminal freshness result. Preserve existing report consumers and artifact provenance; do not activate, extend or retire the unsupported merge controller in this delivery.
+
+## Old and new policy qualification
+
+Old-policy qualification is the two trusted comparisons. It remains mandatory after approval.
+
+New-policy qualification is independent: execute the replacement analyzer/wiring only in unprivileged candidate verification and clean local qualification. Inspect the actual policy diff, prove coverage of intended scopes and behavior with real measurements, gate inventory, and discriminating scope/threshold/exit faults as applicable. A passing old analyzer cannot prove the next analyzer is complete. A successful approval cannot waive independent release gates, verification evidence, or independent Axiom/conditional Prism review.
+
+Retain the existing candidate-side `quality-policy-change` label consumers; no label is authority for protected CI.
+
+## Staged introduction, activation and rollback
+
+1. **Feasibility:** use an explicitly authorized disposable hosted repository/canary, no production protected context, secrets or privileged candidate execution. Prove the exact proposed API/permissions, branch restrictions, approval provenance, fresh-event recovery, skip/cancellation, stale base/head, and absent/misconfigured environment controls. Record run/attempt/identity and observed outputs. If the APIs or platform semantics are insufficient, stop; retain the existing manual procedure.
+2. **Introduction:** after successful feasibility, adjudication, required local verification and independent review, introduce a fail-closed migration path. Owner controls the one-time documented bootstrap and restoration; record the effective rules before/after, current reviewed head and green release evidence. No automated ruleset changes. Before bootstrap confirm the workflow-specific `pull_request_target` event policy (December 2, 2026 prerequisite).
+3. **Production qualification:** initially keep migration authorization disabled using a protected repository configuration switch, proposed `QUALITY_POLICY_MIGRATION_ENABLED` (only the exact value `true` permits a migration verdict). In disabled mode diagnostic canaries may exercise the approval path but must not pass the required migration verdict. Ordinary PRs retain normal qualification. Confirm owner-only control of the switch and that the base-owned workflow reads it, not candidate data. Validate the actual environment and ordinary/migration/negative cases in the repository without publishing a false green. A missing switch fails closed for migration. Owner enables only after evidence and adjudication. This one-time configuration is additional to environment setup, not recurring per PR.
+4. **Rollback:** if hosted behavior or approval provenance deviates, disable activation and cancel in-flight migration runs; verify the effective rules and non-passing migration verdict. Configuration changes may not revoke an already started run or earlier successful verdict; human merge is suspended for affected PRs until old statuses are invalidated by a fresh run and protection is verified. Revert through the owner-controlled migration procedure if necessary. No automatic bypass or setting writes.
+
+## Acceptance and discriminating controls
+
+- Ordinary clean PR passes with no approval; ordinary regression fails.
+- Policy-only change waits for explicit approval; missing/denied/unprotected environment and approval by wrong identity do not pass, including owner-authored PR with no approval.
+- Environment deleted/recreated or configuration changed between measurement and verdict fails. Wrong ID/name, ambiguous history, malformed/missing API response fail.
+- Migration plus real regression, unknown exit 2, missing report, invalid tuple, failed release gate or replacement analyzer scope fault fails the appropriate independent boundary.
+- New head or base advance while waiting invalidates the old run. Partial and full migration rerun cannot inherit authority. A new run and fresh approval can recover; ordinary full rerun remains supported.
+- Cancellation while pending and rejected/skipped dependency do not produce a successful required migration verdict. Check actual GitHub required-check disposition.
+- Candidate labels, scripts, outputs, artifacts and candidate workflow cannot grant authority inside the protected judge. Preserve existing context spoof defenses and explicitly retained residual risk.
+- Verify actual required contexts and strict protection, ordinary report/evidence consumers, current source identity, staged activation and rollback.
+
+## Crux adjudication ledger
+
+| Finding | Disposition |
+| --- | --- |
+| CX442-01 | ACCEPT; verify positive GitHub approval history and environment identity/configuration, not job success. Hosted proof required. |
+| CX442-02 | ACCEPT; first-attempt-only migration, fresh run ID recovery. No cross-attempt reuse. Hosted proof required. |
+| CX442-03 | ACCEPT; distinguish protected authorization from same-app named-check risk in #403 D4. |
+| CX442-04 | ACCEPT; independent replacement policy qualification with discriminating faults. |
+| CX442-05 | ACCEPT; no controller rehabilitation or retirement. |
+| CX442-06 | ACCEPT; separate feasibility, disabled introduction, operational activation and rollback. Hosted proof required. |
+| CX442-07 | ACCEPT; immutable source/revision tuple plus terminal freshness and merge-time controls. |
+
+Nonblocking observations accepted: retain label, minimal topology, reconcile diagnostic and ADR after acceptance, explicit approval wording, document cancellation/fresh-run recovery, confirm event policy.
+
+This revision resolves the design direction, not execution readiness. Freeze the live candidate, inspect transitive consumers, obtain a bounded targeted Crux recheck of material changes and evidence under governance; run required local and hosted verification, exact-head evidence checker, and independent Axiom/conditional Prism. No executable policy changed by this document.
