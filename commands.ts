@@ -296,8 +296,6 @@ function installConfigIfTierPoliciesValid(
           issue.code?.startsWith("config.affinity_")),
     ),
   );
-  const economicIssues = validateEconomicConfig(config);
-  if (config.economics?.dimout !== undefined) errors.push(...economicIssues);
   const totalTimeoutIssue = classifierTotalTimeoutIssue(config);
   if (totalTimeoutIssue) errors.push(totalTimeoutIssue);
   if (errors.length > 0) {
@@ -327,7 +325,7 @@ function installConfigIfTierPoliciesValid(
   state.economicPolicy = reconciled.policy;
   state.economicHistoryPolicy = reconciled.historyPolicy;
   state.dimoutPolicy = reconciled.dimout;
-  state.economicPolicyValid = economicIssues.every((issue) => issue.severity !== "error");
+  state.economicPolicyValid = validateEconomicConfig(config).every((issue) => issue.severity !== "error");
   state.economicDiagnostics = reconciled.diagnostics;
   state.economicQuarantinedSourceRevisions = reconciled.quarantinedSourceRevisions;
   state.onConfigInstalled?.(config, previousConfig, validatedReload, ctx);
