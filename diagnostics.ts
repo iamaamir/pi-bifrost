@@ -452,6 +452,7 @@ export type AffinityInspectEvidence = {
 
 export interface EconomicInspectEvidence {
   readonly mode: "off" | "observe" | "policy" | "invalid";
+  readonly dimout?: { readonly enabled: boolean; readonly tierCount: number };
   readonly sources: readonly {
     readonly source: string;
     readonly scope: string;

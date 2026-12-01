@@ -13,6 +13,7 @@ export interface BifrostModeState {
   pinned: boolean;
   classifierEnabled: boolean;
   economicMode?: "observe" | "policy";
+  dimoutEnabled?: boolean;
   economicPolicyValid?: boolean;
 }
 
@@ -70,11 +71,17 @@ export function setBifrostWorkingMessage(ctx: ExtensionContext, message?: string
   ctx.ui.setWorkingMessage(message);
 }
 
+function economicStatus(state: BifrostModeState): string {
+  if (!state.economicMode) return "";
+  const reserve = ` · reserve ${state.economicMode}`;
+  return state.dimoutEnabled === undefined ? reserve : `${reserve} · Dimout ${state.dimoutEnabled ? state.economicMode : "off"}`;
+}
+
 function modeLabel(state: BifrostModeState): { tone: "warning" | "success" | "error"; text: string } {
   if (!state.enabled) return { tone: "warning", text: "off" };
   if (state.pinned) return { tone: "warning", text: "pinned" };
   if (state.economicPolicyValid === false) return { tone: "error", text: "routing policy invalid" };
-  const reserve = state.economicMode ? ` · reserve ${state.economicMode}` : "";
+  const reserve = economicStatus(state);
   if (!state.classifierEnabled) return { tone: "warning", text: `on · classifier off${reserve}` };
   return { tone: "success", text: `on${reserve}` };
 }

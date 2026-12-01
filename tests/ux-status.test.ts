@@ -85,6 +85,12 @@ describe("ux status helpers", () => {
     assert.match(String(calls[0]?.value ?? ""), /Bifrost · pinned/);
   });
 
+  it("shows disabled Dimout without hiding the active reserve policy", () => {
+    const { ctx, calls } = makeCtx();
+    setBifrostModeStatus(ctx as never, { enabled: true, pinned: false, classifierEnabled: true, economicMode: "policy", dimoutEnabled: false });
+    assert.match(String(calls[0]?.value ?? ""), /on · reserve policy · Dimout off/);
+  });
+
   it("refreshes when there is no prior refresh", () => {
     const state: RegistryRefreshState = {};
     assert.equal(shouldRefreshRegistry(state, 1_000, 30_000), true);
