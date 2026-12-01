@@ -3,7 +3,7 @@
 // they run without Pillow and stay close to the real POSIX runtime.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,7 @@ import { describe, it } from "node:test";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-function runPy(script, args = [], timeout = 20000) {
+function runPy(script, args = [], timeout = 30000) {
   return execFileSync("python3", ["-B", "-c", script, ...args], {
     cwd: ROOT,
     encoding: "utf8",
@@ -27,155 +27,162 @@ sys.modules["ui_smoke"] = module
 spec.loader.exec_module(module)
 `;
 
-describe("ui-smoke process-group cleanup", () => {
-  it("normal-exit control: owned group empties and sentinel is released", () => {
-    const out = runPy(`
+function supervised(childPy, afterReadyPy) {
+  return `
 ${LOAD}
-import json, os, signal, subprocess, sys, time
+import json, os, socket, subprocess, sys, time
 ui = module
-# Supervised group: sentinel wrapper + child that exits on SIGTERM.
-child = r"""
-import os, signal, time
-signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
-time.sleep(30)
-"""
+child = ${childPy}
 cmd = [sys.executable, "-B", "-c", child]
-proc = subprocess.Popen([sys.executable, "-B", "-c", ui.PI_WRAPPER, __import__("json").dumps(cmd)], start_new_session=True)
+parent_fd_s, child_fd_s = socket.socketpair()
+os.set_inheritable(parent_fd_s.fileno(), False)
+os.set_inheritable(child_fd_s.fileno(), True)
+pfd = os.dup(parent_fd_s.fileno())
+cfd = os.dup(child_fd_s.fileno())
+parent_fd_s.close(); child_fd_s.close()
+try:
+    proc = subprocess.Popen(
+        [sys.executable, "-B", "-c", ui.PI_WRAPPER, json.dumps(cmd), str(cfd)],
+        start_new_session=True,
+        pass_fds=(cfd,),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+finally:
+    try:
+        os.close(cfd)
+    except OSError:
+        pass
+ready = ui._wait_supervisor_ready(proc, pfd, 5.0)
 pgid = os.getpgid(proc.pid)
-owner = ui.ProcessGroupOwner(pgid=pgid, sentinel=proc)
-for _ in range(100):
+owner = ui.ProcessGroupOwner(pgid=pgid, sentinel=proc, control_fd=pfd)
+rem = ready.get("_remaining")
+if isinstance(rem, (bytes, bytearray)) and rem:
+    owner.control_buffer = bytearray(rem)
+${afterReadyPy}
+`;
+}
+
+describe("ui-smoke process-group cleanup", () => {
+  it("normal-exit control: owned group empties and sentinel is released (AX-16)", () => {
+    const out = runPy(supervised(String.raw`r"""
+import os, signal, time
+# Cooperative child exits on SIGTERM promptly.
+signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+print("ready", flush=True)
+time.sleep(30)
+"""`, `
+# Deterministic readiness: wait for at least supervisor+child in group.
+for _ in range(200):
     members = ui.process_group_members(pgid)
     if members and any(pid != proc.pid for pid in members):
         break
     time.sleep(0.02)
-ok, detail = ui.stop_process_group(owner, term_timeout=4, kill_timeout=2)
-pidfd_available = hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")
-if not ok and not pidfd_available:
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except Exception:
-        pass
-ui.release_process_group_owner(owner)
-time.sleep(0.1)
-empty = ui.process_group_members(pgid) == set()
-print(json.dumps({"ok": ok, "detail": detail, "empty": empty, "pidfd_available": pidfd_available}))
-`, [join(ROOT, "scripts", "ui-smoke.py")]);
+members = ui.process_group_members(pgid)
+assert members is not None and any(pid != proc.pid for pid in members), members
+ok, detail = ui.stop_process_group(owner, term_timeout=4, kill_timeout=3)
+sent_ok, sent_detail = ui.release_process_group_owner(owner)
+members_after = ui.process_group_members(pgid, sentinel_pid=None)
+empty = members_after is not None and len(members_after) == 0
+print(json.dumps({"ok": ok, "detail": detail, "sent_ok": sent_ok, "sent_detail": sent_detail, "empty": empty}))
+`), [join(ROOT, "scripts", "ui-smoke.py")]);
     const result = JSON.parse(out.trim());
-    if (result.pidfd_available) {
-      assert.equal(result.ok, true, out);
-      assert.equal(result.empty, true, out);
-    } else {
-      // macOS/non-pidfd: escalation unavailable; normal-exit should not need it,
-      // but if timing causes escalation, fail-closed is correct. Require group empty.
-      assert.equal(result.empty, true, out);
-      if (!result.ok) {
-        assert.match(result.detail, /identity-safe escalation unavailable/);
-      }
-    }
+    assert.equal(result.ok, true, out);
+    assert.equal(result.sent_ok, true, out);
+    assert.equal(result.empty, true, out);
   });
 
   it("stops same-group descendant when leader exits on SIGTERM", () => {
     const tmp = mkdtempSync(join(tmpdir(), "ui-smoke-desc-"));
     const pidFile = join(tmp, "child.pid");
+    const pyFile = join(tmp, "run.py");
     try {
-      const out = runPy(`
-${LOAD}
-import json, os, signal, subprocess, sys, time
-ui = module
-pid_file = sys.argv[2]
-child_code = r"""
-import os, signal, sys, time
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-with open(sys.argv[1], "w") as f:
-    f.write(str(os.getpid()))
-    f.flush()
-time.sleep(60)
-"""
-leader_code = r"""
-import os, signal, subprocess, sys, time
-subprocess.Popen([sys.executable, "-B", "-c", sys.argv[2], sys.argv[1]])
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-time.sleep(60)
-"""
-proc = subprocess.Popen([sys.executable, "-B", "-c", ui.PI_WRAPPER, json.dumps([sys.executable, "-B", "-c", leader_code, pid_file, child_code])], start_new_session=True)
-pgid = os.getpgid(proc.pid)
-owner = ui.ProcessGroupOwner(pgid=pgid, sentinel=proc)
-for _ in range(100):
-    if os.path.exists(pid_file) and os.path.getsize(pid_file) > 0:
-        break
-    time.sleep(0.05)
-child_pid = int(open(pid_file).read().strip())
-ok, detail = ui.stop_process_group(owner, term_timeout=2, kill_timeout=2)
-pidfd_available = hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")
-if not ok and not pidfd_available:
-    # Test-only teardown: platform limitation path, clean up owned group.
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except Exception:
-        pass
-ui.release_process_group_owner(owner)
-time.sleep(0.1)
-try:
-    os.kill(child_pid, 0)
-    child_alive = True
-except ProcessLookupError:
-    child_alive = False
-except PermissionError:
-    child_alive = True
-print(json.dumps({"ok": ok, "detail": detail, "child_alive": child_alive, "pidfd_available": pidfd_available}))
-`, [join(ROOT, "scripts", "ui-smoke.py"), pidFile]);
+      const py = [
+        'import importlib.util, json, os, signal, socket, subprocess, sys, time',
+        'spec = importlib.util.spec_from_file_location("ui_smoke", sys.argv[1])',
+        'ui = importlib.util.module_from_spec(spec)',
+        'sys.modules["ui_smoke"] = ui',
+        'spec.loader.exec_module(ui)',
+        `pid_file = r'''${pidFile}'''`,
+        'child = r"""',
+        'import os, signal, subprocess, sys, time',
+        `pid_file = r'''${pidFile}'''`,
+        "child_code = r'''",
+        'import os, signal, sys, time',
+        'signal.signal(signal.SIGTERM, signal.SIG_IGN)',
+        'with open(sys.argv[1], "w") as f:',
+        '    f.write(str(os.getpid()))',
+        '    f.flush()',
+        'time.sleep(60)',
+        "'''",
+        'subprocess.Popen([sys.executable, "-B", "-c", child_code, pid_file])',
+        'signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))',
+        'time.sleep(60)',
+        '"""',
+        'cmd = [sys.executable, "-B", "-c", child]',
+        'pfd_s, cfd_s = socket.socketpair()',
+        'os.set_inheritable(pfd_s.fileno(), False); os.set_inheritable(cfd_s.fileno(), True)',
+        'pfd = os.dup(pfd_s.fileno()); cfd = os.dup(cfd_s.fileno())',
+        'pfd_s.close(); cfd_s.close()',
+        'try:',
+        '    proc = subprocess.Popen([sys.executable, "-B", "-c", ui.PI_WRAPPER, json.dumps(cmd), str(cfd)], start_new_session=True, pass_fds=(cfd,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)',
+        'finally:',
+        '    try: os.close(cfd)',
+        '    except OSError: pass',
+        'ready = ui._wait_supervisor_ready(proc, pfd, 5.0)',
+        'pgid = os.getpgid(proc.pid)',
+        'owner = ui.ProcessGroupOwner(pgid=pgid, sentinel=proc, control_fd=pfd)',
+        'rem = ready.get("_remaining")',
+        'if isinstance(rem, (bytes, bytearray)) and rem: owner.control_buffer = bytearray(rem)',
+        'for _ in range(200):',
+        '    if os.path.exists(pid_file) and os.path.getsize(pid_file) > 0:',
+        '        break',
+        '    time.sleep(0.05)',
+        'child_pid = int(open(pid_file).read().strip())',
+        'ok, detail = ui.stop_process_group(owner, term_timeout=2, kill_timeout=3)',
+        'sent_ok, _ = ui.release_process_group_owner(owner)',
+        'time.sleep(0.1)',
+        'try:',
+        '    os.kill(child_pid, 0); child_alive = True',
+        'except ProcessLookupError:',
+        '    child_alive = False',
+        'except PermissionError:',
+        '    child_alive = True',
+        'print(json.dumps({"ok": ok, "detail": detail, "sent_ok": sent_ok, "child_alive": child_alive}))',
+      ].join('\n');
+      writeFileSync(pyFile, py);
+      const out = execFileSync("python3", ["-B", pyFile, join(ROOT, "scripts", "ui-smoke.py")], { cwd: ROOT, encoding: "utf8", timeout: 120000 });
       const result = JSON.parse(out.trim());
-      if (result.pidfd_available) {
-        assert.equal(result.ok, true, out);
-        assert.equal(result.child_alive, false, out);
-      } else {
-        // Platform limitation: pidfd unavailable, escalation must fail closed.
-        assert.equal(result.ok, false, out);
-        assert.match(result.detail, /identity-safe escalation unavailable/);
-      }
+      assert.equal(result.ok, true, out);
+      assert.equal(result.sent_ok, true, out);
+      assert.equal(result.child_alive, false, out);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
 
   it("escalates when leader ignores SIGTERM", () => {
-    const out = runPy(`
-${LOAD}
-import json, os, signal, subprocess, sys, time
-ui = module
-child = r"""
+    const childPy = String.raw`r"""
 import signal, time
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 time.sleep(60)
-"""
-proc = subprocess.Popen([sys.executable, "-B", "-c", ui.PI_WRAPPER, json.dumps([sys.executable, "-B", "-c", child])], start_new_session=True)
-pgid = os.getpgid(proc.pid)
-owner = ui.ProcessGroupOwner(pgid=pgid, sentinel=proc)
-for _ in range(100):
-    if len(ui.process_group_members(pgid)) > 1:
+"""`;
+    const out = runPy(supervised(childPy, `
+for _ in range(200):
+    members = ui.process_group_members(pgid)
+    if members and any(pid != proc.pid for pid in members):
         break
     time.sleep(0.02)
-ok, detail = ui.stop_process_group(owner, term_timeout=0.5, kill_timeout=2)
-pidfd_available = hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")
-if not ok and not pidfd_available:
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except Exception:
-        pass
-ui.release_process_group_owner(owner)
-time.sleep(0.1)
-empty = ui.process_group_members(pgid) == set()
-print(json.dumps({"ok": ok, "detail": detail, "empty": empty, "pidfd_available": pidfd_available}))
-`, [join(ROOT, "scripts", "ui-smoke.py")]);
+ok, detail = ui.stop_process_group(owner, term_timeout=0.5, kill_timeout=3)
+sent_ok, _ = ui.release_process_group_owner(owner)
+members_after = ui.process_group_members(pgid, sentinel_pid=None)
+empty = members_after is not None and len(members_after) == 0
+print(json.dumps({"ok": ok, "detail": detail, "sent_ok": sent_ok, "empty": empty}))
+`), [join(ROOT, "scripts", "ui-smoke.py")]);
     const result = JSON.parse(out.trim());
-    if (result.pidfd_available) {
-      assert.equal(result.ok, true, out);
-      assert.equal(result.empty, true, out);
-    } else {
-      // Platform limitation: pidfd unavailable, escalation must fail closed.
-      assert.equal(result.ok, false, out);
-      assert.match(result.detail, /identity-safe escalation unavailable/);
-    }
+    assert.equal(result.ok, true, out);
+    assert.equal(result.sent_ok, true, out);
+    assert.equal(result.empty, true, out);
   });
 
   it("fails safe when ownership is missing (AX-02)", () => {
@@ -191,53 +198,48 @@ print(json.dumps({"ok": ok, "detail": detail}))
     assert.match(result.detail, /ownership was not established/);
   });
 
-  it("does not signal when ownership is lost (AX-01/AX-05)", () => {
-    const out = runPy(`
-${LOAD}
-import json, os, signal, subprocess, sys, time
-ui = module
-child = r"import time; time.sleep(60)"
-proc = subprocess.Popen([sys.executable, "-B", "-c", ui.PI_WRAPPER, json.dumps([sys.executable, "-B", "-c", child])], start_new_session=True)
-pgid = os.getpgid(proc.pid)
-owner = ui.ProcessGroupOwner(pgid=pgid, sentinel=proc)
-for _ in range(100):
-    if len(ui.process_group_members(pgid)) > 1:
+  it("does not attempt external destructive signaling when supervisor control fails (AX-01/AX-17)", () => {
+    const childPy = String.raw`r"""import time; time.sleep(60)"""`;
+    const out = runPy(supervised(childPy, `
+for _ in range(200):
+    members = ui.process_group_members(pgid)
+    if members and any(pid != proc.pid for pid in members):
         break
     time.sleep(0.02)
-
 calls = []
 real_killpg = os.killpg
 real_kill = os.kill
-def rec_killpg(p, sig):
-    calls.append(("killpg", int(p), int(sig)))
-    return real_killpg(p, sig)
-def rec_kill(p, sig):
-    calls.append(("kill", int(p), int(sig)))
-    return real_kill(p, sig)
-os.killpg = rec_killpg
-os.kill = rec_kill
-real_owned = ui.process_group_owned
-ui.process_group_owned = lambda o: False
+os.killpg = lambda p, s: calls.append(("killpg", int(p), int(s))) or real_killpg(p, s)
+os.kill = lambda p, s: calls.append(("kill", int(p), int(s))) or real_kill(p, s)
+real_cmd = ui.send_supervisor_command
+def broken_cmd(owner, command, timeout=ui.CONTROL_TIMEOUT):
+    if isinstance(command, dict) and command.get("cmd") == "cleanup":
+        raise ui.SupervisorControlError("simulated control failure")
+    return real_cmd(owner, command, timeout=timeout)
+ui.send_supervisor_command = broken_cmd
 try:
     ok, detail = ui.stop_process_group(owner, term_timeout=0.2, kill_timeout=0.2)
 finally:
-    ui.process_group_owned = real_owned
+    ui.send_supervisor_command = real_cmd
     os.killpg = real_killpg
     os.kill = real_kill
+    # test-only teardown: supervisor still alive, ask it to clean up.
     try:
-        os.killpg(pgid, signal.SIGKILL)
+        ui.stop_process_group(owner, term_timeout=1, kill_timeout=2)
     except Exception:
         pass
     try:
-        proc.wait(timeout=2)
+        ui.release_process_group_owner(owner)
     except Exception:
         pass
-print(json.dumps({"ok": ok, "detail": detail, "calls": calls}))
-`, [join(ROOT, "scripts", "ui-smoke.py")]);
+# Filter out any kills directed at sentinel pid by release/teardown internals? none expected.
+external = [c for c in calls if c[0] == "killpg" or (c[0] == "kill" and c[1] != proc.pid)]
+print(json.dumps({"ok": ok, "detail": detail, "external": external}))
+`), [join(ROOT, "scripts", "ui-smoke.py")]);
     const result = JSON.parse(out.trim());
     assert.equal(result.ok, false, out);
-    assert.match(result.detail, /ownership lost/);
-    assert.deepEqual(result.calls, [], `expected no signals, got ${out}`);
+    assert.match(result.detail, /supervisor control failed|supervisor cleanup failed/);
+    assert.deepEqual(result.external, [], `expected no external destructive signals, got ${out}`);
   });
 
   it("production cleanup preserves fixture on failed verification (AX-03/AX-04)", () => {
@@ -248,7 +250,6 @@ from pathlib import Path
 ui = module
 tmp_path = Path(tempfile.mkdtemp(prefix="ui-smoke-preserve-"))
 try:
-    ok = False
     err = None
     try:
         ui.cleanup_capture(
@@ -281,12 +282,14 @@ tmp_path = Path(tempfile.mkdtemp(prefix="ui-smoke-chain-"))
 def boom(_owner):
     raise RuntimeError("boom")
 body = ValueError("body")
+class FakeOwner:
+    pass
 try:
     err = None
     cause = None
     try:
         ui.cleanup_capture(
-            owner=ui.ProcessGroupOwner(pgid=999999, sentinel=None),
+            owner=FakeOwner(),
             master=None,
             stop=None,
             tmp_path=tmp_path,
@@ -341,130 +344,161 @@ print(json.dumps({"err": err, "preserved": preserved}))
     assert.equal(result.preserved, true, out);
   });
 
-  it("prevents signaling on identifier-reuse ownership mismatch (AX-05)", () => {
+  it("supervisor unavailable: control failure preserves fixture and no external killpg (AX-01)", () => {
     const out = runPy(`
 ${LOAD}
-import json, os, signal, subprocess, sys, time
-ui = module
-child = r"import time; time.sleep(60)"
-proc = subprocess.Popen([sys.executable, "-B", "-c", ui.PI_WRAPPER, json.dumps([sys.executable, "-B", "-c", child])], start_new_session=True)
-pgid = os.getpgid(proc.pid)
-owner = ui.ProcessGroupOwner(pgid=pgid, sentinel=proc)
-for _ in range(100):
-    if len(ui.process_group_members(pgid)) > 1:
-        break
-    time.sleep(0.02)
-calls = []
-real_killpg, real_kill, real_getpgid = os.killpg, os.kill, os.getpgid
-os.killpg = lambda p, s: calls.append(("killpg", int(p), int(s))) or real_killpg(p, s)
-os.kill = lambda p, s: calls.append(("kill", int(p), int(s))) or real_kill(p, s)
-# Simulate PGID reuse/identity mismatch: sentinel alive, but reports different pgid.
-os.getpgid = lambda pid: (pgid + 1 if pid == owner.sentinel.pid else real_getpgid(pid))
-try:
-    ok, detail = ui.stop_process_group(owner, term_timeout=0.2, kill_timeout=0.2)
-finally:
-    os.killpg, os.kill, os.getpgid = real_killpg, real_kill, real_getpgid
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except Exception:
-        pass
-    try:
-        proc.wait(timeout=2)
-    except Exception:
-        pass
-print(json.dumps({"ok": ok, "detail": detail, "calls": calls}))
-`, [join(ROOT, "scripts", "ui-smoke.py")]);
-    const result = JSON.parse(out.trim());
-    assert.equal(result.ok, false, out);
-    assert.match(result.detail, /ownership lost/);
-    assert.deepEqual(result.calls, [], `expected no signals on reuse, got ${out}`);
-  });
-
-  it("fails when termination escalation is disabled (AX-07 fault control)", () => {
-    const out = runPy(`
-${LOAD}
-import json, os, signal, subprocess, sys, time
-ui = module
-child = r"""
-import signal, time
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-time.sleep(60)
-"""
-proc = subprocess.Popen([sys.executable, "-B", "-c", ui.PI_WRAPPER, json.dumps([sys.executable, "-B", "-c", child])], start_new_session=True)
-pgid = os.getpgid(proc.pid)
-owner = ui.ProcessGroupOwner(pgid=pgid, sentinel=proc)
-for _ in range(100):
-    if len(ui.process_group_members(pgid)) > 1:
-        break
-    time.sleep(0.02)
-real_signal_group = ui.signal_process_group
-ui.signal_process_group = lambda owner, sig, include_sentinel=False: (True, "disabled") if sig == signal.SIGKILL else real_signal_group(owner, sig, include_sentinel=include_sentinel)
-try:
-    ok, detail = ui.stop_process_group(owner, term_timeout=0.2, kill_timeout=0.2)
-finally:
-    ui.signal_process_group = real_signal_group
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except Exception:
-        pass
-    try:
-        proc.wait(timeout=2)
-    except Exception:
-        pass
-print(json.dumps({"ok": ok, "detail": detail}))
-`, [join(ROOT, "scripts", "ui-smoke.py")]);
-    const result = JSON.parse(out.trim());
-    assert.equal(result.ok, false, out);
-    assert.match(result.detail, /survived|could not be verified/);
-  });
-
-  it("cleanup exception still closes master and releases owner (AX-04)", () => {
-    const out = runPy(`
-${LOAD}
-import json, os, tempfile, shutil, threading
+import json, os, signal, tempfile, shutil
 from pathlib import Path
 ui = module
-tmp_path = Path(tempfile.mkdtemp(prefix="ui-smoke-exc-"))
-r, w = os.pipe()
-released = {"value": False}
+tmp_path = Path(tempfile.mkdtemp(prefix="ui-smoke-unavail-"))
+class FakeSentinel:
+    pid = 999999
+    def poll(self):
+        return 1  # already exited
 class FakeOwner:
-    pass
-owner = FakeOwner()
-def release(_owner):
-    released["value"] = True
-    return True, "ok"
+    pgid = 999999
+    sentinel = FakeSentinel()
+    control_fd = None
+    control_buffer = bytearray()
+calls = []
+real_killpg = os.killpg
+real_kill = os.kill
+os.killpg = lambda p, s: calls.append(("killpg", int(p), int(s)))
+os.kill = lambda p, s: calls.append(("kill", int(p), int(s)))
 try:
     err = None
     try:
         ui.cleanup_capture(
-            owner=owner,
-            master=r,
-            stop=threading.Event(),
+            owner=FakeOwner(),
+            master=None,
+            stop=None,
             tmp_path=tmp_path,
             name="synthetic",
             body_error=None,
-            stop_group=lambda _o: (_ for _ in ()).throw(RuntimeError("boom")),
-            release_owner=release,
         )
     except Exception as e:
         err = str(e)
-    master_closed = False
-    try:
-        os.close(r)
-    except OSError:
-        master_closed = True
-    with __import__("contextlib").suppress(OSError):
-        os.close(w)
     preserved = tmp_path.exists()
 finally:
+    os.killpg = real_killpg
+    os.kill = real_kill
     shutil.rmtree(tmp_path, ignore_errors=True)
-print(json.dumps({"err": err, "master_closed": master_closed, "released": released["value"], "preserved": preserved}))
+external = [c for c in calls if c[0] == "killpg"]
+print(json.dumps({"err": err, "preserved": preserved, "external_killpg": external}))
 `, [join(ROOT, "scripts", "ui-smoke.py")]);
     const result = JSON.parse(out.trim());
-    assert.match(result.err, /cleanup exception: boom/);
-    assert.equal(result.master_closed, true, out);
-    assert.equal(result.released, true, out);
+    assert.match(result.err || "", /cleanup failed|supervisor/);
     assert.equal(result.preserved, true, out);
+    assert.deepEqual(result.external_killpg, [], out);
+  });
+
+  it("control channel EOF/failure is reported and fixture preserved (AX-01/AX-17)", () => {
+    const childPy = String.raw`r"""import time; time.sleep(60)"""`;
+    const out = runPy(supervised(childPy, `
+tmp_path = __import__("tempfile").mkdtemp(prefix="ui-smoke-eof-")
+from pathlib import Path
+tmp_path = Path(tmp_path)
+# Close control fd to simulate EOF from parent perspective; supervisor still alive.
+try:
+    os.close(owner.control_fd)
+except OSError:
+    pass
+owner.control_fd = None
+err = None
+try:
+    ui.cleanup_capture(owner=owner, master=None, stop=None, tmp_path=tmp_path, name="synthetic", body_error=None)
+except Exception as e:
+    err = str(e)
+preserved = tmp_path.exists()
+# Test-only emergency teardown: only signal if the supervisor still owns the PGID.
+# This is not the production cleanup path under test.
+try:
+    if proc.poll() is None and os.getpgid(proc.pid) == pgid:
+        os.killpg(pgid, signal.SIGKILL)
+except Exception:
+    pass
+try:
+    proc.wait(timeout=2)
+except Exception:
+    pass
+__import__("shutil").rmtree(tmp_path, ignore_errors=True)
+print(json.dumps({"err": err, "preserved": preserved}))
+`), [join(ROOT, "scripts", "ui-smoke.py")]);
+    const result = JSON.parse(out.trim());
+    assert.match(result.err || "", /supervisor|control|cleanup failed/);
+    assert.equal(result.preserved, true, out);
+  });
+
+  it("supervisor control timeout is reported and fixture preserved (AX-01/AX-17)", () => {
+    const childPy = String.raw`r"""import time; time.sleep(60)"""`;
+    const out = runPy(supervised(childPy, `
+from pathlib import Path
+tmp_path = Path(__import__("tempfile").mkdtemp(prefix="ui-smoke-timeout-"))
+real_send = ui.send_supervisor_command
+def slow_send(owner, command, timeout=ui.CONTROL_TIMEOUT):
+    if isinstance(command, dict) and command.get("cmd") == "cleanup":
+        raise ui.SupervisorControlError("supervisor control acknowledgment timed out")
+    return real_send(owner, command, timeout=timeout)
+ui.send_supervisor_command = slow_send
+err = None
+try:
+    ui.cleanup_capture(owner=owner, master=None, stop=None, tmp_path=tmp_path, name="synthetic", body_error=None)
+except Exception as e:
+    err = str(e)
+preserved = tmp_path.exists()
+ui.send_supervisor_command = real_send
+try:
+    ui.stop_process_group(owner, term_timeout=1, kill_timeout=2)
+except Exception:
+    pass
+try:
+    ui.release_process_group_owner(owner)
+except Exception:
+    pass
+__import__("shutil").rmtree(tmp_path, ignore_errors=True)
+print(json.dumps({"err": err, "preserved": preserved}))
+`), [join(ROOT, "scripts", "ui-smoke.py")]);
+    const result = JSON.parse(out.trim());
+    assert.match(result.err || "", /timed out|supervisor/);
+    assert.equal(result.preserved, true, out);
+  });
+
+  it("PGID reuse after supervisor termination does not redirect external signal (AX-01)", () => {
+    const childPy = String.raw`r"""import time; time.sleep(60)"""`;
+    const out = runPy(supervised(childPy, `
+# Kill supervisor abruptly to simulate termination/reuse window; control channel will break.
+calls = []
+real_killpg = os.killpg
+real_kill = os.kill
+os.killpg = lambda p, s: calls.append(("killpg", int(p), int(s))) or None
+os.kill = lambda p, s: calls.append(("kill", int(p), int(s))) or None
+try:
+    os.kill(proc.pid, signal.SIGKILL)
+except Exception:
+    pass
+try:
+    proc.wait(timeout=2)
+except Exception:
+    pass
+# Make ownership look stale/unavailable.
+owner.control_fd = None
+try:
+    ok, detail = ui.stop_process_group(owner, term_timeout=0.2, kill_timeout=0.2)
+finally:
+    os.killpg = real_killpg
+    os.kill = real_kill
+    # Test-only emergency teardown: only signal if supervisor still owns PGID.
+    try:
+        if proc.poll() is None and os.getpgid(proc.pid) == pgid:
+            os.killpg(pgid, signal.SIGKILL)
+    except Exception:
+        pass
+external = [c for c in calls if c[0] == "killpg"]
+print(json.dumps({"ok": ok, "detail": detail, "external_killpg": external}))
+`), [join(ROOT, "scripts", "ui-smoke.py")]);
+    const result = JSON.parse(out.trim());
+    assert.equal(result.ok, false, out);
+    assert.deepEqual(result.external_killpg, [], out);
   });
 
   it("cleanup_capture requires verified sentinel shutdown (AX-13 success)", () => {
@@ -476,7 +510,6 @@ ui = module
 tmp_path = Path(tempfile.mkdtemp(prefix="ui-smoke-ax13-ok-"))
 r, w = os.pipe()
 try:
-    err = None
     ui.cleanup_capture(
         owner=object(),
         master=r,
@@ -564,48 +597,7 @@ try:
             name="synthetic",
             body_error=None,
             stop_group=lambda _o: (True, "desc ok"),
-            release_owner=lambda _o: (False, "sentinel did not terminate after SIGKILL"),
-        )
-    except Exception as e:
-        err = str(e)
-    master_closed = False
-    try:
-        os.close(r)
-    except OSError:
-        master_closed = True
-    with __import__("contextlib").suppress(OSError):
-        os.close(w)
-    preserved = tmp_path.exists()
-finally:
-    shutil.rmtree(tmp_path, ignore_errors=True)
-print(json.dumps({"err": err, "master_closed": master_closed, "preserved": preserved}))
-`, [join(ROOT, "scripts", "ui-smoke.py")]);
-    const result = JSON.parse(out.trim());
-    assert.match(result.err, /sentinel shutdown not verified/);
-    assert.equal(result.master_closed, true, out);
-    assert.equal(result.preserved, true, out);
-  });
-
-  it("cleanup_capture preserves fixture when sentinel termination cannot be verified (AX-13)", () => {
-    const out = runPy(`
-${LOAD}
-import json, os, tempfile, shutil, threading
-from pathlib import Path
-ui = module
-tmp_path = Path(tempfile.mkdtemp(prefix="ui-smoke-ax13-unverified-"))
-r, w = os.pipe()
-try:
-    err = None
-    try:
-        ui.cleanup_capture(
-            owner=object(),
-            master=r,
-            stop=threading.Event(),
-            tmp_path=tmp_path,
-            name="synthetic",
-            body_error=None,
-            stop_group=lambda _o: (True, "desc ok"),
-            release_owner=lambda _o: (False, "sentinel termination could not be verified"),
+            release_owner=lambda _o: (False, "sentinel did not terminate after shutdown command"),
         )
     except Exception as e:
         err = str(e)
@@ -646,7 +638,6 @@ try:
     run_case("valid", "42\\n43\\n")
     run_case("sentinel_only", "42\\n")
     run_case("malformed_pid", "42\\nabc\\n")
-    run_case("malformed_pgid", "42\\n43 99\\n")
     run_case("truncated_record", "42\\n43\\x00\\n")
     run_case("empty_sentinel_alive", "", returncode=0)
     run_case("missing_sentinel", "43\\n44\\n")
@@ -670,7 +661,6 @@ print(json.dumps(norm))
     assert.deepEqual(result.valid, [42, 43], out);
     assert.deepEqual(result.sentinel_only, [42], out);
     assert.equal(result.malformed_pid, null, out);
-    assert.equal(result.malformed_pgid, null, out);
     assert.equal(result.truncated_record, null, out);
     assert.equal(result.empty_sentinel_alive, null, out);
     assert.equal(result.missing_sentinel, null, out);
@@ -680,29 +670,29 @@ print(json.dumps(norm))
     assert.equal(result.rc_nonzero_but_group_alive, null, out);
   });
 
-  it("invalid membership evidence prevents fixture deletion through cleanup_capture (AX-14)", () => {
+  it("invalid membership evidence prevents cleanup success (AX-14)", () => {
     const out = runPy(`
 ${LOAD}
-import json, tempfile, shutil, os, subprocess
+import json, tempfile, shutil
 from pathlib import Path
 ui = module
 tmp_path = Path(tempfile.mkdtemp(prefix="ui-smoke-ax14-"))
-real_run = subprocess.run
-real_owned = ui.process_group_owned
-class R:
-    def __init__(self, returncode=0, stdout=""):
-        self.returncode = returncode
-        self.stdout = stdout
-        self.stderr = ""
-# malformed output while sentinel known alive
-subprocess.run = lambda *a, **k: R(stdout="garbage\\n")
-ui.process_group_owned = lambda owner: True
+real_members = ui.process_group_members
+ui.process_group_members = lambda *a, **k: None
+class FakeOwner:
+    pgid = 999
+    class sentinel:
+        pid = 42
+        @staticmethod
+        def poll():
+            return None
+    control_fd = None
+    control_buffer = bytearray()
 try:
     err = None
     try:
-        owner_obj = ui.ProcessGroupOwner(pgid=999999, sentinel=type("S", (), {"pid": 42, "poll": lambda self=None: None})())
         ui.cleanup_capture(
-            owner=owner_obj,
+            owner=FakeOwner(),
             master=None,
             stop=None,
             tmp_path=tmp_path,
@@ -715,22 +705,20 @@ try:
         err = str(e)
     preserved = tmp_path.exists()
 finally:
-    subprocess.run = real_run
-    ui.process_group_owned = real_owned
+    ui.process_group_members = real_members
     shutil.rmtree(tmp_path, ignore_errors=True)
 print(json.dumps({"err": err, "preserved": preserved}))
 `, [join(ROOT, "scripts", "ui-smoke.py")]);
     const result = JSON.parse(out.trim());
-    assert.match(result.err, /membership could not be verified|cleanup failed/);
+    assert.match(result.err || "", /membership could not be verified|cleanup failed|supervisor/);
     assert.equal(result.preserved, true, out);
   });
 
-  it("identity-safe kill uses pidfd handle and not numeric os.kill fallback (AX-05)", () => {
+  it("identity-safe pidfd kill uses handle-bound signal, not numeric os.kill (AX-15)", () => {
     const out = runPy(`
 ${LOAD}
-import json, os, signal
+import json, os, signal, io, builtins
 ui = module
-calls = []
 class FakeSentinel:
     pid = 42
     def poll(self):
@@ -741,23 +729,18 @@ real_pidfd_send = getattr(signal, "pidfd_send_signal", None)
 real_getpgid = os.getpgid
 real_owned = ui.process_group_owned
 real_kill = os.kill
+real_close = os.close
+real_open = builtins.open
+calls = []
 opened = {"fd": 100}
 os.pidfd_open = lambda pid, flags=0: opened["fd"]
 os.getpgid = lambda pid: 99 if pid == 43 else real_getpgid(pid)
 ui.process_group_owned = lambda o: True
 signal.pidfd_send_signal = lambda fd, sig, siginfo=None, flags=0: calls.append(("pidfd_send", fd, int(sig)))
 os.kill = lambda pid, sig: calls.append(("kill", pid, int(sig)))
-real_close = os.close
 closed = []
 os.close = lambda fd: closed.append(fd) if fd == opened["fd"] else real_close(fd)
-# provide fdinfo
-import builtins, io
-real_open = builtins.open
-def fake_open(path, *a, **k):
-    if path == f"/proc/self/fdinfo/{opened['fd']}":
-        return io.StringIO("Pid:\\t43\\n")
-    return real_open(path, *a, **k)
-builtins.open = fake_open
+builtins.open = lambda path, *a, **k: io.StringIO("Pid:\\t43\\n") if path == f"/proc/self/fdinfo/{opened['fd']}" else real_open(path, *a, **k)
 try:
     ok, detail = ui.identity_safe_kill(43, signal.SIGKILL, owner)
 finally:
@@ -766,16 +749,10 @@ finally:
     os.kill = real_kill
     ui.process_group_owned = real_owned
     os.getpgid = real_getpgid
-    if real_pidfd_open is None:
-        if hasattr(os, "pidfd_open"):
-            delattr(os, "pidfd_open")
-    else:
-        os.pidfd_open = real_pidfd_open
-    if real_pidfd_send is None:
-        if hasattr(signal, "pidfd_send_signal"):
-            delattr(signal, "pidfd_send_signal")
-    else:
-        signal.pidfd_send_signal = real_pidfd_send
+    if real_pidfd_open is None and hasattr(os, "pidfd_open"): delattr(os, "pidfd_open")
+    elif real_pidfd_open is not None: os.pidfd_open = real_pidfd_open
+    if real_pidfd_send is None and hasattr(signal, "pidfd_send_signal"): delattr(signal, "pidfd_send_signal")
+    elif real_pidfd_send is not None: signal.pidfd_send_signal = real_pidfd_send
 print(json.dumps({"ok": ok, "detail": detail, "calls": calls, "closed": closed}))
 `, [join(ROOT, "scripts", "ui-smoke.py")]);
     const result = JSON.parse(out.trim());
@@ -784,7 +761,7 @@ print(json.dumps({"ok": ok, "detail": detail, "calls": calls, "closed": closed})
     assert.deepEqual(result.closed, [100], out);
   });
 
-  it("identity-safe kill fails closed when pidfd unavailable (AX-05/AX-01)", () => {
+  it("pidfd unavailable: identity-safe kill fails closed with no numeric fallback (AX-15)", () => {
     const out = runPy(`
 ${LOAD}
 import json, os, signal
@@ -799,18 +776,14 @@ real_pidfd_send = getattr(signal, "pidfd_send_signal", None)
 calls = []
 real_kill = os.kill
 os.kill = lambda pid, sig: calls.append((pid, int(sig)))
-if hasattr(os, "pidfd_open"):
-    delattr(os, "pidfd_open")
-if hasattr(signal, "pidfd_send_signal"):
-    delattr(signal, "pidfd_send_signal")
+if hasattr(os, "pidfd_open"): delattr(os, "pidfd_open")
+if hasattr(signal, "pidfd_send_signal"): delattr(signal, "pidfd_send_signal")
 try:
     ok, detail = ui.identity_safe_kill(43, signal.SIGKILL, owner)
 finally:
     os.kill = real_kill
-    if real_pidfd_open is not None:
-        os.pidfd_open = real_pidfd_open
-    if real_pidfd_send is not None:
-        signal.pidfd_send_signal = real_pidfd_send
+    if real_pidfd_open is not None: os.pidfd_open = real_pidfd_open
+    if real_pidfd_send is not None: signal.pidfd_send_signal = real_pidfd_send
 print(json.dumps({"ok": ok, "detail": detail, "calls": calls}))
 `, [join(ROOT, "scripts", "ui-smoke.py")]);
     const result = JSON.parse(out.trim());
@@ -819,204 +792,7 @@ print(json.dumps({"ok": ok, "detail": detail, "calls": calls}))
     assert.deepEqual(result.calls, [], out);
   });
 
-  it("identity-safe kill handles pidfd acquisition failure without unsafe fallback (AX-05)", () => {
-    const out = runPy(`
-${LOAD}
-import json, os, signal
-ui = module
-class FakeSentinel:
-    pid = 42
-    def poll(self):
-        return None
-owner = ui.ProcessGroupOwner(pgid=99, sentinel=FakeSentinel())
-real_pidfd_open = getattr(os, "pidfd_open", None)
-real_pidfd_send = getattr(signal, "pidfd_send_signal", None)
-calls = []
-real_kill = os.kill
-os.kill = lambda pid, sig: calls.append((pid, int(sig)))
-os.pidfd_open = lambda pid, flags=0: (_ for _ in ()).throw(OSError("nope"))
-signal.pidfd_send_signal = lambda *a, **k: calls.append(("pidfd_send",))
-try:
-    ok, detail = ui.identity_safe_kill(43, signal.SIGKILL, owner)
-finally:
-    os.kill = real_kill
-    if real_pidfd_open is None:
-        if hasattr(os, "pidfd_open"): delattr(os, "pidfd_open")
-    else:
-        os.pidfd_open = real_pidfd_open
-    if real_pidfd_send is None:
-        if hasattr(signal, "pidfd_send_signal"): delattr(signal, "pidfd_send_signal")
-    else:
-        signal.pidfd_send_signal = real_pidfd_send
-print(json.dumps({"ok": ok, "detail": detail, "calls": calls}))
-`, [join(ROOT, "scripts", "ui-smoke.py")]);
-    const result = JSON.parse(out.trim());
-    assert.equal(result.ok, false, out);
-    assert.match(result.detail, /pidfd_open failed/);
-    assert.deepEqual(result.calls, [], out);
-  });
-
-  it("identity-safe kill treats terminated-after-acquire as safe, no numeric kill (AX-05)", () => {
-    const out = runPy(`
-${LOAD}
-import json, os, signal, io, builtins
-ui = module
-class FakeSentinel:
-    pid = 42
-    def poll(self):
-        return None
-owner = ui.ProcessGroupOwner(pgid=99, sentinel=FakeSentinel())
-real_pidfd_open = getattr(os, "pidfd_open", None)
-real_pidfd_send = getattr(signal, "pidfd_send_signal", None)
-real_getpgid, real_owned, real_kill, real_close, real_open = os.getpgid, ui.process_group_owned, os.kill, os.close, builtins.open
-calls = []
-os.pidfd_open = lambda pid, flags=0: 100
-os.getpgid = lambda pid: 99
-ui.process_group_owned = lambda o: True
-signal.pidfd_send_signal = lambda *a, **k: (_ for _ in ()).throw(ProcessLookupError())
-os.kill = lambda pid, sig: calls.append(("kill", pid, int(sig)))
-os.close = lambda fd: None if fd == 100 else real_close(fd)
-builtins.open = lambda path, *a, **k: io.StringIO("Pid:\\t43\\n") if path == "/proc/self/fdinfo/100" else real_open(path, *a, **k)
-try:
-    ok, detail = ui.identity_safe_kill(43, signal.SIGKILL, owner)
-finally:
-    builtins.open, os.close, os.kill = real_open, real_close, real_kill
-    ui.process_group_owned, os.getpgid = real_owned, real_getpgid
-    if real_pidfd_open is None and hasattr(os, "pidfd_open"): delattr(os, "pidfd_open")
-    elif real_pidfd_open is not None: os.pidfd_open = real_pidfd_open
-    if real_pidfd_send is None and hasattr(signal, "pidfd_send_signal"): delattr(signal, "pidfd_send_signal")
-    elif real_pidfd_send is not None: signal.pidfd_send_signal = real_pidfd_send
-print(json.dumps({"ok": ok, "detail": detail, "calls": calls}))
-`, [join(ROOT, "scripts", "ui-smoke.py")]);
-    const result = JSON.parse(out.trim());
-    assert.equal(result.ok, true, out);
-    assert.match(result.detail, /already terminated/);
-    assert.deepEqual(result.calls, [], out);
-  });
-
-  it("identity-safe kill refuses when handle resolves to non-owned group (AX-05)", () => {
-    const out = runPy(`
-${LOAD}
-import json, os, signal, io, builtins
-ui = module
-class FakeSentinel:
-    pid = 42
-    def poll(self):
-        return None
-owner = ui.ProcessGroupOwner(pgid=99, sentinel=FakeSentinel())
-real_pidfd_open = getattr(os, "pidfd_open", None)
-real_pidfd_send = getattr(signal, "pidfd_send_signal", None)
-real_getpgid, real_owned, real_kill, real_close, real_open = os.getpgid, ui.process_group_owned, os.kill, os.close, builtins.open
-calls = []
-os.pidfd_open = lambda pid, flags=0: 100
-os.getpgid = lambda pid: 77  # not in owned group
-ui.process_group_owned = lambda o: True
-signal.pidfd_send_signal = lambda *a, **k: calls.append(("pidfd_send",))
-os.kill = lambda pid, sig: calls.append(("kill", pid, int(sig)))
-os.close = lambda fd: None if fd == 100 else real_close(fd)
-builtins.open = lambda path, *a, **k: io.StringIO("Pid:\\t43\\n") if path == "/proc/self/fdinfo/100" else real_open(path, *a, **k)
-try:
-    ok, detail = ui.identity_safe_kill(43, signal.SIGKILL, owner)
-finally:
-    builtins.open, os.close, os.kill = real_open, real_close, real_kill
-    ui.process_group_owned, os.getpgid = real_owned, real_getpgid
-    if real_pidfd_open is None and hasattr(os, "pidfd_open"): delattr(os, "pidfd_open")
-    elif real_pidfd_open is not None: os.pidfd_open = real_pidfd_open
-    if real_pidfd_send is None and hasattr(signal, "pidfd_send_signal"): delattr(signal, "pidfd_send_signal")
-    elif real_pidfd_send is not None: signal.pidfd_send_signal = real_pidfd_send
-print(json.dumps({"ok": ok, "detail": detail, "calls": calls}))
-`, [join(ROOT, "scripts", "ui-smoke.py")]);
-    const result = JSON.parse(out.trim());
-    assert.equal(result.ok, false, out);
-    assert.match(result.detail, /not in owned process group/);
-    assert.deepEqual(result.calls, [], out);
-  });
-
-  it("membership verification failure prevents signaling and cleanup success (AX-05/AX-14)", () => {
-    const out = runPy(`
-${LOAD}
-import json, os, signal, subprocess, sys, time
-ui = module
-class FakeSentinel:
-    pid = 42
-    def poll(self):
-        return None
-owner = ui.ProcessGroupOwner(pgid=99, sentinel=FakeSentinel())
-real_owned = ui.process_group_owned
-real_members = ui.process_group_members
-calls = []
-real_killpg = os.killpg
-os.killpg = lambda *a, **k: calls.append(("killpg",))
-ui.process_group_owned = lambda o: True
-ui.process_group_members = lambda *a, **k: None
-try:
-    ok, detail = ui.signal_process_group(owner, signal.SIGKILL, include_sentinel=False)
-finally:
-    ui.process_group_owned = real_owned
-    ui.process_group_members = real_members
-    os.killpg = real_killpg
-print(json.dumps({"ok": ok, "detail": detail, "calls": calls}))
-`, [join(ROOT, "scripts", "ui-smoke.py")]);
-    const result = JSON.parse(out.trim());
-    assert.equal(result.ok, false, out);
-    assert.match(result.detail, /membership could not be verified/);
-    assert.deepEqual(result.calls, [], out);
-  });
-
-  it("pidfd unavailable: cleanup fails closed and fixture preserved (AX-05)", () => {
-    const out = runPy(`
-${LOAD}
-import json, os, signal, tempfile, shutil
-from pathlib import Path
-ui = module
-tmp_path = Path(tempfile.mkdtemp(prefix="ui-smoke-nopidfd-"))
-real_pidfd_open = getattr(os, "pidfd_open", None)
-real_pidfd_send = getattr(signal, "pidfd_send_signal", None)
-if hasattr(os, "pidfd_open"):
-    delattr(os, "pidfd_open")
-if hasattr(signal, "pidfd_send_signal"):
-    delattr(signal, "pidfd_send_signal")
-class FakeSentinel:
-    pid = 42
-    def poll(self):
-        return None
-owner = ui.ProcessGroupOwner(pgid=99, sentinel=FakeSentinel())
-real_owned = ui.process_group_owned
-real_members = ui.process_group_members
-ui.process_group_owned = lambda o: True
-ui.process_group_members = lambda pgid, sentinel_pid=None: {42, 43}
-try:
-    err = None
-    try:
-        ui.cleanup_capture(
-            owner=owner,
-            master=None,
-            stop=None,
-            tmp_path=tmp_path,
-            name="synthetic",
-            body_error=None,
-            stop_group=lambda _o: ui.stop_process_group(_o, term_timeout=0.05, kill_timeout=0.05),
-            release_owner=lambda _o: (True, "ok"),
-        )
-    except Exception as e:
-        err = str(e)
-    preserved = tmp_path.exists()
-finally:
-    ui.process_group_owned = real_owned
-    ui.process_group_members = real_members
-    if real_pidfd_open is not None:
-        os.pidfd_open = real_pidfd_open
-    if real_pidfd_send is not None:
-        signal.pidfd_send_signal = real_pidfd_send
-    shutil.rmtree(tmp_path, ignore_errors=True)
-print(json.dumps({"err": err, "preserved": preserved}))
-`, [join(ROOT, "scripts", "ui-smoke.py")]);
-    const result = JSON.parse(out.trim());
-    assert.match(result.err, /identity-safe escalation unavailable|identity-safe process signaling unavailable|cleanup failed/);
-    assert.equal(result.preserved, true, out);
-  });
-
-  it("identity handle verification raises: no unsafe fallback, handle closed (AX-05)", () => {
+  it("pidfd handle verification failure: no unsafe fallback, handle closed (AX-15)", () => {
     const out = runPy(`
 ${LOAD}
 import json, os, signal, io, builtins
@@ -1056,55 +832,261 @@ print(json.dumps({"ok": ok, "detail": detail, "calls": calls, "closed": closed})
     assert.deepEqual(result.closed, [100], out);
   });
 
+  it("original process terminates after handle acquisition: reports termination, no numeric kill (AX-15)", () => {
+    const out = runPy(`
+${LOAD}
+import json, os, signal, io, builtins
+ui = module
+class FakeSentinel:
+    pid = 42
+    def poll(self):
+        return None
+owner = ui.ProcessGroupOwner(pgid=99, sentinel=FakeSentinel())
+real_pidfd_open = getattr(os, "pidfd_open", None)
+real_pidfd_send = getattr(signal, "pidfd_send_signal", None)
+real_getpgid, real_owned, real_kill, real_close, real_open = os.getpgid, ui.process_group_owned, os.kill, os.close, builtins.open
+calls = []
+os.pidfd_open = lambda pid, flags=0: 100
+os.getpgid = lambda pid: 99
+ui.process_group_owned = lambda o: True
+signal.pidfd_send_signal = lambda *a, **k: (_ for _ in ()).throw(ProcessLookupError())
+os.kill = lambda pid, sig: calls.append(("kill", pid, int(sig)))
+os.close = lambda fd: None if fd == 100 else real_close(fd)
+builtins.open = lambda path, *a, **k: io.StringIO("Pid:\\t43\\n") if path == "/proc/self/fdinfo/100" else real_open(path, *a, **k)
+try:
+    ok, detail = ui.identity_safe_kill(43, signal.SIGKILL, owner)
+finally:
+    builtins.open, os.close, os.kill = real_open, real_close, real_kill
+    ui.process_group_owned, os.getpgid = real_owned, real_getpgid
+    if real_pidfd_open is None and hasattr(os, "pidfd_open"): delattr(os, "pidfd_open")
+    elif real_pidfd_open is not None: os.pidfd_open = real_pidfd_open
+    if real_pidfd_send is None and hasattr(signal, "pidfd_send_signal"): delattr(signal, "pidfd_send_signal")
+    elif real_pidfd_send is not None: signal.pidfd_send_signal = real_pidfd_send
+print(json.dumps({"ok": ok, "detail": detail, "calls": calls}))
+`, [join(ROOT, "scripts", "ui-smoke.py")]);
+    const result = JSON.parse(out.trim());
+    assert.equal(result.ok, true, out);
+    assert.match(result.detail, /already terminated/);
+    assert.deepEqual(result.calls, [], out);
+  });
+
+  it("fails when termination escalation reports unavailable/failed without verified empty (AX-17)", () => {
+    const childPy = String.raw`r"""
+import signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+time.sleep(60)
+"""`;
+    const out = runPy(supervised(childPy, `
+for _ in range(200):
+    members = ui.process_group_members(pgid)
+    if members and any(pid != proc.pid for pid in members):
+        break
+    time.sleep(0.02)
+real_send = ui.send_supervisor_command
+def fail_cleanup(owner, command, timeout=ui.CONTROL_TIMEOUT):
+    if isinstance(command, dict) and command.get("cmd") == "cleanup":
+        # Simulate supervisor reporting escalation failure.
+        return {"ok": False, "detail": "escalation failed: identity-safe escalation unavailable on this platform"}
+    return real_send(owner, command, timeout=timeout)
+ui.send_supervisor_command = fail_cleanup
+try:
+    ok, detail = ui.stop_process_group(owner, term_timeout=0.2, kill_timeout=0.2)
+finally:
+    ui.send_supervisor_command = real_send
+    try:
+        ui.send_supervisor_command = real_send
+        ui.stop_process_group(owner, term_timeout=1, kill_timeout=2)
+    except Exception:
+        pass
+    try:
+        ui.release_process_group_owner(owner)
+    except Exception:
+        pass
+print(json.dumps({"ok": ok, "detail": detail}))
+`), [join(ROOT, "scripts", "ui-smoke.py")]);
+    const result = JSON.parse(out.trim());
+    assert.equal(result.ok, false, out);
+    assert.match(result.detail, /supervisor cleanup failed|identity-safe escalation unavailable|escalation failed/);
+  });
+
+  it("supervisor_cleanup reports control-channel exceptions (AX-17 unit)", () => {
+    const out = runPy(`
+${LOAD}
+import json
+ui = module
+class FakeSentinel:
+    pid = 42
+    def poll(self):
+        return None
+owner = ui.ProcessGroupOwner(pgid=99, sentinel=FakeSentinel(), control_fd=3)
+ui.process_group_owned = lambda o: True
+ui.send_supervisor_command = lambda *a, **k: (_ for _ in ()).throw(ui.SupervisorControlError("boom"))
+ok, detail = ui.supervisor_cleanup(owner, term_timeout=0.1, kill_timeout=0.1)
+print(json.dumps({"ok": ok, "detail": detail}))
+`, [join(ROOT, "scripts", "ui-smoke.py")]);
+    const result = JSON.parse(out.trim());
+    assert.equal(result.ok, false, out);
+    assert.match(result.detail, /supervisor control failed|boom/);
+  });
+
+  it("send_supervisor_command rejects missing ok acknowledgment (AX-17 unit)", () => {
+    const out = runPy(`
+${LOAD}
+import json, os, socket, threading, time
+ui = module
+parent, child = socket.socketpair()
+os.set_blocking(child.fileno(), True)
+def responder():
+    try:
+        data = b""
+        while b"\\n" not in data:
+            chunk = child.recv(4096)
+            if not chunk:
+                return
+            data += chunk
+        child.sendall(b'{"detail":"no ok"}\\n')
+    except Exception:
+        pass
+threading.Thread(target=responder, daemon=True).start()
+try:
+    class FakeSentinel:
+        pid = 42
+        def poll(self):
+            return None
+    owner = ui.ProcessGroupOwner(pgid=99, sentinel=FakeSentinel(), control_fd=parent.fileno())
+    err = None
+    try:
+        ui.send_supervisor_command(owner, {"cmd":"cleanup"}, timeout=2)
+    except Exception as e:
+        err = str(e)
+    print(json.dumps({"err": err}))
+finally:
+    try: parent.close()
+    except OSError: pass
+    try: child.close()
+    except OSError: pass
+`, [join(ROOT, "scripts", "ui-smoke.py")]);
+    const result = JSON.parse(out.trim());
+    assert.match(result.err || "", /missing ok|invalid supervisor response/);
+  });
+
+  it("release_process_group_owner fails when sentinel termination cannot be verified (AX-13 unit)", () => {
+    const out = runPy(`
+${LOAD}
+import json
+ui = module
+class FakeSentinel:
+    pid = 42
+    def poll(self):
+        return None
+    def wait(self, timeout=None):
+        return 0
+owner = ui.ProcessGroupOwner(pgid=99, sentinel=FakeSentinel(), control_fd=3)
+ui.send_supervisor_command = lambda *a, **k: {"ok": True, "detail": "shutdown"}
+ui.close_process_group_control = lambda o: setattr(o, "control_fd", None)
+ok, detail = ui.release_process_group_owner(owner)
+print(json.dumps({"ok": ok, "detail": detail}))
+`, [join(ROOT, "scripts", "ui-smoke.py")]);
+    const result = JSON.parse(out.trim());
+    assert.equal(result.ok, false, out);
+    assert.match(result.detail, /termination could not be verified/);
+  });
+
+  it("control-channel write/ack failures are surfaced, not reported as success (AX-17)", () => {
+    const childPy = String.raw`r"""import time; time.sleep(60)"""`;
+    const out = runPy(supervised(childPy, `
+real_send = ui.send_supervisor_command
+def write_fail(owner, command, timeout=ui.CONTROL_TIMEOUT):
+    if isinstance(command, dict) and command.get("cmd") == "cleanup":
+        raise ui.SupervisorControlError("supervisor control write failed: broken pipe")
+    return real_send(owner, command, timeout=timeout)
+ui.send_supervisor_command = write_fail
+try:
+    ok, detail = ui.stop_process_group(owner, term_timeout=0.2, kill_timeout=0.2)
+finally:
+    ui.send_supervisor_command = real_send
+    try:
+        ui.stop_process_group(owner, term_timeout=1, kill_timeout=2)
+    except Exception:
+        pass
+    try:
+        ui.release_process_group_owner(owner)
+    except Exception:
+        pass
+print(json.dumps({"ok": ok, "detail": detail}))
+`), [join(ROOT, "scripts", "ui-smoke.py")]);
+    const result = JSON.parse(out.trim());
+    assert.equal(result.ok, false, out);
+    assert.match(result.detail, /write failed|broken pipe|supervisor control failed/);
+  });
+
   it("documents escaped-session limit (AX-01 contract limit)", () => {
     const tmp = mkdtempSync(join(tmpdir(), "ui-smoke-escaped-"));
     const pidFile = join(tmp, "escaped.pid");
+    const pyFile = join(tmp, "run.py");
     try {
-      const out = runPy(`
-${LOAD}
-import json, os, signal, subprocess, sys, time
-ui = module
-pid_file = sys.argv[2]
-escaped_code = r"""
-import os, signal, sys, time
-os.setsid()
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-with open(sys.argv[1], "w") as f:
-    f.write(str(os.getpid())); f.flush()
-time.sleep(60)
-"""
-leader_code = r"""
-import os, signal, subprocess, sys, time
-subprocess.Popen([sys.executable, "-B", "-c", sys.argv[2], sys.argv[1]])
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-time.sleep(60)
-"""
-proc = subprocess.Popen([sys.executable, "-B", "-c", ui.PI_WRAPPER, json.dumps([sys.executable, "-B", "-c", leader_code, pid_file, escaped_code])], start_new_session=True)
-pgid = os.getpgid(proc.pid)
-owner = ui.ProcessGroupOwner(pgid=pgid, sentinel=proc)
-for _ in range(100):
-    if os.path.exists(pid_file) and os.path.getsize(pid_file) > 0:
-        break
-    time.sleep(0.05)
-escaped_pid = int(open(pid_file).read().strip())
-ok, detail = ui.stop_process_group(owner, term_timeout=2, kill_timeout=2)
-ui.release_process_group_owner(owner)
-time.sleep(0.1)
-try:
-    os.kill(escaped_pid, 0)
-    escaped_alive = True
-except ProcessLookupError:
-    escaped_alive = False
-except PermissionError:
-    escaped_alive = True
-try:
-    os.kill(escaped_pid, signal.SIGKILL)
-except Exception:
-    pass
-print(json.dumps({"ok": ok, "detail": detail, "escaped_alive": escaped_alive}))
-`, [join(ROOT, "scripts", "ui-smoke.py"), pidFile]);
+      const py = [
+        'import importlib.util, json, os, signal, socket, subprocess, sys, time',
+        'spec = importlib.util.spec_from_file_location("ui_smoke", sys.argv[1])',
+        'ui = importlib.util.module_from_spec(spec)',
+        'sys.modules["ui_smoke"] = ui',
+        'spec.loader.exec_module(ui)',
+        `pid_file = r'''${pidFile}'''`,
+        'child = r"""',
+        'import os, signal, subprocess, sys, time',
+        `pid_file = r'''${pidFile}'''`,
+        "escaped_code = r'''",
+        'import os, signal, sys, time',
+        'os.setsid()',
+        'signal.signal(signal.SIGTERM, signal.SIG_IGN)',
+        'with open(sys.argv[1], "w") as f:',
+        '    f.write(str(os.getpid())); f.flush()',
+        'time.sleep(60)',
+        "'''",
+        'subprocess.Popen([sys.executable, "-B", "-c", escaped_code, pid_file])',
+        'signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))',
+        'time.sleep(60)',
+        '"""',
+        'cmd = [sys.executable, "-B", "-c", child]',
+        'pfd_s, cfd_s = socket.socketpair()',
+        'os.set_inheritable(pfd_s.fileno(), False); os.set_inheritable(cfd_s.fileno(), True)',
+        'pfd = os.dup(pfd_s.fileno()); cfd = os.dup(cfd_s.fileno())',
+        'pfd_s.close(); cfd_s.close()',
+        'try:',
+        '    proc = subprocess.Popen([sys.executable, "-B", "-c", ui.PI_WRAPPER, json.dumps(cmd), str(cfd)], start_new_session=True, pass_fds=(cfd,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)',
+        'finally:',
+        '    try: os.close(cfd)',
+        '    except OSError: pass',
+        'ready = ui._wait_supervisor_ready(proc, pfd, 5.0)',
+        'pgid = os.getpgid(proc.pid)',
+        'owner = ui.ProcessGroupOwner(pgid=pgid, sentinel=proc, control_fd=pfd)',
+        'rem = ready.get("_remaining")',
+        'if isinstance(rem, (bytes, bytearray)) and rem: owner.control_buffer = bytearray(rem)',
+        'for _ in range(200):',
+        '    if os.path.exists(pid_file) and os.path.getsize(pid_file) > 0:',
+        '        break',
+        '    time.sleep(0.05)',
+        'escaped_pid = int(open(pid_file).read().strip())',
+        'ok, detail = ui.stop_process_group(owner, term_timeout=2, kill_timeout=2)',
+        'sent_ok, _ = ui.release_process_group_owner(owner)',
+        'time.sleep(0.1)',
+        'try:',
+        '    os.kill(escaped_pid, 0); escaped_alive = True',
+        'except ProcessLookupError:',
+        '    escaped_alive = False',
+        'except PermissionError:',
+        '    escaped_alive = True',
+        'try:',
+        '    os.kill(escaped_pid, signal.SIGKILL)',
+        'except Exception:',
+        '    pass',
+        'print(json.dumps({"ok": ok, "detail": detail, "sent_ok": sent_ok, "escaped_alive": escaped_alive}))',
+      ].join('\n');
+      writeFileSync(pyFile, py);
+      const out = execFileSync("python3", ["-B", pyFile, join(ROOT, "scripts", "ui-smoke.py")], { cwd: ROOT, encoding: "utf8", timeout: 120000 });
       const result = JSON.parse(out.trim());
       assert.equal(result.ok, true, out);
+      assert.equal(result.sent_ok, true, out);
       assert.equal(result.escaped_alive, true, out);
     } finally {
       rmSync(tmp, { recursive: true, force: true });

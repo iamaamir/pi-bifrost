@@ -9,6 +9,7 @@ import re
 import select
 import signal
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -451,18 +452,135 @@ def stop_process(proc: subprocess.Popen[str]) -> None:
         proc.wait(timeout=2)
 
 
+CONTROL_TIMEOUT = 3.0
+CONTROL_READY_TIMEOUT = 5.0
+
+
 @dataclass
 class ProcessGroupOwner:
     """Lifetime-bound ownership anchor for a supervised process group.
 
-    The sentinel is a process we spawned in the same session+process group and
-    keep alive until cleanup is positively verified. While sentinel is alive,
-    the PGID cannot be reused by the OS. All group signals are gated on
-    sentinel ownership checks, so a reused PGID cannot be signaled.
+    The sentinel is a supervisor process in the owned session+process group.
+    While the supervisor is alive in that group, the PGID cannot be reused.
+    Destructive group-wide signals are issued by the supervisor against its own
+    process group through a private control channel, not by the parent using a
+    cached external PGID.
     """
 
     pgid: int
     sentinel: subprocess.Popen[bytes]
+    control_fd: int | None = None
+    control_buffer: bytearray | None = None
+
+    def __post_init__(self) -> None:
+        if self.control_buffer is None:
+            self.control_buffer = bytearray()
+
+
+class SupervisorControlError(RuntimeError):
+    """Raised when supervisor control-channel communication fails."""
+
+
+def close_process_group_control(owner: ProcessGroupOwner) -> None:
+    fd = owner.control_fd
+    owner.control_fd = None
+    if fd is None:
+        return
+    with suppress(OSError):
+        os.close(fd)
+
+
+def _control_deadline(timeout: float) -> float:
+    return time.monotonic() + timeout
+
+
+def send_supervisor_command(
+    owner: ProcessGroupOwner, command: dict[str, Any], *, timeout: float = CONTROL_TIMEOUT
+) -> dict[str, Any]:
+    """Send one JSON command to the supervisor and wait for one JSON response.
+
+    Fails closed on broken pipe, EOF, invalid response, timeout, or missing ack.
+    """
+    fd = owner.control_fd
+    if fd is None:
+        raise SupervisorControlError("supervisor control channel unavailable")
+    if owner.sentinel.poll() is not None:
+        raise SupervisorControlError("supervisor is not running")
+
+    payload = (json.dumps(command, separators=(",", ":")) + "\n").encode()
+    deadline = _control_deadline(timeout)
+    total_sent = 0
+    while total_sent < len(payload):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SupervisorControlError("supervisor control command timed out")
+        try:
+            _, writable, _ = select.select([], [fd], [], remaining)
+        except (OSError, ValueError) as exc:
+            raise SupervisorControlError(f"supervisor control write select failed: {exc}") from exc
+        if not writable:
+            continue
+        try:
+            sent = os.write(fd, payload[total_sent:])
+        except BrokenPipeError as exc:
+            raise SupervisorControlError("supervisor control channel broken pipe") from exc
+        except OSError as exc:
+            raise SupervisorControlError(f"supervisor control write failed: {exc}") from exc
+        if sent <= 0:
+            raise SupervisorControlError("supervisor control write failed")
+        total_sent += sent
+
+    buf = owner.control_buffer
+    if buf is None:
+        buf = bytearray()
+        owner.control_buffer = buf
+    while True:
+        if b"\n" in buf:
+            line, _, rest = buf.partition(b"\n")
+            owner.control_buffer = bytearray(rest)
+            try:
+                response = json.loads(line.decode("utf-8", "replace"))
+            except Exception as exc:
+                raise SupervisorControlError(f"invalid supervisor response: {exc}") from exc
+            if not isinstance(response, dict):
+                raise SupervisorControlError("invalid supervisor response")
+            if "ok" not in response:
+                raise SupervisorControlError("supervisor response missing ok")
+            return response
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SupervisorControlError("supervisor control acknowledgment timed out")
+        try:
+            readable, _, _ = select.select([fd], [], [], remaining)
+        except (OSError, ValueError) as exc:
+            raise SupervisorControlError(f"supervisor control read select failed: {exc}") from exc
+        if not readable:
+            continue
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError as exc:
+            raise SupervisorControlError(f"supervisor control read failed: {exc}") from exc
+        if not chunk:
+            raise SupervisorControlError("supervisor control channel EOF")
+        buf.extend(chunk)
+        if len(buf) > 65536:
+            raise SupervisorControlError("supervisor control response too large")
+
+
+def supervisor_cleanup_command(
+    owner: ProcessGroupOwner, *, term_timeout: float, kill_timeout: float
+) -> dict[str, Any]:
+    timeout = max(CONTROL_TIMEOUT, term_timeout + kill_timeout + 2.0)
+    return send_supervisor_command(
+        owner,
+        {
+            "cmd": "cleanup",
+            "term_timeout": term_timeout,
+            "kill_timeout": kill_timeout,
+        },
+        timeout=timeout,
+    )
 
 
 def process_group_members(pgid: int, *, sentinel_pid: int | None = None) -> set[int] | None:
@@ -543,9 +661,18 @@ def _pidfd_identity(pidfd: int) -> int | None:
 def identity_safe_kill(pid: int, sig: signal.Signals, owner: ProcessGroupOwner) -> tuple[bool, str]:
     """Signal a process through a lifetime-bound identity handle when available.
 
-    On Linux, uses pidfd_open + pidfd_send_signal and verifies the pidfd's bound
-    PID is currently a member of the owned process group. On platforms without
-    pidfd primitives, fails closed rather than signaling a reusable numeric PID.
+    On Linux, uses pidfd_open + pidfd_send_signal. A pidfd is a stable reference
+    to the ORIGINAL process identity; it is NOT a reservation of the numeric PID
+    after that process terminates and is reaped. Membership evidence gathered by
+    numeric PID is only advisory and can be stale; the safety property comes
+    from signaling the same pidfd that was validated, not from PID reservation.
+    If the original process has terminated, signaling reports termination rather
+    than redirecting to whatever process later uses that numeric PID. PID
+    recycling before handle acquisition is handled by validating the handle-bound
+    identity; recycling after acquisition cannot redirect pidfd_send_signal;
+    supervisor/ownership loss and unverifiable membership fail closed. On
+    platforms without pidfd primitives, fails closed rather than signaling a
+    reusable numeric PID.
     """
     pidfd_open = getattr(os, "pidfd_open", None)
     pidfd_send_signal = getattr(signal, "pidfd_send_signal", None)
@@ -589,69 +716,82 @@ def identity_safe_kill(pid: int, sig: signal.Signals, owner: ProcessGroupOwner) 
                 os.close(pidfd)
 
 
-def signal_process_group(
-    owner: ProcessGroupOwner, sig: signal.Signals, *, include_sentinel: bool = False
+def supervisor_cleanup(
+    owner: ProcessGroupOwner, *, term_timeout: float = 3.0, kill_timeout: float = 2.0
 ) -> tuple[bool, str]:
-    """Signal owned group members. Fails closed when identity cannot be verified.
+    """Ask the supervisor to clean up its own process group.
 
-    SIGTERM can be sent group-wide because the sentinel ignores it and anchors
-    the PGID. SIGKILL must not kill the sentinel while it anchors ownership, so
-    escalation signals non-sentinel members through identity-safe handles.
+    Group-wide destructive signaling originates inside the supervisor, which is a
+    member of the owned process group. The parent never sends destructive
+    killpg() to a cached external PGID through this path.
     """
     if not process_group_owned(owner):
-        return False, "process-group ownership lost before signaling"
-    if include_sentinel:
-        with suppress(ProcessLookupError, PermissionError, OSError):
-            os.killpg(owner.pgid, sig)
-        return True, "group signal sent"
+        return False, "process-group ownership lost before cleanup"
+    try:
+        response = supervisor_cleanup_command(owner, term_timeout=term_timeout, kill_timeout=kill_timeout)
+    except SupervisorControlError as exc:
+        return False, f"supervisor control failed: {exc}"
+    except Exception as exc:
+        return False, f"supervisor control failed: {exc}"
 
-    members = process_group_members(owner.pgid, sentinel_pid=owner.sentinel.pid)
-    if members is None:
-        return False, "process-group membership could not be verified"
-
-    failures: list[str] = []
-    for pid in sorted(members):
-        if pid == owner.sentinel.pid:
-            continue
-        if not process_group_owned(owner):
-            return False, "process-group ownership lost during signaling"
-        ok, detail = identity_safe_kill(pid, sig, owner)
-        if not ok:
-            failures.append(f"pid {pid}: {detail}")
-    if failures:
-        return False, "; ".join(failures[:5])
-    return True, "signals sent"
+    ok = response.get("ok") is True
+    detail = str(response.get("detail", "missing supervisor response detail"))
+    if ok and detail.startswith("escalate_self_kill_required"):
+        deadline = time.monotonic() + max(0.5, kill_timeout + 2.0)
+        while time.monotonic() < deadline:
+            if owner.sentinel.poll() is not None:
+                break
+            time.sleep(0.05)
+        if owner.sentinel.poll() is None:
+            return False, f"supervisor did not terminate after self-kill escalation: {detail}"
+        members = process_group_members(owner.pgid, sentinel_pid=None)
+        if members is None:
+            return False, f"post-escalation membership could not be verified: {detail}"
+        remaining = {pid for pid in members if pid > 0}
+        if remaining:
+            return False, f"descendants survived after supervisor self-kill escalation (remaining={sorted(remaining)[:5]})"
+        return True, f"group empty after supervisor self-kill escalation: {detail}"
+    if ok:
+        return True, detail
+    return False, detail
 
 
 def release_process_group_owner(owner: ProcessGroupOwner) -> tuple[bool, str]:
-    """Release the sentinel and verify it has terminated."""
-    if owner.sentinel.poll() is None:
-        # Prefer identity-safe signaling on platforms with pidfd support.
-        pidfd_open = getattr(os, "pidfd_open", None)
-        pidfd_send_signal = getattr(signal, "pidfd_send_signal", None)
-        if pidfd_open is not None and pidfd_send_signal is not None:
-            ok, detail = identity_safe_kill(owner.sentinel.pid, signal.SIGKILL, owner)
-            if not ok and "already terminated" not in detail:
-                # If ownership is already gone, sentinel may still be alive but
-                # not verifiable; report failure rather than unsafe fallback.
-                return False, f"sentinel kill failed: {detail}"
-        else:
-            # macOS/other: no pidfd. Use Popen.kill() only after ownership check;
-            # this is a documented platform limitation (no pidfd_send_signal).
-            if not process_group_owned(owner):
-                return False, "sentinel kill failed: ownership lost and pidfd unavailable"
-            try:
-                owner.sentinel.kill()
-            except ProcessLookupError:
-                pass
-            except OSError as exc:
-                return False, f"sentinel kill failed: {exc}"
+    """Release the supervisor and verify it has terminated.
+
+    Prefer a private shutdown command over external signaling. If the control
+    channel is unavailable, fail closed: deleting fixtures after an unverified
+    supervisor shutdown is unsafe.
+    """
+    if owner.sentinel.poll() is not None:
+        close_process_group_control(owner)
+        return True, "sentinel already terminated"
+
+    # Preferred path: ask supervisor to exit after cleanup protocol.
+    try:
+        response = send_supervisor_command(owner, {"cmd": "shutdown"}, timeout=CONTROL_TIMEOUT)
+        if response.get("ok") is not True:
+            detail = str(response.get("detail", "shutdown rejected"))
+            close_process_group_control(owner)
+            return False, f"supervisor shutdown failed: {detail}"
+    except SupervisorControlError as exc:
+        close_process_group_control(owner)
+        return False, f"supervisor shutdown failed: {exc}"
+    except Exception as exc:
+        close_process_group_control(owner)
+        return False, f"supervisor shutdown failed: {exc}"
+
     try:
         owner.sentinel.wait(timeout=2)
     except subprocess.TimeoutExpired:
-        return False, "sentinel did not terminate after SIGKILL"
+        close_process_group_control(owner)
+        return False, "sentinel did not terminate after shutdown command"
     except OSError as exc:
+        close_process_group_control(owner)
         return False, f"sentinel wait failed: {exc}"
+    finally:
+        close_process_group_control(owner)
+
     if owner.sentinel.poll() is None:
         return False, "sentinel termination could not be verified"
     return True, "sentinel terminated"
@@ -664,84 +804,55 @@ def stop_process_group(
     kill_timeout: float = 2.0,
     poll_interval: float = 0.05,
 ) -> tuple[bool, str]:
-    """Stop a supervised process group and verify only the sentinel remains.
+    """Stop a supervised process group through supervisor-originated signaling.
 
     Returns (ok, detail). Caller must preserve fixtures and fail when not ok.
-    Ownership is lifetime-bound by the sentinel: while it is alive in the
-    original PGID, that PGID cannot be reused. Cleanup never signals after
-    ownership is lost. Escaped-session descendants are outside the owned PGID
-    and remain an explicit, documented limit.
+    The supervisor belongs to the owned process group and issues group-wide
+    destructive signals against its own PGID after receiving a control command.
+    The parent verifies cleanup postconditions independently before authorizing
+    fixture deletion.
     """
     if owner is None:
         return False, "process-group ownership was not established; cleanup cannot be verified"
 
-    def owned() -> bool:
-        return process_group_owned(owner)
-
     def non_sentinel_members() -> set[int] | None:
-        if not owned():
-            return None
-        members = process_group_members(owner.pgid, sentinel_pid=owner.sentinel.pid)
+        members = process_group_members(owner.pgid, sentinel_pid=None)
         if members is None:
             return None
         members.discard(owner.sentinel.pid)
         return {pid for pid in members if pid > 0}
 
-    def wait_empty(timeout: float) -> bool:
+    def wait_empty(timeout: float) -> tuple[bool, str]:
         deadline = time.monotonic() + timeout
+        last = "not observed"
         while time.monotonic() < deadline:
-            if not owned():
-                return False
             remaining = non_sentinel_members()
-            if remaining is not None and not remaining:
-                return True
+            if remaining is None:
+                return False, "process-group membership could not be verified"
+            if not remaining:
+                return True, "process group empty"
+            last = f"remaining={sorted(remaining)[:5]}"
             time.sleep(poll_interval)
-        if not owned():
-            return False
         remaining = non_sentinel_members()
-        return remaining is not None and not remaining
+        if remaining is None:
+            return False, "process-group membership could not be verified"
+        if not remaining:
+            return True, "process group empty"
+        return False, f"descendants survived in owned process group (pgid={owner.pgid}, remaining={sorted(remaining)[:5]})"
 
-    if not owned():
+    if not process_group_owned(owner):
         return False, "process-group ownership lost before cleanup"
 
-    # SIGTERM is safe group-wide: sentinel ignores it and anchors the PGID.
-    with suppress(ProcessLookupError, PermissionError, OSError):
-        os.killpg(owner.pgid, signal.SIGTERM)
+    ok, detail = supervisor_cleanup(owner, term_timeout=term_timeout, kill_timeout=kill_timeout)
+    if not ok:
+        # Do not send external destructive signals as fallback. Preserve fixture.
+        return False, f"supervisor cleanup failed: {detail} (pgid={owner.pgid})"
 
-    if not owned():
-        return False, "process-group ownership lost during cleanup"
-    if wait_empty(term_timeout):
-        return True, "process group empty"
-
-    sig_ok, sig_detail = signal_process_group(owner, signal.SIGKILL, include_sentinel=False)
-    if not sig_ok:
-        if not owned():
-            return False, f"process-group ownership lost during escalation (pgid={owner.pgid})"
-        if "identity-safe process signaling unavailable" in sig_detail:
-            return False, (
-                f"identity-safe escalation unavailable on this platform; "
-                f"cleanup cannot safely signal descendants without pidfd support "
-                f"(pgid={owner.pgid}): {sig_detail}"
-            )
-        return False, f"identity-safe escalation failed: {sig_detail} (pgid={owner.pgid})"
-
-    if not owned():
-        return False, "process-group ownership lost during escalation"
-    if wait_empty(kill_timeout):
-        return True, "process group empty after SIGKILL"
-
-    if not owned():
-        return False, f"process-group ownership lost during cleanup (pgid={owner.pgid})"
-    remaining = non_sentinel_members()
-    if remaining is None:
-        return False, f"process-group membership could not be verified (pgid={owner.pgid})"
-    detail = "descendants survived in owned process group"
-    if remaining:
-        detail += f" (pgid={owner.pgid}, remaining={sorted(remaining)[:5]})"
-    else:
-        detail += f" (pgid={owner.pgid})"
-    return False, detail
-
+    # Independently verify postcondition; supervisor report is not sufficient.
+    verified, verify_detail = wait_empty(max(0.5, kill_timeout))
+    if not verified:
+        return False, f"cleanup verification failed: {verify_detail}; supervisor={detail}"
+    return True, detail
 
 def cleanup_capture(
     *,
@@ -946,15 +1057,311 @@ def assert_fake_only_inventory(home: Path, cwd: Path, agent_dir: Path, port: int
 
 
 PI_WRAPPER = r"""
-import json, signal, subprocess, sys, time
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-signal.signal(signal.SIGINT, signal.SIG_IGN)
-cmd = json.loads(sys.argv[1])
-child = subprocess.Popen(cmd, stdin=0, stdout=1, stderr=2, close_fds=False)
-child.wait()
-while True:
-    time.sleep(3600)
+import errno, fcntl, json, os, select, signal, subprocess, sys, time
+
+
+def _send(ctrl_fd, obj):
+    try:
+        os.write(ctrl_fd, (json.dumps(obj, separators=(",", ":")) + "\n").encode())
+        return True
+    except OSError:
+        return False
+
+
+def _read_command(ctrl_fd, buffer):
+    try:
+        chunk = os.read(ctrl_fd, 4096)
+    except OSError:
+        return buffer, "error", None
+    if not chunk:
+        return buffer, "eof", None
+    buffer += chunk
+    if b"\n" not in buffer:
+        if len(buffer) > 65536:
+            return buffer, "error", None
+        return buffer, "pending", None
+    line, buffer = buffer.split(b"\n", 1)
+    try:
+        cmd = json.loads(line.decode("utf-8", "replace"))
+    except Exception:
+        return buffer, "bad", None
+    if not isinstance(cmd, dict):
+        return buffer, "bad", None
+    return buffer, "ok", cmd
+
+
+def _group_members():
+    pgid = os.getpgrp()
+    self_pid = os.getpid()
+    try:
+        result = subprocess.run(
+            ["ps", "-o", "pid=", "-g", str(pgid)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"membership enumeration failed: {exc}", pgid, self_pid
+    if result.returncode != 0:
+        return None, "membership enumeration failed", pgid, self_pid
+    members = []
+    for raw_line in result.stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if not line.isdigit():
+            return None, "membership enumeration malformed", pgid, self_pid
+        pid = int(line)
+        if pid <= 0:
+            return None, "membership enumeration malformed", pgid, self_pid
+        members.append(pid)
+    if self_pid not in members:
+        return None, "supervisor not present in own process group", pgid, self_pid
+    return sorted(set(members)), "ok", pgid, self_pid
+
+
+def _kill_non_self_pidfd(sig):
+    pidfd_open = getattr(os, "pidfd_open", None)
+    pidfd_send_signal = getattr(signal, "pidfd_send_signal", None)
+    if pidfd_open is None or pidfd_send_signal is None:
+        return False, "identity-safe escalation unavailable on this platform"
+    members, detail, pgid, self_pid = _group_members()
+    if members is None:
+        return False, detail
+    failures = []
+    for pid in members:
+        if pid == self_pid:
+            continue
+        fd = None
+        try:
+            fd = os.pidfd_open(pid, 0)
+        except ProcessLookupError:
+            continue
+        except OSError as exc:
+            failures.append(f"pid {pid}: pidfd_open failed: {exc}")
+            continue
+        try:
+            try:
+                actual_pgid = os.getpgid(pid)
+            except ProcessLookupError:
+                continue
+            except OSError as exc:
+                failures.append(f"pid {pid}: getpgid failed: {exc}")
+                continue
+            if actual_pgid != pgid:
+                failures.append(f"pid {pid}: not in owned process group")
+                continue
+            try:
+                signal.pidfd_send_signal(fd, sig)
+            except ProcessLookupError:
+                continue
+            except OSError as exc:
+                failures.append(f"pid {pid}: pidfd_send_signal failed: {exc}")
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    if failures:
+        return False, "; ".join(failures[:5])
+    return True, "signals sent"
+
+
+def _non_self_members():
+    members, detail, _pgid, self_pid = _group_members()
+    if members is None:
+        return None, detail
+    remaining = [pid for pid in members if pid != self_pid]
+    return remaining, "ok"
+
+
+def _wait_non_self_empty(timeout):
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    last_detail = "not observed"
+    while True:
+        remaining, detail = _non_self_members()
+        if remaining is None:
+            return False, detail
+        if not remaining:
+            return True, "group empty"
+        last_detail = f"remaining={remaining[:5]}"
+        if time.monotonic() >= deadline:
+            return False, last_detail
+        time.sleep(0.05)
+
+
+def _cleanup_command(cmd):
+    term_timeout = cmd.get("term_timeout", 3.0)
+    kill_timeout = cmd.get("kill_timeout", 2.0)
+    try:
+        term_timeout = float(term_timeout)
+        kill_timeout = float(kill_timeout)
+    except Exception:
+        return False, "invalid timeout", False, False
+
+    try:
+        os.killpg(os.getpgrp(), signal.SIGTERM)
+    except ProcessLookupError as exc:
+        return False, f"group SIGTERM failed: {exc}", False, False
+    except PermissionError as exc:
+        return False, f"group SIGTERM failed: {exc}", False, False
+    except OSError as exc:
+        return False, f"group SIGTERM failed: {exc}", False, False
+
+    empty, detail = _wait_non_self_empty(term_timeout)
+    if empty:
+        return True, "group empty after SIGTERM", False, False
+
+    escalate_ok, escalate_detail = _kill_non_self_pidfd(signal.SIGKILL)
+    if not escalate_ok:
+        if "identity-safe escalation unavailable on this platform" in escalate_detail:
+            return (
+                True,
+                "escalate_self_kill_required: identity-safe escalation unavailable on this platform",
+                False,
+                True,
+            )
+        return False, f"escalation failed: {escalate_detail}; term_wait={detail}", False, False
+
+    empty, kill_detail = _wait_non_self_empty(kill_timeout)
+    if empty:
+        return True, "group empty after SIGKILL", False, False
+    return False, f"descendants survived: {kill_detail}", False, False
+
+
+def _handle_command(cmd):
+    if not isinstance(cmd, dict):
+        return False, "invalid command", False, False
+    name = cmd.get("cmd")
+    if name == "ping":
+        return True, "pong", False, False
+    if name == "shutdown":
+        return True, "shutdown", True, False
+    if name == "cleanup":
+        return _cleanup_command(cmd)
+    return False, f"unknown command: {name!r}", False, False
+
+
+def main():
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    cmd = json.loads(sys.argv[1])
+    ctrl_fd = int(sys.argv[2])
+    try:
+        os.set_inheritable(ctrl_fd, False)
+    except OSError:
+        pass
+    try:
+        flags = fcntl.fcntl(ctrl_fd, fcntl.F_GETFD)
+        fcntl.fcntl(ctrl_fd, fcntl.F_SETFD, flags | fcntl.FD_CLOEXEC)
+    except OSError:
+        pass
+
+    child = subprocess.Popen(cmd, stdin=0, stdout=1, stderr=2, close_fds=False)
+    _send(ctrl_fd, {"ok": True, "detail": "ready", "supervisor_pid": os.getpid(), "pgid": os.getpgrp()})
+
+    buffer = b""
+    should_exit = False
+    self_kill_after_ack = False
+    while not should_exit and not self_kill_after_ack:
+        if child.poll() is None:
+            try:
+                child.wait(timeout=0)
+            except subprocess.TimeoutExpired:
+                pass
+        try:
+            readable, _, _ = select.select([ctrl_fd], [], [], 0.2)
+        except OSError:
+            break
+        if ctrl_fd not in readable:
+            continue
+        buffer, status, command = _read_command(ctrl_fd, buffer)
+        if status == "pending":
+            continue
+        if status == "eof":
+            break
+        if status == "error":
+            _send(ctrl_fd, {"ok": False, "detail": "control channel read error"})
+            break
+        if status == "bad":
+            _send(ctrl_fd, {"ok": False, "detail": "invalid control command"})
+            continue
+        ok, detail, should_exit, self_kill_after_ack = _handle_command(command)
+        _send(ctrl_fd, {"ok": ok, "detail": detail})
+        if self_kill_after_ack:
+            try:
+                time.sleep(0.05)
+            except Exception:
+                pass
+            try:
+                os.killpg(os.getpgrp(), signal.SIGKILL)
+            except Exception:
+                pass
+            break
+
+    try:
+        if child.poll() is None:
+            child.wait(timeout=0.2)
+    except Exception:
+        pass
+    try:
+        os.close(ctrl_fd)
+    except OSError:
+        pass
+    if self_kill_after_ack:
+        os._exit(137)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        try:
+            sys.stderr.flush()
+        except Exception:
+            pass
+        os._exit(1)
 """
+
+
+def _wait_supervisor_ready(proc: subprocess.Popen[bytes], control_fd: int, timeout: float) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    buf = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("supervisor readiness timed out")
+        if proc.poll() is not None:
+            raise RuntimeError(f"supervisor exited before readiness (rc={proc.returncode})")
+        try:
+            readable, _, _ = select.select([control_fd], [], [], min(remaining, 0.2))
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"supervisor readiness select failed: {exc}") from exc
+        if not readable:
+            continue
+        try:
+            chunk = os.read(control_fd, 4096)
+        except OSError as exc:
+            raise RuntimeError(f"supervisor readiness read failed: {exc}") from exc
+        if not chunk:
+            raise RuntimeError("supervisor control channel closed before readiness")
+        buf.extend(chunk)
+        if b"\n" not in buf:
+            if len(buf) > 65536:
+                raise RuntimeError("supervisor readiness response too large")
+            continue
+        line, _, rest = buf.partition(b"\n")
+        try:
+            msg = json.loads(line.decode("utf-8", "replace"))
+        except Exception as exc:
+            raise RuntimeError(f"invalid supervisor readiness message: {exc}") from exc
+        if not isinstance(msg, dict) or not msg.get("ok"):
+            raise RuntimeError(f"supervisor readiness failed: {msg!r}")
+        if rest:
+            msg["_remaining"] = bytes(rest)
+        return msg
 
 
 def spawn_pi(
@@ -991,31 +1398,67 @@ def spawn_pi(
         "--model",
         model,
     ]
+    parent_fd: int | None = None
+    proc: subprocess.Popen[bytes] | None = None
     try:
-        proc = subprocess.Popen(
-            [sys.executable, "-B", "-c", PI_WRAPPER, json.dumps(cmd)],
-            stdin=slave,
-            stdout=slave,
-            stderr=slave,
-            cwd=str(cwd),
-            env=env,
-            start_new_session=True,
-        )
+        parent_sock, child_sock = socket.socketpair()
+        try:
+            os.set_inheritable(parent_sock.fileno(), False)
+            os.set_inheritable(child_sock.fileno(), True)
+            parent_fd = os.dup(parent_sock.fileno())
+            child_fd = os.dup(child_sock.fileno())
+        finally:
+            parent_sock.close()
+            child_sock.close()
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-B", "-c", PI_WRAPPER, json.dumps(cmd), str(child_fd)],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                cwd=str(cwd),
+                env=env,
+                start_new_session=True,
+                pass_fds=(child_fd,),
+            )
+        finally:
+            with suppress(OSError):
+                os.close(child_fd)
     except BaseException:
         with suppress(OSError):
             os.close(slave)
         with suppress(OSError):
             os.close(master)
+        if parent_fd is not None:
+            with suppress(OSError):
+                os.close(parent_fd)
         raise
     with suppress(OSError):
         os.close(slave)
+
     owner: ProcessGroupOwner | None = None
     try:
+        ready = _wait_supervisor_ready(proc, parent_fd, CONTROL_READY_TIMEOUT)
         pgid = os.getpgid(proc.pid)
-    except (ProcessLookupError, OSError):
-        pgid = None
-    if pgid == proc.pid and proc.poll() is None:
-        owner = ProcessGroupOwner(pgid=pgid, sentinel=proc)
+        if pgid != proc.pid or proc.poll() is not None:
+            raise RuntimeError(f"supervisor not group leader or exited (pgid={pgid}, rc={proc.returncode})")
+        owner = ProcessGroupOwner(pgid=pgid, sentinel=proc, control_fd=parent_fd)
+        remaining = ready.get("_remaining")
+        if isinstance(remaining, (bytes, bytearray)) and remaining:
+            owner.control_buffer = bytearray(remaining)
+    except BaseException:
+        with suppress(OSError):
+            os.close(parent_fd)
+        with suppress(Exception):
+            if proc.poll() is None:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except Exception:
+                    with suppress(Exception):
+                        proc.kill()
+        with suppress(Exception):
+            proc.wait(timeout=2)
+        raise
     return proc, master, owner
 
 
