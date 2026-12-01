@@ -79,6 +79,20 @@ describe("experimental resolve-only router", () => {
     assert.throws(() => check({ ...policy, dimout: { tiers: Object.fromEntries(alternatives.map((key) => [key, rule])) } }), /Invalid router snapshot data/);
   });
 
+  it("binds Dimout to a v2 tier named description but not v3 tier metadata", () => {
+    const input = snapshot();
+    const config = { ...input.config, models: { ...input.config.models, description: "fixture/quick-model" } };
+    const policy = {
+      mode: "policy" as const, admission: [], sources: [],
+      scopes: { premium: { kind: "model" as const, model: "fixture/quick-model" } },
+      dimout: { tiers: { description: { scopeRef: "premium", windowId: "week", alternatives: ["fixture/general-model"] } } },
+    };
+    const build = (schemaVersion: 2 | 3) => createRouter({ ...input, config: { ...config, schemaVersion },
+      economic: { policy, snapshot: emptyEconomicSnapshot() } });
+    assert.doesNotThrow(() => build(2));
+    assert.throws(() => build(3), /Invalid router economic snapshot/);
+  });
+
   it("keeps SDK Dimout advisory to dispatch and applies pressure only to classified named tiers", async () => {
     const input = snapshot();
     const config = { ...input.config, schemaVersion: 2 as const, models: { quick: ["fixture/quick-model", "fixture/general-model"] },

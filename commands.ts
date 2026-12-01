@@ -1,3 +1,4 @@
+import { parseInlineOverride } from "./inline-override.ts";
 import type { AffinityInspectEvidence, EconomicInspectEvidence, ReliabilityV2InspectEvidence } from "./diagnostics.ts";
 import {
   assertCommandRoutes,
@@ -3267,6 +3268,12 @@ function previewDimoutIntent(state: BifrostState, config: BifrostConfig, generat
     ? "automatic_classified_tier" : "bypass";
 }
 
+async function classifyPreviewInput(state: BifrostState, ctx: ExtensionContext, prompt: string, offline?: true): Promise<ClassificationResult> {
+  const forcedTier = state.dimoutPolicy && parseInlineOverride(prompt, state.config.models).forcedTier;
+  return forcedTier ? { kind: "classified", tier: forcedTier, source: "inline" }
+    : state.classifyForSession(ctx, prompt, ctx.signal, { offline });
+}
+
 async function handlePreview(
   args: string,
   ctx: ExtensionContext,
@@ -3330,7 +3337,7 @@ async function handlePreview(
   const previewGeneration = state.configGeneration;
   let classification;
   try {
-    classification = await state.classifyForSession(ctx, prompt, ctx.signal, { offline });
+    classification = await classifyPreviewInput(state, ctx, prompt, offline);
   } finally {
     uiDone(ctx);
     syncBifrostModeStatus(ctx, state);

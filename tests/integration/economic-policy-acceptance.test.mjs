@@ -294,6 +294,12 @@ describe("G06 economic policy acceptance", { timeout: 60_000 }, () => {
       assert.doesNotMatch(JSON.stringify(preview.dimout), /0\.25|manual|reserved/);
       assert.deepEqual(await harness.run("work task"), { action: "continue" });
       assert.deepEqual(harness.selected, ["fixture/b"]);
+      const forced = await harness.preview("restricted work task");
+      assert.equal(forced.classification.source, "inline");
+      assert.deepEqual(forced.dimout, { status: "neutral", reason: "bypassed_origin" });
+      assert.equal(forced.selected, "fixture/a");
+      assert.deepEqual(await harness.run("restricted work task"), { action: "transform", text: "work task" });
+      assert.deepEqual(harness.selected, ["fixture/b", "fixture/a"]);
     } finally { harness.cleanup(); }
   });
 
