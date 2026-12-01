@@ -37,7 +37,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: verification-${{ github.workflow }}-${{ github.ref }}
+  group: verification-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -286,7 +286,7 @@ jobs:
   # evidence, and the CRAP trend history, then renders and publishes the PR
   # report. A failed acceptance job still renders a failure report.
   finalize-report:
-    needs: [head-acceptance, acceptance-merge, crap-trend]
+    needs: [head-acceptance, acceptance-merge, crap-trend, complexity]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -322,22 +322,16 @@ jobs:
           REPORT_DATA: ${{ runner.temp }}/bifrost-report-input/report-data.json
           CRAP_HISTORY: ${{ runner.temp }}/bifrost-crap-history/crap-history.jsonl
         run: |
-          if [ ! -f "$CRAP_HISTORY" ]; then : > "$CRAP_HISTORY"; fi
           node --input-type=module <<'NODE'
           import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+          import { readHistory } from './scripts/crap-history.mjs';
           const reportDataPath = process.env.REPORT_DATA;
           const historyPath = process.env.CRAP_HISTORY;
-          if (!reportDataPath || !historyPath || !existsSync(reportDataPath) || !existsSync(historyPath)) process.exit(0);
+          if (!existsSync(reportDataPath)) process.exit(0);
           let data;
           try { data = JSON.parse(readFileSync(reportDataPath, 'utf8')); } catch { process.exit(0); }
           if (!data || typeof data !== 'object' || Array.isArray(data)) process.exit(0);
-          const records = [];
-          for (const line of readFileSync(historyPath, 'utf8').split('\\n')) {
-            const trimmed = line.trim();
-            if (trimmed === '') continue;
-            try { records.push(JSON.parse(trimmed)); } catch { process.exit(0); }
-          }
-          data.crapHistory = records;
+          data.crapHistory = readHistory(historyPath);
           writeFileSync(reportDataPath, JSON.stringify(data));
           NODE
 
@@ -360,7 +354,12 @@ jobs:
           REPORT_REPOSITORY: ${{ github.repository }}
           REPORT_SERVER_URL: ${{ github.server_url }}
           CRAP_HISTORY: ${{ runner.temp }}/bifrost-crap-history/crap-history.jsonl
-          RELEASE_RESULT: ${{ needs.head-acceptance.result == 'success' && needs.acceptance-merge.result == 'success' && needs.crap-trend.result == 'success' && 'success' || 'failure' }}
+          RELEASE_RESULT: >-
+            ${{ needs.head-acceptance.result == 'success'
+            && needs.acceptance-merge.result == 'success'
+            && needs.crap-trend.result == 'success'
+            && needs.complexity.result == 'success'
+            && 'success' || 'failure' }}
         run: |
           node --input-type=module <<'NODE'
           import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';

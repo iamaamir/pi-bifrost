@@ -13,7 +13,9 @@
 // release gate; `tests/mutation-workflow.test.mjs` owns those invariants.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const workflow = readFileSync(new URL("../.github/workflows/verification.yml", import.meta.url), "utf8");
@@ -210,12 +212,32 @@ test("the CRAP trend refresh runs beside the gates", () => {
   assert.match(block, /name: crap-history-\$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}-run-\$\{\{ github\.run_id \}\}-attempt-\$\{\{ github\.run_attempt \}\}/u);
 });
 
+test("different verification triggers do not cancel each other on main", () => {
+  assert.match(workflow, /group: verification-\$\{\{ github\.event_name \}\}-\$\{\{ github\.ref \}\}/u);
+});
+
+test("publisher data retains every trend record and tolerates missing history", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "verification-history-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const report = join(dir, "report.json");
+  const history = join(dir, "trend.jsonl");
+  const block = jobs["finalize-report"].split("- name: Attach CRAP history to report data")[1].split("- name:")[0];
+  const script = block.split("run: |\n")[1].replace(/^ {10}/gmu, "");
+  writeFileSync(history, '{"revision":"old"}\n{"revision":"new"}\n');
+  for (const [file, expected] of [[history, [{ revision: "old" }, { revision: "new" }]], [join(dir, "missing", "history"), []]]) {
+    writeFileSync(report, "{}");
+    const result = spawnSync("bash", ["-e", "-c", script], { encoding: "utf8", env: { ...process.env, REPORT_DATA: report, CRAP_HISTORY: file } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(report, "utf8")).crapHistory, expected);
+  }
+});
+
 test("finalize-report joins the parallel evidence into the candidate report", () => {
   const block = jobs["finalize-report"];
   assert.ok(block, "finalize-report job must exist");
   assert.equal(jobCondition(block), "${{ !cancelled() && github.event_name == 'pull_request' }}");
-  assert.match(block, /^ {4}needs: \[head-acceptance, acceptance-merge, crap-trend\]$/mu);
-  assert.match(block, /RELEASE_RESULT: \$\{\{ needs\.head-acceptance\.result == 'success' && needs\.acceptance-merge\.result == 'success' && needs\.crap-trend\.result == 'success' && 'success' \|\| 'failure' \}\}/u);
+  assert.match(block, /^ {4}needs: \[head-acceptance, acceptance-merge, crap-trend, complexity\]$/mu);
+  assert.match(block.replace(/\s+/gu, " "), /RELEASE_RESULT: >- \$\{\{ needs\.head-acceptance\.result == 'success' && needs\.acceptance-merge\.result == 'success' && needs\.crap-trend\.result == 'success' && needs\.complexity\.result == 'success' && 'success' \|\| 'failure' \}\}/u);
   assert.match(block, /name: head-report-data-\$\{\{ github\.event\.pull_request\.head\.sha \}\}-run-\$\{\{ github\.run_id \}\}-attempt-\$\{\{ github\.run_attempt \}\}/u);
   assert.match(block, /name: crap-history-\$\{\{ github\.event\.pull_request\.head\.sha \}\}-run-\$\{\{ github\.run_id \}\}-attempt-\$\{\{ github\.run_attempt \}\}/u);
   assert.match(block, /name: acceptance-report-\$\{\{ github\.event\.pull_request\.head\.sha \}\}-run-\$\{\{ github\.run_id \}\}-attempt-\$\{\{ github\.run_attempt \}\}/u);
