@@ -270,7 +270,7 @@ export interface BifrostState {
 type ClassifierRuntimeState = Pick<BifrostState, "config" | "getClassifierEnablementForSession">;
 type BifrostModeStatusState = Pick<
   BifrostState,
-  "enabled" | "pinned" | "config" | "economicPolicyValid" | "getClassifierEnablementForSession"
+  "enabled" | "pinned" | "config" | "economicPolicyValid" | "dimoutPolicy" | "getClassifierEnablementForSession"
 >;
 
 function classifierEnablementFor(
@@ -476,6 +476,7 @@ export function syncBifrostModeStatus(ctx: ExtensionContext, state: BifrostModeS
     pinned: state.pinned,
     classifierEnabled: classifierEnablementFor(state, ctx).enabled,
     economicMode: state.config.economics?.mode,
+    dimoutEnabled: state.dimoutPolicy?.enabled,
     economicPolicyValid: state.economicPolicyValid,
   });
 }
@@ -3095,6 +3096,12 @@ function classifierAttemptLines(attempt: ClassifierAttemptSummary): string[] {
   ];
 }
 
+function dimoutTraceLine(dimout: NonNullable<RouteDecisionSummary["dimout"]>): string {
+  const status = dimout.status === "would_prefer" ? "would prefer an alternative"
+    : dimout.status === "preferred" ? "preferred alternatives for this simulated turn" : "no preference";
+  return `Dimout: ${status} (${dimout.reason.replaceAll("_", " ")})`;
+}
+
 export function renderTracePreview(trace: BifrostTracePreview): string[] {
   const lines = [
     "--- route trace v1 ---",
@@ -3107,6 +3114,7 @@ export function renderTracePreview(trace: BifrostTracePreview): string[] {
         : "disabled; preview prompt is not sent to a classifier"
     }`,
   ];
+  if (trace.dimout) lines.push(dimoutTraceLine(trace.dimout));
   if (trace.classification.classifier) {
     lines.push(`classifier: ${trace.classification.classifier.backend}`);
     if (trace.classification.classifier.model !== undefined)
@@ -3722,6 +3730,14 @@ function inspectReliabilityV2(state: BifrostState): ReliabilityV2InspectEvidence
   }
 }
 
+function dimoutInspectLines(value?: EconomicInspectEvidence["dimout"]): string[] {
+  return value ? [`Dimout: ${value.enabled ? "enabled" : "disabled"} (${value.tierCount} configured tiers)`] : [];
+}
+
+function dimoutInspectFields(policy?: DimoutPolicy): Pick<EconomicInspectEvidence, "dimout"> {
+  return policy ? { dimout: { enabled: policy.enabled, tierCount: Object.keys(policy.tiers).length } } : {};
+}
+
 function inspectEconomicEvidence(state: BifrostState, now = Date.now()): EconomicInspectEvidence {
   if (state.economicPolicyValid === false) return { mode: "invalid", sources: [], diagnostics: [] };
   if (!state.config.economics) return { mode: "off", sources: [], diagnostics: [] };
@@ -3765,6 +3781,7 @@ function inspectEconomicEvidence(state: BifrostState, now = Date.now()): Economi
   });
   return {
     mode: policy.mode,
+    ...dimoutInspectFields(state.dimoutPolicy),
     sources,
     diagnostics: (state.economicDiagnostics ?? []).map((item) => ({
       code: item.code,
@@ -3935,6 +3952,7 @@ function renderDiagnosticLines(
     }
     if (report.economics) {
       lines.push(`reserve policy: ${report.economics.mode}`);
+      lines.push(...dimoutInspectLines(report.economics.dimout));
       for (const source of report.economics.sources) {
         const age = source.observedAgeMs === undefined ? "" : ` age=${source.observedAgeMs}ms`;
         const periods =
