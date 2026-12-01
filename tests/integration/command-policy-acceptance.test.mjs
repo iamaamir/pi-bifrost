@@ -149,6 +149,27 @@ describe("pinned Pi command and routing acceptance", { concurrency: 1, timeout: 
     } finally { env.cleanup(); }
   });
 
+  it("waits for a delayed complete JSON line after the RPC response", async () => {
+    const env = fixture({ models: [{ id: "chat" }] });
+    const extension = join(env.work, "delayed-report.mjs");
+    writeFileSync(extension, `export default function (pi) {
+      pi.registerCommand("delayed-report", { description: "fixture", handler: async () => {
+        setTimeout(() => {
+          process.stderr.write('[bifrost-json] {"delayed":');
+          setTimeout(() => process.stderr.write('true}\\n'), 50);
+        }, 100);
+      } });
+    }`);
+    const rpc = startRpc({ fixture: env, server, model: "fake/chat", jsonReports: true, extraArgs: ["-e", extension] });
+    try {
+      const output = await rpc.prompt("/delayed-report --json");
+      assert.deepEqual(reportJson(output), { delayed: true }, "RPC completion must include the complete delayed report");
+      assert.equal(output.response.data.disposition, "handled");
+    } finally {
+      try { await rpc.close({ assertClean: true }); } finally { env.cleanup(); }
+    }
+  });
+
   it("waits for a new JSON report instead of accepting a previous turn's report", async () => {
     const env = fixture({ models: [{ id: "chat" }] });
     // Deadline headroom: the parallel release lanes share the runner, so the

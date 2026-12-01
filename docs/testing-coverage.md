@@ -34,6 +34,8 @@ Final independent review requires current qualification evidence and applicable 
 
 ### Test boundaries and wiring
 
+For lifecycle changes, identify four witnesses while planning affected tests: who grants permission; what cancels that permission after an asynchronous boundary; which exact resource the attempt owns and must release; and whether the next authorized turn works. Use the existing boundary fixtures and targeted faults. Apply these questions to the changed path, not a Cartesian test matrix or a new gate.
+
 Choose tests by the behavior and execution path changed, not by file proximity. Unit tests verify a helper's decision logic, but cannot prove its caller's wiring, argument mapping, error handling, side effects, or user-visible output.
 
 When extracting or refactoring logic, cover both boundaries where risks differ: focused unit tests for the helper's states, edge cases, and fault classifications; boundary tests for the real caller's wiring, error translation, and observable behavior. A passing helper suite does not establish caller correctness.
