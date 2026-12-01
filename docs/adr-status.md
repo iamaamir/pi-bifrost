@@ -29,6 +29,7 @@ A status describes the decision recorded in the ADR. It does not prove that curr
 | [0026 Pre-dispatch sign-in eligibility](adr/0026-pre-dispatch-sign-in-eligibility.md) | Accepted and implemented, default off |
 | [0027 Quality gates](adr/0027-quality-gates.md) | Accepted |
 | [0030 Native Auto model failover](adr/0030-native-auto-failover.md) | Accepted for the narrow native Auto path; release qualification pending |
+| [0031 Apply Dimout before affinity](adr/0031-dimout-allowance-pressure.md) | Accepted design; delivery qualification pending |
 
 ## Numbers without a published ADR
 

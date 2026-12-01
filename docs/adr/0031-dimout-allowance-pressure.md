@@ -1,0 +1,21 @@
+# ADR 0031: Apply Dimout before affinity
+
+**Status:** Accepted design. Delivery qualification pending.
+
+## Context
+
+Hard reserves reject models. Billing preference can narrow the remaining pool. Soft affinity can keep the last successful model. Users need an opt-in allowance preference that works with these policies without adding a new retry or a second model selector.
+
+## Decision
+
+Apply hard eligibility, then billing preference, then Dimout, then the existing strategy and affinity. Dimout may narrow the pool only for a fresh, automatically classified request for a configured tier. The request must use the same configuration generation through dispatch. A forced tier, direct model, retry, continuation, or recovery does not grant this permission.
+
+Dimout uses the existing validated allowance facts and clock. It can select only explicitly listed alternatives that are in the current pool and outside the configured pressure scope. If the facts do not support pressure or no eligible alternative exists, keep the current pool. Observe mode reports the preference without applying it.
+
+Keep the affinity anchor if it is still in the final pool. Only successful dispatch can promote a new anchor. Clearing pressure or disabling Dimout does not force a switch back. Pi owns dispatch, admission, and retry execution. The SDK only describes a result from caller-supplied facts.
+
+## Alternatives and consequences
+
+Affinity first could hide an opted-in pressure preference. Disabling affinity globally loses continuity. A precedence setting adds complexity without established need. Hard reserves remain the mechanism for denial, not a replacement for optional relief.
+
+Dimout can change model selection and reduce cache reuse. It does not poll allowances or infer account independence. It makes no savings claim. Disabling Dimout preserves configured reserves, billing rules, and observation history.
