@@ -1854,7 +1854,13 @@ describe("preview is offline, deterministic, and non-mutating", () => {
       assert.equal(details.cases[1]?.dimout?.status, "neutral");
       assert.equal(details.tiers[0]?.dimout?.status, "neutral");
       const rendered = reportText(details);
-      assert.match(rendered, new RegExp(`Dimout: ${expectedStatus}`));
+      const expectedText = {
+        preferred: "Dimout: pressure reached; selection pool limited to 1 eligible alternative",
+        would_prefer: "Dimout: pressure reached; 1 eligible alternative; observe keeps selection unchanged",
+        neutral: "Dimout: not applied (disabled)",
+      }[expectedStatus];
+      assert.ok(rendered.includes(expectedText), rendered);
+      assert.doesNotMatch(rendered, /Dimout: (?:neutral|would_prefer|preferred)/);
       assert.match(rendered, /forced-tier inventory bypass/);
       assert.match(rendered, /authored facts only/);
       assert.doesNotMatch(JSON.stringify(details.cases[0]?.dimout), /manual|premium|remaining/);

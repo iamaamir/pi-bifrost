@@ -832,6 +832,15 @@ async function assertDimoutProviderDispatch({ server, model, stateVersion, enabl
       [kind, `${provider}/${model}`, userMessageDigest, completed]);
     assert.deepEqual(attempts, [["generation", expectedModel, promptDigest, true]],
       "exactly one completed provider attempt for the classified prompt");
+    const notices = turn.records
+      .filter((record) => record.type === "extension_ui_request" && record.method === "notify")
+      .map((record) => String(record.message ?? ""))
+      .join("\n");
+    if (enabled) {
+      assert.match(notices, /Dimout: selection pool limited to 1 eligible alternative/);
+    } else {
+      assert.doesNotMatch(notices, /Dimout:/);
+    }
     if (stateVersion === 2) {
       const durable = JSON.parse(readFileSync(join(work, ".pi", "bifrost-reliability-v2.json"), "utf8"));
       assert.deepEqual(Object.values(durable.dispatches).map((receipt) => [receipt.scopes[0].modelKey, receipt.settledKind]),

@@ -3098,9 +3098,12 @@ function classifierAttemptLines(attempt: ClassifierAttemptSummary): string[] {
 }
 
 function dimoutTraceLine(dimout: NonNullable<RouteDecisionSummary["dimout"]>): string {
-  const status = dimout.status === "would_prefer" ? "would prefer an alternative"
-    : dimout.status === "preferred" ? "preferred alternatives for this simulated turn" : "no preference";
-  return `Dimout: ${status} (${dimout.reason.replaceAll("_", " ")})`;
+  if (dimout.status === "neutral") return `Dimout: not applied (${dimout.reason.replaceAll("_", " ")})`;
+  const count = dimout.alternativeCount ?? 0;
+  const alternatives = `${count} eligible alternative${count === 1 ? "" : "s"}`;
+  return dimout.status === "would_prefer"
+    ? `Dimout: pressure reached; ${alternatives}; observe leaves selection unchanged`
+    : `Dimout: pressure reached; selection pool limited to ${alternatives}`;
 }
 
 export function renderTracePreview(trace: BifrostTracePreview): string[] {
