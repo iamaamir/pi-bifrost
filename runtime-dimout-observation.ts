@@ -35,8 +35,10 @@ type Slot = {
 };
 
 function safeId(value: string, max = 256): string {
-  const clean = value.replace(/[\p{Cc}\p{Cf}]/gu, "�");
-  return clean.length > max ? clean.slice(0, max - 1) + "…" : clean;
+  const bounded = value.length > max ? value.slice(0, max - 1) + "…" : value;
+  // Escape rather than replace unsafe characters; distinct canonical IDs
+  // must remain distinguishable in the bounded agent report.
+  return bounded.replace(/[\\\p{Cc}\p{Cf}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
 }
 
 function compactEvidence(evidence: DimoutObservationEvidence): DimoutObservationEvidence {
@@ -49,25 +51,45 @@ function compactEvidence(evidence: DimoutObservationEvidence): DimoutObservation
   };
 }
 
+/** Use the same monotonic precision for remaining allowance and threshold. */
+function allowancePercent(ratio: number): string {
+  const percent = ratio * 100;
+  if (percent > 0 && percent < 0.01) return "<0.01%";
+  return `${Number(percent.toFixed(2))}%`;
+}
+
+function widgetId(value: string, fallback: string): string {
+  return /^[A-Za-z0-9._:/-]{1,24}$/.test(value) ? value : fallback;
+}
+
 function widgetLines(ui: ExtensionUIContext, record: Latest, evidence: DimoutObservationEvidence): string[] {
   const theme = ui.theme;
-  const omitted = record.alternativeCount - record.alternativeIds.length;
-  const alternatives = record.alternativeIds.map((id) => safeId(id, 24));
-  const threshold = (evidence.threshold * 100).toFixed(1).replace(/\.0$/, "");
-  // The shared bar uses accent for fill and dim for the track.
+  // Show only complete, safe identifiers. Exact escaped IDs remain in inspect.
+  const alternatives = record.alternativeIds.filter((id) => /^[A-Za-z0-9._:/-]{1,24}$/.test(id));
+  const omitted = record.alternativeCount - alternatives.length;
+  const scope = widgetId(evidence.scopeRef, "scope: see agent");
+  const window = widgetId(evidence.windowId, "window: see agent");
+  const source = widgetId(evidence.sourceId, "see agent");
   const warningBar = progressBar({ fg: (color, text) => theme.fg(color === "accent" ? "warning" : "dim", text) },
-    { value: evidence.ratio, max: 1, width: 12 });
+    { value: evidence.ratio, max: 1, width: 12, label: `${allowancePercent(evidence.ratio)} left` });
   return [
     theme.fg("warning", theme.bold("! Dimout · Allowance pressure")) + theme.fg("muted", " · Observe"),
-    theme.fg("muted", `${safeId(evidence.scopeRef, 16)} · ${safeId(evidence.windowId, 16)} · ${threshold}% threshold`),
-    ...warningBar.render(36).map((line) => line.trimEnd() + " left"),
-    `${record.alternativeCount} eligible alternative${record.alternativeCount === 1 ? "" : "s"}${omitted > 0 ? ` (+${omitted} not listed)` : ""}`,
-    alternatives.slice(0, 2).join(" · "),
+    theme.fg("muted", `${scope} · ${window} · ${allowancePercent(evidence.threshold)} threshold`),
+    ...warningBar.render(36).map((line) => line.trimEnd()),
+    `${record.alternativeCount} eligible alternative${record.alternativeCount === 1 ? "" : "s"}${omitted > 0 ? ` (${omitted} not listed; ask agent)` : ""}`,
+    ...(alternatives.length ? [alternatives.slice(0, 2).join(" · ")] : []),
     ...(alternatives.length > 2 ? [alternatives.slice(2, 4).join(" · ")] : []),
-    theme.fg("muted", `Source: ${safeId(evidence.sourceId, 24)} · Fresh at evaluation`),
+    theme.fg("muted", `Source: ${source}/${evidence.authority} · Fresh at evaluation`),
     "Model selection unchanged.",
-    'Ask your agent: "Enable automatic allowance protection."',
+    'Ask your agent: "Preview protection for approval."',
   ];
+}
+
+function presentationKey(record: Latest): string {
+  const evidence = record.evidence;
+  return JSON.stringify([record.alternativeCount, record.alternativeIds, evidence?.ratio,
+    evidence?.threshold, evidence?.scopeRef, evidence?.windowId, evidence?.sourceId,
+    evidence?.authority, evidence?.revision]);
 }
 
 /** Pi-only state. One latest record/latch per configured tier; no history.
@@ -158,8 +180,7 @@ export function createDimoutObservations(now = Date.now) {
   }
 
   function clearObsoletePresentation(manager: object, tier: string, previous: Latest, latest: Latest, evidence: DimoutObservationEvidence): void {
-    const changed = previous.alternativeCount !== latest.alternativeCount ||
-      JSON.stringify(previous.alternativeIds) !== JSON.stringify(latest.alternativeIds);
+    const changed = presentationKey(previous) !== presentationKey(latest);
     for (const [ui, slot] of active) {
       if (slot.manager === manager && slot.tier === tier && (changed || slot.deadline > evidence.validUntil)) remove(ui, slot);
     }

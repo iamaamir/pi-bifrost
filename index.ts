@@ -2781,7 +2781,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       if (generation === undefined || !dimoutGenerationCurrent(generation, signal) || !dimoutGenerationCurrent(generation, ctx.signal) || !current()) return;
       if (state.economicPolicy?.mode !== "observe" || routingPolicyInvalid(state) || !resolution.primary.dimout) return;
       dimoutObservations.update(ctx.sessionManager, ctx.sessionManager.getSessionId(), generation, resolution.requestedTier,
-        resolution.primary.dimout, ctx.mode === "tui" && ctx.hasUI && state.config.dimoutWidget !== false ? ctx.ui : undefined);
+        resolution.primary.dimout, ctx.mode === "tui" && ctx.hasUI && (state.config.dimoutWidget === undefined || state.config.dimoutWidget === true) ? ctx.ui : undefined);
     } catch { /* observational effects must never stop routing */ }
   }
 
