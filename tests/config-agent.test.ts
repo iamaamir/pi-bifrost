@@ -152,7 +152,7 @@ function freshHarness(options: HarnessOptions = {}) {
   const tool = createBifrostConfigTool({
     extensionDir,
     render: reportText,
-    ...(options.now ? { now: options.now } : {}),
+    now: options.now,
     reload: () => {
       reloadCalls += 1;
       return reloadResult;
@@ -1864,7 +1864,9 @@ describe("preview is offline, deterministic, and non-mutating", () => {
       assert.equal(details.cases[1]?.decidedBy, "inline_tier_prefix");
       assert.equal(details.cases[1]?.selected, "p/premium");
       assert.equal(details.cases[1]?.dimout?.status, "neutral");
-      assert.equal(details.tiers[0]?.dimout?.status, "neutral");
+      const forcedRoutine = details.tiers.find((tier) => tier.tier === "routine");
+      assert.equal(forcedRoutine?.selected, "p/premium");
+      assert.equal(forcedRoutine?.dimout?.status, "neutral");
       const rendered = reportText(details);
       assert.ok(rendered.includes(expectedText), rendered);
       assert.doesNotMatch(rendered, /Dimout: (?:neutral|would_prefer|preferred)/);
