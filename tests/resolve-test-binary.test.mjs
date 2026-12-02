@@ -142,7 +142,34 @@ describe("resolveTestBinary", () => {
       const result = spawnSync(
         process.execPath,
         [symlinkPath, "AGENT_TUI_BIN", "agent-tui", root],
-        { encoding: "utf8", env: { ...process.env, PATH: "" } },
+        { encoding: "utf8", env: { ...process.env, AGENT_TUI_BIN: "", PATH: "" } },
+      );
+      assert.equal(result.status, 0, `stderr: ${result.stderr}`);
+      assert.equal(result.stdout.trim(), realpathSync(join(binDir, "agent-tui")));
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves via CLI when root is provided through a symlinked path", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "resolve-bin-cli-root-"));
+    try {
+      const root = join(tempDir, "checkout");
+      const scriptsDir = join(root, "scripts");
+      const binDir = join(root, "node_modules", ".bin");
+      mkdirSync(scriptsDir, { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+      const resolverSrc = join(process.cwd(), "scripts", "resolve-test-binary.mjs");
+      const resolverDst = join(scriptsDir, "resolve-test-binary.mjs");
+      writeFileSync(resolverDst, readFileSync(resolverSrc));
+      const fakeBin = join(binDir, "agent-tui");
+      makeExecutableScript(fakeBin, "#!/usr/bin/env bash\necho ok\n");
+      const rootLink = join(tempDir, "checkout-link");
+      symlinkSync(root, rootLink);
+      const result = spawnSync(
+        process.execPath,
+        [resolverDst, "AGENT_TUI_BIN", "agent-tui", rootLink],
+        { encoding: "utf8", env: { ...process.env, AGENT_TUI_BIN: "", PATH: "" } },
       );
       assert.equal(result.status, 0, `stderr: ${result.stderr}`);
       assert.equal(result.stdout.trim(), realpathSync(join(binDir, "agent-tui")));
