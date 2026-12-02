@@ -4589,10 +4589,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       uiBusy(ctx, forcedTier ? `Bifrost using ${forcedTier}...` : "Bifrost classifying...");
       setBifrostWorkingMessage(ctx, forcedTier ? `Bifrost using ${forcedTier}...` : "Bifrost classifying...");
       const endClassify = debugMeasure("input", "classify");
-      const observationOwner = dimoutObservations.capture(ctx, state.configGeneration ?? 0,
-        state.economicPolicy?.mode === "observe" && state.dimoutPolicy?.enabled === true);
       const classificationConfig = state.config;
       const classificationGeneration = state.configGeneration ?? 0;
+      const observationOwner = dimoutObservations.capture(ctx, classificationGeneration, state.economicPolicy?.mode, state.dimoutPolicy?.enabled);
       const classifierSession = classifierSessionFor(ctx.sessionManager);
       const classifierGeneration = classifierSession.generation;
       const classifierWasEnabled = classifierEnablementFor(ctx).enabled;

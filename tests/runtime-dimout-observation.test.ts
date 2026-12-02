@@ -86,7 +86,7 @@ it("cleans all live UI owners and prevents old session work from reviving a widg
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
   const state = createDimoutObservations(), a = {}, b = {};
   const left = fakeUI(), right = fakeUI();
-  const pending = state.capture(context(a, "a"), 1, true);
+  const pending = state.capture(context(a, "a"), 1, "observe", true);
   state.update(context(a, "a", left.ui), 1, "routine", pressure(1, 1500), authorized);
   state.update(context(b, "b", right.ui), 1, "routine", pressure(), authorized);
   assert.equal(left.calls.length, 1);
@@ -201,7 +201,7 @@ it("hidden observation and presentation failure do not suppress retained diagnos
   assert.doesNotThrow(() => state.update(context(manager, "session", broken), 1, "broken", pressure(), authorized));
   assert.equal(state.inspect(context(manager, "session"), 1).total, 2);
   assert.equal(state.inspect(context({}, "other"), 1).state, "not_evaluated");
-  const pending = state.capture(context(manager, "session"), 1, true);
+  const pending = state.capture(context(manager, "session"), 1, "observe", true);
   state.hideAll();
   assert.equal(pending(), false);
   state.resetAll();
@@ -211,7 +211,10 @@ it("isolates context failures and rejects unauthorized or obsolete observations"
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
   const state = createDimoutObservations(), manager = {}, { ui, calls } = fakeUI();
   const ctx = context(manager, "session", ui);
-  const current = state.capture(ctx, 1, true);
+  const current = state.capture(ctx, 1, "observe", true);
+  assert.equal(state.capture(ctx, 1, "policy", true)(), false);
+  assert.equal(state.capture(ctx, 1, "observe", false)(), false);
+  assert.equal(state.capture(ctx, 1, undefined, undefined)(), false);
   const denied = () => false;
   state.update(ctx, 1, "routine", pressure(), denied);
   state.update(ctx, undefined, "routine", pressure(), authorized);
@@ -227,7 +230,7 @@ it("isolates context failures and rejects unauthorized or obsolete observations"
   assert.equal(calls.length, 0);
 
   const broken = { get sessionManager() { throw new Error("missing session"); } } as unknown as ExtensionContext;
-  assert.equal(state.capture(broken, 1, true)(), false);
+  assert.equal(state.capture(broken, 1, "observe", true)(), false);
   state.update(broken, 1, "routine", pressure(), authorized);
   assert.equal(state.inspect(broken, 1).state, "not_evaluated");
   state.resetAll();
