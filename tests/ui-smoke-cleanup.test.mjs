@@ -41,8 +41,11 @@ CHILD = sys.argv[2]
 def alive(pid):
     try:
         os.kill(pid, 0)
-    except OSError:
+    except ProcessLookupError:
         return False
+    except OSError:
+        # Permission failure or another unknown identity is not proof of exit.
+        return True
     stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
     return not stat.stdout.strip().startswith("Z")
 
@@ -788,8 +791,7 @@ print(json.dumps({
 // launched child must not read as never-started, the fixture must be preserved,
 // and its path must be reported.
 const PERSISTENT_OWNERSHIP_FAULT_DRIVER = `
-import threading as real_threading
-import types
+mode = sys.argv[3] if len(sys.argv) > 3 else "attribution"
 
 workspace_path = {}
 out_dir = tempfile.mkdtemp(prefix="ui-smoke-out-")
@@ -804,21 +806,30 @@ def recording_mkdtemp(*args, **kwargs):
     return path
 
 def unattributable(pid):
+    if mode == "interrupt":
+        prepared["leader"] = wait_file(os.path.join(workspace_path["path"], "leader"))
+        raise KeyboardInterrupt("launch interrupted")
     raise OSError("identity unavailable")
 
 prepared = {}
 
 def fake_spawn(log_path, cwd, agent_dir, provider="fake", model="healthy", enable_tools=False, size=(80, 24)):
     marker = os.path.join(str(cwd), "leader")
+    command = [sys.executable, CHILD, marker]
+    if mode == "exec":
+        bad = pathlib.Path(cwd) / "not-executable"
+        bad.write_text("not an executable")
+        bad.chmod(0o644)
+        command = [str(bad)]
     capture = ui.spawn_anchor(
-        [sys.executable, CHILD, marker],
+        command,
         (subprocess.DEVNULL,) * 3,
         cwd=str(cwd),
         env=os.environ.copy(),
-        master=os.open(os.devnull, os.O_RDONLY),
     )
     prepared["capture"] = capture
-    prepared["leader"] = wait_file(marker)
+    if mode != "exec":
+        prepared["leader"] = wait_file(marker)
     return capture
 
 ui.tempfile.mkdtemp = recording_mkdtemp
@@ -826,13 +837,14 @@ ui.write_agent_fixture = lambda *args, **kwargs: None
 ui.fake_stats = lambda port: {"attempts": {}, "stats": []}
 ui.FAKE_PORT = 1
 ui.spawn_pi = fake_spawn
-ui.os.getpgid = unattributable
+if mode != "exec":
+    ui.os.getpgid = unattributable
 
 error = None
 try:
     try:
         ui.capture("startup", True)
-    except RuntimeError as exc:
+    except (RuntimeError, KeyboardInterrupt) as exc:
         error = str(exc)
 finally:
     ui.os.getpgid = original_getpgid
@@ -843,13 +855,31 @@ finally:
 workspace = workspace_path["path"]
 preserved = os.path.exists(workspace)
 leader_gone = wait_gone(prepared["leader"]) if prepared.get("leader") else None
+anchor_gone = prepared["capture"].anchor.poll() is not None if prepared.get("capture") else None
 shutil.rmtree(workspace, ignore_errors=True)
 print(json.dumps({
     "error": error,
     "fixture": workspace,
     "preserved": preserved,
     "leader_gone": leader_gone,
+    "anchor_gone": anchor_gone,
 }))
+`;
+
+const LIVENESS_PERMISSION_DRIVER = `
+original = os.kill
+def denied(pid, signum):
+    raise PermissionError("identity inaccessible")
+def missing(pid, signum):
+    raise ProcessLookupError("identity missing")
+try:
+    os.kill = denied
+    denied_alive = alive(12345)
+    os.kill = missing
+    missing_alive = alive(12345)
+finally:
+    os.kill = original
+print(json.dumps({"denied_alive": denied_alive, "missing_alive": missing_alive}))
 `;
 
 describe("ui-smoke capture cleanup", () => {
@@ -1012,5 +1042,26 @@ describe("ui-smoke capture cleanup", () => {
     assert.equal(result.preserved, true, "a started capture must not be treated as never-started");
     assert.ok(result.stderr.includes(result.fixture), "the preserved fixture path must be reported");
     assert.equal(result.leader_gone, true);
+  });
+
+  it("preserves the fixture and stops the group on interrupted launch", () => {
+    const result = runDriver(PERSISTENT_OWNERSHIP_FAULT_DRIVER, NORMAL_CHILD, { args: ["interrupt"] });
+    assert.equal(result.error, "launch interrupted");
+    assert.equal(result.preserved, true);
+    assert.ok(result.stderr.includes(result.fixture), "report the unverified fixture path");
+    assert.equal(result.leader_gone, true, "closing the control channel requests the owned sweep");
+  });
+
+  it("reports a Pi exec failure and cleans up the returned capture", () => {
+    const result = runDriver(PERSISTENT_OWNERSHIP_FAULT_DRIVER, NORMAL_CHILD, { args: ["exec"] });
+    assert.match(result.error, /Pi launch failed:.*Permission denied/);
+    assert.equal(result.preserved, false, "verified stop permits fixture removal");
+    assert.equal(result.anchor_gone, true);
+  });
+
+  it("does not count permission failure as a stopped process", () => {
+    const result = runDriver(LIVENESS_PERMISSION_DRIVER, NORMAL_CHILD);
+    assert.equal(result.denied_alive, true);
+    assert.equal(result.missing_alive, false);
   });
 });

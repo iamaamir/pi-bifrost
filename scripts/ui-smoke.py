@@ -19,7 +19,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterable, Sequence
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -67,6 +67,7 @@ ANSI_LOG = OUT / "pi-tui.log"
 # group-wide SIGKILL cover a leader or descendant that ignores it. Success
 # needs two consecutive scans with no member except the anchor, because one
 # listing can miss a process forked after its directory read.
+LAUNCH_TIMEOUT = 5.0
 TERM_TIMEOUT = 2.0
 KILL_TIMEOUT = 3.0
 POLL_INTERVAL = 0.05
@@ -601,6 +602,7 @@ class CaptureProcess:
     # launch. Ownership is re-verified before every command, so this only
     # decides whether the caller should fail immediately.
     owned: bool = True
+    launch_error: str | None = None
 
 
 # `capture()` runs Pi under this anchor instead of directly. The anchor keeps a
@@ -617,6 +619,7 @@ import json, os, select, signal, sys
 
 control = int(sys.argv[1])
 command = json.loads(sys.argv[2])
+status = int(sys.argv[3])
 
 # Caught, not ignored: an inherited SIG_IGN disposition survives exec into Pi
 # and would stop its own cooperative shutdown. Caught handlers reset on exec.
@@ -625,14 +628,23 @@ for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
 
 child = os.fork()
 if child == 0:
-    os.set_inheritable(control, False)
-    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(signum, signal.SIG_DFL)
     try:
+        os.set_inheritable(control, False)
+        os.set_inheritable(status, False)
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(signum, signal.SIG_DFL)
         os.execv(command[0], command)
+    except OSError as error:
+        # The status pipe closes on successful exec; report a failed exec
+        # before exiting. Bound the error to a single small pipe write.
+        try:
+            os.write(status, str(error).encode("utf-8", "replace")[:512])
+        except OSError:
+            pass
     finally:
         os._exit(127)
 
+os.close(status)
 # Only Pi keeps the terminal open now, so the reader sees EOF when Pi exits.
 for fd in (0, 1, 2):
     try:
@@ -676,38 +688,53 @@ def spawn_anchor(
     master: int | None = None,
     pass_fds: Sequence[int] = (),
 ) -> CaptureProcess:
-    """Run `command` under a session anchor that owns its process group.
+    """Start the anchor and report launch status without discarding ownership.
 
-    This raises only when no process started. Once `Popen` succeeds, ownership
-    is captured and returned even if it cannot be verified yet: the caller must
-    be able to stop the group or preserve the fixture, so nothing here kills the
-    anchor or reports a launch failure that would read as "never started".
+    EOF on the close-on-exec status pipe is the normal launch result. An exec
+    error or status timeout is carried by the returned capture, so the caller
+    can fail through verified cleanup. An interrupted launch closes the control
+    channel; the caller must preserve the fixture if ownership was not returned.
     """
     read_fd, write_fd = os.pipe()
     try:
-        anchor = subprocess.Popen(
-            [sys.executable or "python3", "-c", ANCHOR, str(read_fd), json.dumps(list(command))],
-            stdin=stdio[0],
-            stdout=stdio[1],
-            stderr=stdio[2],
-            cwd=cwd,
-            env=env,
-            start_new_session=True,
-            pass_fds=(read_fd, *pass_fds),
-        )
+        with ExitStack() as readers:
+            readers.callback(os.close, read_fd)
+            status_read, status_write = os.pipe()
+            readers.callback(os.close, status_read)
+            try:
+                anchor = subprocess.Popen(
+                    [sys.executable or "python3", "-c", ANCHOR, str(read_fd),
+                     json.dumps(list(command)), str(status_write)],
+                    stdin=stdio[0],
+                    stdout=stdio[1],
+                    stderr=stdio[2],
+                    cwd=cwd,
+                    env=env,
+                    start_new_session=True,
+                    pass_fds=(read_fd, status_write, *pass_fds),
+                )
+            finally:
+                os.close(status_write)
+            try:
+                owned = os.getpgid(anchor.pid) == anchor.pid
+            except OSError:
+                owned = False
+            ready, _, _ = select.select([status_read], [], [], LAUNCH_TIMEOUT)
+            launch_error = None
+            if not ready:
+                launch_error = "Pi launch status timed out"
+            else:
+                failure = os.read(status_read, 512)
+                if failure:
+                    launch_error = f"Pi launch failed: {failure.decode('utf-8', 'replace')}"
+            return CaptureProcess(anchor=anchor, pgid=anchor.pid, control=write_fd,
+                                  master=master, owned=owned, launch_error=launch_error)
     except BaseException:
-        with suppress(OSError):
-            os.close(read_fd)
+        # Even after Popen returned, the caller may not have received the
+        # capture. EOF requests the anchor's own sweep; it is not verification.
         with suppress(OSError):
             os.close(write_fd)
         raise
-    with suppress(OSError):
-        os.close(read_fd)
-    try:
-        owned = os.getpgid(anchor.pid) == anchor.pid
-    except OSError:
-        owned = False
-    return CaptureProcess(anchor=anchor, pgid=anchor.pid, control=write_fd, master=master, owned=owned)
 
 
 def spawn_pi(
@@ -1035,6 +1062,7 @@ def capture(
     stop = threading.Event()
     capture: CaptureProcess | None = None
     native_cancel = False
+    launch_pending = False
     # One cleanup-protected scope: once spawn_pi returns, `capture` owns the
     # group and every later failure, including the reader thread start, runs
     # through the same verified cleanup before the fixture is removed.
@@ -1074,9 +1102,13 @@ def capture(
         provider, model = ("bifrost", "auto") if launch_auto or native_retry or name in ("allowance-recovery", "auto-large-pool") else ("fake", "healthy")
         if name == "probe-consent-narrow":
             provider, model = "fake", "config-consent"
+        launch_pending = True
         capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size)
+        launch_pending = False
         if not capture.owned:
             raise RuntimeError("capture session anchor did not own its process group")
+        if capture.launch_error is not None:
+            raise RuntimeError(capture.launch_error)
         master = capture.master
         assert master is not None  # spawn_pi always returns its PTY master
         t = threading.Thread(target=reader, args=(master, stop), daemon=True)
@@ -1336,7 +1368,13 @@ def capture(
         capture_error = sys.exc_info()[1]
         step_errors: list[Exception] = []
         try:
-            cleanup_capture(workspace, capture)
+            if launch_pending and capture is None:
+                # A launch attempt raised before returning ownership. The EOF
+                # sweep is not proof that the group stopped.
+                print(f"ui-smoke launch ownership not returned; fixture preserved at {workspace}",
+                      file=sys.stderr)
+            else:
+                cleanup_capture(workspace, capture)
         except Exception as error:  # noqa: BLE001 - reported with the capture result
             step_errors.append(error)
         try:
