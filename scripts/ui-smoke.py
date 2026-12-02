@@ -1321,6 +1321,16 @@ def capture(
                 if required not in visible:
                     raise AssertionError(f"narrow native recovery lost {required!r}: {visible}")
 
+        if name == "dimout-observe":
+            visible = " ".join(" ".join(screen.lines()).split())
+            for required in ("Dimout · Allowance pressure", "Remaining 20.0%; threshold 25.0%", "fake/classifier", "Selection unchanged."):
+                if required not in visible:
+                    raise AssertionError(f"Dimout observe widget lost {required!r}: {visible}")
+            generated = [entry["model"] for entry in fake_stats(FAKE_PORT)["stats"][len(before["stats"]):]
+                         if entry["kind"] == "generation"]
+            if generated != ["healthy"]:
+                raise AssertionError(f"Dimout observe changed dispatch: {generated}")
+
         if name == "probe-consent-narrow":
             # Real Pi rendered the shipped bifrost_config probe consent dialog in a
             # 60x24 terminal with 20 registered models. The frame must keep the title,
@@ -1398,6 +1408,25 @@ def main() -> int:
             raise AssertionError(f"expected pinned Pi 1.4.0, got {version}")
         captures = [
         ("startup", True, []),
+        (
+            "dimout-observe", True, [(0.5, "dimout pressure witness\r")],
+            {
+                "schemaVersion": 2, "strategy": "first",
+                "models": {"general": ["fake/healthy", "fake/classifier"]},
+                "rules": [{"pattern": "dimout pressure witness", "model": "general"}],
+                "economics": {
+                    "mode": "observe", "admission": [],
+                    "scopes": {"quota": {"kind": "model", "model": "fake/healthy"}},
+                    "sources": [{"id": "manual", "scopeRef": "quota", "authority": "declared"}],
+                    "observations": [{
+                        "sourceId": "manual", "scopeRef": "quota", "billing": "subscription",
+                        "observedAt": int(time.time() * 1000) - 1000, "expiresAt": int(time.time() * 1000) + 600000, "revision": 1,
+                        "windows": [{"id": "day", "period": {"id": "p1", "sequence": 1}, "unit": "ratio", "remaining": 0.2}],
+                    }],
+                    "dimout": {"tiers": {"general": {"scopeRef": "quota", "windowId": "day", "alternatives": ["fake/classifier"]}}},
+                },
+            },
+        ),
         ("fresh-physical", True, [(1.0, "quick show fresh setup works\r"), (1.0, "/bifrost inspect\r")], None, [], False, True, False, ["healthy"]),
         ("fresh-auto", True, [(1.0, "quick show fresh setup works\r")], None, [], False, True, True, ["healthy"]),
         (

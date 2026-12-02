@@ -59,6 +59,16 @@ function boundedWithTail(lines: readonly string[], tail: readonly string[]): str
   return [...lines.slice(0, room), `... ${lines.length - room} more line(s)`, ...tail];
 }
 
+function dimoutObservationLines(report: ConfigAgentInspectResult["dimoutObservation"]): string[] {
+  if (!report) return [];
+  if (report.state === "not_evaluated") return ["Dimout live observation: no retained evaluation for this session."];
+  return [
+    `Dimout live observations (evaluated, not dispatched; current eligibility unknown): ${report.observations.length}/${report.total} tiers`,
+    ...report.observations.map((record) => `${record.tier}: ${record.status}/${record.reason}; generation ${record.generation}; recorded ${new Date(record.recordedAt).toISOString()}; ${record.validity}${record.evidence ? `; source ${record.evidence.sourceId} (${record.evidence.authority}, revision ${record.evidence.revision}), scope ${record.evidence.scopeRef}, window ${record.evidence.windowId}, period ${record.evidence.periodId}/${record.evidence.periodSequence}; ${(record.evidence.ratio * 100).toFixed(1)}% remaining vs ${(record.evidence.threshold * 100).toFixed(1)}% threshold; evidence until ${new Date(record.evidence.validUntil).toISOString()}; ${record.alternativeCount} evaluated alternatives (showing ${record.alternativeIds.length}): ${record.alternativeIds.join(", ")}` : ""}`),
+    "Use candidate preview to evaluate proposed policy. Policy mode also activates configured reserves and billing preferences; obtain approval.",
+  ];
+}
+
 function renderInspect(result: ConfigAgentInspectResult): string {
   const lines = [
     "--- bifrost configuration ---",
@@ -66,6 +76,7 @@ function renderInspect(result: ConfigAgentInspectResult): string {
     `schemaVersion: ${result.routing.schemaVersion}`,
     `default tier: ${result.routing.defaultTier ?? "none"}`,
     `global strategy: ${result.routing.strategy ?? "first"}`,
+    ...dimoutObservationLines(result.dimoutObservation),
     "layers (lowest to highest precedence):",
     ...result.layers.map((layer) => `  ${layer.layer}${layer.editable ? "" : " (read-only)"}: ${layer.path}${layer.exists ? ` [${layer.bytes} bytes, ${layer.fields.length} field(s)]` : " [absent]"}${layer.readError ? ` -- ${layer.readError}` : ""}`),
     "tiers:",

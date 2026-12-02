@@ -24,6 +24,22 @@ type SelectedWindow = { signal: EconomicSignal; window: AllowanceWindow };
 type RankedWindow = SelectedWindow & { authority: EconomicAuthority };
 type WinningWindow = RankedWindow & { oldestObservedAt: number };
 
+/** Conservative exclusive bound on evidence from an already-evaluated window.
+ * Include all relevant fresh facts and future observation transitions; this
+ * may expire presentation before the winning fact itself expires.
+ */
+export function windowEvidenceDeadline(snapshot: EconomicSnapshot, scopeRef: string, windowId: string, now: number): number {
+  let deadline = 8.64e15;
+  for (const signal of snapshot.signals) {
+    if (signal.scopeRef !== scopeRef) continue;
+    const window = signal.windows.find((item) => item.id === windowId);
+    if (!window) continue;
+    if (signal.observedAt > now) deadline = Math.min(deadline, signal.observedAt);
+    else if (windowFresh(signal, window, now)) deadline = Math.min(deadline, signal.expiresAt, window.resetsAt ?? deadline);
+  }
+  return deadline;
+}
+
 export function allowanceRatio(window: AllowanceWindow): number | undefined {
   return window.unit === "ratio"
     ? window.remaining

@@ -313,3 +313,9 @@ Full configuration file, `.pi/bifrost.json`:
 ## More examples
 
 See [`examples/`](../../examples/) and its [recipe guide](../../examples/README.md).
+
+### Dimout observe widget (Pi only)
+
+When an actual automatic route in observe mode reaches the configured allowance threshold and has eligible alternatives, Bifrost can show a short contextual widget. Selection is unchanged. The widget appears once per pressure episode, expires at the conservative evidence deadline or after 30 seconds (whichever comes first), and does not reappear on ordinary repeated observations. Recovery or a new accepted period can start another episode. Configuration installation and session/branch replacement clear observation state, including identical reloads. One widget is shown at a time; concurrent eligible episodes are not queued.
+
+Set the top-level `"dimoutWidget": false` to hide only the widget (default true). This Pi-only field does not change Economics, Dimout, routing, or SDK evaluation. The existing `bifrost_config` inspect operation reports recent actual evaluations for the current session, with evidence freshness and up to four alternative IDs per tier. A timed-out widget does not delete the evaluation. These are evaluated alternatives, not proof of current eligibility or dispatch. Offline preview evaluates a proposed configuration, not a past turn. Policy mode also applies configured reserves and billing preferences; approve any change explicitly.

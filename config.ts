@@ -127,6 +127,8 @@ export interface BifrostConfig {
   schemaVersion?: number;
   tierPolicies?: Record<string, TierPolicy>;
   economics?: ComposedEconomicConfig;
+  /** Pi-only presentation control; observation and evaluation are unchanged. */
+  dimoutWidget?: boolean;
   affinity?: AffinityConfig;
   requirements?: { mode?: "advisory" | "enforce" };
   /** Hard provider allowlists for Bifrost-controlled routing. */
