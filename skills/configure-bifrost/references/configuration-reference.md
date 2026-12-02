@@ -157,10 +157,13 @@ models and stale fixture facts; do not use them as live data.
    values. If a reading must supersede accepted facts and that state is unknown,
    ask the user for the accepted period identity, sequence and current revision
    for the same source, scope and window before authoring the reading.
-   For a changed reading in the same period, keep its identity and sequence and
-   use a higher revision. For a confirmed new period, use its identity and a
-   higher period sequence. A lower sequence or a lower revision in the same
-   period is stale; conflicting identities at the same sequence are rejected.
+   Use a higher revision for every changed reading for the same source and
+   scope, including a new period. Keep the actual observation time; an older
+   observation time is stale. For an update in the same period, keep its
+   identity and sequence. For a confirmed new period, use its identity and a
+   higher period sequence. A lower revision or period sequence is stale.
+   A changed reading at the same revision or conflicting period identities
+   at the same sequence are rejected.
    If the user cannot confirm the required state, do not author the replacement.
    Never invent a period or extend expiry to make data appear fresh.
 3. Preserve existing source bindings, unrelated reserve and billing rules, and
