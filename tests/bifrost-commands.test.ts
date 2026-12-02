@@ -4830,6 +4830,7 @@ describe("diagnostics commands", () => {
       economicPolicy: unknown;
       economicPolicyValid: boolean;
       economicSnapshot: unknown;
+      dimoutPolicy: unknown;
     };
     state.config.economics = {
       mode: "observe",
@@ -4838,6 +4839,15 @@ describe("diagnostics commands", () => {
       admission: [{ id: "reserve", scopeRef: "local", windowId: "monthly", reserveRatio: 0.2, unknown: "ignore" }],
     };
     state.economicPolicyValid = true;
+    state.dimoutPolicy = {
+      enabled: true,
+      tiers: {
+        general: {
+          scopeRef: "local", windowId: "monthly", alternatives: ["fixture/other"],
+          remainingRatioAtOrBelow: 0.25, minimumAuthority: "estimated",
+        },
+      },
+    };
     state.economicPolicy = {
       mode: "observe",
       scopes: { local: { kind: "provider", provider: "fixture" } },
@@ -4867,6 +4877,7 @@ describe("diagnostics commands", () => {
     (h.context as unknown as { mode: string }).mode = "cli";
     const text = (await withStubs(() => createCommandRouter(h.state as never)("inspect", h.context as never))).join("\n");
     assert.match(text, /reserve policy: observe/);
+    assert.match(text, /Dimout: enabled \(1 configured tier\)/);
     assert.match(text, /source=manual-estimate scope=local authority=estimated freshness=current/);
     assert.match(text, /weekly:week-7\(reset\), monthly:month-2\(current\)/);
     assert.doesNotMatch(text, /\b(?:0\.1|0\.8)\b/);

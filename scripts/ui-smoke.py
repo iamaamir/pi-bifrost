@@ -1500,11 +1500,19 @@ def main() -> int:
             [(0.5, "/bifrost inspect\r"), (0.5, "jj\r"), (0.5, "jjjj\r")],
             {
                 "schemaVersion": 2,
+                "models": {"general": ["fake/healthy"], "quick": ["fake/healthy"]},
                 "economics": {
                     "mode": "observe",
                     "scopes": {"example-provider": {"kind": "provider", "provider": "example"}},
                     "sources": [{"id": "manual-estimate", "scopeRef": "example-provider", "authority": "estimated"}],
                     "admission": [{"id": "monthly-reserve", "scopeRef": "example-provider", "windowId": "monthly", "reserveRatio": 0.15, "unknown": "ignore"}],
+                    "dimout": {
+                        "enabled": True,
+                        "tiers": {
+                            "general": {"scopeRef": "example-provider", "windowId": "monthly", "alternatives": ["example/other"]},
+                            "quick": {"scopeRef": "example-provider", "windowId": "monthly", "alternatives": ["example/other"]},
+                        },
+                    },
                     "observations": [],
                 },
             },
@@ -1733,8 +1741,12 @@ def main() -> int:
                     raise AssertionError("narrow inspect did not reveal report content after scrolling")
             if name == "inspect-reserve":
                 reserve_text = (OUT / "inspect-reserve.txt").read_text(errors="ignore")
-                if "Reserve policy · observe" not in reserve_text or "Source: manual-estimate · scope: example-provider · authority: estimated" not in reserve_text:
+                if "Economics policy · observe" not in reserve_text or "Source: manual-estimate · scope: example-provider · authority: estimated" not in reserve_text:
                     raise AssertionError("inspect UI did not render sanitized reserve policy evidence")
+                if "Dimout: enabled (2 configured tiers)" not in reserve_text:
+                    raise AssertionError("inspect UI did not render the Dimout configuration and plural tier count")
+                if "reserve observe" not in reserve_text or "Dimout/reserve" in reserve_text or "Dimout off · reserve" in reserve_text:
+                    raise AssertionError("persistent footer did not keep Dimout out of the reserve state")
             if name == "classifier-degradation":
                 degradation_text = (OUT / "classifier-degradation.txt").read_text(errors="ignore").lower()
                 if "pi-native classifier" not in degradation_text or "prompt classifier" not in degradation_text:

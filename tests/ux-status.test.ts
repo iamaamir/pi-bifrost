@@ -85,10 +85,19 @@ describe("ux status helpers", () => {
     assert.match(String(calls[0]?.value ?? ""), /Bifrost · pinned/);
   });
 
-  it("shows disabled Dimout without hiding the active reserve policy", () => {
+  it("keeps Dimout out of the persistent footer", () => {
     const { ctx, calls } = makeCtx();
-    setBifrostModeStatus(ctx as never, { enabled: true, pinned: false, classifierEnabled: true, economicMode: "policy", dimoutEnabled: false });
-    assert.match(String(calls[0]?.value ?? ""), /on · Dimout off · reserve policy/);
+    for (const economicMode of ["observe", "policy"] as const) {
+      calls.length = 0;
+      setBifrostModeStatus(ctx as never, { enabled: true, pinned: false, classifierEnabled: true, economicMode });
+      assert.match(String(calls[0]?.value ?? ""), new RegExp(`on · reserve ${economicMode}`));
+      assert.doesNotMatch(String(calls[0]?.value ?? ""), /Dimout/);
+    }
+
+    calls.length = 0;
+    setBifrostModeStatus(ctx as never, { enabled: true, pinned: false, classifierEnabled: true, economicMode: "policy", economicPolicyValid: false });
+    assert.match(String(calls[0]?.value ?? ""), /routing policy invalid/);
+    assert.doesNotMatch(String(calls[0]?.value ?? ""), /Dimout/);
   });
 
   it("refreshes when there is no prior refresh", () => {
