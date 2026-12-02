@@ -14,7 +14,8 @@ const candidates = [
   { model: "q/y", provider: "q" }, { model: "q/x", provider: "q" },
 ];
 
-function evaluate({ reverse, maxAgeMs, now, remaining = 0.25 }: { reverse?: boolean; maxAgeMs?: number; now: number; remaining?: number }) {
+function evaluate({ reverse, maxAgeMs, now, remaining = 0.25, mode = "policy" }: { reverse?: boolean; maxAgeMs?: number; now: number; remaining?: number; mode?: ReservePolicy["mode"] }) {
+  const effectivePolicy = { ...policy, mode };
   const rule = { scopeRef: "premium", windowId: "weekly", alternatives: ["q/x", "p/b", "q/y"], maxAgeMs };
   const parsed = inspectDimoutConfig({ tiers: { routine: rule } }, policy.scopes);
   assert.equal(parsed.valid, true);
@@ -28,7 +29,7 @@ function evaluate({ reverse, maxAgeMs, now, remaining = 0.25 }: { reverse?: bool
     assert.equal(result.accepted, true);
     snapshot = result.snapshot;
   }
-  return projectDimout({ policy, snapshot, dimout: parsed.policy, intent: "automatic_classified_tier",
+  return projectDimout({ policy: effectivePolicy, snapshot, dimout: parsed.policy, intent: "automatic_classified_tier",
     requestedTier: "routine", evaluatedTier: "routine", now, candidates });
 }
 
@@ -41,4 +42,17 @@ it("requires every equivalent winning fact to pass age and includes threshold eq
   }
   assert.deepEqual(evaluate({ now: 120, remaining: 0.251 }), { status: "neutral", reason: "above_threshold" });
   assert.deepEqual(evaluate({ now: 180 }), { status: "neutral", reason: "stale_fact" });
+});
+
+it("attaches exact observed pressure evidence with an exclusive age/reset deadline", () => {
+  const result = evaluate({ mode: "observe", maxAgeMs: 20, now: 120 });
+  assert.ok(result.status === "would_prefer");
+  assert.deepEqual(result.evidence, {
+    evaluatedAt: 120, scopeRef: "premium", windowId: "weekly", periodId: "p1", periodSequence: 1,
+    sourceId: "older", revision: 1, authority: "declared", observedAt: 100, oldestObservedAt: 100, ratio: 0.25, threshold: 0.25, validUntil: 121,
+  });
+  const reset = evaluate({ mode: "observe", now: 179 });
+  assert.ok(reset.status === "would_prefer");
+  assert.equal(reset.evidence?.validUntil, 180);
+  assert.deepEqual(evaluate({ mode: "observe", maxAgeMs: 20, now: 121 }), { status: "neutral", reason: "stale_fact" });
 });

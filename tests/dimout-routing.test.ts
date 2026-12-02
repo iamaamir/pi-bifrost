@@ -62,7 +62,11 @@ it("never widens hard or billing pools and leaves observe and missing intent neu
   assert.equal(billing.resolution.selected, premium);
   assert.deepEqual(billing.resolution.primary.selectionCandidates, [premium]);
   const observed = resolve(fixture({ ...evidence, mode: "observe" }));
-  assert.equal(observed.resolution.primary.dimout?.status, "would_prefer");
+  const observation = observed.resolution.primary.dimout;
+  assert.ok(observation?.status === "would_prefer");
+  assert.equal(observation.evidence?.evaluatedAt, 150);
+  assert.equal(observation.evidence?.ratio, 0.25);
+  assert.equal(observation.evidence?.validUntil, 200);
   assert.deepEqual(observed.resolution.primary.selectionCandidates, [premium, firstRelief, secondRelief]);
   assert.equal(observed.resolution.selected, premium);
   assert.equal(observed.draws, 1);

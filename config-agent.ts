@@ -19,6 +19,7 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
+import type { DimoutObservationReport } from "./runtime-dimout-observation.ts";
 import { closeSync, constants, lstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
@@ -193,6 +194,7 @@ export interface ConfigAgentIssueSummary {
 
 export interface ConfigAgentInspectResult {
   readonly operation: "inspect";
+  readonly dimoutObservation?: DimoutObservationReport;
   readonly status: "ok" | "usage" | "blocked";
   readonly layers: readonly ConfigAgentLayer[];
   readonly effectiveConfig: Record<string, unknown>;
@@ -2282,6 +2284,7 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
 // ── inspect ────────────────────────────────────────────────────
 
 export interface ConfigAgentInspectInput {
+  readonly dimoutObservation?: DimoutObservationReport;
   readonly catalog: ConfigAgentCatalog;
   readonly cwd: string;
   readonly extensionDir: string;
@@ -2340,6 +2343,7 @@ export function inspectConfigAgent(input: ConfigAgentInspectInput): ConfigAgentI
   return {
     operation: "inspect",
     status: "ok",
+    ...(input.dimoutObservation ? { dimoutObservation: input.dimoutObservation } : {}),
     layers,
     effectiveConfig: loaded.config as unknown as Record<string, unknown>,
     issues: issuesOf(loaded.config, loaded.diagnostics, loaded.warnings, input.classifierRuntime?.(loaded.config)),
@@ -2365,6 +2369,7 @@ export interface ConfigAgentToolDeps {
   readonly extensionDir: string;
   /** Re-read the config layers and install them through Bifrost's existing reload path. */
   readonly reload: (ctx: ExtensionToolContext) => boolean;
+  readonly dimoutObservation?: (ctx: ExtensionToolContext) => DimoutObservationReport;
   readonly cwd?: () => string;
   readonly now?: () => number;
   readonly write?: (path: string, text: string) => void;
@@ -2630,6 +2635,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
       switch (operation) {
         case "inspect":
           result = inspectConfigAgent({
+            dimoutObservation: deps.dimoutObservation?.(ctx),
             catalog,
             cwd,
             extensionDir: deps.extensionDir,

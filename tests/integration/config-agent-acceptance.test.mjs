@@ -27,6 +27,7 @@ let scripted;
 let lastApplyReport;
 let lastCheckReport;
 let lastPreviewReport;
+let lastDimoutInspectReport;
 
 const PATCH = {
   schemaVersion: 2,
@@ -109,6 +110,13 @@ function startFakeProvider() {
       const payload = JSON.parse(body || "{}");
       requests.push({ model: payload.model });
       const text = JSON.stringify(payload.messages ?? []);
+      if (text.includes("dimout-live-inspect-marker")) {
+        if (text.includes("--- bifrost configuration ---")) {
+          lastDimoutInspectReport = reportFromMessages(payload.messages, "--- bifrost configuration ---");
+          return textSse(response, "observed");
+        }
+        return toolCallSse(response, "bifrost_config", { operation: "inspect" });
+      }
       // The live probe sends the same tiny prompt on the same transport the
       // candidate would use, so it must look like a normal answer, not a tool
       // call: a probe is one bounded request per model.
@@ -337,6 +345,48 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
   let port;
   before(async () => { port = await startFakeProvider(); });
   after(async () => { await new Promise((resolve) => server?.close(resolve)); });
+
+  it("exposes the actual hidden Dimout observation to the agent without extra model selection", async () => {
+    const env = fixture(port);
+    const configPath = join(env.work, ".pi", "bifrost.json");
+    const now = Date.now();
+    writeFileSync(configPath, JSON.stringify({
+      schemaVersion: 2, enabled: true, default: "general", strategy: "first", dimoutWidget: false,
+      classifier: { enabled: false }, debug: { enabled: false },
+      models: { general: ["fake/agentconfig", "fake/relief"] },
+      rules: [{ pattern: "dimout-live-inspect-marker", model: "general" }],
+      economics: {
+        mode: "observe", admission: [], scopes: { quota: { kind: "model", model: "fake/agentconfig" } },
+        sources: [{ id: "manual", scopeRef: "quota", authority: "declared" }],
+        observations: [{ sourceId: "manual", scopeRef: "quota", billing: "subscription", observedAt: now - 1, expiresAt: now + 600_000, revision: 1,
+          windows: [{ id: "day", period: { id: "p1", sequence: 1 }, unit: "ratio", remaining: 0.2 }] }],
+        dimout: { tiers: { general: { scopeRef: "quota", windowId: "day", alternatives: ["fake/relief"] } } },
+      },
+    }));
+    const modelsPath = join(env.home, ".pi", "agent", "models.json");
+    const registry = JSON.parse(readFileSync(modelsPath, "utf8"));
+    registry.providers.fake.models.push({ ...registry.providers.fake.models[0], id: "relief" });
+    writeFileSync(modelsPath, JSON.stringify(registry));
+    const rpc = startRpc({ ...env, port });
+    const start = requests.length;
+    try {
+      lastDimoutInspectReport = undefined;
+      await rpc.userTurn("dimout-live-inspect-marker");
+      assert.match(lastDimoutInspectReport ?? "", /Dimout live observations \(evaluated, not dispatched; current eligibility unknown\): 1\/1 tiers/);
+      assert.match(lastDimoutInspectReport ?? "", /general: would_prefer\/pressure_reached/);
+      assert.match(lastDimoutInspectReport ?? "", /source manual \(declared, revision 1\)/);
+      assert.match(lastDimoutInspectReport ?? "", /1 evaluated alternatives \(showing 1\): fake\/relief/);
+      assert.deepEqual(requests.slice(start).map(({ model }) => model), ["agentconfig", "agentconfig"]);
+      assert.equal(rpc.records.some((row) => row.type === "extension_ui_request" && row.method === "setWidget" && row.key === "bifrost-dimout"), false);
+      const closed = await rpc.close();
+      assert.equal(closed.violations, "");
+    } finally {
+      await rpc.close();
+      requests.splice(start);
+      rmSync(env.home, { recursive: true, force: true });
+      rmSync(env.work, { recursive: true, force: true });
+    }
+  });
 
   it("checks in RPC but refuses apply without a complete-review host contract", async () => {
     const env = fixture(port);
