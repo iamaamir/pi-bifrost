@@ -203,9 +203,9 @@ function piEnvironment(home, port) {
   };
 }
 
-function startRpc({ home, work, port, timeoutMs = 60_000 }) {
+function startRpc({ home, work, port, timeoutMs = 60_000, model = "fake/agentconfig" }) {
   // Tools stay enabled: the scripted model must be able to call bifrost_config.
-  const child = spawn(PI, ["-e", EXTENSION, "--approve", "--mode", "rpc", "--no-session", "--model", "fake/agentconfig"], {
+  const child = spawn(PI, ["-e", EXTENSION, "--approve", "--mode", "rpc", "--no-session", "--model", model], {
     cwd: work,
     stdio: ["pipe", "pipe", "pipe"],
     env: piEnvironment(home, port),
@@ -347,51 +347,59 @@ async function jsonReport(preview, liveStderr, deadlineMs = 15_000) {
   return JSON.parse(line.slice("[bifrost-json] ".length));
 }
 
+async function assertDimoutInspect(port, model) {
+  const env = fixture(port);
+  const configPath = join(env.work, ".pi", "bifrost.json");
+  const now = Date.now();
+  writeFileSync(configPath, JSON.stringify({
+    schemaVersion: 2, enabled: true, default: "general", strategy: "first", dimoutWidget: false,
+    classifier: { enabled: false }, debug: { enabled: false },
+    models: { general: ["fake/agentconfig", "fake/relief"] },
+    rules: [{ pattern: "dimout-live-inspect-marker", model: "general" }],
+    economics: {
+      mode: "observe", admission: [], scopes: { quota: { kind: "model", model: "fake/agentconfig" } },
+      sources: [{ id: "manual", scopeRef: "quota", authority: "declared" }],
+      observations: [{ sourceId: "manual", scopeRef: "quota", billing: "subscription", observedAt: now - 1, expiresAt: now + 600_000, revision: 1,
+        windows: [{ id: "day", period: { id: "p1", sequence: 1 }, unit: "ratio", remaining: 0.2 }] }],
+      dimout: { tiers: { general: { scopeRef: "quota", windowId: "day", alternatives: ["fake/relief"] } } },
+    },
+  }));
+  const modelsPath = join(env.home, ".pi", "agent", "models.json");
+  const registry = JSON.parse(readFileSync(modelsPath, "utf8"));
+  registry.providers.fake.models.push({ ...registry.providers.fake.models[0], id: "relief" });
+  writeFileSync(modelsPath, JSON.stringify(registry));
+  const rpc = startRpc({ ...env, port, model });
+  const start = requests.length;
+  try {
+    lastDimoutInspectReport = undefined;
+    await rpc.userTurn("dimout-live-inspect-marker");
+    assert.match(lastDimoutInspectReport ?? "", /Dimout live observations \(evaluated, not dispatched; current eligibility unknown\): 1\/1 tiers/);
+    assert.match(lastDimoutInspectReport ?? "", /general: would_prefer\/pressure_reached/);
+    assert.match(lastDimoutInspectReport ?? "", /source manual \(declared, revision 1\)/);
+    assert.match(lastDimoutInspectReport ?? "", /1 evaluated alternatives \(showing 1\): \["fake\/relief"\]/);
+    assert.deepEqual(requests.slice(start).map(({ model }) => model), ["agentconfig", "agentconfig"]);
+    assert.equal(rpc.records.some((row) => row.type === "extension_ui_request" && row.method === "setWidget" && row.key === "bifrost-dimout"), false);
+    const closed = await rpc.close();
+    assert.equal(closed.violations, "");
+  } finally {
+    await rpc.close();
+    requests.splice(start);
+    rmSync(env.home, { recursive: true, force: true });
+    rmSync(env.work, { recursive: true, force: true });
+  }
+}
+
 describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }, () => {
   let port;
   before(async () => { port = await startFakeProvider(); });
   after(async () => { await new Promise((resolve) => server?.close(resolve)); });
 
   it("exposes the actual hidden Dimout observation to the agent without extra model selection", async () => {
-    const env = fixture(port);
-    const configPath = join(env.work, ".pi", "bifrost.json");
-    const now = Date.now();
-    writeFileSync(configPath, JSON.stringify({
-      schemaVersion: 2, enabled: true, default: "general", strategy: "first", dimoutWidget: false,
-      classifier: { enabled: false }, debug: { enabled: false },
-      models: { general: ["fake/agentconfig", "fake/relief"] },
-      rules: [{ pattern: "dimout-live-inspect-marker", model: "general" }],
-      economics: {
-        mode: "observe", admission: [], scopes: { quota: { kind: "model", model: "fake/agentconfig" } },
-        sources: [{ id: "manual", scopeRef: "quota", authority: "declared" }],
-        observations: [{ sourceId: "manual", scopeRef: "quota", billing: "subscription", observedAt: now - 1, expiresAt: now + 600_000, revision: 1,
-          windows: [{ id: "day", period: { id: "p1", sequence: 1 }, unit: "ratio", remaining: 0.2 }] }],
-        dimout: { tiers: { general: { scopeRef: "quota", windowId: "day", alternatives: ["fake/relief"] } } },
-      },
-    }));
-    const modelsPath = join(env.home, ".pi", "agent", "models.json");
-    const registry = JSON.parse(readFileSync(modelsPath, "utf8"));
-    registry.providers.fake.models.push({ ...registry.providers.fake.models[0], id: "relief" });
-    writeFileSync(modelsPath, JSON.stringify(registry));
-    const rpc = startRpc({ ...env, port });
-    const start = requests.length;
-    try {
-      lastDimoutInspectReport = undefined;
-      await rpc.userTurn("dimout-live-inspect-marker");
-      assert.match(lastDimoutInspectReport ?? "", /Dimout live observations \(evaluated, not dispatched; current eligibility unknown\): 1\/1 tiers/);
-      assert.match(lastDimoutInspectReport ?? "", /general: would_prefer\/pressure_reached/);
-      assert.match(lastDimoutInspectReport ?? "", /source manual \(declared, revision 1\)/);
-      assert.match(lastDimoutInspectReport ?? "", /1 evaluated alternatives \(showing 1\): fake\/relief/);
-      assert.deepEqual(requests.slice(start).map(({ model }) => model), ["agentconfig", "agentconfig"]);
-      assert.equal(rpc.records.some((row) => row.type === "extension_ui_request" && row.method === "setWidget" && row.key === "bifrost-dimout"), false);
-      const closed = await rpc.close();
-      assert.equal(closed.violations, "");
-    } finally {
-      await rpc.close();
-      requests.splice(start);
-      rmSync(env.home, { recursive: true, force: true });
-      rmSync(env.work, { recursive: true, force: true });
-    }
+    await assertDimoutInspect(port, "fake/agentconfig");
+  });
+
+  it("exposes actual Auto Dimout observation without changing dispatch", async () => {
+    await assertDimoutInspect(port, "bifrost/auto");
   });
 
   it("checks in RPC but refuses apply without a complete-review host contract", async () => {
@@ -480,4 +488,23 @@ describe("config agent sign-in evidence", { concurrency: 1, timeout: 180_000 }, 
     assert.notEqual(proof.red.code, 0);
     assert.equal(proof.restored.code, 0);
   });
+});
+
+it("fault control: ambiguous Dimout report turns the named assertion RED", { timeout: 180_000 }, async () => {
+  const testName = "keeps Dimout alternative arrays distinguishable in agent text";
+  const proof = await runControlledFault({
+    root: ROOT,
+    testFile: "tests/config-agent.test.ts",
+    targetFile: "config-agent-report.ts",
+    testName,
+    expectedRed: testName,
+    mutation(source) {
+      const needle = "JSON.stringify(record.alternativeIds)";
+      assert.ok(source.includes(needle));
+      return source.replace(needle, 'record.alternativeIds.join(", ")');
+    },
+  });
+  assert.equal(proof.baseline.code, 0);
+  assert.notEqual(proof.red.code, 0);
+  assert.equal(proof.restored.code, 0);
 });

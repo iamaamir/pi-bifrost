@@ -160,6 +160,17 @@ it("uses truthful percentages, arbitrary windows and unambiguous identities", (t
   state.resetAll();
 });
 
+it("escapes Unicode line separators without confusing literal escapes", () => {
+  const state = createDimoutObservations(() => 1000);
+  const ctx = context({}, "session");
+  const keys = ["q/a\u2028b", "q/a\u2029b", "q/a\\u{2028}b", "q/a\\u{2029}b"];
+  state.update(ctx, 1, "routine", pressure(1, 100_000, keys), authorized);
+  assert.deepEqual(state.inspect(ctx, 1).observations[0]?.alternativeIds, [
+    "q/a\\u{2028}b", "q/a\\u{2029}b", "q/a\\u{5c}u{2028}b", "q/a\\u{5c}u{2029}b",
+  ]);
+  state.resetAll();
+});
+
 it("hides superseded evidence without rearming a pressure episode", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
   const state = createDimoutObservations(), manager = {}, { ui, calls } = fakeUI();

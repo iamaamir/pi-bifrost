@@ -1321,7 +1321,7 @@ def capture(
                 if required not in visible:
                     raise AssertionError(f"narrow native recovery lost {required!r}: {visible}")
 
-        if name == "dimout-observe":
+        if name in ("dimout-observe", "dimout-observe-narrow"):
             visible = " ".join(" ".join(screen.lines()).split())
             for required in ("Dimout · Allowance pressure · Observe", "quota · day · 25% threshold", "20% left", "fake/classifier", "Source: manual/declared", "Model selection unchanged.", "Preview protection for approval."):
                 if required not in visible:
@@ -1358,6 +1358,40 @@ def capture(
         assert_no_network_violations(home)
         txt_path.write_text("\n".join(screen.lines()) + "\n")
         screen.draw(png_path)
+        if name == "dimout-observe":
+            # No input after the visible capture: the native timer must clear
+            # the widget while the editor remains idle.
+            time.sleep(31)
+            idle = Screen(*size)
+            idle.parse(log_path.read_text(errors="ignore"))
+            if "Dimout · Allowance pressure" in " ".join(idle.lines()):
+                raise AssertionError("Dimout widget survived its idle deadline")
+            idle.draw(OUT / "dimout-observe-expired.png")
+            assert_no_network_violations(home)
+        if name == "dimout-observe-narrow":
+            # Reload while the first widget is live. The new configuration
+            # generation owns neither its presentation nor its episode latch.
+            send(master, "/bifrost reload\r")
+            time.sleep(1.5)
+            wait_stable(log_path)
+            reloaded = Screen(*size)
+            reloaded.parse(log_path.read_text(errors="ignore"))
+            if "Dimout · Allowance pressure" in " ".join(reloaded.lines()):
+                raise AssertionError("config replacement retained the old Dimout widget")
+            reloaded.draw(OUT / "dimout-observe-reloaded.png")
+            next_before = fake_stats(FAKE_PORT)
+            send(master, "dimout pressure witness\r")
+            wait_for_model_attempts(FAKE_PORT, next_before["attempts"], ("healthy",))
+            wait_stable(log_path)
+            next_screen = Screen(*size)
+            next_screen.parse(log_path.read_text(errors="ignore"))
+            if "Dimout · Allowance pressure" not in " ".join(next_screen.lines()):
+                raise AssertionError("new config generation did not present a fresh Dimout observation")
+            next_routes = [entry["model"] for entry in fake_stats(FAKE_PORT)["stats"][len(next_before["stats"]):]
+                           if entry["kind"] == "generation"]
+            if next_routes != ["healthy"]:
+                raise AssertionError(f"Dimout reload changed dispatch: {next_routes}")
+            assert_no_network_violations(home)
         if native_cancel:
             # Keep the cancellation screenshot, then prove the editor accepts a
             # fresh turn and the cancelled alternate did not become an anchor.
@@ -1406,27 +1440,27 @@ def main() -> int:
         print(f"[ui-smoke] using pinned Pi {version}")
         if version != "1.4.0":
             raise AssertionError(f"expected pinned Pi 1.4.0, got {version}")
+        dimout_observe_config = {
+            "schemaVersion": 2, "strategy": "first",
+            "models": {"general": ["fake/healthy", "fake/classifier"]},
+            "rules": [{"pattern": "dimout pressure witness", "model": "general"}],
+            "economics": {
+                "mode": "observe", "admission": [],
+                "scopes": {"quota": {"kind": "model", "model": "fake/healthy"}},
+                "sources": [{"id": "manual", "scopeRef": "quota", "authority": "declared"}],
+                "observations": [{
+                    "sourceId": "manual", "scopeRef": "quota", "billing": "subscription",
+                    "observedAt": int(time.time() * 1000) - 1000, "expiresAt": int(time.time() * 1000) + 600000, "revision": 1,
+                    "windows": [{"id": "day", "period": {"id": "p1", "sequence": 1}, "unit": "ratio", "remaining": 0.2}],
+                }],
+                "dimout": {"tiers": {"general": {"scopeRef": "quota", "windowId": "day", "alternatives": ["fake/classifier"]}}},
+            },
+        }
         captures = [
         ("startup", True, []),
-        (
-            "dimout-observe", True, [(0.5, "dimout pressure witness\r")],
-            {
-                "schemaVersion": 2, "strategy": "first",
-                "models": {"general": ["fake/healthy", "fake/classifier"]},
-                "rules": [{"pattern": "dimout pressure witness", "model": "general"}],
-                "economics": {
-                    "mode": "observe", "admission": [],
-                    "scopes": {"quota": {"kind": "model", "model": "fake/healthy"}},
-                    "sources": [{"id": "manual", "scopeRef": "quota", "authority": "declared"}],
-                    "observations": [{
-                        "sourceId": "manual", "scopeRef": "quota", "billing": "subscription",
-                        "observedAt": int(time.time() * 1000) - 1000, "expiresAt": int(time.time() * 1000) + 600000, "revision": 1,
-                        "windows": [{"id": "day", "period": {"id": "p1", "sequence": 1}, "unit": "ratio", "remaining": 0.2}],
-                    }],
-                    "dimout": {"tiers": {"general": {"scopeRef": "quota", "windowId": "day", "alternatives": ["fake/classifier"]}}},
-                },
-            },
-        ),
+        ("dimout-observe", True, [(0.5, "dimout pressure witness\r")], dimout_observe_config),
+        ("dimout-observe-narrow", True, [(0.5, "dimout pressure witness\r")], dimout_observe_config,
+         [], False, False, True, None, None, False, (60, 24)),
         ("fresh-physical", True, [(1.0, "quick show fresh setup works\r"), (1.0, "/bifrost inspect\r")], None, [], False, True, False, ["healthy"]),
         ("fresh-auto", True, [(1.0, "quick show fresh setup works\r")], None, [], False, True, True, ["healthy"]),
         (

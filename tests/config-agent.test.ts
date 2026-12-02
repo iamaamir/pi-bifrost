@@ -295,6 +295,30 @@ function applyParams(details: ConfigAgentCheckResult, params: Record<string, unk
 }
 
 describe("agent-facing configuration inspection", () => {
+  it("keeps Dimout alternative arrays distinguishable in agent text", async () => {
+    const harness = freshHarness();
+    try {
+      const details = detailsOf<ConfigAgentInspectResult>(await harness.run({ operation: "inspect" }));
+      const arrays = [["q/a, q/b", "q/c"], ["q/a", "q/b, q/c"], ['q/"quoted"', "q/\\u{2028}"]];
+      for (const alternativeIds of arrays) {
+        const text = reportText({ ...details, dimoutObservation: {
+          state: "evaluated", total: 1, observations: [{
+            tier: "routine", generation: 1, recordedAt: 1000, status: "would_prefer", reason: "pressure_reached",
+            validity: "within_evidence_deadline", alternativeCount: 2, alternativeIds,
+            evidence: {
+              evaluatedAt: 1000, observedAt: 900, oldestObservedAt: 900, scopeRef: "quota", windowId: "day",
+              periodId: "p1", periodSequence: 1, sourceId: "manual", revision: 1, authority: "declared",
+              ratio: 0.2, threshold: 0.25, validUntil: 2000,
+            },
+          }],
+        } });
+        const line = text.split("\n").find((entry) => entry.includes("2 evaluated alternatives (showing 2): "));
+        assert.equal(line?.trim(), `2 evaluated alternatives (showing 2): ${JSON.stringify(alternativeIds)}`);
+      }
+    } finally {
+      harness.cleanup();
+    }
+  });
   it("checks and applies the host-only Dimout presentation flag through existing approval", async () => {
     const harness = freshHarness();
     try {

@@ -56,3 +56,12 @@ it("attaches exact observed pressure evidence with an exclusive age/reset deadli
   assert.equal(reset.evidence?.validUntil, 180);
   assert.deepEqual(evaluate({ mode: "observe", maxAgeMs: 20, now: 121 }), { status: "neutral", reason: "stale_fact" });
 });
+
+it("expires observation evidence at a future accepted source transition", () => {
+  const before = evaluate({ mode: "observe", now: 109 });
+  assert.ok(before.status === "would_prefer");
+  assert.equal(before.evidence?.validUntil, 110);
+  const at = evaluate({ mode: "observe", now: 110 });
+  assert.ok(at.status === "would_prefer");
+  assert.equal(at.evidence?.validUntil, 180);
+});
