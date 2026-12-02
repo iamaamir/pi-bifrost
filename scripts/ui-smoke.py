@@ -733,7 +733,7 @@ def spawn_pi(
             "TERM": "xterm-256color",
             "COLORTERM": "truecolor",
         })
-        return spawn_anchor(
+        capture = spawn_anchor(
             [
                 PI,
                 "-e",
@@ -754,15 +754,18 @@ def spawn_pi(
             master=master,
         )
     except BaseException:
-        # Both ends of the PTY are closed here, including setup failures before
-        # the launch, so a failed capture cannot leak its device.
+        # No process started, so nothing else can read or close the master:
+        # both ends of the PTY belong to this failed launch.
         with suppress(OSError):
             os.close(master)
+        raise
+    finally:
+        # The child holds the only other copy of the slave. The parent's copy
+        # must close on every path, or the reader never sees EOF and repeated
+        # captures accumulate devices and blocked reader threads.
         with suppress(OSError):
             os.close(slave)
-        raise
-    with suppress(OSError):
-        os.close(slave)
+    return capture
 
 
 def group_members(pgid: int) -> list[int] | None:

@@ -231,10 +231,16 @@ finally:
 `;
 
 // Records each command as it is sent, with the process liveness observed at
-// that moment. This is the TERM witness: the descendant must still be alive
-// when SIGTERM is sent, and a SIGKILL must follow, so dropping SIGTERM cannot
-// pass by relying on the escalation.
+// that moment. This is the TERM witness: both processes must be alive when
+// SIGTERM is sent, and the leader must already be gone while the descendant is
+// still alive when SIGKILL is sent. `drop-term` is the discriminating control:
+// it removes the anchor's own sweep, which cleanup cannot otherwise detect
+// because the SIGKILL escalation still stops the group.
 const LEADER_EXITS_DRIVER = `
+mode = sys.argv[3] if len(sys.argv) > 3 else "sweep"
+if mode == "drop-term":
+    ui.ANCHOR = ui.ANCHOR.replace("sweep(signal.SIGTERM)", "pass")
+    assert "sweep(signal.SIGTERM)" not in ui.ANCHOR
 workspace = tempfile.mkdtemp(prefix="ui-smoke-test-")
 leader_marker = os.path.join(workspace, "leader")
 child_marker = os.path.join(workspace, "child")
@@ -612,6 +618,74 @@ finally:
     teardown(workspace, capture)
 `;
 
+// The launch boundary owns the PTY: a successful start keeps the master for the
+// caller and closes the parent's slave, while a launch that raised closes both.
+// The stub is the launch itself; the PTY is real, so descriptor ownership is
+// what is measured.
+const SPAWN_PI_DESCRIPTOR_DRIVER = `
+workspace = tempfile.mkdtemp(prefix="ui-smoke-test-")
+agent_dir = pathlib.Path(workspace) / ".pi" / "agent"
+log = pathlib.Path(workspace) / "pi.log"
+ui.PI = sys.executable
+ui.FAKE_PORT = 1
+seen = {}
+
+
+def launch_ok(command, stdio, **kwargs):
+    seen["slave"] = stdio[0]
+    seen["master"] = kwargs["master"]
+    return ui.CaptureProcess(
+        anchor=None, pgid=os.getpid(), control=-1, master=kwargs["master"], owned=True
+    )
+
+
+def open_fds():
+    probe = "/proc/self/fd" if os.path.exists("/proc/self/fd") else "/dev/fd"
+    return len(os.listdir(probe))
+
+
+try:
+    ui.spawn_anchor = launch_ok
+    before = open_fds()
+    masters = []
+    slaves_open = []
+    first = ui.spawn_pi(log, pathlib.Path(workspace), agent_dir)
+    slave_closed = closed(seen["slave"])
+    master_retained = first.master == seen["master"] and not closed(first.master)
+    for _ in range(16):
+        masters.append(ui.spawn_pi(log, pathlib.Path(workspace), agent_dir).master)
+        slaves_open.append(not closed(seen["slave"]))
+    growth = open_fds() - before
+
+    def launch_fails(command, stdio, **kwargs):
+        seen["fail_slave"] = stdio[0]
+        seen["fail_master"] = kwargs["master"]
+        raise RuntimeError("exec failed")
+
+    ui.spawn_anchor = launch_fails
+    error = None
+    try:
+        ui.spawn_pi(log, pathlib.Path(workspace), agent_dir)
+    except RuntimeError as exc:
+        error = str(exc)
+    failure_closed = closed(seen["fail_slave"]) and closed(seen["fail_master"])
+    for fd in masters:
+        with suppress(OSError):
+            os.close(fd)
+    with suppress(OSError):
+        os.close(first.master)
+    print(json.dumps({
+        "slave_closed": slave_closed,
+        "master_retained": master_retained,
+        "slaves_leaked": slaves_open.count(True),
+        "fd_growth": growth,
+        "error": error,
+        "failure_closed": failure_closed,
+    }))
+finally:
+    shutil.rmtree(workspace, ignore_errors=True)
+`;
+
 // An unexpected exception inside stopping must be converted into the normal
 // failure result: descriptors closed, fixture preserved, path reported.
 const STOP_EXCEPTION_DRIVER = `
@@ -631,11 +705,13 @@ try:
         error = str(exc)
 finally:
     ui.stop_capture = original
+preserved = os.path.exists(workspace)
 print(json.dumps({
     "error": error,
-    "preserved": os.path.exists(workspace),
+    "preserved": preserved,
     "control_closed": closed(control),
 }))
+shutil.rmtree(workspace, ignore_errors=True)
 `;
 
 const NEVER_STARTED_DRIVER = `
@@ -790,10 +866,22 @@ describe("ui-smoke capture cleanup", () => {
     assert.equal(result.ok, true, result.detail);
     assert.equal(result.escalated, true, "a descendant ignoring SIGTERM must trigger SIGKILL");
     assert.deepEqual(result.observed.map((entry) => entry.command), ["t", "k"]);
+    assert.equal(result.observed[0].leader_alive, true, "SIGTERM must arrive while the leader is alive");
     assert.equal(result.observed[0].descendant_alive, true, "SIGTERM must arrive while the descendant is alive");
+    assert.equal(result.observed[1].leader_alive, false, "the leader must exit on SIGTERM before SIGKILL");
+    assert.equal(result.observed[1].descendant_alive, true, "the descendant must survive SIGTERM to require SIGKILL");
     assert.equal(result.leader_gone, true);
     assert.equal(result.descendant_gone, true, "the owned descendant must not outlive cleanup");
     assert.equal(result.fixture_removed, true, "the fixture is removed only after verified cleanup");
+  });
+
+  it("requires the anchor's own SIGTERM, not only the command sequence", () => {
+    const result = runDriver(LEADER_EXITS_DRIVER, LEADER_EXITS_DESCENDANT_IGNORES, { args: ["drop-term"] });
+    assert.equal(result.ok, true, result.detail);
+    assert.deepEqual(result.observed.map((entry) => entry.command), ["t", "k"]);
+    assert.equal(result.observed[1].leader_alive, true, "control: without an anchor-side SIGTERM the leader is alive before SIGKILL");
+    assert.equal(result.leader_gone, true, "SIGKILL still stops the group");
+    assert.equal(result.descendant_gone, true);
   });
 
   it("escalates when the leader itself ignores SIGTERM", () => {
@@ -887,6 +975,16 @@ describe("ui-smoke capture cleanup", () => {
     assert.equal(result.preserved, true);
     assert.equal(result.control_closed, true);
     assert.equal(result.leader_gone, true);
+  });
+
+  it("keeps the PTY master and closes the slave at the launch boundary", () => {
+    const result = runDriver(SPAWN_PI_DESCRIPTOR_DRIVER, NORMAL_CHILD);
+    assert.equal(result.slave_closed, true, "a successful launch must close the parent's slave");
+    assert.equal(result.master_retained, true, "the caller owns the master after launch");
+    assert.equal(result.slaves_leaked, 0, "repeated captures must not accumulate slaves");
+    assert.equal(result.fd_growth, 17, "one retained master per capture, and no slave, may remain open");
+    assert.equal(result.error, "exec failed");
+    assert.equal(result.failure_closed, true, "a failed launch closes both PTY ends");
   });
 
   it("reports an unexpected stop failure instead of escaping it", () => {
