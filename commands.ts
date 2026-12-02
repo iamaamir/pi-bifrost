@@ -478,7 +478,6 @@ export function syncBifrostModeStatus(ctx: ExtensionContext, state: BifrostModeS
     pinned: state.pinned,
     classifierEnabled: classifierEnablementFor(state, ctx).enabled,
     economicMode: state.config.economics?.mode,
-    dimoutEnabled: state.dimoutPolicy?.enabled,
     economicPolicyValid: state.economicPolicyValid,
   });
 }
@@ -3740,7 +3739,9 @@ function inspectReliabilityV2(state: BifrostState): ReliabilityV2InspectEvidence
 }
 
 function dimoutInspectLines(value?: EconomicInspectEvidence["dimout"]): string[] {
-  return value ? [`Dimout: ${value.enabled ? "enabled" : "disabled"} (${value.tierCount} configured tiers)`] : [];
+  if (!value) return [];
+  const state = value.enabled ? "enabled" : "disabled";
+  return [`Dimout: ${state} (${value.tierCount} configured tier${value.tierCount === 1 ? "" : "s"})`];
 }
 
 function dimoutInspectFields(policy?: DimoutPolicy): Pick<EconomicInspectEvidence, "dimout"> {

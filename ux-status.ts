@@ -13,7 +13,6 @@ export interface BifrostModeState {
   pinned: boolean;
   classifierEnabled: boolean;
   economicMode?: "observe" | "policy";
-  dimoutEnabled?: boolean;
   economicPolicyValid?: boolean;
 }
 
@@ -72,10 +71,7 @@ export function setBifrostWorkingMessage(ctx: ExtensionContext, message?: string
 }
 
 function economicStatus(state: BifrostModeState): string {
-  if (!state.economicMode) return "";
-  const reserve = ` · reserve ${state.economicMode}`;
-  if (state.dimoutEnabled === undefined) return reserve;
-  return state.dimoutEnabled ? ` · Dimout/reserve ${state.economicMode}` : ` · Dimout off · reserve ${state.economicMode}`;
+  return state.economicMode ? ` · reserve ${state.economicMode}` : "";
 }
 
 function modeLabel(state: BifrostModeState): { tone: "warning" | "success" | "error"; text: string } {
