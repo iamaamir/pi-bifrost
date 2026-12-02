@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BIFROST_COMMAND_OPTIONS, BIFROST_JSON_PREFIX, buildClassifierTestReport, buildPreviewFailure, buildPreviewReport, buildTracePreview, createCommandRouter, describeInitCommitFailure, initRecoveryCommand, log, nextClassifierConfig, parsePreviewArgs, renderPreviewReport, renderTracePreview, resolveTierDisplay, runBifrostCommand, serializePreviewReport, type BifrostPreviewSuccess } from "../commands.ts";
+import { BIFROST_COMMAND_OPTIONS, BIFROST_JSON_PREFIX, buildClassifierTestReport, buildPreviewFailure, buildPreviewReport, buildTracePreview, createCommandRouter, describeInitCommitFailure, initRecoveryCommand, log, nextClassifierConfig, parsePreviewArgs, renderPreviewReport, renderTracePreview, resolveTierDisplay, runBifrostCommand, serializePreviewReport, syncBifrostModeStatus, type BifrostPreviewSuccess } from "../commands.ts";
 import { makeModel, makePiClassifierModel, makeRegistry } from "./helpers.ts";
 import { buildRouteDecisionSummary, createPipeline } from "../classification-pipeline.ts";
 import { DEFAULT_THRESHOLD, lookupCache, touchCacheEntry, updateCache, type CacheEntry } from "../cache.ts";
@@ -4906,6 +4906,23 @@ describe("diagnostics commands", () => {
     assert.match(text, /source=manual-estimate scope=local authority=estimated freshness=current/);
     assert.match(text, /weekly:week-7\(reset\), monthly:month-2\(current\)/);
     assert.doesNotMatch(text, /\b(?:0\.1|0\.8)\b/);
+  });
+
+  it("shows reserve in the footer only when admission rules exist", () => {
+    const h = diagnosticHarness();
+    const state = h.state as unknown as { config: { economics?: { admission?: unknown[] } } };
+    const economics = { mode: "policy", scopes: {}, sources: [], admission: [] as unknown[], dimout: { enabled: true, tiers: {} } };
+    const footer = () => String(h.calls.filter((call) => call.kind === "status").at(-1)?.value ?? "");
+
+    state.config.economics = economics;
+    syncBifrostModeStatus(h.context as never, h.state as never);
+    assert.doesNotMatch(footer(), /reserve/);
+    assert.doesNotMatch(footer(), /Dimout/);
+
+    economics.admission = [{ id: "reserve", scopeRef: "local", windowId: "week", reserveRatio: 0.1, unknown: "ignore" }];
+    syncBifrostModeStatus(h.context as never, h.state as never);
+    assert.match(footer(), /reserve policy/);
+    assert.doesNotMatch(footer(), /Dimout/);
   });
 
   it("renders text labels for loaded config and local last-refresh age", async () => {

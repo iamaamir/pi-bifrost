@@ -779,7 +779,7 @@ async function assertDimoutAffinityAfterSuccess({ rpc, server, model, expectedMo
     [[expectedModel, true]], "only successful Auto dispatch can establish the relief anchor for an unpressured turn");
 }
 
-async function assertDimoutProviderDispatch({ server, model, stateVersion, enabled }) {
+async function assertDimoutProviderDispatch({ server, model, stateVersion, enabled, mode = "policy", bypass = false }) {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-dimout-dispatch-"));
   const home = join(scratch, "home");
   const work = join(scratch, "work");
@@ -804,7 +804,7 @@ async function assertDimoutProviderDispatch({ server, model, stateVersion, enabl
         rules: [{ pattern: `^${prompt}$`, model: "routine" }, { pattern: `^${DIMOUT_FOLLOWUP}$`, model: "unpressured" }],
         reliability: { enabled: true, stateVersion, retryOnAllowanceExhausted: false },
         economics: {
-          mode: "policy",
+          mode,
           scopes: { premium: { kind: "model", model: baseline } },
           sources: [{ id: "declared", scopeRef: "premium", authority: "declared" }],
           admission: [],
@@ -823,10 +823,11 @@ async function assertDimoutProviderDispatch({ server, model, stateVersion, enabl
       const migration = await rpc.prompt("/bifrost reliability migrate --fresh");
       assert.equal(migration.response.data.disposition, "handled");
     }
-    const turn = await rpc.userTurn(prompt);
+    const turn = await rpc.userTurn(bypass ? `routine ${prompt}` : prompt);
     assert.equal(turn.response.data.disposition, "started", turn.stderr);
     const after = await fakeStats(server.port);
-    const expectedModel = enabled ? relief : baseline;
+    const applied = enabled && mode === "policy" && !bypass;
+    const expectedModel = applied ? relief : baseline;
     const promptDigest = createHash("sha256").update(prompt).digest("hex");
     const attempts = after.stats.slice(before.stats.length).map(({ kind, provider, model, userMessageDigest, completed }) =>
       [kind, `${provider}/${model}`, userMessageDigest, completed]);
@@ -836,7 +837,7 @@ async function assertDimoutProviderDispatch({ server, model, stateVersion, enabl
       .filter((record) => record.type === "extension_ui_request" && record.method === "notify")
       .map((record) => String(record.message ?? ""))
       .join("\n");
-    if (enabled) {
+    if (applied) {
       assert.match(notices, /Dimout: selection pool limited to 1 eligible alternative/);
     } else {
       assert.doesNotMatch(notices, /Dimout:/);
@@ -858,17 +859,25 @@ async function assertDimoutProviderDispatch({ server, model, stateVersion, enabl
   }
 }
 
+const DIMOUT_DISPATCH_ROUTES = [
+  { route: "V1 physical", model: "fake/dimout-fallback", stateVersion: 1 },
+  { route: "V1 Auto", model: "bifrost/auto", stateVersion: 1 },
+  { route: "V2 Auto", model: "bifrost/auto", stateVersion: 2 },
+];
+
 function registerDimoutDispatchTests(getServer) {
-  for (const { route, model, stateVersion } of [
-    { route: "V1 physical", model: "fake/dimout-fallback", stateVersion: 1 },
-    { route: "V1 Auto", model: "bifrost/auto", stateVersion: 1 },
-    { route: "V2 Auto", model: "bifrost/auto", stateVersion: 2 },
-  ]) {
+  for (const { route, model, stateVersion } of DIMOUT_DISPATCH_ROUTES) {
     for (const enabled of [true, false]) {
       it(`Dimout dispatch in ${route} uses ${enabled ? "listed relief" : "baseline when disabled"} for a classified tier`, async () => {
         await assertDimoutProviderDispatch({ server: getServer(), model, stateVersion, enabled });
       });
     }
+    it(`Dimout dispatch in ${route} keeps observe quiet`, async () => {
+      await assertDimoutProviderDispatch({ server: getServer(), model, stateVersion, enabled: true, mode: "observe" });
+    });
+    it(`Dimout dispatch in ${route} keeps a forced-tier bypass quiet`, async () => {
+      await assertDimoutProviderDispatch({ server: getServer(), model, stateVersion, enabled: true, bypass: true });
+    });
   }
 }
 

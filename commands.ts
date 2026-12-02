@@ -477,7 +477,8 @@ export function syncBifrostModeStatus(ctx: ExtensionContext, state: BifrostModeS
     enabled: state.enabled,
     pinned: state.pinned,
     classifierEnabled: classifierEnablementFor(state, ctx).enabled,
-    economicMode: state.config.economics?.mode,
+    // The footer label is "reserve"; Dimout or billing preference alone is not a reserve.
+    economicMode: state.config.economics?.admission?.length ? state.config.economics.mode : undefined,
     economicPolicyValid: state.economicPolicyValid,
   });
 }

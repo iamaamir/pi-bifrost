@@ -309,7 +309,7 @@ function dimoutPreviewLines(dimout: ConfigAgentPreviewResult["cases"][number]["d
   const count = dimout.alternativeCount ?? 0;
   const alternatives = `${count} eligible alternative${count === 1 ? "" : "s"}`;
   const effect = dimout.status === "would_prefer"
-    ? `pressure reached; ${alternatives}; observe keeps selection unchanged`
+    ? `pressure reached; ${alternatives}; observe leaves selection unchanged`
     : dimout.status === "preferred"
       ? `pressure reached; selection pool limited to ${alternatives}`
       : `not applied (${dimout.reason.replaceAll("_", " ")})`;
