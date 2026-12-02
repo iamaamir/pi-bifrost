@@ -65,7 +65,7 @@ describe("configure-bifrost skill packaging", () => {
     const description = fields.description!.toLowerCase();
     for (const phrase of [
       "bifrost", "routing", "tiers", "available models", "cost", "quality",
-      "multi-agent", "subscription", "workflow", "routing config",
+      "multi-agent", "subscription", "workflow", "routing config", "dimout", "allowance readings",
     ]) {
       assert.match(description, new RegExp(phrase), `description is missing "${phrase}"`);
     }

@@ -57,6 +57,7 @@ interface HarnessOptions {
   readonly legacyClassifierEnabled?: boolean;
   readonly classifierSessionOverride?: boolean;
   readonly runtimeStateIssue?: "invalid-json";
+  readonly now?: () => number;
 }
 
 function freshHarness(options: HarnessOptions = {}) {
@@ -151,6 +152,7 @@ function freshHarness(options: HarnessOptions = {}) {
   const tool = createBifrostConfigTool({
     extensionDir,
     render: reportText,
+    ...(options.now ? { now: options.now } : {}),
     reload: () => {
       reloadCalls += 1;
       return reloadResult;
@@ -1820,51 +1822,59 @@ describe("preview is offline, deterministic, and non-mutating", () => {
     }
   });
 
-  for (const [mode, enabled, expectedStatus, expectedModel] of [
-    ["policy", true, "preferred", "alpha/strong"],
-    ["observe", true, "would_prefer", "beta/code"],
-    ["policy", false, "neutral", "beta/code"],
-  ] as const) it(`explains ${mode}/${enabled} Dimout in agent preview`, async () => {
-    const harness = freshHarness();
-    const now = Date.now();
+  for (const [mode, enabled, now, expectedStatus, expectedReason, expectedModel, expectedText] of [
+    ["observe", true, 1500, "would_prefer", "pressure_reached", "p/premium",
+      "Dimout: pressure reached; 1 eligible alternative; observe leaves selection unchanged"],
+    ["policy", true, 1500, "preferred", "pressure_reached", "q/standard",
+      "Dimout: pressure reached; selection pool limited to 1 eligible alternative"],
+    ["policy", true, 1999, "preferred", "pressure_reached", "q/standard",
+      "Dimout: pressure reached; selection pool limited to 1 eligible alternative"],
+    ["policy", true, 2000, "neutral", "stale_fact", "p/premium",
+      "Dimout: not applied (stale fact)"],
+    ["policy", false, 1500, "neutral", "disabled", "p/premium",
+      "Dimout: not applied (disabled)"],
+  ] as const) it(`explains ${mode}/${enabled} Dimout in agent preview at ${now}`, async () => {
+    const example = JSON.parse(readFileSync(new URL("../examples/economic-dimout.json", import.meta.url), "utf-8")) as BifrostConfig;
+    assert.ok(example.economics?.dimout);
+    const harness = freshHarness({
+      now: () => now,
+      available: [makeModel("p", "premium"), makeModel("q", "standard")],
+      probeModels: () => { throw new Error("offline preview must not probe"); },
+    });
     try {
+      const before = harness.readFile(".pi/bifrost.json");
       const details = detailsOf<ConfigAgentPreviewResult>(await harness.run({
         operation: "preview",
         candidate: {
-          schemaVersion: 2,
-          default: "implement",
-          strategy: "first",
-          models: { implement: ["beta/code", "alpha/strong"] },
-          classifier: { enabled: false },
-          rules: [{ pattern: "implement", model: "implement" }],
+          ...example,
           economics: {
-            mode, admission: [],
-            scopes: { premium: { kind: "model", model: "beta/code" } },
-            sources: [{ id: "manual", scopeRef: "premium", authority: "declared" }],
-            dimout: { enabled, tiers: { implement: { scopeRef: "premium", windowId: "day", alternatives: ["alpha/strong"] } } },
-            observations: [{ sourceId: "manual", scopeRef: "premium", billing: "subscription", observedAt: now - 1,
-              expiresAt: now + 60_000, revision: 1, windows: [{ id: "day", period: { id: "p1", sequence: 1 }, unit: "ratio", remaining: 0.1 }] }],
+            ...example.economics,
+            mode,
+            ...(enabled ? {} : { dimout: { ...example.economics.dimout, enabled: false } }),
           },
         },
-        prompts: ["please implement this", "implement please implement this"],
+        prompts: ["please handle this routine task", "routine please handle this task"],
       }));
+      assert.equal(details.status, "ok", JSON.stringify(details.issues));
+      assert.equal(details.cases.length, 2);
+      assert.equal(details.cases[0]?.decidedBy, "regex_rule");
       assert.equal(details.cases[0]?.selected, expectedModel, JSON.stringify(details.notes));
       assert.equal(details.cases[0]?.dimout?.status, expectedStatus);
-      assert.equal(details.cases[1]?.selected, "beta/code");
+      assert.equal(details.cases[0]?.dimout?.reason, expectedReason);
+      assert.equal(details.cases[1]?.decidedBy, "inline_tier_prefix");
+      assert.equal(details.cases[1]?.selected, "p/premium");
       assert.equal(details.cases[1]?.dimout?.status, "neutral");
       assert.equal(details.tiers[0]?.dimout?.status, "neutral");
       const rendered = reportText(details);
-      const expectedText = {
-        preferred: "Dimout: pressure reached; selection pool limited to 1 eligible alternative",
-        would_prefer: "Dimout: pressure reached; 1 eligible alternative; observe leaves selection unchanged",
-        neutral: "Dimout: not applied (disabled)",
-      }[expectedStatus];
       assert.ok(rendered.includes(expectedText), rendered);
       assert.doesNotMatch(rendered, /Dimout: (?:neutral|would_prefer|preferred)/);
       assert.match(rendered, /forced-tier inventory bypass/);
       assert.match(rendered, /authored facts only/);
       assert.doesNotMatch(JSON.stringify(details.cases[0]?.dimout), /manual|premium|remaining/);
       assert.equal(harness.classifyCalls(), 0);
+      assert.equal(harness.probeCalls().length, 0);
+      assert.equal(harness.reloadCalls(), 0);
+      assert.equal(harness.readFile(".pi/bifrost.json"), before);
     } finally { harness.cleanup(); }
   });
 
