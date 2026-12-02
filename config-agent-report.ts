@@ -59,12 +59,27 @@ function boundedWithTail(lines: readonly string[], tail: readonly string[]): str
   return [...lines.slice(0, room), `... ${lines.length - room} more line(s)`, ...tail];
 }
 
+type Observation = NonNullable<ConfigAgentInspectResult["dimoutObservation"]>["observations"][number];
+
+function observationLines(record: Observation): string[] {
+  const lines = [
+    `${record.tier}: ${record.status}/${record.reason}; generation ${record.generation}; recorded ${new Date(record.recordedAt).toISOString()}; ${record.validity}`,
+  ];
+  const evidence = record.evidence;
+  if (evidence) lines.push(
+    `  source ${evidence.sourceId} (${evidence.authority}, revision ${evidence.revision}), scope ${evidence.scopeRef}, window ${evidence.windowId}, period ${evidence.periodId}/${evidence.periodSequence}`,
+    `  ratio ${evidence.ratio} remaining vs ${evidence.threshold} threshold; evidence until ${new Date(evidence.validUntil).toISOString()}`,
+    `  ${record.alternativeCount} evaluated alternatives (showing ${record.alternativeIds.length}): ${record.alternativeIds.join(", ")}`,
+  );
+  return lines;
+}
+
 function dimoutObservationLines(report: ConfigAgentInspectResult["dimoutObservation"]): string[] {
   if (!report) return [];
   if (report.state === "not_evaluated") return ["Dimout live observation: no retained evaluation for this session."];
   return [
     `Dimout live observations (evaluated, not dispatched; current eligibility unknown): ${report.observations.length}/${report.total} tiers`,
-    ...report.observations.map((record) => `${record.tier}: ${record.status}/${record.reason}; generation ${record.generation}; recorded ${new Date(record.recordedAt).toISOString()}; ${record.validity}${record.evidence ? `; source ${record.evidence.sourceId} (${record.evidence.authority}, revision ${record.evidence.revision}), scope ${record.evidence.scopeRef}, window ${record.evidence.windowId}, period ${record.evidence.periodId}/${record.evidence.periodSequence}; ratio ${record.evidence.ratio} remaining vs ${record.evidence.threshold} threshold; evidence until ${new Date(record.evidence.validUntil).toISOString()}; ${record.alternativeCount} evaluated alternatives (showing ${record.alternativeIds.length}): ${record.alternativeIds.join(", ")}` : ""}`),
+    ...report.observations.flatMap(observationLines),
     "Use candidate preview to evaluate proposed policy. Policy mode also activates configured reserves and billing preferences; obtain approval.",
   ];
 }

@@ -2779,9 +2779,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     try {
       dimoutObservations.expire();
       if (generation === undefined || !dimoutGenerationCurrent(generation, signal) || !dimoutGenerationCurrent(generation, ctx.signal) || !current()) return;
-      if (state.economicPolicy?.mode !== "observe" || routingPolicyInvalid(state) || !resolution.primary.dimout) return;
-      dimoutObservations.update(ctx.sessionManager, ctx.sessionManager.getSessionId(), generation, resolution.requestedTier,
-        resolution.primary.dimout, ctx.mode === "tui" && ctx.hasUI && (state.config.dimoutWidget === undefined || state.config.dimoutWidget === true) ? ctx.ui : undefined);
+      const projection = resolution.primary.dimout;
+      if (state.economicPolicy?.mode !== "observe" || routingPolicyInvalid(state) || !projection) return;
+      const { dimoutWidget = true } = state.config;
+      const ui = ctx.mode === "tui" && ctx.hasUI && dimoutWidget === true ? ctx.ui : undefined;
+      dimoutObservations.update(ctx.sessionManager, ctx.sessionManager.getSessionId(), generation, resolution.requestedTier, projection, ui);
     } catch { /* observational effects must never stop routing */ }
   }
 

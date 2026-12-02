@@ -88,6 +88,49 @@ function scriptedPreviewCall(response) {
   });
 }
 
+function scriptedDimoutInspect(response, messages, text) {
+  if (text.includes("--- bifrost configuration ---")) {
+    lastDimoutInspectReport = reportFromMessages(messages, "--- bifrost configuration ---");
+    return textSse(response, "observed");
+  }
+  return toolCallSse(response, "bifrost_config", { operation: "inspect" });
+}
+
+function scriptedConfigResponse(response, messages, text) {
+  // The live probe sends the same tiny prompt on the same transport the
+  // candidate would use, so it must look like a normal answer, not a tool
+  // call: a probe is one bounded request per model.
+  if (text.includes("1+1=")) {
+    probeRequests += 1;
+    return textSse(response, "2");
+  }
+  if (text.includes("bifrost configuration apply")) {
+    scripted.push("final");
+    lastApplyReport = text.match(/--- bifrost configuration apply ---[\s\S]{0,1200}/)?.[0] ?? text.slice(-1500);
+    return textSse(response, "configuration applied");
+  }
+  if (text.includes("bifrost candidate preview (offline)") && !scripted.includes("preview_seen")) {
+    scripted.push("preview_seen");
+    lastPreviewReport = reportFromMessages(messages, "--- bifrost candidate preview (offline) ---");
+    scripted.push("apply");
+    return toolCallSse(response, "bifrost_config", { operation: "apply", source: "project", patch: PATCH, ...digestsFromTranscript(text) });
+  }
+  if (text.includes("bifrost candidate check")) {
+    if (!scripted.includes("preview_requested")) {
+      lastCheckReport = reportFromMessages(messages, "--- bifrost candidate check ---");
+      return scriptedPreviewCall(response);
+    }
+    if (scripted.filter((entry) => entry === "apply").length >= 3) return textSse(response, "giving up");
+    lastCheckReport ||= reportFromMessages(messages, "--- bifrost candidate check ---");
+    scripted.push("apply");
+    return toolCallSse(response, "bifrost_config", { operation: "apply", source: "project", patch: PATCH, ...digestsFromTranscript(text) });
+  }
+  scripted.push("check");
+  // Ask for the opt-in live probe on the one check this turn runs, so the
+  // report the model copies digests from is the probed one.
+  return toolCallSse(response, "bifrost_config", { operation: "check", source: "project", patch: PATCH, probe: true });
+}
+
 // The scripted model: turn 1 checks, turn 2 previews representative prompts,
 // turn 3 copies the check digests into apply, and turn 4 ends with plain text.
 // The preview path is offline and must not trigger any provider request.
@@ -110,45 +153,8 @@ function startFakeProvider() {
       const payload = JSON.parse(body || "{}");
       requests.push({ model: payload.model });
       const text = JSON.stringify(payload.messages ?? []);
-      if (text.includes("dimout-live-inspect-marker")) {
-        if (text.includes("--- bifrost configuration ---")) {
-          lastDimoutInspectReport = reportFromMessages(payload.messages, "--- bifrost configuration ---");
-          return textSse(response, "observed");
-        }
-        return toolCallSse(response, "bifrost_config", { operation: "inspect" });
-      }
-      // The live probe sends the same tiny prompt on the same transport the
-      // candidate would use, so it must look like a normal answer, not a tool
-      // call: a probe is one bounded request per model.
-      if (text.includes("1+1=")) {
-        probeRequests += 1;
-        return textSse(response, "2");
-      }
-      if (text.includes("bifrost configuration apply")) {
-        scripted.push("final");
-        lastApplyReport = text.match(/--- bifrost configuration apply ---[\s\S]{0,1200}/)?.[0] ?? text.slice(-1500);
-        return textSse(response, "configuration applied");
-      }
-      if (text.includes("bifrost candidate preview (offline)") && !scripted.includes("preview_seen")) {
-        scripted.push("preview_seen");
-        lastPreviewReport = reportFromMessages(payload.messages, "--- bifrost candidate preview (offline) ---");
-        scripted.push("apply");
-        return toolCallSse(response, "bifrost_config", { operation: "apply", source: "project", patch: PATCH, ...digestsFromTranscript(text) });
-      }
-      if (text.includes("bifrost candidate check")) {
-        if (!scripted.includes("preview_requested")) {
-          lastCheckReport = reportFromMessages(payload.messages, "--- bifrost candidate check ---");
-          return scriptedPreviewCall(response);
-        }
-        if (scripted.filter((entry) => entry === "apply").length >= 3) return textSse(response, "giving up");
-        lastCheckReport ||= reportFromMessages(payload.messages, "--- bifrost candidate check ---");
-        scripted.push("apply");
-        return toolCallSse(response, "bifrost_config", { operation: "apply", source: "project", patch: PATCH, ...digestsFromTranscript(text) });
-      }
-      scripted.push("check");
-      // Ask for the opt-in live probe on the one check this turn runs, so the
-      // report the model copies digests from is the probed one.
-      return toolCallSse(response, "bifrost_config", { operation: "check", source: "project", patch: PATCH, probe: true });
+      if (text.includes("dimout-live-inspect-marker")) return scriptedDimoutInspect(response, payload.messages, text);
+      return scriptedConfigResponse(response, payload.messages, text);
     });
   });
   return new Promise((resolve, reject) => {
