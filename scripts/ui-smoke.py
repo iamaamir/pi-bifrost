@@ -1745,8 +1745,11 @@ def main() -> int:
                     raise AssertionError("inspect UI did not render sanitized reserve policy evidence")
                 if "Dimout: enabled (2 configured tiers)" not in reserve_text:
                     raise AssertionError("inspect UI did not render the Dimout configuration and plural tier count")
-                if "reserve observe" not in reserve_text or "Dimout/reserve" in reserve_text or "Dimout off · reserve" in reserve_text:
-                    raise AssertionError("persistent footer did not keep Dimout out of the reserve state")
+                footers = [line for line in reserve_text.splitlines() if "● Bifrost" in line]
+                if not footers or any("Dimout" in line for line in footers):
+                    raise AssertionError("persistent footer must not show Dimout state")
+                if not any("reserve observe" in line for line in footers):
+                    raise AssertionError("persistent footer lost the reserve state")
             if name == "classifier-degradation":
                 degradation_text = (OUT / "classifier-degradation.txt").read_text(errors="ignore").lower()
                 if "pi-native classifier" not in degradation_text or "prompt classifier" not in degradation_text:

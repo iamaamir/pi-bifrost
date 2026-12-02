@@ -1856,7 +1856,7 @@ describe("preview is offline, deterministic, and non-mutating", () => {
       const rendered = reportText(details);
       const expectedText = {
         preferred: "Dimout: pressure reached; selection pool limited to 1 eligible alternative",
-        would_prefer: "Dimout: pressure reached; 1 eligible alternative; observe keeps selection unchanged",
+        would_prefer: "Dimout: pressure reached; 1 eligible alternative; observe leaves selection unchanged",
         neutral: "Dimout: not applied (disabled)",
       }[expectedStatus];
       assert.ok(rendered.includes(expectedText), rendered);
