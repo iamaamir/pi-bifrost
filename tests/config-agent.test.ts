@@ -1884,19 +1884,24 @@ describe("preview is offline, deterministic, and non-mutating", () => {
     const candidate = JSON.parse(readFileSync(new URL("../examples/economic-dimout.json", import.meta.url), "utf-8"));
     candidate.economics.mode = "policy";
     candidate.economics.dimout.tiers.routine.minimumAuthority = "authoritative";
+    candidate.economics.dimout.tiers.routine.alternatives = ["r/outside"];
     const harness = freshHarness({ now: () => 1500, available: [makeModel("p", "premium"), makeModel("q", "standard")] });
-    const warning = "A Dimout rule requires authoritative allowance facts. Pi cannot supply them from configuration. Use declared for user-supplied facts.";
+    const warnings = [
+      "A Dimout rule requires authoritative allowance facts. Pi cannot supply them from configuration. Use declared for user-supplied facts.",
+      "A Dimout rule has no alternative that can match its tier and is outside its allowance scope. Check the tier's models and list an alternative outside that scope.",
+    ];
     try {
       const params = { candidate };
       const before = harness.readFile(".pi/bifrost.json");
       const { details, result } = await checkedCandidate(harness, params);
       assert.equal(details.writeEligible, true);
       assert.equal(details.issues.filter((issue) => issue.code === "config.dimout_authority_unsupported" && issue.severity === "warning").length, 1);
-      assert.equal(contentOf(result).split(warning).length, 2);
+      assert.equal(details.issues.filter((issue) => issue.code === "config.dimout_no_structural_alternative" && issue.severity === "warning").length, 1);
+      for (const warning of warnings) assert.equal(contentOf(result).split(warning).length, 2);
       const preview = await harness.run({ operation: "preview", candidate, prompts: ["please handle this routine task"] });
       const projected = detailsOf<ConfigAgentPreviewResult>(preview);
       assert.equal(projected.status, "ok");
-      assert.equal(contentOf(preview).split(warning).length, 2);
+      for (const warning of warnings) assert.equal(contentOf(preview).split(warning).length, 2);
       assert.equal(projected.cases[0]?.selected, "p/premium");
       assert.equal(projected.cases[0]?.dimout?.reason, "insufficient_authority");
       assert.equal(harness.readFile(".pi/bifrost.json"), before);
@@ -1906,8 +1911,40 @@ describe("preview is offline, deterministic, and non-mutating", () => {
       assert.equal(applied.reloaded, true);
       assert.equal(harness.reloadCalls(), 1);
       const [confirmation] = harness.confirmations();
-      assert.equal(confirmation?.summary.split(warning).length, 2);
-      assert.equal(confirmation?.details.split(warning).length, 2);
+      for (const warning of warnings) {
+        assert.equal(confirmation?.summary.split(warning).length, 2);
+        assert.equal(confirmation?.details.split(warning).length, 2);
+      }
+      assert.equal(harness.classifyCalls(), 0);
+      assert.deepEqual(harness.probeCalls(), []);
+    } finally { harness.cleanup(); }
+  });
+
+  it("keeps a structurally possible Dimout alternative quiet as inventory changes", async () => {
+    const candidate = JSON.parse(readFileSync(new URL("../examples/economic-dimout.json", import.meta.url), "utf-8"));
+    candidate.economics.mode = "policy";
+    candidate.models.routine = ["p/premium", "STANDARD"];
+    const premium = makeModel("p", "premium");
+    const relief = makeModel("q", "standard");
+    const harness = freshHarness({ now: () => 1500, available: [premium], knownOnly: [relief] });
+    try {
+      const before = harness.readFile(".pi/bifrost.json");
+      for (const [available, selected, reason] of [
+        [[premium], "p/premium", "no_eligible_alternative"],
+        [[premium, relief], "q/standard", "pressure_reached"],
+      ] as const) {
+        harness.setAvailable([...available]);
+        const details = detailsOf<ConfigAgentPreviewResult>(await harness.run({
+          operation: "preview", candidate, prompts: ["please handle this routine task"],
+        }));
+        assert.equal(details.status, "ok");
+        assert.equal(details.issues.some((issue) => issue.code === "config.dimout_no_structural_alternative"), false);
+        assert.equal(details.cases[0]?.decidedBy, "regex_rule");
+        assert.equal(details.cases[0]?.selected, selected);
+        assert.equal(details.cases[0]?.dimout?.reason, reason);
+      }
+      assert.equal(harness.readFile(".pi/bifrost.json"), before);
+      assert.equal(harness.reloadCalls(), 0);
       assert.equal(harness.classifyCalls(), 0);
       assert.deepEqual(harness.probeCalls(), []);
     } finally { harness.cleanup(); }

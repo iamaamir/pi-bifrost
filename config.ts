@@ -3,7 +3,7 @@
 // config-load.ts so the resolve-only router graph stays Pi-independent.
 
 import type { RouteRule } from "./modules/rules/rules.ts";
-import type { RoutingStrategy } from "./routing.ts";
+import { findCandidates, modelKey, type RoutingStrategy } from "./routing.ts";
 import type { CacheOptions } from "./cache.ts";
 import type { DebugConfig } from "./debug.ts";
 import type { ReliabilityConfig } from "./reliability.ts";
@@ -11,6 +11,7 @@ import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, type Class
 import { emptyEconomicSnapshot, publishEconomicObservation, type EconomicSignal, type ReservePolicy } from "./economic-signals.ts";
 import { inspectEconomicComposition, type ComposedEconomicConfig } from "./economic-composition.ts";
 import { publishEconomicEvidence } from "./modules/economics/publication.ts";
+import { matchScope, type EconomicScope } from "./modules/economics/scope.ts";
 import { SUPPORTED_SCHEMA_VERSIONS, schemaVersionAtLeast } from "./schema-version.ts";
 import { mergeRoutingScope, routingScopeConflicts, type RoutingScope } from "./routing-scope.ts";
 import { ALL_STRATEGIES } from "./modules/strategies/selection.ts";
@@ -531,24 +532,58 @@ export function validateEconomicConfig(config: BifrostConfig, boundary: "effecti
       }
     }
   }
-  return issues.concat(dimoutAuthorityWarnings(boundary, issues, validation.dimout));
+  return issues.concat(dimoutConfigWarnings(boundary, issues, validation.dimout, config.models, policy.scopes));
 }
 
-// Pi static sources cannot provide authoritative facts. Keep source-local
-// validation and the portable economic composition contract unchanged.
-function dimoutAuthorityWarnings(
+// Effective Pi advisories only. Source-local validation and the portable
+// economic composition contract must not depend on these warnings.
+function dimoutConfigWarnings(
   boundary: "effective" | "source",
   issues: readonly ConfigIssue[],
   dimout: ReturnType<typeof inspectEconomicComposition>["dimout"],
+  models: BifrostConfig["models"],
+  scopes: ReservePolicy["scopes"],
 ): ConfigIssue[] {
   if (boundary !== "effective" || issues.length > 0 || !dimout?.enabled) return [];
-  if (!Object.values(dimout.tiers).some((rule) => rule.minimumAuthority === "authoritative")) return [];
-  return [{
-    severity: "warning",
-    code: "config.dimout_authority_unsupported",
-    path: "economics.dimout.tiers.*.minimumAuthority",
-    message: "A Dimout rule requires authoritative allowance facts. Pi cannot supply them from configuration. Use declared for user-supplied facts.",
-  }];
+  const warnings: ConfigIssue[] = [];
+  if (Object.values(dimout.tiers).some((rule) => rule.minimumAuthority === "authoritative")) {
+    warnings.push({
+      severity: "warning",
+      code: "config.dimout_authority_unsupported",
+      path: "economics.dimout.tiers.*.minimumAuthority",
+      message: "A Dimout rule requires authoritative allowance facts. Pi cannot supply them from configuration. Use declared for user-supplied facts.",
+    });
+  }
+  if (Object.entries(dimout.tiers).some(([tier, rule]) =>
+    !hasPossibleDimoutAlternative(models?.[tier], rule.alternatives, scopes[rule.scopeRef]))) {
+    warnings.push({
+      severity: "warning",
+      code: "config.dimout_no_structural_alternative",
+      path: "economics.dimout.tiers.*.alternatives",
+      message: "A Dimout rule has no alternative that can match its tier and is outside its allowance scope. Check the tier's models and list an alternative outside that scope.",
+    });
+  }
+  return warnings;
+}
+
+function hasPossibleDimoutAlternative(pool: unknown, alternatives: readonly string[], scope: EconomicScope | undefined): boolean {
+  // Unknown or malformed inputs are not proof of impossibility.
+  if (!scope || scope.kind === "account") return true;
+  if (typeof pool !== "string" && (!Array.isArray(pool) || ![...pool].every((entry) => typeof entry === "string"))) return true;
+
+  // Identity witnesses only: this registry does not represent availability.
+  // Reuse the actual tier matcher (including literal substring semantics).
+  const models = alternatives.map((key) => {
+    const separator = key.indexOf("/");
+    return { provider: key.slice(0, separator), id: key.slice(separator + 1), cost: { input: 0, output: 0 }, contextWindow: 0 };
+  });
+  const candidates = findCandidates({
+    modelRegistry: {
+      getAvailable: () => models,
+      find: (provider, id) => models.find((model) => model.provider === provider && model.id === id),
+    },
+  }, pool);
+  return candidates.some((model) => matchScope(scope, { model: modelKey(model), provider: model.provider }, { accountDispatch: false }) === false);
 }
 
 /**
