@@ -1,8 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import { resolveTestBinary } from "../scripts/resolve-test-binary.mjs";
 
 function makeExecutableScript(filePath, body = "#!/usr/bin/env bash\necho ok\n") {
@@ -116,6 +117,35 @@ describe("resolveTestBinary", () => {
           }),
         new RegExp(`PI_BIN="${bin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" is set but is not an executable file\\.`),
       );
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves via CLI when invoked through a symlinked script path", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "resolve-bin-cli-"));
+    try {
+      const root = join(tempDir, "checkout");
+      const scriptsDir = join(root, "scripts");
+      const binDir = join(root, "node_modules", ".bin");
+      mkdirSync(scriptsDir, { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+      const resolverSrc = join(process.cwd(), "scripts", "resolve-test-binary.mjs");
+      const resolverDst = join(scriptsDir, "resolve-test-binary.mjs");
+      writeFileSync(resolverDst, readFileSync(resolverSrc));
+      const fakeBin = join(binDir, "agent-tui");
+      makeExecutableScript(fakeBin, "#!/usr/bin/env bash\necho ok\n");
+      const linkDir = join(tempDir, "link");
+      mkdirSync(linkDir, { recursive: true });
+      const symlinkPath = join(linkDir, "resolve-test-binary.mjs");
+      symlinkSync(resolverDst, symlinkPath);
+      const result = spawnSync(
+        process.execPath,
+        [symlinkPath, "AGENT_TUI_BIN", "agent-tui", root],
+        { encoding: "utf8", env: { ...process.env, PATH: "" } },
+      );
+      assert.equal(result.status, 0, `stderr: ${result.stderr}`);
+      assert.equal(result.stdout.trim(), realpathSync(join(binDir, "agent-tui")));
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
