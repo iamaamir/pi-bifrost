@@ -597,6 +597,10 @@ class CaptureProcess:
     pgid: int
     control: int
     master: int | None = None
+    # False means the anchor could not be confirmed as the group leader at
+    # launch. Ownership is re-verified before every command, so this only
+    # decides whether the caller should fail immediately.
+    owned: bool = True
 
 
 # `capture()` runs Pi under this anchor instead of directly. The anchor keeps a
@@ -670,8 +674,15 @@ def spawn_anchor(
     cwd: str | None = None,
     env: dict[str, str] | None = None,
     master: int | None = None,
+    pass_fds: Sequence[int] = (),
 ) -> CaptureProcess:
-    """Run `command` under a session anchor that owns its process group."""
+    """Run `command` under a session anchor that owns its process group.
+
+    This raises only when no process started. Once `Popen` succeeds, ownership
+    is captured and returned even if it cannot be verified yet: the caller must
+    be able to stop the group or preserve the fixture, so nothing here kills the
+    anchor or reports a launch failure that would read as "never started".
+    """
     read_fd, write_fd = os.pipe()
     try:
         anchor = subprocess.Popen(
@@ -682,25 +693,21 @@ def spawn_anchor(
             cwd=cwd,
             env=env,
             start_new_session=True,
-            pass_fds=(read_fd,),
+            pass_fds=(read_fd, *pass_fds),
         )
     except BaseException:
-        os.close(read_fd)
-        os.close(write_fd)
+        with suppress(OSError):
+            os.close(read_fd)
+        with suppress(OSError):
+            os.close(write_fd)
         raise
-    os.close(read_fd)
+    with suppress(OSError):
+        os.close(read_fd)
     try:
         owned = os.getpgid(anchor.pid) == anchor.pid
     except OSError:
         owned = False
-    if not owned:
-        with suppress(OSError):
-            os.close(write_fd)
-        with suppress(Exception):
-            anchor.kill()
-            anchor.wait(timeout=2)
-        raise RuntimeError("ui-smoke could not verify the capture session anchor")
-    return CaptureProcess(anchor=anchor, pgid=anchor.pid, control=write_fd, master=master)
+    return CaptureProcess(anchor=anchor, pgid=anchor.pid, control=write_fd, master=master, owned=owned)
 
 
 def spawn_pi(
@@ -751,7 +758,8 @@ def spawn_pi(
             os.close(master)
         raise
     finally:
-        os.close(slave)
+        with suppress(OSError):
+            os.close(slave)
 
 
 def group_members(pgid: int) -> list[int] | None:
@@ -972,6 +980,11 @@ def capture(
 
     workspace = Path(tempfile.mkdtemp(prefix="ui-smoke-"))
     stop = threading.Event()
+    capture: CaptureProcess | None = None
+    native_cancel = False
+    # One cleanup-protected scope: once spawn_pi returns, `capture` owns the
+    # group and every later failure, including the reader thread start, runs
+    # through the same verified cleanup before the fixture is removed.
     try:
         if runtime_state_override is not None:
             state_path = workspace / ".pi" / "bifrost-state.json"
@@ -1009,18 +1022,13 @@ def capture(
         if name == "probe-consent-narrow":
             provider, model = "fake", "config-consent"
         capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size)
-    except BaseException:
-        # No capture process can own this fixture yet, so report the original
-        # setup error and remove it instead of leaking a preserved directory.
-        with suppress(RuntimeError):
-            cleanup_capture(workspace, None)
-        raise
-    master = capture.master
-    assert master is not None  # spawn_pi always returns its PTY master
-    t = threading.Thread(target=reader, args=(master, stop), daemon=True)
-    t.start()
+        if not capture.owned:
+            raise RuntimeError("capture session anchor did not own its process group")
+        master = capture.master
+        assert master is not None  # spawn_pi always returns its PTY master
+        t = threading.Thread(target=reader, args=(master, stop), daemon=True)
+        t.start()
 
-    try:
         time.sleep(2.5)
         if reload_invalid_economics:
             fixture_config_path = workspace / "bifrost.json"
@@ -1279,7 +1287,7 @@ def capture(
         except RuntimeError as error:
             step_errors.append(error)
         try:
-            if native_cancel:
+            if capture is not None and native_cancel:
                 set_generation_gate(FAKE_PORT, "release", "healthy")
         except Exception as error:  # noqa: BLE001 - reported with the capture result
             step_errors.append(error)
