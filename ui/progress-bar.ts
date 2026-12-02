@@ -20,5 +20,6 @@ export function progressBar(
   const filled = Math.round(progress * width);
   const bar = theme.fg("accent", "━".repeat(filled)) + theme.fg("dim", "─".repeat(width - filled));
 
-  return new Text(`  ${bar}  ${options.label ?? `${percent}%`}`, 0, 0);
+  const { label = `${percent}%` } = options;
+  return new Text(`  ${bar}  ${label}`, 0, 0);
 }

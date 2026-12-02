@@ -65,7 +65,7 @@ function pressureFact(input: PressureInput, rule: Rule): NeutralReason | Pressur
   if (rule.maxAgeMs !== undefined && input.now - fact.oldestObservedAt > rule.maxAgeMs) return "stale_fact";
   const ratio = allowanceRatio(fact.window);
   if (ratio === undefined || !Number.isFinite(ratio)) return "invalid_fact";
-  return ratio > rule.remainingRatioAtOrBelow ? "above_threshold" as const : { fact, ratio };
+  return ratio > rule.remainingRatioAtOrBelow ? "above_threshold" : { fact, ratio };
 }
 
 function scanPool(candidates: readonly DispatchScope[], alternatives: readonly string[], scope: EconomicScope) {

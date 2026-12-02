@@ -167,6 +167,23 @@ it("hides superseded evidence without rearming a pressure episode", (t) => {
   state.resetAll();
 });
 
+it("does not replace or clear another session's occupied UI", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const state = createDimoutObservations(), a = {}, b = {}, { ui, calls } = fakeUI();
+  state.update(a, "a", 1, "routine", pressure(), ui);
+  state.update(b, "b", 1, "routine", pressure(), ui);
+  assert.equal(calls.length, 1);
+  state.reset(a);
+  assert.equal(calls.at(-1), undefined);
+  state.update(b, "b", 1, "routine", pressure(), ui);
+  assert.equal(calls.length, 2, "occupied episode must not be replayed");
+  state.update(b, "b", 1, "routine", { status: "neutral", reason: "above_threshold" }, ui);
+  state.update(b, "b", 1, "routine", pressure(), ui);
+  assert.equal(calls.length, 3);
+  state.resetAll();
+  assert.equal(calls.at(-1), undefined);
+});
+
 it("hidden observation and presentation failure do not suppress retained diagnostics", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
   const state = createDimoutObservations(), manager = {};
