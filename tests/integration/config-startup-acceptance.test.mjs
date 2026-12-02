@@ -348,6 +348,54 @@ describe("startup config source acceptance", { timeout: 60_000, concurrency: 1 }
     }
   });
 
+  it("warns once at startup and reload for effective authoritative Dimout without weakening reserves", async () => {
+    const paths = fixture();
+    const workspace = join(paths.work, "bifrost.json");
+    const project = join(paths.work, ".pi", "bifrost.json");
+    const warning = "A Dimout rule requires authoritative allowance facts. Pi cannot supply them from configuration. Use declared for user-supplied facts.";
+    const economics = {
+      mode: "policy",
+      scopes: { premium: { kind: "model", model: "fake/healthy" }, protected: { kind: "model", model: "fake/classifier" } },
+      sources: ["premium", "protected"].map((scopeRef) => ({ id: scopeRef, scopeRef, authority: "declared" })),
+      admission: [{ id: "reserve", scopeRef: "protected", windowId: "day", reserveRatio: 0.2, unknown: "block" }],
+      preference: { billingClass: "subscription" },
+      observations: ["premium", "protected"].map((scopeRef) => ({
+        sourceId: scopeRef, scopeRef, billing: "subscription", observedAt: Date.now() - 1000,
+        expiresAt: Date.now() + 600_000, revision: 1, windows: [{ id: "day", period: { id: "p1", sequence: 1 }, unit: "ratio", remaining: 0.1 }],
+      })),
+      dimout: { tiers: { general: { scopeRef: "premium", windowId: "day", alternatives: ["fake/classifier"], minimumAuthority: "authoritative" } } },
+    };
+    writeFileSync(workspace, JSON.stringify({ schemaVersion: 2, default: "general", strategy: "first",
+      models: { general: ["fake/classifier", "fake/healthy"] }, classifier: { enabled: false }, cache: { enabled: false },
+      rules: [{ pattern: "synthetic", model: "general" }], economics }));
+    writeFileSync(project, JSON.stringify({ schemaVersion: 2 }));
+    const rpc = startRpc(paths);
+    const warningCount = () => (rpc.stderr + JSON.stringify(rpc.records)).split(warning).length - 1;
+    try {
+      const before = await stats();
+      await rpc.prompt("synthetic startup request");
+      assert.equal(warningCount(), 1);
+      // A disabled project block overrides the warning-worthy workspace block.
+      writeFileSync(project, JSON.stringify({ schemaVersion: 2, economics: { ...economics, dimout: { ...economics.dimout, enabled: false } } }));
+      await rpc.prompt("/bifrost reload");
+      await rpc.prompt("synthetic ordinary reload request");
+      assert.equal(warningCount(), 1);
+      // Restore the effective enabled rule; ordinary reload semantics still apply.
+      writeFileSync(project, JSON.stringify({ schemaVersion: 2 }));
+      await rpc.prompt("/bifrost reload");
+      await rpc.prompt("synthetic warned reload request");
+      assert.equal(warningCount(), 2);
+      assert.doesNotMatch(rpc.stderr + JSON.stringify(rpc.records), /Bifrost config reload rejected/u);
+      assert.equal((rpc.stderr + JSON.stringify(rpc.records)).split("Bifrost config reloaded").length, 3);
+      const generations = (await stats()).stats.slice(before.stats.length).filter((item) => item.kind === "generation");
+      assert.deepEqual(generations.map((item) => item.model), ["healthy", "healthy", "healthy"]);
+      if (existsSync(join(paths.home, "network.log"))) assert.equal(readFileSync(join(paths.home, "network.log"), "utf8"), "");
+    } finally {
+      await rpc.close();
+      rmSync(paths.root, { recursive: true, force: true });
+    }
+  });
+
   it("allows routing after reload repairs a malformed startup source", async () => {
     const paths = fixture();
     const projectConfigPath = join(paths.work, ".pi", "bifrost.json");
