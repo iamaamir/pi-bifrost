@@ -7,6 +7,7 @@ import os
 import pty
 import re
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -17,7 +18,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,6 +62,15 @@ CONSENT_POOL = [
 ]
 
 ANSI_LOG = OUT / "pi-tui.log"
+
+# Cleanup bounds. SIGTERM asks the capture to exit; a bounded wait and then a
+# group-wide SIGKILL cover a leader or descendant that ignores it. Success
+# needs two consecutive scans with no member except the anchor, because one
+# listing can miss a process forked after its directory read.
+TERM_TIMEOUT = 2.0
+KILL_TIMEOUT = 3.0
+POLL_INTERVAL = 0.05
+SETTLED_SCANS = 2
 
 
 @dataclass
@@ -572,6 +582,127 @@ def assert_fake_only_inventory(home: Path, cwd: Path, agent_dir: Path, port: int
     assert_no_network_violations(home)
 
 
+@dataclass
+class CaptureProcess:
+    """A launched capture and the session anchor that owns its process group.
+
+    `anchor` is a direct child in a new session, so `pgid` is its PID and stays
+    owned while any group member exists. Signaling is delegated to the anchor,
+    which signals its own group from inside it: a reused numeric identifier
+    cannot redirect a cleanup signal into an unrelated group, and no
+    platform-specific handle such as pidfd is needed.
+    """
+
+    anchor: subprocess.Popen[bytes]
+    pgid: int
+    control: int
+    master: int | None = None
+
+
+# `capture()` runs Pi under this anchor instead of directly. The anchor keeps a
+# live member in the capture's process group, reaps Pi, and performs the
+# group-wide signals itself so every signal names a group it is a member of.
+#
+# Limits, stated for the tests and the PR: cleanup only controls the anchor's
+# own session and process group, so a descendant that starts a new session or
+# moves to another group (`setsid`, `setpgid`) is outside it. POSIX only; the
+# membership scan needs `ps` with `-A -o pid= -o pgid= -o stat=` (verified on
+# Darwin and Linux). Unsupported platforms fail closed and keep the fixture.
+ANCHOR = r"""
+import json, os, select, signal, sys
+
+control = int(sys.argv[1])
+command = json.loads(sys.argv[2])
+
+# Caught, not ignored: an inherited SIG_IGN disposition survives exec into Pi
+# and would stop its own cooperative shutdown. Caught handlers reset on exec.
+for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(signum, lambda *_: None)
+
+child = os.fork()
+if child == 0:
+    os.set_inheritable(control, False)
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, signal.SIG_DFL)
+    try:
+        os.execv(command[0], command)
+    finally:
+        os._exit(127)
+
+# Only Pi keeps the terminal open now, so the reader sees EOF when Pi exits.
+for fd in (0, 1, 2):
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def sweep(signum):
+    try:
+        os.killpg(os.getpgrp(), signum)
+    except OSError:
+        pass
+
+
+while True:
+    ready, _, _ = select.select([control], [], [], 0.2)
+    try:
+        os.waitpid(child, os.WNOHANG)
+    except ChildProcessError:
+        pass
+    if not ready:
+        continue
+    data = os.read(control, 1)
+    if data == b"t":
+        sweep(signal.SIGTERM)
+    elif data == b"k" or not data:
+        # A closed channel means the parent is gone: stop the group rather than
+        # orphan it. SIGKILL also ends this anchor.
+        sweep(signal.SIGKILL)
+        sys.exit(0)
+"""
+
+
+def spawn_anchor(
+    command: Sequence[str],
+    stdio: tuple[int, int, int],
+    *,
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
+    master: int | None = None,
+) -> CaptureProcess:
+    """Run `command` under a session anchor that owns its process group."""
+    read_fd, write_fd = os.pipe()
+    try:
+        anchor = subprocess.Popen(
+            [sys.executable or "python3", "-c", ANCHOR, str(read_fd), json.dumps(list(command))],
+            stdin=stdio[0],
+            stdout=stdio[1],
+            stderr=stdio[2],
+            cwd=cwd,
+            env=env,
+            start_new_session=True,
+            pass_fds=(read_fd,),
+        )
+    except BaseException:
+        os.close(read_fd)
+        os.close(write_fd)
+        raise
+    os.close(read_fd)
+    try:
+        owned = os.getpgid(anchor.pid) == anchor.pid
+    except OSError:
+        owned = False
+    if not owned:
+        with suppress(OSError):
+            os.close(write_fd)
+        with suppress(Exception):
+            anchor.kill()
+            anchor.wait(timeout=2)
+        raise RuntimeError("ui-smoke could not verify the capture session anchor")
+    return CaptureProcess(anchor=anchor, pgid=anchor.pid, control=write_fd, master=master)
+
+
 def spawn_pi(
     log_path: Path,
     cwd: Path,
@@ -580,7 +711,7 @@ def spawn_pi(
     model: str = "healthy",
     enable_tools: bool = False,
     size: tuple[int, int] = (WIDTH, HEIGHT),
-) -> tuple[subprocess.Popen[bytes], int]:
+) -> CaptureProcess:
     if not PI or not Path(PI).exists():
         raise SystemExit(f"pinned Pi binary not found: {PI}")
 
@@ -594,30 +725,199 @@ def spawn_pi(
         "TERM": "xterm-256color",
         "COLORTERM": "truecolor",
     })
-    proc = subprocess.Popen(
-        [
-            PI,
-            "-e",
-            str(ROOT),
-            "--approve",
-            "--no-session",
-            # The consent-dialog capture needs the shipped bifrost_config tool, so
-            # that one scenario launches with tools instead of disabling them.
-            *([] if enable_tools else ["--no-tools"]),
-            "--provider",
-            provider,
-            "--model",
-            model,
-        ],
-        stdin=slave,
-        stdout=slave,
-        stderr=slave,
-        cwd=str(cwd),
-        env=env,
-        preexec_fn=os.setsid,
-    )
-    os.close(slave)
-    return proc, master
+    try:
+        return spawn_anchor(
+            [
+                PI,
+                "-e",
+                str(ROOT),
+                "--approve",
+                "--no-session",
+                # The consent-dialog capture needs the shipped bifrost_config tool, so
+                # that one scenario launches with tools instead of disabling them.
+                *([] if enable_tools else ["--no-tools"]),
+                "--provider",
+                provider,
+                "--model",
+                model,
+            ],
+            (slave, slave, slave),
+            cwd=str(cwd),
+            env=env,
+            master=master,
+        )
+    except BaseException:
+        with suppress(OSError):
+            os.close(master)
+        raise
+    finally:
+        os.close(slave)
+
+
+def group_members(pgid: int) -> list[int] | None:
+    """Live members of `pgid`, or None when the platform cannot report them.
+
+    Zombies are excluded: they have already terminated and only wait for a
+    reaper. A malformed record fails the whole scan, so a parser change cannot
+    silently report an empty group.
+    """
+    try:
+        result = subprocess.run(
+            ["ps", "-A", "-o", "pid=", "-o", "pgid=", "-o", "stat="],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    members: list[int] = []
+    for line in result.stdout.splitlines():
+        if not line.strip():
+            continue
+        fields = line.split()
+        if len(fields) != 3:
+            return None
+        try:
+            pid, group = int(fields[0]), int(fields[1])
+        except ValueError:
+            return None
+        if group == pgid and not fields[2].startswith("Z"):
+            members.append(pid)
+    return members
+
+
+def anchor_owns_group(capture: CaptureProcess) -> bool:
+    """True while the anchor is an unreaped child leading `pgid`.
+
+    `poll()` reaps the anchor, so a returned status means the group can no
+    longer be attributed; callers then report failure instead of signaling.
+    """
+    if capture.anchor.poll() is not None:
+        return False
+    try:
+        return os.getpgid(capture.anchor.pid) == capture.pgid == capture.anchor.pid
+    except OSError:
+        return False
+
+
+def send_anchor_command(capture: CaptureProcess, command: bytes) -> bool:
+    """Send one cleanup command, but only while the anchor still owns the group."""
+    if not anchor_owns_group(capture):
+        return False
+    try:
+        os.write(capture.control, command)
+        return True
+    except OSError:
+        return False
+
+
+@dataclass
+class CleanupResult:
+    ok: bool
+    escalated: bool
+    detail: str
+
+
+def wait_group_settled(
+    capture: CaptureProcess,
+    timeout: float,
+    scans: int = 1,
+) -> tuple[bool, list[int] | None]:
+    """Wait until no member other than the anchor remains.
+
+    Returns `(settled, survivors)`. `survivors is None` means membership could
+    not be verified, which never counts as settled.
+    """
+    deadline = time.monotonic() + timeout
+    clean = 0
+    survivors: list[int] = []
+    while True:
+        members = group_members(capture.pgid)
+        if members is None:
+            return False, None
+        survivors = [pid for pid in members if pid != capture.anchor.pid]
+        if survivors:
+            clean = 0
+        else:
+            clean += 1
+            if clean >= scans:
+                return True, survivors
+        if time.monotonic() >= deadline:
+            return False, survivors
+        time.sleep(POLL_INTERVAL)
+
+
+def stop_anchor(capture: CaptureProcess) -> bool:
+    """Wait for the anchor to exit after its own final sweep.
+
+    A timeout fails closed instead of signaling the PID: once the anchor may
+    have been reaped, that number can belong to an unrelated process, and the
+    fixture is safer preserved than removed on an unverified group.
+    """
+    try:
+        capture.anchor.wait(timeout=TERM_TIMEOUT)
+        return True
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def stop_capture(capture: CaptureProcess) -> CleanupResult:
+    """Stop the capture's owned process group.
+
+    SIGTERM is cooperative; a bounded wait and then a group-wide SIGKILL cover a
+    leader or descendant that ignores it. Both signals are sent by the anchor
+    from inside the group, so the group cannot be a reused identifier. The
+    fixture is only safe to remove after the group settles.
+    """
+    if not anchor_owns_group(capture):
+        return CleanupResult(False, False, "capture process-group owner is not verifiable")
+    if not send_anchor_command(capture, b"t"):
+        return CleanupResult(False, False, "cleanup command channel failed before SIGTERM")
+    settled, _ = wait_group_settled(capture, TERM_TIMEOUT)
+    escalated = not settled
+    if not send_anchor_command(capture, b"k"):
+        return CleanupResult(False, escalated, "cleanup command channel failed before SIGKILL")
+    settled, survivors = wait_group_settled(capture, KILL_TIMEOUT, SETTLED_SCANS)
+    if not settled:
+        detail = ("owned process-group membership could not be verified"
+                  if survivors is None
+                  else f"owned processes survived cleanup: {sorted(survivors)}")
+        return CleanupResult(False, escalated, detail)
+    if not stop_anchor(capture):
+        return CleanupResult(False, escalated, "session anchor did not exit after cleanup")
+    detail = "SIGKILL escalation stopped the group" if escalated else "SIGTERM stopped the group"
+    return CleanupResult(True, escalated, detail)
+
+
+def cleanup_capture(workspace: Path, capture: CaptureProcess | None) -> CleanupResult:
+    """Stop the capture's processes, then remove its fixture.
+
+    The fixture is deleted only after the owned group has verifiably settled and
+    the anchor has exited. Any failure, including unverifiable membership, keeps
+    the fixture and reports its path. `capture is None` means no process ever
+    started, so the fixture is safe to remove immediately.
+    """
+    result = CleanupResult(True, False, "no capture process started")
+    if capture is not None:
+        result = stop_capture(capture)
+        with suppress(OSError):
+            os.close(capture.control)
+        if capture.master is not None:
+            with suppress(OSError):
+                os.close(capture.master)
+    if not result.ok:
+        raise RuntimeError(
+            f"ui-smoke cleanup failed: {result.detail}; fixture preserved at {workspace}"
+        )
+    try:
+        shutil.rmtree(workspace)
+    except OSError as error:
+        raise RuntimeError(
+            f"ui-smoke stopped the capture but could not remove its fixture {workspace}: {error}"
+        ) from error
+    return result
 
 
 def reader(master: int, stop: threading.Event) -> None:
@@ -670,45 +970,53 @@ def capture(
     if log_path.exists():
         log_path.unlink()
 
-    tmp = tempfile.TemporaryDirectory()
-    workspace = Path(tmp.name)
-    if runtime_state_override is not None:
-        state_path = workspace / ".pi" / "bifrost-state.json"
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        state_path.write_text(runtime_state_override)
-    if not fresh_install:
-        config = json.loads((ROOT / "bifrost.json").read_text())
-        config["enabled"] = enabled
-        config["default"] = "general"
-        config["models"] = {"general": ["fake/healthy"]}
-        config["classifier"] = {"enabled": False, "backend": "prompt"}
-        if config_override:
-            config.update(config_override)
-        config_path = workspace / ".pi" / "bifrost.json" if name == "init-refresh" else workspace / "bifrost.json"
-        config_path.parent.mkdir(parents=True, exist_ok=True)
-        config_path.write_text(json.dumps(config, indent=2) + "\n")
-    home = workspace / "isolated-home"
-    agent_dir = home / ".pi" / "agent"
-    assert FAKE_PORT is not None
-    native_retry = name in ("native-failover-success", "native-failover-exhausted", "native-failover-cancelled")
-    native_cancel = name == "native-failover-cancelled"
-    write_agent_fixture(agent_dir, FAKE_PORT, model_inventory, only_models, name in ("allowance-recovery", "native-failover-success", "native-failover-cancelled"))
-    if native_retry:
-        (agent_dir / "settings.json").write_text(json.dumps({
-            "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 1,
-                      "provider": {"maxRetries": 0, "maxRetryDelayMs": 1000}},
-        }) + "\n")
-    if name in ("fresh-physical", "fresh-auto"):
-        assert_fake_only_inventory(home, workspace, agent_dir, FAKE_PORT)
-
-    before = fake_stats(FAKE_PORT)
-    previous_attempts = before.get("attempts", {})
-    attempts_before = previous_attempts if isinstance(previous_attempts, dict) else {}
-    provider, model = ("bifrost", "auto") if launch_auto or native_retry or name in ("allowance-recovery", "auto-large-pool") else ("fake", "healthy")
-    if name == "probe-consent-narrow":
-        provider, model = "fake", "config-consent"
-    proc, master = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size)
+    workspace = Path(tempfile.mkdtemp(prefix="ui-smoke-"))
     stop = threading.Event()
+    try:
+        if runtime_state_override is not None:
+            state_path = workspace / ".pi" / "bifrost-state.json"
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            state_path.write_text(runtime_state_override)
+        if not fresh_install:
+            config = json.loads((ROOT / "bifrost.json").read_text())
+            config["enabled"] = enabled
+            config["default"] = "general"
+            config["models"] = {"general": ["fake/healthy"]}
+            config["classifier"] = {"enabled": False, "backend": "prompt"}
+            if config_override:
+                config.update(config_override)
+            config_path = workspace / ".pi" / "bifrost.json" if name == "init-refresh" else workspace / "bifrost.json"
+            config_path.parent.mkdir(parents=True, exist_ok=True)
+            config_path.write_text(json.dumps(config, indent=2) + "\n")
+        home = workspace / "isolated-home"
+        agent_dir = home / ".pi" / "agent"
+        assert FAKE_PORT is not None
+        native_retry = name in ("native-failover-success", "native-failover-exhausted", "native-failover-cancelled")
+        native_cancel = name == "native-failover-cancelled"
+        write_agent_fixture(agent_dir, FAKE_PORT, model_inventory, only_models, name in ("allowance-recovery", "native-failover-success", "native-failover-cancelled"))
+        if native_retry:
+            (agent_dir / "settings.json").write_text(json.dumps({
+                "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 1,
+                          "provider": {"maxRetries": 0, "maxRetryDelayMs": 1000}},
+            }) + "\n")
+        if name in ("fresh-physical", "fresh-auto"):
+            assert_fake_only_inventory(home, workspace, agent_dir, FAKE_PORT)
+
+        before = fake_stats(FAKE_PORT)
+        previous_attempts = before.get("attempts", {})
+        attempts_before = previous_attempts if isinstance(previous_attempts, dict) else {}
+        provider, model = ("bifrost", "auto") if launch_auto or native_retry or name in ("allowance-recovery", "auto-large-pool") else ("fake", "healthy")
+        if name == "probe-consent-narrow":
+            provider, model = "fake", "config-consent"
+        capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size)
+    except BaseException:
+        # No capture process can own this fixture yet, so report the original
+        # setup error and remove it instead of leaking a preserved directory.
+        with suppress(RuntimeError):
+            cleanup_capture(workspace, None)
+        raise
+    master = capture.master
+    assert master is not None  # spawn_pi always returns its PTY master
     t = threading.Thread(target=reader, args=(master, stop), daemon=True)
     t.start()
 
@@ -964,25 +1272,21 @@ def capture(
         return png_path
     finally:
         stop.set()
-        with suppress(ProcessLookupError):
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            with suppress(ProcessLookupError):
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        with suppress(OSError):
-            os.close(master)
         capture_error = sys.exc_info()[1]
+        step_errors: list[Exception] = []
+        try:
+            cleanup_capture(workspace, capture)
+        except RuntimeError as error:
+            step_errors.append(error)
         try:
             if native_cancel:
                 set_generation_gate(FAKE_PORT, "release", "healthy")
-        except Exception as release_error:
+        except Exception as error:  # noqa: BLE001 - reported with the capture result
+            step_errors.append(error)
+        for error in step_errors:
             if capture_error is None:
-                raise
-            print(f"generation gate cleanup failed: {release_error}", file=sys.stderr)
-        finally:
-            tmp.cleanup()
+                raise error
+            print(f"ui-smoke cleanup step failed: {error}", file=sys.stderr)
 
 
 def main() -> int:
