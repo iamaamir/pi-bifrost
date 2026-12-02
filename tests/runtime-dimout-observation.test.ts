@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { Text, visibleWidth } from "@earendil-works/pi-tui";
-import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { DimoutProjection } from "../modules/dimout/projection.ts";
 import { createDimoutObservations } from "../runtime-dimout-observation.ts";
 
@@ -29,10 +29,19 @@ function fakeUI() {
   return { ui, calls, colors };
 }
 
+function context(manager: object, id: string, ui?: ExtensionUIContext): ExtensionContext {
+  return {
+    sessionManager: Object.assign(manager, { getSessionId: () => id }),
+    mode: "tui", hasUI: ui !== undefined, ui,
+  } as unknown as ExtensionContext;
+}
+
+const authorized = () => true;
+
 it("expires idle widgets without repeating or losing the same episode", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
   const state = createDimoutObservations(), manager = {}, { ui, calls, colors } = fakeUI();
-  const update = (projection = pressure()) => state.update(manager, "session", 1, "routine", projection, ui);
+  const update = (projection = pressure()) => state.update(context(manager, "session", ui), 1, "routine", projection, authorized);
   update();
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0], [
@@ -56,7 +65,7 @@ it("expires idle widgets without repeating or losing the same episode", (t) => {
   assert.equal(calls.at(-1), undefined);
   update();
   assert.equal(calls.length, 2);
-  const report = state.inspect(manager, "session", 1);
+  const report = state.inspect(context(manager, "session"), 1);
   assert.equal(report.observations[0]?.validity, "within_evidence_deadline");
   assert.equal(report.observations[0]?.alternativeCount, 5);
   assert.deepEqual(report.observations[0]?.alternativeIds, ["q/a", "q/b", "q/c", "q/d"]);
@@ -77,20 +86,20 @@ it("cleans all live UI owners and prevents old session work from reviving a widg
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
   const state = createDimoutObservations(), a = {}, b = {};
   const left = fakeUI(), right = fakeUI();
-  const pending = state.capture(a, "a", 1);
-  state.update(a, "a", 1, "routine", pressure(1, 1500), left.ui);
-  state.update(b, "b", 1, "routine", pressure(), right.ui);
+  const pending = state.capture(context(a, "a"), 1, true);
+  state.update(context(a, "a", left.ui), 1, "routine", pressure(1, 1500), authorized);
+  state.update(context(b, "b", right.ui), 1, "routine", pressure(), authorized);
   assert.equal(left.calls.length, 1);
   assert.equal(right.calls.length, 1);
   t.mock.timers.tick(500);
   assert.equal(left.calls.at(-1), undefined);
-  assert.equal(state.inspect(a, "a", 1).observations[0]?.validity, "expired_or_unverified");
+  assert.equal(state.inspect(context(a, "a"), 1).observations[0]?.validity, "expired_or_unverified");
   state.resetAll();
   assert.equal(pending(), false);
   assert.equal(right.calls.at(-1), undefined);
-  assert.equal(state.inspect(a, "a", 1).state, "not_evaluated");
-  assert.equal(state.inspect(b, "b", 1).state, "not_evaluated");
-  state.update(a, "a2", 2, "routine", pressure(2), left.ui);
+  assert.equal(state.inspect(context(a, "a"), 1).state, "not_evaluated");
+  assert.equal(state.inspect(context(b, "b"), 1).state, "not_evaluated");
+  state.update(context(a, "a2", left.ui), 2, "routine", pressure(2), authorized);
   assert.ok(left.calls.at(-1));
   t.mock.timers.tick(29_500);
   assert.ok(left.calls.at(-1), "old timer must not remove the replacement");
@@ -103,21 +112,21 @@ it("keeps one active slot, consumes occupied episodes, and bounds retained evide
   const state = createDimoutObservations(), manager = {}, { ui, calls } = fakeUI();
   const keys = Array.from({ length: 64 }, (_, index) => `q/${index}-\x1b${"x".repeat(250)}`);
   for (let index = 0; index < 70; index++) {
-    state.update(manager, "session", 1, `tier-${index}`, pressure(1, 100_000, keys), ui);
+    state.update(context(manager, "session", ui), 1, `tier-${index}`, pressure(1, 100_000, keys), authorized);
   }
   assert.equal(calls.length, 1);
   assert.doesNotMatch(calls[0]!.join("\n"), /\x1b/);
-  const report = state.inspect(manager, "session", 1);
+  const report = state.inspect(context(manager, "session"), 1);
   assert.equal(report.total, 64);
   assert.equal(report.observations.length, 4);
   assert.equal(report.observations[0]?.alternativeIds.length, 4);
   assert.equal(report.observations[0]?.alternativeCount, 64);
   assert.ok(report.observations[0]!.alternativeIds.every((id) => id.length <= 256 * 10 && !id.includes("\x1b")));
   state.hideAll();
-  state.update(manager, "session", 1, "tier-1", pressure(), ui);
+  state.update(context(manager, "session", ui), 1, "tier-1", pressure(), authorized);
   assert.equal(calls.length, 2, "occupied episode is not queued or re-armed by hiding");
   state.reset(manager);
-  assert.equal(state.inspect(manager, "session", 1).total, 0);
+  assert.equal(state.inspect(context(manager, "session"), 1).total, 0);
 });
 
 it("uses truthful percentages, arbitrary windows and unambiguous identities", (t) => {
@@ -133,7 +142,7 @@ it("uses truthful percentages, arbitrary windows and unambiguous identities", (t
     ["custom-window", 0, 0.25, "0% left"],
   ] as const) {
     state.resetAll();
-    state.update(manager, "session", 1, "routine", { ...projection, evidence: { ...projection.evidence, windowId, ratio, threshold } }, ui);
+    state.update(context(manager, "session", ui), 1, "routine", { ...projection, evidence: { ...projection.evidence, windowId, ratio, threshold } }, authorized);
     const lines = calls.at(-1)!;
     assert.ok(lines[1]?.includes(windowId));
     assert.ok(lines[2]?.endsWith(label));
@@ -145,7 +154,7 @@ it("uses truthful percentages, arbitrary windows and unambiguous identities", (t
     const narrow = lines.flatMap((line) => new Text(line, 1, 0).render(32));
     assert.ok(narrow.every((line) => visibleWidth(line) <= 32));
     assert.match(narrow.join("\n"), /approval/);
-    assert.deepEqual(state.inspect(manager, "session", 1).observations[0]?.alternativeIds,
+    assert.deepEqual(state.inspect(context(manager, "session"), 1).observations[0]?.alternativeIds,
       [keys[0], keys[1], keys[2], "q/\\u{1b}unsafe"]);
   }
   state.resetAll();
@@ -157,28 +166,28 @@ it("hides superseded evidence without rearming a pressure episode", (t) => {
   const original = pressure();
   assert.ok(original.status === "would_prefer" && original.evidence);
   const changed = { ...original, evidence: { ...original.evidence, ratio: 0.1, revision: 2 } };
-  state.update(manager, "session", 1, "routine", original, ui);
-  state.update(manager, "session", 1, "routine", changed, ui);
+  state.update(context(manager, "session", ui), 1, "routine", original, authorized);
+  state.update(context(manager, "session", ui), 1, "routine", changed, authorized);
   assert.equal(calls.length, 2);
   assert.equal(calls.at(-1), undefined);
-  state.update(manager, "session", 1, "routine", changed, ui);
+  state.update(context(manager, "session", ui), 1, "routine", changed, authorized);
   assert.equal(calls.length, 2);
-  assert.equal(state.inspect(manager, "session", 1).observations[0]?.evidence?.revision, 2);
+  assert.equal(state.inspect(context(manager, "session"), 1).observations[0]?.evidence?.revision, 2);
   state.resetAll();
 });
 
 it("does not replace or clear another session's occupied UI", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
   const state = createDimoutObservations(), a = {}, b = {}, { ui, calls } = fakeUI();
-  state.update(a, "a", 1, "routine", pressure(), ui);
-  state.update(b, "b", 1, "routine", pressure(), ui);
+  state.update(context(a, "a", ui), 1, "routine", pressure(), authorized);
+  state.update(context(b, "b", ui), 1, "routine", pressure(), authorized);
   assert.equal(calls.length, 1);
   state.reset(a);
   assert.equal(calls.at(-1), undefined);
-  state.update(b, "b", 1, "routine", pressure(), ui);
+  state.update(context(b, "b", ui), 1, "routine", pressure(), authorized);
   assert.equal(calls.length, 2, "occupied episode must not be replayed");
-  state.update(b, "b", 1, "routine", { status: "neutral", reason: "above_threshold" }, ui);
-  state.update(b, "b", 1, "routine", pressure(), ui);
+  state.update(context(b, "b", ui), 1, "routine", { status: "neutral", reason: "above_threshold" }, authorized);
+  state.update(context(b, "b", ui), 1, "routine", pressure(), authorized);
   assert.equal(calls.length, 3);
   state.resetAll();
   assert.equal(calls.at(-1), undefined);
@@ -188,12 +197,38 @@ it("hidden observation and presentation failure do not suppress retained diagnos
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
   const state = createDimoutObservations(), manager = {};
   const broken = { theme: {}, setWidget() { throw new Error("fixture UI failure"); } } as unknown as ExtensionUIContext;
-  state.update(manager, "session", 1, "hidden", pressure());
-  assert.doesNotThrow(() => state.update(manager, "session", 1, "broken", pressure(), broken));
-  assert.equal(state.inspect(manager, "session", 1).total, 2);
-  assert.equal(state.inspect({}, "other", 1).state, "not_evaluated");
-  const pending = state.capture(manager, "session", 1);
+  state.update(context(manager, "session"), 1, "hidden", pressure(), authorized);
+  assert.doesNotThrow(() => state.update(context(manager, "session", broken), 1, "broken", pressure(), authorized));
+  assert.equal(state.inspect(context(manager, "session"), 1).total, 2);
+  assert.equal(state.inspect(context({}, "other"), 1).state, "not_evaluated");
+  const pending = state.capture(context(manager, "session"), 1, true);
   state.hideAll();
   assert.equal(pending(), false);
+  state.resetAll();
+});
+
+it("isolates context failures and rejects unauthorized or obsolete observations", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const state = createDimoutObservations(), manager = {}, { ui, calls } = fakeUI();
+  const ctx = context(manager, "session", ui);
+  const current = state.capture(ctx, 1, true);
+  const denied = () => false;
+  state.update(ctx, 1, "routine", pressure(), denied);
+  state.update(ctx, undefined, "routine", pressure(), authorized);
+  state.update(ctx, 1, "routine", pressure(), () => { throw new Error("route guard"); });
+  assert.equal(state.inspect(ctx, 1).state, "not_evaluated");
+  assert.equal(calls.length, 0);
+
+  state.reset(manager);
+  state.update(ctx, 1, "routine", pressure(), current);
+  assert.equal(state.inspect(ctx, 1).state, "not_evaluated");
+  state.update(ctx, 1, "routine", pressure(), authorized, false);
+  assert.equal(state.inspect(ctx, 1).total, 1);
+  assert.equal(calls.length, 0);
+
+  const broken = { get sessionManager() { throw new Error("missing session"); } } as unknown as ExtensionContext;
+  assert.equal(state.capture(broken, 1, true)(), false);
+  state.update(broken, 1, "routine", pressure(), authorized);
+  assert.equal(state.inspect(broken, 1).state, "not_evaluated");
   state.resetAll();
 });

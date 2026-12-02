@@ -1,4 +1,4 @@
-import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { DimoutObservationEvidence, DimoutProjection } from "./modules/dimout/projection.ts";
 import { dimoutWidgetLines } from "./ui/dimout-observation.ts";
 import { MAX_DIMOUT_RULES } from "./modules/dimout/configuration.ts";
@@ -24,6 +24,11 @@ export interface DimoutObservationReport {
   readonly total: number;
   readonly observations: readonly (Latest & { readonly validity: "within_evidence_deadline" | "expired_or_unverified" })[];
 }
+
+type SessionContext = Pick<ExtensionContext, "sessionManager">;
+type ObservationContext = Pick<ExtensionContext, "sessionManager" | "mode" | "hasUI" | "ui">;
+
+const EMPTY_REPORT: DimoutObservationReport = { state: "not_evaluated", total: 0, observations: [] };
 
 type TierState = { latest: Latest; episode?: string };
 type SessionState = { id: string; generation: number; tiers: Map<string, TierState> };
@@ -120,13 +125,21 @@ export function createDimoutObservations(now = Date.now) {
   }
 
   // An awaited physical classification must not repopulate a replaced session.
-  function capture(manager: object, id: string, generation: number): () => boolean {
-    const owner = session(manager, id, generation);
-    const epoch = presentationEpoch;
-    return () => sessions.get(manager) === owner && presentationEpoch === epoch;
+  function capture(ctx: SessionContext, generation: number, enabled: boolean): () => boolean {
+    if (!enabled) return () => false;
+    try {
+      const manager = ctx.sessionManager;
+      const id = manager.getSessionId();
+      const owner = session(manager, id, generation);
+      const epoch = presentationEpoch;
+      return () => ctx.sessionManager === manager && manager.getSessionId() === id
+        && sessions.get(manager) === owner && presentationEpoch === epoch;
+    } catch { return () => false; }
   }
 
-  function show(ui: ExtensionUIContext, manager: object, tier: string, latest: Latest, evidence: DimoutObservationEvidence): void {
+  function show(ctx: ObservationContext, manager: object, tier: string, latest: Latest, evidence: DimoutObservationEvidence, widgetEnabled: boolean): void {
+    if (widgetEnabled !== true || ctx.mode !== "tui" || !ctx.hasUI) return;
+    const ui = ctx.ui;
     // Occupied slots win; a dropped episode is consumed, not queued.
     if (active.has(manager) || [...active.values()].some((slot) => slot.ui === ui)) return;
     const deadline = Math.min(now() + MAX_VISIBLE_MS, evidence.validUntil);
@@ -142,13 +155,13 @@ export function createDimoutObservations(now = Date.now) {
     }
   }
 
-  function record(tier: string, generation: number, projection: DimoutProjection, evidence: DimoutObservationEvidence | undefined): Latest {
+  function record(tier: string, generation: number, projection: DimoutProjection): Latest {
     const alternatives = projection.status === "would_prefer" ? projection.modelKeys : [];
     return {
       tier, generation, recordedAt: now(),
       status: projection.status === "neutral" ? "neutral" : "would_prefer",
       reason: projection.reason,
-      evidence,
+      evidence: projection.status === "would_prefer" ? projection.evidence : undefined,
       alternativeIds: alternatives.slice(0, MAX_ALTERNATIVE_IDS),
       alternativeCount: alternatives.length,
     };
@@ -159,7 +172,7 @@ export function createDimoutObservations(now = Date.now) {
     if (slot?.tier === tier) remove(manager, slot);
   }
 
-  function present(manager: object, tier: string, previous: TierState | undefined, next: TierState, ui?: ExtensionUIContext): void {
+  function present(ctx: ObservationContext, manager: object, tier: string, previous: TierState | undefined, next: TierState, widgetEnabled: boolean): void {
     const evidence = next.latest.evidence;
     if (!evidence || evidence.validUntil <= now()) {
       hideTier(manager, tier);
@@ -177,38 +190,43 @@ export function createDimoutObservations(now = Date.now) {
 
     hideTier(manager, tier);
     next.episode = episode;
-    if (ui) show(ui, manager, tier, next.latest, evidence);
+    show(ctx, manager, tier, next.latest, evidence, widgetEnabled);
   }
 
-  function update(manager: object, id: string, generation: number, tier: string, projection: DimoutProjection, ui?: ExtensionUIContext): void {
-    expire();
-    if (projection.status === "preferred" || ["disabled", "unconfigured_tier", "bypassed_origin", "fallback_tier"].includes(projection.reason)) return;
-    const state = session(manager, id, generation);
-    const previous = state.tiers.get(tier);
-    if (!previous && state.tiers.size >= MAX_DIMOUT_RULES) return;
-    const evidence = projection.status === "would_prefer" ? projection.evidence : undefined;
-    const next: TierState = {
-      latest: record(tier, generation, projection, evidence),
-      episode: projection.reason === "above_threshold" ? undefined : previous?.episode,
-    };
-    state.tiers.set(tier, next);
-    present(manager, tier, previous, next, ui);
+  /** The caller authorizes the actual route; this owner contains observation failures. */
+  function update(ctx: ObservationContext, generation: number | undefined, tier: string, projection: DimoutProjection | undefined, authorized: () => boolean, widgetEnabled = true): void {
+    try {
+      expire();
+      if (generation === undefined || !projection || !authorized()) return;
+      if (projection.status === "preferred" || ["disabled", "unconfigured_tier", "bypassed_origin", "fallback_tier"].includes(projection.reason)) return;
+      const manager = ctx.sessionManager;
+      const state = session(manager, manager.getSessionId(), generation);
+      const previous = state.tiers.get(tier);
+      if (!previous && state.tiers.size >= MAX_DIMOUT_RULES) return;
+      const next: TierState = {
+        latest: record(tier, generation, projection),
+        episode: projection.reason === "above_threshold" ? undefined : previous?.episode,
+      };
+      state.tiers.set(tier, next);
+      present(ctx, manager, tier, previous, next, widgetEnabled);
+    } catch { /* Observations must not stop routing. */ }
   }
 
-  function inspect(manager: object, id: string, generation: number): DimoutObservationReport {
-    expire();
-    const state = sessions.get(manager);
-    if (state?.id !== id || state.generation !== generation) {
-      return { state: "not_evaluated", total: 0, observations: [] };
-    }
-    const records = [...state.tiers.values()].map(({ latest }) => latest).sort((a, b) => b.recordedAt - a.recordedAt);
-    const time = now();
-    return {
-      state: records.length ? "evaluated" : "not_evaluated",
-      total: records.length,
-      observations: records.slice(0, MAX_INSPECT_RECORDS).map((latest) => reportObservation(latest, time)),
-    };
+  function inspect(ctx: SessionContext, generation: number): DimoutObservationReport {
+    try {
+      expire();
+      const manager = ctx.sessionManager;
+      const state = sessions.get(manager);
+      if (state?.id !== manager.getSessionId() || state.generation !== generation) return EMPTY_REPORT;
+      const records = [...state.tiers.values()].map(({ latest }) => latest).sort((a, b) => b.recordedAt - a.recordedAt);
+      const time = now();
+      return {
+        state: records.length ? "evaluated" : "not_evaluated",
+        total: records.length,
+        observations: records.slice(0, MAX_INSPECT_RECORDS).map((latest) => reportObservation(latest, time)),
+      };
+    } catch { return EMPTY_REPORT; }
   }
 
-  return { capture, update, inspect, expire, hideAll, reset, resetAll };
+  return { capture, update, inspect, hideAll, reset, resetAll };
 }

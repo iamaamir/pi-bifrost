@@ -2765,33 +2765,6 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     return generation === undefined || (generation === (state.configGeneration ?? 0) && state.enabled && !state.pinned && !signal?.aborted);
   }
 
-  function captureDimoutOwner(ctx: ExtensionContext): () => boolean {
-    try {
-      if (state.economicPolicy?.mode !== "observe" || !state.dimoutPolicy?.enabled) return () => false;
-      const manager = ctx.sessionManager;
-      const id = manager.getSessionId();
-      const current = dimoutObservations.capture(manager, id, state.configGeneration ?? 0);
-      return () => ctx.sessionManager === manager && manager.getSessionId() === id && current();
-    } catch { return () => false; }
-  }
-
-  function observeDimout(ctx: ExtensionContext, resolution: RoutedModelResolution, generation: number | undefined, current: () => boolean, signal?: AbortSignal): void {
-    try {
-      dimoutObservations.expire();
-      if (generation === undefined || !dimoutGenerationCurrent(generation, signal) || !dimoutGenerationCurrent(generation, ctx.signal) || !current()) return;
-      const projection = resolution.primary.dimout;
-      if (state.economicPolicy?.mode !== "observe" || routingPolicyInvalid(state) || !projection) return;
-      const { dimoutWidget = true } = state.config;
-      const ui = ctx.mode === "tui" && ctx.hasUI && dimoutWidget === true ? ctx.ui : undefined;
-      dimoutObservations.update(ctx.sessionManager, ctx.sessionManager.getSessionId(), generation, resolution.requestedTier, projection, ui);
-    } catch { /* observational effects must never stop routing */ }
-  }
-
-  function inspectDimout(ctx: ExtensionContext) {
-    try { return dimoutObservations.inspect(ctx.sessionManager, ctx.sessionManager.getSessionId(), state.configGeneration ?? 0); }
-    catch { return { state: "not_evaluated" as const, total: 0, observations: [] }; }
-  }
-
   function resolveForTier(
     ctx: ExtensionContext,
     tier: string,
@@ -3636,7 +3609,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             routingDurationMs += +(performance.now() - routeStart).toFixed(3);
             resolved = attempt.resolution;
           }
-          observeDimout(ctx, resolved, dimoutGeneration, () => !!autoBoundary && autoBoundaryStillActive(ctx, autoBoundary), signal);
+          dimoutObservations.update(ctx, dimoutGeneration, resolved.requestedTier, resolved.primary.dimout,
+            () => dimoutGenerationCurrent(dimoutGeneration, signal) && dimoutGenerationCurrent(dimoutGeneration, ctx.signal)
+              && !!autoBoundary && autoBoundaryStillActive(ctx, autoBoundary)
+              && state.economicPolicy?.mode === "observe" && !routingPolicyInvalid(state),
+            state.config.dimoutWidget);
           dimoutGeneration = resolved.primary.dimout?.status === "preferred" ? dimoutGeneration : undefined;
           if (state.config.debug?.enabled) {
             debugLifecycle("virtual", "route_decision", ctx.sessionManager, correlationTurn, {
@@ -3859,7 +3836,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     pi.registerTool(createBifrostConfigTool({
       extensionDir,
       reload: (ctx) => reloadBifrostConfig(state, ctx),
-      dimoutObservation: inspectDimout,
+      dimoutObservation: (ctx) => dimoutObservations.inspect(ctx, state.configGeneration ?? 0),
       // Opt-in live check for the configuration tool. `probe.ts` owns the
       // transport; this adapter only maps catalog keys to models and back, so
       // core policy never sends a provider request on its own.
@@ -4612,7 +4589,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       uiBusy(ctx, forcedTier ? `Bifrost using ${forcedTier}...` : "Bifrost classifying...");
       setBifrostWorkingMessage(ctx, forcedTier ? `Bifrost using ${forcedTier}...` : "Bifrost classifying...");
       const endClassify = debugMeasure("input", "classify");
-      const observationOwner = captureDimoutOwner(ctx);
+      const observationOwner = dimoutObservations.capture(ctx, state.configGeneration ?? 0,
+        state.economicPolicy?.mode === "observe" && state.dimoutPolicy?.enabled === true);
       const classificationConfig = state.config;
       const classificationGeneration = state.configGeneration ?? 0;
       const classifierSession = classifierSessionFor(ctx.sessionManager);
@@ -4713,7 +4691,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         ? { classifierBackend: classification.judgment.backend, classifierModel: classification.judgment.model }
         : {};
       const resolved = attempt.resolution;
-      observeDimout(ctx, resolved, dimoutGeneration, observationOwner, admissionSignal);
+      dimoutObservations.update(ctx, dimoutGeneration, resolved.requestedTier, resolved.primary.dimout,
+        () => physicalDimoutCurrent() && dimoutGenerationCurrent(dimoutGeneration, ctx.signal) && observationOwner()
+          && state.economicPolicy?.mode === "observe" && !routingPolicyInvalid(state),
+        state.config.dimoutWidget);
       recordPressureModel(resolved);
       if (state.config.debug?.enabled) {
         debug("input", "route_decision", {
