@@ -44,7 +44,7 @@ function escapeId(value: string, max = 256): string {
   const bounded = value.length > max ? value.slice(0, max - 1) + "…" : value;
   // Escape rather than replace unsafe characters; distinct canonical IDs
   // must remain distinguishable in the bounded agent report.
-  return bounded.replace(/[\\\p{Cc}\p{Cf}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
+  return bounded.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
 }
 
 function escapeEvidence(evidence: DimoutObservationEvidence): DimoutObservationEvidence {

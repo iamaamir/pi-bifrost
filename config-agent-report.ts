@@ -69,7 +69,7 @@ function observationLines(record: Observation): string[] {
   if (evidence) lines.push(
     `  source ${evidence.sourceId} (${evidence.authority}, revision ${evidence.revision}), scope ${evidence.scopeRef}, window ${evidence.windowId}, period ${evidence.periodId}/${evidence.periodSequence}`,
     `  ratio ${evidence.ratio} remaining vs ${evidence.threshold} threshold; evidence until ${new Date(evidence.validUntil).toISOString()}`,
-    `  ${record.alternativeCount} evaluated alternatives (showing ${record.alternativeIds.length}): ${record.alternativeIds.join(", ")}`,
+    `  ${record.alternativeCount} evaluated alternatives (showing ${record.alternativeIds.length}): ${JSON.stringify(record.alternativeIds)}`,
   );
   return lines;
 }
