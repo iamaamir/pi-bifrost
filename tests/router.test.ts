@@ -125,6 +125,43 @@ describe("experimental resolve-only router", () => {
     }
   });
 
+  it("resolves SDK Dimout with caller-supplied authoritative facts and respects explicit source order", async () => {
+    const input = snapshot();
+    const config = { ...input.config, schemaVersion: 2 as const, models: { quick: ["fixture/quick-model", "fixture/general-model"] },
+      rules: [{ pattern: "work", model: "quick" }] };
+    const policy = {
+      mode: "policy" as const, admission: [],
+      scopes: { premium: { kind: "model" as const, model: "fixture/quick-model" } },
+      sources: [{ id: "verified", scopeRef: "premium", authority: "authoritative" as const },
+        { id: "manual", scopeRef: "premium", authority: "declared" as const }],
+      dimout: { tiers: { quick: { scopeRef: "premium", windowId: "day", alternatives: ["fixture/general-model"], minimumAuthority: "authoritative" as const } } },
+    };
+    let facts = emptyEconomicSnapshot();
+    for (const source of policy.sources) {
+      const publication = publishEconomicObservation(facts, { ...policy, mode: "observe" }, {
+        sourceId: source.id, scopeRef: "premium", billing: "subscription", observedAt: 999, expiresAt: 2000, revision: 1,
+        windows: [{ id: "day", period: { id: "first", sequence: 1 }, unit: "ratio", remaining: 0.2 }],
+      });
+      assert.equal(publication.accepted, true);
+      facts = publication.snapshot;
+    }
+    for (const [order, selected, status, reason] of [
+      [undefined, "fixture/general-model", "preferred", "pressure_reached"],
+      [["manual", "verified"], "fixture/quick-model", "neutral", "insufficient_authority"],
+      [["verified", "manual"], "fixture/general-model", "preferred", "pressure_reached"],
+    ] as const) {
+      const router = createRouter({ ...input, config, economic: {
+        policy: { ...policy, ...(order ? { sourceOrder: { premium: [...order] } } : {}) }, snapshot: facts,
+      } });
+      const result = await router.resolve({ prompt: "work" });
+      assert.equal(result.status, "completed");
+      if (result.status !== "completed") continue;
+      assert.equal(result.decision.selected, selected);
+      assert.equal(result.decision.dimout?.status, status);
+      assert.equal(result.decision.dimout?.reason, reason);
+    }
+  });
+
   it("rejects malformed economic windows through the router snapshot boundary", () => {
     const economicPolicy: ReservePolicy = {
       mode: "policy",

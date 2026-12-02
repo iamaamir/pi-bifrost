@@ -1880,6 +1880,39 @@ describe("preview is offline, deterministic, and non-mutating", () => {
     } finally { harness.cleanup(); }
   });
 
+  it("carries the nonblocking Pi Dimout authority warning through check, preview and approval", async () => {
+    const candidate = JSON.parse(readFileSync(new URL("../examples/economic-dimout.json", import.meta.url), "utf-8"));
+    candidate.economics.mode = "policy";
+    candidate.economics.dimout.tiers.routine.minimumAuthority = "authoritative";
+    const harness = freshHarness({ now: () => 1500, available: [makeModel("p", "premium"), makeModel("q", "standard")] });
+    const warning = "A Dimout rule requires authoritative allowance facts. Pi cannot supply them from configuration. Use declared for user-supplied facts.";
+    try {
+      const params = { candidate };
+      const before = harness.readFile(".pi/bifrost.json");
+      const { details, result } = await checkedCandidate(harness, params);
+      assert.equal(details.writeEligible, true);
+      assert.equal(details.issues.filter((issue) => issue.code === "config.dimout_authority_unsupported" && issue.severity === "warning").length, 1);
+      assert.equal(contentOf(result).split(warning).length, 2);
+      const preview = await harness.run({ operation: "preview", candidate, prompts: ["please handle this routine task"] });
+      const projected = detailsOf<ConfigAgentPreviewResult>(preview);
+      assert.equal(projected.status, "ok");
+      assert.equal(contentOf(preview).split(warning).length, 2);
+      assert.equal(projected.cases[0]?.selected, "p/premium");
+      assert.equal(projected.cases[0]?.dimout?.reason, "insufficient_authority");
+      assert.equal(harness.readFile(".pi/bifrost.json"), before);
+      assert.equal(harness.reloadCalls(), 0);
+      const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, params)));
+      assert.equal(applied.status, "ok");
+      assert.equal(applied.reloaded, true);
+      assert.equal(harness.reloadCalls(), 1);
+      const [confirmation] = harness.confirmations();
+      assert.equal(confirmation?.summary.split(warning).length, 2);
+      assert.equal(confirmation?.details.split(warning).length, 2);
+      assert.equal(harness.classifyCalls(), 0);
+      assert.deepEqual(harness.probeCalls(), []);
+    } finally { harness.cleanup(); }
+  });
+
   it("does not equate saved economics with accepted live observations", async () => {
     const harness = freshHarness();
     try {

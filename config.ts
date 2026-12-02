@@ -531,7 +531,24 @@ export function validateEconomicConfig(config: BifrostConfig, boundary: "effecti
       }
     }
   }
-  return issues;
+  return issues.concat(dimoutAuthorityWarnings(boundary, issues, validation.dimout));
+}
+
+// Pi static sources cannot provide authoritative facts. Keep source-local
+// validation and the portable economic composition contract unchanged.
+function dimoutAuthorityWarnings(
+  boundary: "effective" | "source",
+  issues: readonly ConfigIssue[],
+  dimout: ReturnType<typeof inspectEconomicComposition>["dimout"],
+): ConfigIssue[] {
+  if (boundary !== "effective" || issues.length > 0 || !dimout?.enabled) return [];
+  if (!Object.values(dimout.tiers).some((rule) => rule.minimumAuthority === "authoritative")) return [];
+  return [{
+    severity: "warning",
+    code: "config.dimout_authority_unsupported",
+    path: "economics.dimout.tiers.*.minimumAuthority",
+    message: "A Dimout rule requires authoritative allowance facts. Pi cannot supply them from configuration. Use declared for user-supplied facts.",
+  }];
 }
 
 /**

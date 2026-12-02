@@ -56,6 +56,27 @@ describe("economic config integration", () => {
     assert.ok(invalid.some((issue) => issue.code === "config.economics_unknown_field"));
   });
 
+  it("warns once for enabled authoritative Dimout rules at the effective Pi boundary only", () => {
+    const rule = { scopeRef: "selected", windowId: "day", alternatives: ["fixture/b"], minimumAuthority: "authoritative" as const };
+    const economics = { ...config(), dimout: { tiers: { quick: rule, general: rule } } };
+    const candidate: BifrostConfig = {
+      schemaVersion: 2, models: { quick: ["fixture/a", "fixture/b"], general: ["fixture/a", "fixture/b"] }, economics,
+    };
+    assert.deepEqual(validateEconomicConfig(candidate), [{
+      severity: "warning", code: "config.dimout_authority_unsupported", path: "economics.dimout.tiers.*.minimumAuthority",
+      message: "A Dimout rule requires authoritative allowance facts. Pi cannot supply them from configuration. Use declared for user-supplied facts.",
+    }]);
+    assert.deepEqual(validateEconomicConfig(candidate, "source"), []);
+    assert.deepEqual(validateEconomicConfig({ ...candidate, economics: { ...economics, dimout: { ...economics.dimout, enabled: false } } }), []);
+    for (const minimumAuthority of [undefined, "declared", "estimated"] as const) {
+      const ordinary = { ...economics, dimout: { tiers: { quick: { ...rule, minimumAuthority } } } };
+      assert.deepEqual(validateEconomicConfig({ ...candidate, economics: ordinary }), []);
+    }
+    const invalid = validateEconomicConfig({ ...candidate, economics: { ...economics, dimout: { tiers: { quick: { ...rule, minimumAuthority: "invalid" as never } } } } });
+    assert.ok(invalid.some((issue) => issue.code === "config.dimout_invalid" && issue.severity === "error"));
+    assert.ok(invalid.every((issue) => issue.severity === "error"));
+  });
+
   it("accepts static declared or estimated sources and immutable observations", () => {
     const configured = config({ sources: [{ id: "manual", scopeRef: "selected", authority: "estimated" }] });
     const configuredScope = configured.scopes.selected;

@@ -328,11 +328,15 @@ function installConfigIfTierPoliciesValid(
   state.economicPolicy = reconciled.policy;
   state.economicHistoryPolicy = reconciled.historyPolicy;
   state.dimoutPolicy = reconciled.dimout;
-  state.economicPolicyValid = validateEconomicConfig(config).every((issue) => issue.severity !== "error");
+  const economicIssues = validateEconomicConfig(config);
+  state.economicPolicyValid = economicIssues.every((issue) => issue.severity !== "error");
   state.economicDiagnostics = reconciled.diagnostics;
   state.economicQuarantinedSourceRevisions = reconciled.quarantinedSourceRevisions;
   state.onConfigInstalled?.(config, previousConfig, validatedReload, ctx);
   state.invalidatePipeline();
+  for (const issue of economicIssues.filter(({ code }) => code === "config.dimout_authority_unsupported")) {
+    reloadLog(ctx, issue.message, "warning");
+  }
   return true;
 }
 
