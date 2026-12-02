@@ -95,6 +95,31 @@ describe("render trace preview", () => {
     assert.doesNotMatch(lines, /classifier attempt model:/u);
     assert.doesNotMatch(lines, /classifier attempt confidence:/u);
   });
+
+  it("reports Dimout as an applied or observed selection effect", () => {
+    const render = (dimout: {
+      status: "neutral" | "would_prefer" | "preferred";
+      reason: string;
+      alternativeCount?: number;
+    }) => renderTracePreview({
+      version: 1,
+      kind: "route-decision",
+      outcome: "selected",
+      classification: { source: "regex", tier: "general" },
+      classifierDisclosure: { enabled: false, configuredClassifierMayReceivePrompt: false },
+      dimout,
+    }).join("\n");
+
+    assert.match(render({ status: "neutral", reason: "stale_fact" }), /^Dimout: not applied \(stale fact\)$/mu);
+    assert.match(
+      render({ status: "would_prefer", reason: "pressure_reached", alternativeCount: 1 }),
+      /^Dimout: pressure reached; 1 eligible alternative; observe leaves selection unchanged$/mu,
+    );
+    assert.match(
+      render({ status: "preferred", reason: "pressure_reached", alternativeCount: 2 }),
+      /^Dimout: pressure reached; selection pool limited to 2 eligible alternatives$/mu,
+    );
+  });
 });
 
 describe("standard preview rejected direct confidence", () => {

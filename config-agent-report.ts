@@ -306,7 +306,14 @@ function renderPreview(result: ConfigAgentPreviewResult): string {
 
 function dimoutPreviewLines(dimout: ConfigAgentPreviewResult["cases"][number]["dimout"], forced = false): string[] {
   if (!dimout) return [];
-  return [`    Dimout: ${dimout.status} (${dimout.reason.replaceAll("_", " ")})${forced ? "; forced-tier inventory bypass" : ""}${dimout.alternativeCount === undefined ? "" : `; eligible alternatives=${dimout.alternativeCount}`}`];
+  const count = dimout.alternativeCount ?? 0;
+  const alternatives = `${count} eligible alternative${count === 1 ? "" : "s"}`;
+  const effect = dimout.status === "would_prefer"
+    ? `pressure reached; ${alternatives}; observe keeps selection unchanged`
+    : dimout.status === "preferred"
+      ? `pressure reached; selection pool limited to ${alternatives}`
+      : `not applied (${dimout.reason.replaceAll("_", " ")})`;
+  return [`    Dimout: ${effect}${forced ? "; forced-tier inventory bypass" : ""}`];
 }
 
 function renderApply(result: ConfigAgentApplyResult): string {

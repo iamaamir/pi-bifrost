@@ -394,6 +394,14 @@ function reserveExclusionSummary(resolution: RoutedModelResolution): ReserveExcl
   return { count: candidates.size, reasonCodes, tiers: [...tiers].sort() };
 }
 
+/** Dimout detail for the existing route notice; empty unless policy narrowed the pool. */
+function dimoutRouteDetail(resolution: RoutedModelResolution): string {
+  const dimout = resolution.primary.dimout;
+  if (dimout?.status !== "preferred") return "";
+  const count = dimout.modelKeys.length;
+  return `Dimout: selection pool limited to ${count} eligible alternative${count === 1 ? "" : "s"}`;
+}
+
 function routingPolicyInvalid(state: Pick<BifrostState, "tierPolicyValid" | "economicPolicyValid" | "reliabilityV2ConfigValid" | "affinityConfigValid">): boolean {
   return state.tierPolicyValid === false || state.economicPolicyValid === false || state.reliabilityV2ConfigValid === false || state.affinityConfigValid === false;
 }
@@ -3693,7 +3701,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             throw new Error("Bifrost classifier settings changed during routing; no model was dispatched. Resubmit after repair.");
           }
           saveClassifierDecision(prompt, classification);
-          log(ctx, `Bifrost auto: ${activeRouteTier ?? classification.tier} → ${modelKey(model)} (${activeRecoveryToken ? "allowance recovery" : classification.kind === "classified" ? classification.source : "fallback"}${resolved.fallbackReason ? `; ${resolved.fallbackReason}` : ""}${resolved.skipped.length > 0 ? `; ${resolved.skipped.length} skipped: ${resolved.skipped.map((s) => s.key).join(", ")}` : ""})`);
+          const dimoutDetail = dimoutRouteDetail(resolved);
+          log(ctx, `Bifrost auto: ${activeRouteTier ?? classification.tier} → ${modelKey(model)} (${activeRecoveryToken ? "allowance recovery" : classification.kind === "classified" ? classification.source : "fallback"}${resolved.fallbackReason ? `; ${resolved.fallbackReason}` : ""}${resolved.skipped.length > 0 ? `; ${resolved.skipped.length} skipped: ${resolved.skipped.map((s) => s.key).join(", ")}` : ""}${dimoutDetail ? `; ${dimoutDetail}` : ""})`);
           return model;
         },
         onDispatch: (model, thinkingLevel, intent) => {
@@ -4791,8 +4800,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       if (modelKey(model) === modelKey(ctx.model)) {
         uiDone(ctx);
         syncBifrostModeStatus(ctx, state);
-        const reason = resolved.fallbackReason ? `, ${resolved.fallbackReason}` : "";
-        log(ctx, `Bifrost: ${selectedTier} → ${modelKey(model)} (already active, ${source}${reason})`);
+        const reason = [resolved.fallbackReason, dimoutRouteDetail(resolved)].filter(Boolean).join(", ");
+        log(ctx, `Bifrost: ${selectedTier} → ${modelKey(model)} (already active, ${source}${reason ? `, ${reason}` : ""})`);
         debug("input", "model_unchanged", { model: modelKey(model), selectedTier, fallbackReason: resolved.fallbackReason, skipped: resolved.skipped, cacheHit: source === "cache", ...classifierIdentity, thinkingLevel: ctx.thinkingLevel });
         debug("input", "model_selected", { model: modelKey(model), tier: selectedTier, strategy, source, fallbackReason: resolved.fallbackReason, skipped: resolved.skipped, cacheHit: source === "cache", ...classifierIdentity, thinkingLevel: ctx.thinkingLevel });
         begunStrictModel = modelKey(model);
@@ -4850,6 +4859,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       const detail = [
         selectedTier !== tier ? `selected tier ${selectedTier}` : undefined,
         resolved.fallbackReason,
+        dimoutRouteDetail(resolved),
         resolved.skipped.length > 0 ? `${resolved.skipped.length} skipped` : undefined,
       ].filter(Boolean).join(", ");
       const doneMsg = classification.kind === "classified"

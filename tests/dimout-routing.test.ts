@@ -32,10 +32,10 @@ function fixture(policy = evidence, remaining = 0.25) {
   return { policy, snapshot: facts.snapshot, dimout: inspection.policy, dimoutIntent: "automatic_classified_tier" } as const;
 }
 
-function resolve(economic: Omit<EconomicRouteContext, "now" | "requestedTier">, anchorModel = "p/premium") {
+function resolve(economic: Omit<EconomicRouteContext, "now" | "requestedTier">, anchorModel = "p/premium", draw = 0) {
   let draws = 0;
   const { resolution } = resolveConfiguredTier(context, "routine", { ...config, models: { routine: [...config.models.routine] } },
-    undefined, undefined, 150, economic, () => { draws++; return 0; }, {
+    undefined, undefined, 150, economic, () => { draws++; return draw; }, {
       intrinsicOrigin: "automatic",
       anchor: { modelKey: anchorModel, provider: anchorModel.split("/")[0]!, lastSuccessfulDispatchAt: 120 },
     });
@@ -69,4 +69,35 @@ it("never widens hard or billing pools and leaves observe and missing intent neu
   const bypassed = resolve({ ...fixture(), dimoutIntent: undefined });
   assert.equal(bypassed.resolution.selected, premium);
   assert.equal(bypassed.resolution.primary.dimout?.reason, "bypassed_origin");
+});
+
+it("proves Dimout can change or preserve the selected model with no extra draw", () => {
+  const applied = resolve(fixture());
+  const bypassed = resolve({ ...fixture(), dimoutIntent: undefined });
+  assert.equal(applied.resolution.primary.dimout?.status, "preferred");
+  assert.equal(applied.resolution.selected, firstRelief);
+  assert.equal(bypassed.resolution.selected, premium);
+  assert.equal(applied.draws, 1);
+  assert.equal(bypassed.draws, 1);
+
+  const anchored = resolve(fixture(), "q/second");
+  const anchoredBypass = resolve({ ...fixture(), dimoutIntent: undefined }, "q/second");
+  assert.equal(anchored.resolution.selected, secondRelief);
+  assert.equal(anchoredBypass.resolution.selected, secondRelief);
+  assert.equal(anchored.draws, 1);
+  assert.equal(anchoredBypass.draws, 1);
+
+  const lateDraw = resolve(fixture(), "x/missing", 0.99);
+  const lateDrawBypass = resolve({ ...fixture(), dimoutIntent: undefined }, "x/missing", 0.99);
+  assert.equal(lateDraw.resolution.selected, secondRelief);
+  assert.equal(lateDrawBypass.resolution.selected, secondRelief);
+  assert.equal(lateDraw.draws, 1);
+  assert.equal(lateDrawBypass.draws, 1);
+
+  const observed = resolve(fixture({ ...evidence, mode: "observe" }), "x/missing", 0.99);
+  const observedBypass = resolve({ ...fixture({ ...evidence, mode: "observe" }), dimoutIntent: undefined }, "x/missing", 0.99);
+  assert.equal(observed.resolution.primary.dimout?.status, "would_prefer");
+  assert.equal(observed.resolution.selected, observedBypass.resolution.selected);
+  assert.equal(observed.draws, 1);
+  assert.equal(observedBypass.draws, 1);
 });
