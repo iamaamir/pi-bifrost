@@ -154,8 +154,7 @@ describe("experimental resolve-only router", () => {
         policy: { ...policy, ...(order ? { sourceOrder: { premium: [...order] } } : {}) }, snapshot: facts,
       } });
       const result = await router.resolve({ prompt: "work" });
-      assert.equal(result.status, "completed");
-      if (result.status !== "completed") continue;
+      assert.ok(result.status === "completed");
       assert.equal(result.decision.selected, selected);
       assert.equal(result.decision.dimout?.status, status);
       assert.equal(result.decision.dimout?.reason, reason);
