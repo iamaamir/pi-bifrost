@@ -1,7 +1,15 @@
 #!/usr/bin/env node
-import { accessSync, constants as fsConstants } from "node:fs";
+import { accessSync, constants as fsConstants, realpathSync } from "node:fs";
 import { delimiter, dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
+
+function canonicalizePath(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolvePath(path);
+  }
+}
 
 function isExecutable(filePath) {
   try {
@@ -82,7 +90,17 @@ export function resolveTestBinary({
 }
 
 const scriptPath = fileURLToPath(import.meta.url);
-if (process.argv[1] === scriptPath) {
+function isCliEntry() {
+  const argvPath = process.argv[1];
+  if (typeof argvPath !== "string" || argvPath.length === 0) return false;
+  if (argvPath === scriptPath) return true;
+  try {
+    return realpathSync(argvPath) === realpathSync(scriptPath);
+  } catch {
+    return false;
+  }
+}
+if (isCliEntry()) {
   const [, , envVar, name, rootArg] = process.argv;
   if (!envVar || !name) {
     console.error("Usage: node scripts/resolve-test-binary.mjs <ENV_VAR> <binary-name> [root]");
@@ -93,7 +111,7 @@ if (process.argv[1] === scriptPath) {
     const resolved = resolveTestBinary({
       envVar,
       name,
-      root: rootArg ? resolvePath(rootArg) : resolvePath(dirname(scriptPath), ".."),
+      root: rootArg ? canonicalizePath(rootArg) : resolvePath(dirname(scriptPath), ".."),
     });
     process.stdout.write(`${resolved.path}\n`);
   } catch (error) {
