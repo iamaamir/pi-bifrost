@@ -15,7 +15,7 @@ These recipes show decisions Bifrost can automate. Treat them as templates and r
 
 Where files live:
 
-- **Complete example files** in this directory are full config files. Copy one to `.pi/bifrost.json` for a single project, or `~/.pi/agent/bifrost.json` for all projects.
+- **Complete example files** in this directory are full config files. Except for `economic-dimout.json`, copy one to `.pi/bifrost.json` for a single project, or `~/.pi/agent/bifrost.json` for all projects. The [Dimout fixture](#economic-dimoutjson) contains fictional models and stale allowance facts. Do not copy it into your configuration.
 - **Fragments** shown below are added inside that same `.pi/bifrost.json` file.
 
 A tier key may use any name you like. Only one lowercase alphabetic word, such as `quick`, can be typed at the start of a message as a prefix.
@@ -77,7 +77,7 @@ Then run this inside Pi:
 
 Init asks once before saving. A session with no UI saves the proposal with `/bifrost init --write`. Add `-f` for new probes. Add `-g` for the global configuration.
 
-Copy a recipe to `.pi/bifrost.json`, then reload:
+Copy a recipe (except `economic-dimout.json`) to `.pi/bifrost.json`, then reload:
 
 ```text
 /bifrost reload
