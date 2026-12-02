@@ -123,6 +123,15 @@ describe("experimental resolve-only router", () => {
       assert.equal("model" in result, false);
       assert.doesNotMatch(JSON.stringify(result), /remaining|premium|manual/);
     }
+    const ineffective = createRouter({ ...input, config, economic: {
+      policy: { ...policy, dimout: { tiers: { quick: { ...policy.dimout.tiers.quick, alternatives: ["fixture/outside"] } } } },
+      snapshot: publication.snapshot,
+    } });
+    const neutral = await ineffective.resolve({ prompt: "work" });
+    assert.ok(neutral.status === "completed");
+    assert.equal(neutral.decision.selected, "fixture/quick-model");
+    assert.equal(neutral.decision.dimout?.status, "neutral");
+    assert.equal(neutral.decision.dimout?.reason, "no_eligible_alternative");
   });
 
   it("resolves SDK Dimout with caller-supplied authoritative facts and respects explicit source order", async () => {

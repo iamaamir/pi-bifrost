@@ -77,6 +77,50 @@ describe("economic config integration", () => {
     assert.ok(invalid.every((issue) => issue.severity === "error"));
   });
 
+  for (const [label, pool, alternatives, scope, warn] of [
+    ["outside tier", ["fixture/a", "fixture/b"], ["other/c"], { kind: "model", model: "fixture/a" }, true],
+    ["inside model scope", ["fixture/a", "fixture/b"], ["fixture/a"], { kind: "model", model: "fixture/a" }, true],
+    ["inside provider scope", ["fixture/a", "fixture/b"], ["fixture/b"], { kind: "provider", provider: "fixture" }, true],
+    ["same provider different model", ["fixture/a", "fixture/b"], ["fixture/b"], { kind: "model", model: "fixture/a" }, false],
+    ["mixed list", ["fixture/a", "fixture/b"], ["other/c", "fixture/a", "fixture/b"], { kind: "model", model: "fixture/a" }, false],
+    ["ID substring", ["fixture/a", "STANDARD"], ["other/standard"], { kind: "model", model: "fixture/a" }, false],
+    ["provider substring", ["fixture/a", "OTHER"], ["other/standard"], { kind: "model", model: "fixture/a" }, false],
+    ["exact case mismatch", ["fixture/a", "Other/standard"], ["other/standard"], { kind: "model", model: "fixture/a" }, true],
+    ["nested identity", ["fixture/a", "other/nested/id"], ["other/nested/id"], { kind: "model", model: "fixture/a" }, false],
+    ["literal slash star", ["fixture/a", "other/*"], ["other/standard"], { kind: "model", model: "fixture/a" }, true],
+    ["literal bare star", ["fixture/a", "*"], ["other/standard"], { kind: "model", model: "fixture/a" }, true],
+    ["literal star identity", ["fixture/a", "other/*"], ["other/*"], { kind: "model", model: "fixture/a" }, false],
+    ["empty scalar", "", ["other/standard"], { kind: "model", model: "fixture/a" }, true],
+    ["empty array entry", ["fixture/a", ""], ["other/standard"], { kind: "model", model: "fixture/a" }, false],
+    ["malformed pool", ["fixture/a", 42], ["other/standard"], { kind: "model", model: "fixture/a" }, false],
+  ] as const) it(`checks structural Dimout alternatives: ${label}`, () => {
+    const rule = { scopeRef: "selected", windowId: "day", alternatives: [...alternatives] };
+    const economics = { ...config({ scopes: { selected: scope } }), dimout: { tiers: { quick: rule } } };
+    const candidate: BifrostConfig = { schemaVersion: 2, models: { quick: pool as unknown as string | string[] }, economics };
+    assert.deepEqual(validateEconomicConfig(candidate), warn ? [{
+      severity: "warning", code: "config.dimout_no_structural_alternative", path: "economics.dimout.tiers.*.alternatives",
+      message: "A Dimout rule has no alternative that can match its tier and is outside its allowance scope. Check the tier's models and list an alternative outside that scope.",
+    }] : []);
+    assert.deepEqual(validateEconomicConfig(candidate, "source"), []);
+    assert.deepEqual(validateEconomicConfig({ ...candidate, economics: { ...economics, dimout: { ...economics.dimout, enabled: false } } }), []);
+  });
+
+  it("keeps Dimout warnings independent and malformed alternatives invalid", () => {
+    const rule = { scopeRef: "selected", windowId: "day", alternatives: ["other/c"], minimumAuthority: "authoritative" as const };
+    const economics = { ...config(), dimout: { tiers: { quick: rule, general: rule } } };
+    const candidate: BifrostConfig = {
+      schemaVersion: 2, models: { quick: ["fixture/a"], general: ["fixture/a"] }, economics,
+    };
+    assert.deepEqual(validateEconomicConfig(candidate).map(({ code, severity }) => [code, severity]), [
+      ["config.dimout_authority_unsupported", "warning"], ["config.dimout_no_structural_alternative", "warning"],
+    ]);
+    for (const alternatives of [["invalid"], ["other/c", "other/c"]]) {
+      const invalid = validateEconomicConfig({ ...candidate, economics: { ...economics, dimout: { tiers: { quick: { ...rule, alternatives } } } } });
+      assert.ok(invalid.some((issue) => issue.code === "config.dimout_invalid" && issue.severity === "error"));
+      assert.ok(invalid.every((issue) => issue.severity === "error"));
+    }
+  });
+
   it("accepts static declared or estimated sources and immutable observations", () => {
     const configured = config({ sources: [{ id: "manual", scopeRef: "selected", authority: "estimated" }] });
     const configuredScope = configured.scopes.selected;

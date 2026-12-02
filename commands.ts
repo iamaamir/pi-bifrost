@@ -334,7 +334,7 @@ function installConfigIfTierPoliciesValid(
   state.economicQuarantinedSourceRevisions = reconciled.quarantinedSourceRevisions;
   state.onConfigInstalled?.(config, previousConfig, validatedReload, ctx);
   state.invalidatePipeline();
-  for (const issue of economicIssues.filter(({ code }) => code === "config.dimout_authority_unsupported")) {
+  for (const issue of economicIssues.filter(({ code }) => ["config.dimout_authority_unsupported", "config.dimout_no_structural_alternative"].includes(code ?? ""))) {
     reloadLog(ctx, issue.message, "warning");
   }
   return true;
