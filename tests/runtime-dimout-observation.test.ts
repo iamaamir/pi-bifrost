@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import { Text, visibleWidth } from "@earendil-works/pi-tui";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { DimoutProjection } from "../modules/dimout/projection.ts";
 import { createDimoutObservations } from "../runtime-dimout-observation.ts";
@@ -38,12 +39,12 @@ it("expires idle widgets without repeating or losing the same episode", (t) => {
     "! Dimout · Allowance pressure · Observe",
     "quota · day · 25% threshold",
     "  ━━──────────  20% left",
-    "5 eligible alternatives (+1 not listed)",
+    "5 eligible alternatives (1 not listed; ask agent)",
     "q/a · q/b",
     "q/c · q/d",
-    "Source: manual · Fresh at evaluation",
+    "Source: manual/declared · Fresh at evaluation",
     "Model selection unchanged.",
-    'Ask your agent: "Enable automatic allowance protection."',
+    'Ask your agent: "Preview protection for approval."',
   ]);
   assert.equal(colors.filter((color) => color === "warning").length, 2);
   assert.equal(colors.includes("accent"), false);
@@ -111,12 +112,59 @@ it("keeps one active slot, consumes occupied episodes, and bounds retained evide
   assert.equal(report.observations.length, 4);
   assert.equal(report.observations[0]?.alternativeIds.length, 4);
   assert.equal(report.observations[0]?.alternativeCount, 64);
-  assert.ok(report.observations[0]!.alternativeIds.every((id) => id.length <= 256 && !id.includes("\x1b")));
+  assert.ok(report.observations[0]!.alternativeIds.every((id) => id.length <= 256 * 10 && !id.includes("\x1b")));
   state.hideAll();
   state.update(manager, "session", 1, "tier-1", pressure(), ui);
   assert.equal(calls.length, 2, "occupied episode is not queued or re-armed by hiding");
   state.reset(manager);
   assert.equal(state.inspect(manager, "session", 1).total, 0);
+});
+
+it("uses truthful percentages, arbitrary windows and unambiguous identities", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const state = createDimoutObservations(), manager = {}, { ui, calls } = fakeUI();
+  const common = "q/" + "common-prefix-".repeat(3);
+  const keys = [common + "a", common + "b", "q/safe", "q/\x1bunsafe"];
+  const projection = pressure(1, 100_000, keys);
+  assert.ok(projection.status === "would_prefer" && projection.evidence);
+  for (const [windowId, ratio, threshold, label] of [
+    ["5-hour", 0.256, 0.256, "25.6% left"],
+    ["weekly", 0.000001, 0.25, "<0.01% left"],
+    ["custom-window", 0, 0.25, "0% left"],
+  ] as const) {
+    state.resetAll();
+    state.update(manager, "session", 1, "routine", { ...projection, evidence: { ...projection.evidence, windowId, ratio, threshold } }, ui);
+    const lines = calls.at(-1)!;
+    assert.ok(lines[1]?.includes(windowId));
+    assert.ok(lines[2]?.endsWith(label));
+    assert.equal(lines.filter((line) => line.includes("% left")).length, 1);
+    assert.ok(lines.includes("4 eligible alternatives (3 not listed; ask agent)"));
+    assert.ok(lines.includes("q/safe"));
+    assert.ok(lines.includes("Source: manual/declared · Fresh at evaluation"));
+    assert.ok(lines.length <= 10);
+    const narrow = lines.flatMap((line) => new Text(line, 1, 0).render(32));
+    assert.ok(narrow.every((line) => visibleWidth(line) <= 32));
+    assert.match(narrow.join("\n"), /approval/);
+    assert.deepEqual(state.inspect(manager, "session", 1).observations[0]?.alternativeIds,
+      [keys[0], keys[1], keys[2], "q/\\u{1b}unsafe"]);
+  }
+  state.resetAll();
+});
+
+it("hides superseded evidence without rearming a pressure episode", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const state = createDimoutObservations(), manager = {}, { ui, calls } = fakeUI();
+  const original = pressure();
+  assert.ok(original.status === "would_prefer" && original.evidence);
+  const changed = { ...original, evidence: { ...original.evidence, ratio: 0.1, revision: 2 } };
+  state.update(manager, "session", 1, "routine", original, ui);
+  state.update(manager, "session", 1, "routine", changed, ui);
+  assert.equal(calls.length, 2);
+  assert.equal(calls.at(-1), undefined);
+  state.update(manager, "session", 1, "routine", changed, ui);
+  assert.equal(calls.length, 2);
+  assert.equal(state.inspect(manager, "session", 1).observations[0]?.evidence?.revision, 2);
+  state.resetAll();
 });
 
 it("hidden observation and presentation failure do not suppress retained diagnostics", (t) => {

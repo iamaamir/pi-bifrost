@@ -64,6 +64,23 @@ function issuePaths(issues: readonly { readonly path?: string; readonly code?: s
 }
 
 describe("config schema contract", () => {
+  it("validates and layers the host-only Dimout presentation flag", () => {
+    withTree(({ cwd, extensionDir }) => {
+      const workspace = join(cwd, "bifrost.json");
+      const project = join(cwd, ".pi", "bifrost.json");
+      assert.equal(loadConfigForReload(cwd, extensionDir).config.dimoutWidget, undefined);
+      writeJson(workspace, { dimoutWidget: false });
+      assert.equal(loadConfigForReload(cwd, extensionDir).config.dimoutWidget, false);
+      writeJson(project, { dimoutWidget: true });
+      assert.equal(loadConfigForReload(cwd, extensionDir).config.dimoutWidget, true);
+      writeJson(project, { dimoutWidget: false });
+      assert.equal(loadConfigForReload(cwd, extensionDir).config.dimoutWidget, false);
+      writeJson(project, { dimoutWidget: "false" });
+      assert.deepEqual(issuePaths(validateConfigSourceStructure({ dimoutWidget: "false" })), ["config.schema_type@dimoutWidget"]);
+      assert.ok(loadConfigForReload(cwd, extensionDir).warnings.some(({ message }) => message.includes("dimoutWidget")));
+    });
+  });
+
   it("preserves hard provider scope across metadata and layered validation", () => {
     withTree(({ cwd, extensionDir }) => {
       const project = join(cwd, ".pi", "bifrost.json");

@@ -7,7 +7,7 @@ import { Text } from "@earendil-works/pi-tui";
  */
 export function progressBar(
   theme: { fg(color: string, text: string): string },
-  options: ({ value: number; max: number } | { frame: number }) & { width?: number },
+  options: ({ value: number; max: number; label?: string } | { frame: number }) & { width?: number },
 ): Component {
   const width = options.width ?? 24;
   if ("frame" in options) {
@@ -20,5 +20,5 @@ export function progressBar(
   const filled = Math.round(progress * width);
   const bar = theme.fg("accent", "━".repeat(filled)) + theme.fg("dim", "─".repeat(width - filled));
 
-  return new Text(`  ${bar}  ${percent}%`, 0, 0);
+  return new Text(`  ${bar}  ${options.label ?? `${percent}%`}`, 0, 0);
 }

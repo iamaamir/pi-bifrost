@@ -295,6 +295,24 @@ function applyParams(details: ConfigAgentCheckResult, params: Record<string, unk
 }
 
 describe("agent-facing configuration inspection", () => {
+  it("checks and applies the host-only Dimout presentation flag through existing approval", async () => {
+    const harness = freshHarness();
+    try {
+      const candidate = { schemaVersion: 2, default: "review", models: { review: ["alpha/strong"] }, dimoutWidget: false };
+      const invalid = detailsOf<ConfigAgentCheckResult>(await harness.run({ operation: "check", candidate: { ...candidate, dimoutWidget: "false" } }));
+      assert.equal(invalid.status, "rejected");
+      assert.ok(invalid.issues.some(({ code, path }) => code === "config.schema_type" && path === "dimoutWidget"));
+      const { details } = await checkedCandidate(harness, { candidate });
+      assert.equal(details.writeEligible, true);
+      const result = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
+      assert.equal(result.applied, true);
+      assert.equal(JSON.parse(harness.readFile(".pi/bifrost.json")!).dimoutWidget, false);
+      assert.equal(harness.reloadCalls(), 1);
+      assert.equal(harness.classifyCalls(), 0);
+    } finally {
+      harness.cleanup();
+    }
+  });
   it("reports the real catalog, config layers, and effective policy without secrets", async () => {
     const harness = freshHarness();
     try {
