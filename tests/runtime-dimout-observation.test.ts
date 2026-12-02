@@ -45,15 +45,10 @@ it("expires idle widgets without repeating or losing the same episode", (t) => {
   update();
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0], [
-    "! Dimout · Allowance pressure · Observe",
-    "quota · day · 25% threshold",
-    "  ━━──────────  20% left",
-    "5 eligible alternatives (1 not listed; ask agent)",
-    "q/a · q/b",
-    "q/c · q/d",
-    "Source: manual/declared · Fresh at evaluation",
-    "Model selection unchanged.",
-    'Ask your agent: "Preview protection for approval."',
+    "! Bifrost · Allowance pressure",
+    "  ━━──────────  20% left · day",
+    "Alternatives (5): q/a · q/b · q/c · q/d (1 not listed; ask agent)",
+    "Routing unchanged. Ask your agent to preview protection for approval.",
   ]);
   assert.equal(colors.filter((color) => color === "warning").length, 2);
   assert.equal(colors.includes("accent"), false);
@@ -144,13 +139,10 @@ it("uses truthful percentages, arbitrary windows and unambiguous identities", (t
     state.resetAll();
     state.update(context(manager, "session", ui), 1, "routine", { ...projection, evidence: { ...projection.evidence, windowId, ratio, threshold } }, authorized);
     const lines = calls.at(-1)!;
-    assert.ok(lines[1]?.includes(windowId));
-    assert.ok(lines[2]?.endsWith(label));
+    assert.ok(lines[1]?.endsWith(`${label} · ${windowId}`));
     assert.equal(lines.filter((line) => line.includes("% left")).length, 1);
-    assert.ok(lines.includes("4 eligible alternatives (3 not listed; ask agent)"));
-    assert.ok(lines.includes("q/safe"));
-    assert.ok(lines.includes("Source: manual/declared · Fresh at evaluation"));
-    assert.ok(lines.length <= 10);
+    assert.ok(lines.includes("Alternatives (4): q/safe (3 not listed; ask agent)"));
+    assert.equal(lines.length, 4);
     const narrow = lines.flatMap((line) => new Text(line, 1, 0).render(32));
     assert.ok(narrow.every((line) => visibleWidth(line) <= 32));
     assert.match(narrow.join("\n"), /approval/);

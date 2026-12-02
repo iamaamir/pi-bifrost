@@ -1323,7 +1323,7 @@ def capture(
 
         if name in ("dimout-observe", "dimout-observe-narrow"):
             visible = " ".join(" ".join(screen.lines()).split())
-            for required in ("Dimout · Allowance pressure · Observe", "quota · day · 25% threshold", "20% left", "fake/classifier", "Source: manual/declared", "Model selection unchanged.", "Preview protection for approval."):
+            for required in ("Bifrost · Allowance pressure", "20% left · day", "Alternatives (1): fake/classifier", "Routing unchanged.", "preview protection for approval."):
                 if required not in visible:
                     raise AssertionError(f"Dimout observe widget lost {required!r}: {visible}")
             generated = [entry["model"] for entry in fake_stats(FAKE_PORT)["stats"][len(before["stats"]):]
@@ -1364,7 +1364,7 @@ def capture(
             time.sleep(31)
             idle = Screen(*size)
             idle.parse(log_path.read_text(errors="ignore"))
-            if "Dimout · Allowance pressure" in " ".join(idle.lines()):
+            if "Bifrost · Allowance pressure" in " ".join(idle.lines()):
                 raise AssertionError("Dimout widget survived its idle deadline")
             idle.draw(OUT / "dimout-observe-expired.png")
             assert_no_network_violations(home)
@@ -1376,7 +1376,7 @@ def capture(
             wait_stable(log_path)
             reloaded = Screen(*size)
             reloaded.parse(log_path.read_text(errors="ignore"))
-            if "Dimout · Allowance pressure" in " ".join(reloaded.lines()):
+            if "Bifrost · Allowance pressure" in " ".join(reloaded.lines()):
                 raise AssertionError("config replacement retained the old Dimout widget")
             reloaded.draw(OUT / "dimout-observe-reloaded.png")
             next_before = fake_stats(FAKE_PORT)
@@ -1385,7 +1385,7 @@ def capture(
             wait_stable(log_path)
             next_screen = Screen(*size)
             next_screen.parse(log_path.read_text(errors="ignore"))
-            if "Dimout · Allowance pressure" not in " ".join(next_screen.lines()):
+            if "Bifrost · Allowance pressure" not in " ".join(next_screen.lines()):
                 raise AssertionError("new config generation did not present a fresh Dimout observation")
             next_routes = [entry["model"] for entry in fake_stats(FAKE_PORT)["stats"][len(next_before["stats"]):]
                            if entry["kind"] == "generation"]
