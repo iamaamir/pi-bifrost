@@ -14,7 +14,7 @@
 // outside it and survives; the escaped-session case asserts that explicitly so
 // the limit stays visible rather than implied.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,7 +27,7 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 // helpers instead of a copy, and every driver tears down its own resources
 // through ownership, not through a historical PID.
 const PRELUDE = String.raw`
-import importlib.util, json, os, shutil, signal, subprocess, sys, tempfile, time
+import importlib.util, json, os, pathlib, shutil, signal, subprocess, sys, tempfile, time
 from contextlib import suppress
 
 spec = importlib.util.spec_from_file_location("ui_smoke", sys.argv[1] + "/scripts/ui-smoke.py")
@@ -65,6 +65,14 @@ def wait_file(path, timeout=10.0):
                 return int(text)
         time.sleep(0.02)
     raise AssertionError("marker was not written: " + path)
+
+
+def closed(fd):
+    try:
+        os.fstat(fd)
+    except OSError:
+        return True
+    return False
 
 
 def launch(workspace, *args, extra_fds=()):
@@ -154,19 +162,49 @@ while True:
     time.sleep(0.05)
 `;
 
-/** Run a driver with the production module and return its JSON result. */
+// A controlled stand-in for an anchor that exits without sweeping its group, so
+// the group can outlive its owner. The stubborn child keeps the group populated
+// but is hidden from the pre-exit scans by the driver, modelling a member that
+// only becomes visible after the anchor has exited.
+const EXITING_LEADER = `
+import os, select, signal, sys, time
+
+control = int(sys.argv[1])
+child_control = int(sys.argv[2])
+child = os.fork()
+if child == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with open(sys.argv[4], "w") as marker:
+        marker.write(str(os.getpid()))
+    while True:
+        ready, _, _ = select.select([child_control], [], [], 0.05)
+        if ready:
+            os._exit(0)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open(sys.argv[3], "w") as marker:
+    marker.write(str(os.getpid()))
+while True:
+    data = os.read(control, 1)
+    if not data or data == b"k":
+        os._exit(0)
+`;
+
+/** Run a driver with the production module and return its JSON result and stderr. */
 function runDriver(driver, childSource, { args = [], timeout = 60_000 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ui-smoke-driver-"));
   try {
     const child = join(dir, "child.py");
     writeFileSync(child, childSource);
-    const output = execFileSync("python3", ["-B", "-c", `${PRELUDE}\n${driver}`, ROOT, child, ...args], {
+    const run = spawnSync("python3", ["-B", "-c", `${PRELUDE}\n${driver}`, ROOT, child, ...args], {
       cwd: ROOT,
       encoding: "utf8",
       timeout,
     });
-    const line = output.trim().split("\n").filter(Boolean).at(-1);
-    return JSON.parse(line);
+    if (run.status !== 0) {
+      throw new Error(`driver failed (${run.status}): ${run.stderr || run.stdout}`);
+    }
+    const line = (run.stdout || "").trim().split("\n").filter(Boolean).at(-1);
+    return { ...JSON.parse(line), stderr: run.stderr || "" };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -192,6 +230,10 @@ finally:
     teardown(workspace, capture)
 `;
 
+// Records each command as it is sent, with the process liveness observed at
+// that moment. This is the TERM witness: the descendant must still be alive
+// when SIGTERM is sent, and a SIGKILL must follow, so dropping SIGTERM cannot
+// pass by relying on the escalation.
 const LEADER_EXITS_DRIVER = `
 workspace = tempfile.mkdtemp(prefix="ui-smoke-test-")
 leader_marker = os.path.join(workspace, "leader")
@@ -201,16 +243,28 @@ try:
     capture = launch(workspace, leader_marker, child_marker)
     leader = wait_file(leader_marker)
     descendant = wait_file(child_marker)
-    result = ui.cleanup_capture(workspace, capture)
+    real_send = ui.send_anchor_command
+    observed = []
+    def recording(capture_, command):
+        observed.append({
+            "command": command.decode(),
+            "leader_alive": alive(leader),
+            "descendant_alive": alive(descendant),
+        })
+        return real_send(capture_, command)
+    ui.send_anchor_command = recording
+    try:
+        result = ui.cleanup_capture(workspace, capture)
+    finally:
+        ui.send_anchor_command = real_send
     capture = None
-    leader_gone = wait_gone(leader)
-    descendant_gone = wait_gone(descendant)
     print(json.dumps({
         "ok": result.ok,
         "escalated": result.escalated,
         "detail": result.detail,
-        "leader_gone": leader_gone,
-        "descendant_gone": descendant_gone,
+        "observed": observed,
+        "leader_gone": wait_gone(leader),
+        "descendant_gone": wait_gone(descendant),
         "fixture_removed": not os.path.exists(workspace),
     }))
 finally:
@@ -239,8 +293,10 @@ finally:
 `;
 
 // Ownership cannot be attributed (the identifier-reuse case), injected so no
-// real PID reuse is forced on a shared host. Nothing may be signaled, the
-// process must still be running afterwards, and the fixture must be preserved.
+// real PID reuse is forced on a shared host. This drives the real
+// `cleanup_capture` boundary: it must refuse success, keep the fixture and
+// report its path, and the parent must not signal anything. The anchor's own
+// EOF fail-safe still stops the group after the channel closes.
 const UNATTRIBUTABLE_DRIVER = `
 workspace = tempfile.mkdtemp(prefix="ui-smoke-test-")
 marker = os.path.join(workspace, "leader")
@@ -248,25 +304,35 @@ capture = None
 try:
     capture = launch(workspace, marker)
     leader = wait_file(marker)
-    original = ui.os.getpgid
+    original_getpgid = ui.os.getpgid
+    original_kill = ui.os.kill
+    original_killpg = ui.os.killpg
+    signals = []
     def unattributable(pid):
         raise OSError("identity unavailable")
+    def record_kill(pid, sig):
+        signals.append(("kill", pid, int(sig)))
+    def record_killpg(pgid, sig):
+        signals.append(("killpg", pgid, int(sig)))
     ui.os.getpgid = unattributable
+    ui.os.kill = record_kill
+    ui.os.killpg = record_killpg
     try:
-        result = ui.stop_capture(capture)
+        error = None
+        try:
+            ui.cleanup_capture(workspace, capture)
+        except RuntimeError as exc:
+            error = str(exc)
     finally:
-        ui.os.getpgid = original
-    survived = alive(leader)
+        ui.os.getpgid = original_getpgid
+        ui.os.kill = original_kill
+        ui.os.killpg = original_killpg
     preserved = os.path.exists(workspace)
-    # The anchor is untouched and attribution works again: the owned group can
-    # still be stopped without any raw PID signal.
-    final = ui.stop_capture(capture)
+    capture = None
     print(json.dumps({
-        "first_ok": result.ok,
-        "detail": result.detail,
-        "leader_survived": survived,
+        "error": error,
         "preserved": preserved,
-        "teardown_ok": final.ok,
+        "signals": signals,
         "leader_gone": wait_gone(leader),
     }))
 finally:
@@ -274,7 +340,8 @@ finally:
 `;
 
 // The write fails while the anchor is positively alive: no EOF reaches it, so
-// the group has not been stopped by the fail-safe when the result is read.
+// the group is untouched when the failure is reported. The real channel is kept
+// aside and used afterwards as the owned recovery path.
 const COMMAND_WRITE_FAILURE_DRIVER = `
 workspace = tempfile.mkdtemp(prefix="ui-smoke-test-")
 marker = os.path.join(workspace, "leader")
@@ -286,18 +353,21 @@ try:
     read_end, broken_control = os.pipe()
     os.close(read_end)
     capture.control = broken_control
-    result = ui.stop_capture(capture)
+    error = None
+    try:
+        ui.cleanup_capture(workspace, capture)
+    except RuntimeError as exc:
+        error = str(exc)
     survived = alive(leader)
     preserved = os.path.exists(workspace)
+    broken_closed = closed(broken_control)
     capture.control = real_control
     final = ui.stop_capture(capture)
-    with suppress(OSError):
-        os.close(broken_control)
     print(json.dumps({
-        "ok": result.ok,
-        "detail": result.detail,
+        "error": error,
         "leader_survived": survived,
         "preserved": preserved,
+        "broken_closed": broken_closed,
         "teardown_ok": final.ok,
         "leader_gone": wait_gone(leader),
     }))
@@ -360,6 +430,71 @@ try:
     }))
 finally:
     teardown(workspace, capture)
+`;
+
+// A child that is only visible after the anchor has exited. The pre-exit scans
+// are fooled, so only the post-exit confirmation scan can refuse success.
+const LATE_MEMBER_DRIVER = `
+workspace = tempfile.mkdtemp(prefix="ui-smoke-test-")
+leader_marker = os.path.join(workspace, "leader")
+child_marker = os.path.join(workspace, "child")
+control_read, control_write = os.pipe()
+child_read, child_write = os.pipe()
+capture = None
+try:
+    leader = subprocess.Popen(
+        [sys.executable, CHILD, str(control_read), str(child_read), leader_marker, child_marker],
+        cwd=workspace,
+        env=os.environ.copy(),
+        start_new_session=True,
+        pass_fds=(control_read, child_read),
+    )
+    leader_pid = wait_file(leader_marker)
+    stubborn = wait_file(child_marker)
+    capture = ui.CaptureProcess(anchor=leader, pgid=leader_pid, control=control_write, master=None, owned=True)
+    real_members = ui.group_members
+    real_stop_anchor = ui.stop_anchor
+    revealed = {"value": False}
+    def hiding(pgid):
+        members = real_members(pgid)
+        if members is None or revealed["value"]:
+            return members
+        return [pid for pid in members if pid != stubborn]
+    def revealing_stop_anchor(capture_):
+        ok = real_stop_anchor(capture_)
+        revealed["value"] = True
+        return ok
+    ui.group_members = hiding
+    ui.stop_anchor = revealing_stop_anchor
+    try:
+        error = None
+        try:
+            ui.cleanup_capture(workspace, capture)
+        except RuntimeError as exc:
+            error = str(exc)
+    finally:
+        ui.group_members = real_members
+        ui.stop_anchor = real_stop_anchor
+    preserved = os.path.exists(workspace)
+    stubborn_alive = alive(stubborn)
+    os.close(child_write)
+    child_write = -1
+    stubborn_exited = wait_gone(stubborn)
+    print(json.dumps({
+        "error": error,
+        "preserved": preserved,
+        "stubborn_alive": stubborn_alive,
+        "stubborn_exited": stubborn_exited,
+    }))
+finally:
+    if capture is not None and capture.control >= 0:
+        with suppress(OSError):
+            os.close(capture.control)
+    for fd in (child_write, child_read, control_read):
+        if fd is not None and fd >= 0:
+            with suppress(OSError):
+                os.close(fd)
+    shutil.rmtree(workspace, ignore_errors=True)
 `;
 
 const ESCAPED_SESSION_DRIVER = `
@@ -436,53 +571,91 @@ ui.subprocess.run = unavailable
 print(json.dumps({"members": ui.group_members(os.getpid())}))
 `;
 
+// A successful but unusable snapshot (undecodable or empty) must not read as an
+// empty group: cleanup must fail closed and still keep its descriptor and
+// fixture contract.
+const INVALID_SNAPSHOT_DRIVER = `
+mode = sys.argv[3]
+workspace = tempfile.mkdtemp(prefix="ui-smoke-test-")
+marker = os.path.join(workspace, "leader")
+capture = None
+try:
+    capture = launch(workspace, marker)
+    leader = wait_file(marker)
+    control_fd = capture.control
+    original_run = ui.subprocess.run
+    def broken(command, *args, **kwargs):
+        if command and command[0] == "ps":
+            if mode == "decode":
+                raise UnicodeDecodeError("utf-8", b"\\xff", 0, 1, "invalid start byte")
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        return original_run(command, *args, **kwargs)
+    ui.subprocess.run = broken
+    try:
+        error = None
+        try:
+            ui.cleanup_capture(workspace, capture)
+        except RuntimeError as exc:
+            error = str(exc)
+    finally:
+        ui.subprocess.run = original_run
+    preserved = os.path.exists(workspace)
+    control_closed = closed(control_fd)
+    capture = None
+    print(json.dumps({
+        "error": error,
+        "preserved": preserved,
+        "control_closed": control_closed,
+        "leader_gone": wait_gone(leader),
+    }))
+finally:
+    teardown(workspace, capture)
+`;
+
+// An unexpected exception inside stopping must be converted into the normal
+// failure result: descriptors closed, fixture preserved, path reported.
+const STOP_EXCEPTION_DRIVER = `
+workspace = tempfile.mkdtemp(prefix="ui-smoke-test-")
+read_end, control = os.pipe()
+os.close(read_end)
+capture = ui.CaptureProcess(anchor=None, pgid=12345, control=control, master=None, owned=True)
+original = ui.stop_capture
+def exploding(capture_):
+    raise ValueError("stop exploded")
+ui.stop_capture = exploding
+try:
+    error = None
+    try:
+        ui.cleanup_capture(workspace, capture)
+    except RuntimeError as exc:
+        error = str(exc)
+finally:
+    ui.stop_capture = original
+print(json.dumps({
+    "error": error,
+    "preserved": os.path.exists(workspace),
+    "control_closed": closed(control),
+}))
+`;
+
 const NEVER_STARTED_DRIVER = `
 workspace = tempfile.mkdtemp(prefix="ui-smoke-test-")
 ui.cleanup_capture(workspace, None)
 print(json.dumps({"removed": not os.path.exists(workspace)}))
 `;
 
-// A post-spawn ownership-check failure must not kill the only cleanup authority
-// or report the launch as never-started: the returned capture keeps ownership.
-const LAUNCH_OWNERSHIP_FAULT_DRIVER = `
-workspace = tempfile.mkdtemp(prefix="ui-smoke-test-")
-marker = os.path.join(workspace, "leader")
-capture = None
-try:
-    original = ui.os.getpgid
-    def unattributable(pid):
-        raise OSError("identity unavailable")
-    ui.os.getpgid = unattributable
-    try:
-        capture = launch(workspace, marker)
-        owned = capture.owned
-    finally:
-        ui.os.getpgid = original
-    leader = wait_file(marker)
-    alive_after_launch = alive(leader)
-    anchor_alive = capture.anchor.poll() is None
-    result = ui.cleanup_capture(workspace, capture)
-    capture = None
-    print(json.dumps({
-        "owned": owned,
-        "alive_after_launch": alive_after_launch,
-        "anchor_alive": anchor_alive,
-        "ok": result.ok,
-        "leader_gone": wait_gone(leader),
-        "fixture_removed": not os.path.exists(workspace),
-    }))
-finally:
-    teardown(workspace, capture)
-`;
-
 // A caller-level failure after launch (the reader thread cannot start) must run
 // the same verified cleanup, not leave the group running or the fixture behind.
+// OUT is redirected so this never touches the real screenshot log.
 const CALLER_FAULT_DRIVER = `
 import threading as real_threading
 import types
 
 workspace_path = {}
+out_dir = tempfile.mkdtemp(prefix="ui-smoke-out-")
+original_out = ui.OUT
 original_mkdtemp = tempfile.mkdtemp
+ui.OUT = pathlib.Path(out_dir)
 
 def recording_mkdtemp(*args, **kwargs):
     path = original_mkdtemp(*args, **kwargs)
@@ -524,6 +697,8 @@ except RuntimeError as exc:
     error = str(exc)
 finally:
     ui.tempfile.mkdtemp = original_mkdtemp
+    ui.OUT = original_out
+    shutil.rmtree(out_dir, ignore_errors=True)
 
 workspace = workspace_path["path"]
 print(json.dumps({
@@ -533,19 +708,89 @@ print(json.dumps({
 }))
 `;
 
+// Persistent attribution failure through the real `capture` boundary: the
+// launched child must not read as never-started, the fixture must be preserved,
+// and its path must be reported.
+const PERSISTENT_OWNERSHIP_FAULT_DRIVER = `
+import threading as real_threading
+import types
+
+workspace_path = {}
+out_dir = tempfile.mkdtemp(prefix="ui-smoke-out-")
+original_out = ui.OUT
+original_getpgid = ui.os.getpgid
+original_mkdtemp = tempfile.mkdtemp
+ui.OUT = pathlib.Path(out_dir)
+
+def recording_mkdtemp(*args, **kwargs):
+    path = original_mkdtemp(*args, **kwargs)
+    workspace_path["path"] = path
+    return path
+
+def unattributable(pid):
+    raise OSError("identity unavailable")
+
+prepared = {}
+
+def fake_spawn(log_path, cwd, agent_dir, provider="fake", model="healthy", enable_tools=False, size=(80, 24)):
+    marker = os.path.join(str(cwd), "leader")
+    capture = ui.spawn_anchor(
+        [sys.executable, CHILD, marker],
+        (subprocess.DEVNULL,) * 3,
+        cwd=str(cwd),
+        env=os.environ.copy(),
+        master=os.open(os.devnull, os.O_RDONLY),
+    )
+    prepared["capture"] = capture
+    prepared["leader"] = wait_file(marker)
+    return capture
+
+ui.tempfile.mkdtemp = recording_mkdtemp
+ui.write_agent_fixture = lambda *args, **kwargs: None
+ui.fake_stats = lambda port: {"attempts": {}, "stats": []}
+ui.FAKE_PORT = 1
+ui.spawn_pi = fake_spawn
+ui.os.getpgid = unattributable
+
+error = None
+try:
+    try:
+        ui.capture("startup", True)
+    except RuntimeError as exc:
+        error = str(exc)
+finally:
+    ui.os.getpgid = original_getpgid
+    ui.tempfile.mkdtemp = original_mkdtemp
+    ui.OUT = original_out
+    shutil.rmtree(out_dir, ignore_errors=True)
+
+workspace = workspace_path["path"]
+preserved = os.path.exists(workspace)
+leader_gone = wait_gone(prepared["leader"]) if prepared.get("leader") else None
+shutil.rmtree(workspace, ignore_errors=True)
+print(json.dumps({
+    "error": error,
+    "fixture": workspace,
+    "preserved": preserved,
+    "leader_gone": leader_gone,
+}))
+`;
+
 describe("ui-smoke capture cleanup", () => {
   it("stops the group and removes the fixture on a cooperative exit", () => {
     const result = runDriver(COOPERATIVE_EXIT_DRIVER, NORMAL_CHILD);
     assert.equal(result.ok, true, result.detail);
-    assert.equal(result.escalated, false, "a cooperative exit must not need SIGKILL");
+    assert.equal(result.escalated, false, "a cooperative exit must not need timeout escalation");
     assert.equal(result.leader_gone, true);
     assert.equal(result.fixture_removed, true);
   });
 
-  it("escalates when a same-group descendant ignores SIGTERM after the leader exits", () => {
+  it("sends SIGTERM to a live descendant, then escalates after the leader exits", () => {
     const result = runDriver(LEADER_EXITS_DRIVER, LEADER_EXITS_DESCENDANT_IGNORES);
     assert.equal(result.ok, true, result.detail);
     assert.equal(result.escalated, true, "a descendant ignoring SIGTERM must trigger SIGKILL");
+    assert.deepEqual(result.observed.map((entry) => entry.command), ["t", "k"]);
+    assert.equal(result.observed[0].descendant_alive, true, "SIGTERM must arrive while the descendant is alive");
     assert.equal(result.leader_gone, true);
     assert.equal(result.descendant_gone, true, "the owned descendant must not outlive cleanup");
     assert.equal(result.fixture_removed, true, "the fixture is removed only after verified cleanup");
@@ -561,21 +806,21 @@ describe("ui-smoke capture cleanup", () => {
 
   it("does not signal an unattributable group and preserves the fixture", () => {
     const result = runDriver(UNATTRIBUTABLE_DRIVER, STUBBORN_LEADER);
-    assert.equal(result.first_ok, false);
-    assert.match(result.detail, /owner is not verifiable/);
-    assert.equal(result.leader_survived, true, "an unattributable group must not be signaled");
+    assert.match(result.error, /owner is not verifiable/);
+    assert.match(result.error, /fixture preserved at/);
+    assert.deepEqual(result.signals, [], "the parent must not signal an unattributable group");
     assert.equal(result.preserved, true);
-    assert.equal(result.teardown_ok, true, "the untouched anchor can still stop the group");
-    assert.equal(result.leader_gone, true);
+    assert.equal(result.leader_gone, true, "the anchor's EOF fail-safe still stops its own group");
   });
 
-  it("reports a failed command write and preserves the fixture", () => {
+  it("reports a failed command write, preserves the fixture and recovers through the owned channel", () => {
     const result = runDriver(COMMAND_WRITE_FAILURE_DRIVER, STUBBORN_LEADER);
-    assert.equal(result.ok, false);
-    assert.match(result.detail, /command channel failed/);
+    assert.match(result.error, /command channel failed/);
+    assert.match(result.error, /fixture preserved at/);
     assert.equal(result.leader_survived, true, "a write failure is not a group shutdown");
     assert.equal(result.preserved, true);
-    assert.equal(result.teardown_ok, true);
+    assert.equal(result.broken_closed, true, "the broken channel is closed even on failure");
+    assert.equal(result.teardown_ok, true, "the retained real channel still stops the group");
     assert.equal(result.leader_gone, true);
   });
 
@@ -599,6 +844,14 @@ describe("ui-smoke capture cleanup", () => {
     assert.equal(result.preserved, true);
   });
 
+  it("refuses success when a member is only visible after the anchor exits", () => {
+    const result = runDriver(LATE_MEMBER_DRIVER, EXITING_LEADER);
+    assert.match(result.error, /remained after the anchor exited/);
+    assert.equal(result.preserved, true);
+    assert.equal(result.stubborn_alive, true, "the late member was not signaled by the parent");
+    assert.equal(result.stubborn_exited, true, "teardown uses the child's own EOF channel");
+  });
+
   it("does not stop a descendant that escaped to its own session", () => {
     const result = runDriver(ESCAPED_SESSION_DRIVER, ESCAPED_DESCENDANT);
     assert.equal(result.ok, true, result.detail);
@@ -620,19 +873,32 @@ describe("ui-smoke capture cleanup", () => {
     assert.equal(result.members, null);
   });
 
+  it("treats an undecodable process table as unverifiable and preserves the fixture", () => {
+    const result = runDriver(INVALID_SNAPSHOT_DRIVER, STUBBORN_LEADER, { args: ["decode"] });
+    assert.match(result.error, /membership could not be verified/);
+    assert.equal(result.preserved, true);
+    assert.equal(result.control_closed, true);
+    assert.equal(result.leader_gone, true);
+  });
+
+  it("treats an empty process table as unverifiable and preserves the fixture", () => {
+    const result = runDriver(INVALID_SNAPSHOT_DRIVER, STUBBORN_LEADER, { args: ["blank"] });
+    assert.match(result.error, /membership could not be verified/);
+    assert.equal(result.preserved, true);
+    assert.equal(result.control_closed, true);
+    assert.equal(result.leader_gone, true);
+  });
+
+  it("reports an unexpected stop failure instead of escaping it", () => {
+    const result = runDriver(STOP_EXCEPTION_DRIVER, NORMAL_CHILD);
+    assert.match(result.error, /capture stop failed: stop exploded/);
+    assert.equal(result.preserved, true);
+    assert.equal(result.control_closed, true);
+  });
+
   it("removes the fixture for a capture that never started", () => {
     const result = runDriver(NEVER_STARTED_DRIVER, NORMAL_CHILD);
     assert.equal(result.removed, true);
-  });
-
-  it("keeps ownership when the launch ownership check fails", () => {
-    const result = runDriver(LAUNCH_OWNERSHIP_FAULT_DRIVER, NORMAL_CHILD);
-    assert.equal(result.owned, false, "the failed check is reported, not raised");
-    assert.equal(result.alive_after_launch, true, "a started process must not be reported as never-started");
-    assert.equal(result.anchor_alive, true, "the cleanup authority must survive the check");
-    assert.equal(result.ok, true, "the group is stopped before the fixture is removed");
-    assert.equal(result.leader_gone, true);
-    assert.equal(result.fixture_removed, true);
   });
 
   it("stops the launched group when the caller fails after launch", () => {
@@ -640,5 +906,13 @@ describe("ui-smoke capture cleanup", () => {
     assert.equal(result.error, "thread start failed");
     assert.equal(result.leader_gone, true, "a post-launch caller failure must not leak the group");
     assert.equal(result.fixture_removed, true);
+  });
+
+  it("preserves and reports the fixture when launch attribution never succeeds", () => {
+    const result = runDriver(PERSISTENT_OWNERSHIP_FAULT_DRIVER, NORMAL_CHILD);
+    assert.equal(result.error, "capture session anchor did not own its process group");
+    assert.equal(result.preserved, true, "a started capture must not be treated as never-started");
+    assert.ok(result.stderr.includes(result.fixture), "the preserved fixture path must be reported");
+    assert.equal(result.leader_gone, true);
   });
 });

@@ -724,15 +724,15 @@ def spawn_pi(
 
     columns, rows = size
     master, slave = pty.openpty()
-    set_winsize(master, rows, columns)
-    assert FAKE_PORT is not None
-    env = pi_test_environment(agent_dir.parent.parent, agent_dir, FAKE_PORT)
-    env.update({
-        "PI_TUI_WRITE_LOG": str(log_path),
-        "TERM": "xterm-256color",
-        "COLORTERM": "truecolor",
-    })
     try:
+        set_winsize(master, rows, columns)
+        assert FAKE_PORT is not None
+        env = pi_test_environment(agent_dir.parent.parent, agent_dir, FAKE_PORT)
+        env.update({
+            "PI_TUI_WRITE_LOG": str(log_path),
+            "TERM": "xterm-256color",
+            "COLORTERM": "truecolor",
+        })
         return spawn_anchor(
             [
                 PI,
@@ -754,20 +754,24 @@ def spawn_pi(
             master=master,
         )
     except BaseException:
+        # Both ends of the PTY are closed here, including setup failures before
+        # the launch, so a failed capture cannot leak its device.
         with suppress(OSError):
             os.close(master)
-        raise
-    finally:
         with suppress(OSError):
             os.close(slave)
+        raise
+    with suppress(OSError):
+        os.close(slave)
 
 
 def group_members(pgid: int) -> list[int] | None:
     """Live members of `pgid`, or None when the platform cannot report them.
 
     Zombies are excluded: they have already terminated and only wait for a
-    reaper. A malformed record fails the whole scan, so a parser change cannot
-    silently report an empty group.
+    reaper. A malformed, undecodable or empty snapshot fails the whole scan, so
+    a parser change or a blank platform response cannot silently report an
+    empty group.
     """
     try:
         result = subprocess.run(
@@ -776,11 +780,14 @@ def group_members(pgid: int) -> list[int] | None:
             text=True,
             timeout=2,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError, ValueError):
         return None
     if result.returncode != 0:
         return None
+    if not result.stdout.strip():
+        return None
     members: list[int] = []
+    records = 0
     for line in result.stdout.splitlines():
         if not line.strip():
             continue
@@ -791,9 +798,10 @@ def group_members(pgid: int) -> list[int] | None:
             pid, group = int(fields[0]), int(fields[1])
         except ValueError:
             return None
+        records += 1
         if group == pgid and not fields[2].startswith("Z"):
             members.append(pid)
-    return members
+    return members if records else None
 
 
 def anchor_owns_group(capture: CaptureProcess) -> bool:
@@ -871,13 +879,39 @@ def stop_anchor(capture: CaptureProcess) -> bool:
         return False
 
 
+def confirm_group_empty(pgid: int) -> list[int] | None:
+    """Membership of `pgid` after the anchor has exited, or None if unverifiable.
+
+    `[]` means the group is provably empty: the anchor is reaped, so nothing in
+    the group can be signaled any more and this scan is proof rather than
+    cleanup. A non-empty result or an unusable snapshot is never success.
+    """
+    deadline = time.monotonic() + KILL_TIMEOUT
+    clean = 0
+    while True:
+        members = group_members(pgid)
+        if members is None:
+            return None
+        if members:
+            return members
+        clean += 1
+        if clean >= SETTLED_SCANS:
+            return []
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(POLL_INTERVAL)
+
+
 def stop_capture(capture: CaptureProcess) -> CleanupResult:
     """Stop the capture's owned process group.
 
     SIGTERM is cooperative; a bounded wait and then a group-wide SIGKILL cover a
-    leader or descendant that ignores it. Both signals are sent by the anchor
-    from inside the group, so the group cannot be a reused identifier. The
-    fixture is only safe to remove after the group settles.
+    leader or descendant that ignores it. The SIGKILL sweep is sent
+    unconditionally after the SIGTERM phase, so `escalated` distinguishes a
+    timed-out SIGTERM phase from a sweep that was not needed. Both signals are
+    sent by the anchor from inside the group, so the group cannot be a reused
+    identifier. The fixture is only safe to remove after the anchor has exited
+    and a fresh scan proves the group empty.
     """
     if not anchor_owns_group(capture):
         return CleanupResult(False, False, "capture process-group owner is not verifiable")
@@ -895,7 +929,17 @@ def stop_capture(capture: CaptureProcess) -> CleanupResult:
         return CleanupResult(False, escalated, detail)
     if not stop_anchor(capture):
         return CleanupResult(False, escalated, "session anchor did not exit after cleanup")
-    detail = "SIGKILL escalation stopped the group" if escalated else "SIGTERM stopped the group"
+    # The anchor is reaped, so the scans above are hindsight. A late fork or a
+    # member that only became visible after the anchor exited would otherwise be
+    # missed; require a fresh bounded scan of the now-unowned group.
+    remaining = confirm_group_empty(capture.pgid)
+    if remaining is None:
+        return CleanupResult(False, escalated, "owned process-group membership could not be verified after the anchor exited")
+    if remaining:
+        return CleanupResult(False, escalated, f"owned processes remained after the anchor exited: {sorted(remaining)}")
+    detail = ("SIGTERM phase timed out; SIGKILL sweep stopped the group"
+              if escalated
+              else "SIGTERM settled the group; final SIGKILL sweep sent")
     return CleanupResult(True, escalated, detail)
 
 
@@ -909,12 +953,18 @@ def cleanup_capture(workspace: Path, capture: CaptureProcess | None) -> CleanupR
     """
     result = CleanupResult(True, False, "no capture process started")
     if capture is not None:
-        result = stop_capture(capture)
-        with suppress(OSError):
-            os.close(capture.control)
-        if capture.master is not None:
+        try:
+            result = stop_capture(capture)
+        except Exception as error:  # noqa: BLE001 - cleanup reports instead of escaping
+            result = CleanupResult(False, False, f"capture stop failed: {error}")
+        finally:
+            # Closing the channel is itself the anchor's EOF fail-safe, so this
+            # runs even when stopping raised and must not be skipped.
             with suppress(OSError):
-                os.close(capture.master)
+                os.close(capture.control)
+            if capture.master is not None:
+                with suppress(OSError):
+                    os.close(capture.master)
     if not result.ok:
         raise RuntimeError(
             f"ui-smoke cleanup failed: {result.detail}; fixture preserved at {workspace}"
@@ -1284,7 +1334,7 @@ def capture(
         step_errors: list[Exception] = []
         try:
             cleanup_capture(workspace, capture)
-        except RuntimeError as error:
+        except Exception as error:  # noqa: BLE001 - reported with the capture result
             step_errors.append(error)
         try:
             if capture is not None and native_cancel:
