@@ -151,10 +151,18 @@ models and stale fixture facts; do not use them as live data.
    for missing actual allowance facts: the reading, when it was observed, and
    its validity or reset details. Do not infer quota from catalog prices, model
    names or subscription status.
-2. Derive observation timestamps, period identity/sequence and monotonic revisions
-   from confirmed facts and existing state. Do not ask users for internal IDs
-   or revision numbers. If the underlying facts are insufficient, ask for those
-   facts; never invent a period or extend expiry to make data appear fresh.
+2. Use confirmed facts to derive timestamps and internal identifiers when
+   possible. The config tool can read authored observations, but not retained
+   accepted period and revision state. Authored values may be older than accepted
+   values. If a reading must supersede accepted facts and that state is unknown,
+   ask the user for the accepted period identity, sequence and current revision
+   for the same source, scope and window before authoring the reading.
+   For a changed reading in the same period, keep its identity and sequence and
+   use a higher revision. For a confirmed new period, use its identity and a
+   higher period sequence. A lower sequence or a lower revision in the same
+   period is stale; conflicting identities at the same sequence are rejected.
+   If the user cannot confirm the required state, do not author the replacement.
+   Never invent a period or extend expiry to make data appear fresh.
 3. Preserve existing source bindings, unrelated reserve and billing rules, and
    observations. Arrays replace in patches. Economics blocks replace across
    layers; edit the defining source unless the user approves a complete override.
@@ -163,11 +171,14 @@ models and stale fixture facts; do not use them as live data.
    Dimout result and reason. If a mode change is requested, explain its effect
    on reserves and billing before approval. Apply only the checked and approved
    proposal.
-5. Apply confirms saving and reload, not acceptance of a new observation. Use
-   `/bifrost inspect` to check diagnostics and source freshness, then offline
-   preview to check the effect. Agent preview uses authored facts, not retained
-   live history. A stale or conflicting revision can leave the prior accepted
-   fact active; do not claim the new reading is active without checking.
+5. Apply confirms saving and reload, not acceptance of a new observation.
+   Agent preview uses authored facts, not retained live history. A stale or
+   conflicting reading can be saved while the prior accepted fact stays active.
+   Use `/bifrost inspect` to check acceptance, diagnostics and source freshness,
+   then offline preview to check the effect. Report the new reading as active
+   only when inspect confirms acceptance and freshness. If the evidence is
+   insufficient, report acceptance as unverified; do not infer it from a
+   successful save, preview or the freshness of the prior fact.
 
 Disable by setting `economics.dimout.enabled: false` while preserving
 the full rule payload.
