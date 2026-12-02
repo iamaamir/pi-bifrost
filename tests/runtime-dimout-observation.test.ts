@@ -17,23 +17,36 @@ function pressure(periodSequence = 1, validUntil = 100_000, keys = ["q/a", "q/b"
 
 function fakeUI() {
   const calls: (string[] | undefined)[] = [];
+  const colors: string[] = [];
   const ui = {
-    theme: { fg: (_color: string, text: string) => text, bold: (text: string) => text },
+    theme: { fg: (color: string, text: string) => { colors.push(color); return text; }, bold: (text: string) => text },
     setWidget: (key: string, lines?: string[]) => {
       assert.equal(key, "bifrost-dimout");
       calls.push(lines);
     },
   } as unknown as ExtensionUIContext;
-  return { ui, calls };
+  return { ui, calls, colors };
 }
 
 it("expires idle widgets without repeating or losing the same episode", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
-  const state = createDimoutObservations(), manager = {}, { ui, calls } = fakeUI();
+  const state = createDimoutObservations(), manager = {}, { ui, calls, colors } = fakeUI();
   const update = (projection = pressure()) => state.update(manager, "session", 1, "routine", projection, ui);
   update();
   assert.equal(calls.length, 1);
-  assert.match(calls[0]!.join("\n"), /Selection unchanged/);
+  assert.deepEqual(calls[0], [
+    "! Dimout · Allowance pressure · Observe",
+    "quota · day · 25% threshold",
+    "  ━━──────────  20% left",
+    "5 eligible alternatives (+1 not listed)",
+    "q/a · q/b",
+    "q/c · q/d",
+    "Source: manual · Fresh at evaluation",
+    "Model selection unchanged.",
+    'Ask your agent: "Enable automatic allowance protection."',
+  ]);
+  assert.equal(colors.filter((color) => color === "warning").length, 2);
+  assert.equal(colors.includes("accent"), false);
   t.mock.timers.tick(20_000);
   update();
   assert.equal(calls.length, 1);

@@ -53,17 +53,20 @@ function widgetLines(ui: ExtensionUIContext, record: Latest, evidence: DimoutObs
   const theme = ui.theme;
   const omitted = record.alternativeCount - record.alternativeIds.length;
   const alternatives = record.alternativeIds.map((id) => safeId(id, 24));
+  const threshold = (evidence.threshold * 100).toFixed(1).replace(/\.0$/, "");
+  // The shared bar uses accent for fill and dim for the track.
+  const warningBar = progressBar({ fg: (color, text) => theme.fg(color === "accent" ? "warning" : "dim", text) },
+    { value: evidence.ratio, max: 1, width: 12 });
   return [
-    theme.bold("Dimout · Allowance pressure"),
-    ...progressBar(theme, { value: evidence.ratio, max: 1, width: 12 }).render(36),
-    `Remaining ${(evidence.ratio * 100).toFixed(1)}%; threshold ${(evidence.threshold * 100).toFixed(1)}%`,
-    `Scope ${safeId(evidence.scopeRef, 24)} · window ${safeId(evidence.windowId, 24)}`,
-    `Source ${safeId(evidence.sourceId, 24)} (${evidence.authority}); fresh at evaluation`,
-    `${record.alternativeCount} eligible alternative(s)${omitted > 0 ? ` (+${omitted} not listed)` : ""}:`,
-    alternatives.slice(0, 2).join(", "),
-    ...(alternatives.length > 2 ? [alternatives.slice(2, 4).join(", ")] : []),
-    "Selection unchanged.",
-    "Ask your agent about automatic protection.",
+    theme.fg("warning", theme.bold("! Dimout · Allowance pressure")) + theme.fg("muted", " · Observe"),
+    theme.fg("muted", `${safeId(evidence.scopeRef, 16)} · ${safeId(evidence.windowId, 16)} · ${threshold}% threshold`),
+    ...warningBar.render(36).map((line) => line.trimEnd() + " left"),
+    `${record.alternativeCount} eligible alternative${record.alternativeCount === 1 ? "" : "s"}${omitted > 0 ? ` (+${omitted} not listed)` : ""}`,
+    alternatives.slice(0, 2).join(" · "),
+    ...(alternatives.length > 2 ? [alternatives.slice(2, 4).join(" · ")] : []),
+    theme.fg("muted", `Source: ${safeId(evidence.sourceId, 24)} · Fresh at evaluation`),
+    "Model selection unchanged.",
+    'Ask your agent: "Enable automatic allowance protection."',
   ];
 }
 
