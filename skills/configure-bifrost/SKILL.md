@@ -1,6 +1,6 @@
 ---
 name: configure-bifrost
-description: Compose and safely apply Pi-Bifrost routing configuration from a plain-language goal — pick tiers and strategies for cheap coding, strong reasoning, review or multi-agent workflows, cost limits, and subscription-only preferences. Use when asked to configure Bifrost for my workflow, optimize Bifrost routing for cost or quality, set up model tiers from my available models, prefer subscription models and avoid metered fallback, improve or explain my current routing config, or create a quality-first, budget-conscious, or multi-agent routing policy.
+description: Compose and safely apply Pi-Bifrost routing configuration from a plain-language goal — pick tiers and strategies for cheap coding, strong reasoning, review or multi-agent workflows, cost limits, and subscription-only preferences. Use when asked to configure Bifrost for my workflow, optimize Bifrost routing for cost or quality, set up model tiers from my available models, prefer subscription models and avoid metered fallback, improve or explain my current routing config, create a quality-first, budget-conscious, or multi-agent routing policy, configure Dimout, or update allowance readings.
 ---
 
 # Configure Bifrost
@@ -216,11 +216,11 @@ Pick the shape from the goal, then the smallest set of primitives:
 | "Never silently spend more" | Explicit `tierPolicies[tier].fallbackTiers`; an empty list is terminal |
 | Several eligible models in one role | Ordered pool plus `first`, `cheapest`, `largest_context`, or `random` |
 | Long sessions, model continuity | Consider `affinity.mode` and explain its limits; do not promise cache reuse |
-| Preserve a premium allowance for demanding work | `economics.dimout` for named tiers with explicit alternatives; use real user-supplied allowance facts and start in observe mode |
+| Preserve a premium allowance for demanding work | `economics.dimout` for named tiers with explicit alternatives; use real user-supplied allowance facts and preserve the existing economics mode |
 | Subscription-first with metered fallbacks | `economics.preference.billingClass` with declared observations, and say that it is a preference, not a cap |
 | Mixed requests that need judgment | Keep the classifier enabled and give every custom tier explicit `classifier.criteria` |
 
-For Dimout setup or allowance updates, follow the Economics reference. Use the defining economics layer; effective economics blocks replace whole blocks across layers. Preserve unrelated reserve and billing rules, existing observations and source bindings. Never invent a reading, observation time, expiry, period or revision. Ask for missing facts and preview before requesting approval.
+For Dimout setup or allowance updates, follow the Economics reference. Preserve the existing economics mode unless the user explicitly approves a change. Switching to observe stops existing reserve enforcement. Ask only for missing real allowance facts; derive internal identifiers and revisions from confirmed facts and existing state. Check and preview before requesting approval.
 
 Leave out anything the goal does not need. Do not disable an existing
 classifier only because the goal mentions fixed roles. Disable it only when the

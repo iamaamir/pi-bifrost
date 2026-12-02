@@ -118,6 +118,22 @@ Shows an explicit subscription preference between two models with different decl
 
 The command shows the source alias, period, and freshness without printing quota values.
 
+### `economic-dimout.json`
+
+A pressure-only example with two fictional models and a declared allowance of 20%. The observation is valid from fixture time 1000 to, but not including, 2000 (epoch milliseconds). Do not apply these sample facts to a real account or change their timestamps to make them appear fresh.
+
+The config-agent regression test reads this exact JSON and uses a fixed clock and fake model inventory. With both models eligible, the `first` strategy, and the automatic prompt "please handle this routine task", the expected results are:
+
+| Economics mode | Fixture time | Dimout | Selected model |
+| --- | ---: | --- | --- |
+| observe | 1500 | Pressure reached; selection unchanged | `p/premium` |
+| policy | 1500 | Preference applied | `q/standard` |
+| policy | 2000 | Not applied (stale fact) | `p/premium` |
+
+These are offline selections, not dispatches. An explicit tier prefix such as "routine please handle this task" bypasses Dimout. The example is stale on a current clock.
+
+For real setup, ask your Pi agent to configure Dimout with your actual allowance reading, observation time and expiry or reset details. See [Dimout allowance preference](../docs/guide/configuration.md#dimout-allowance-preference-schema-version-2-or-3).
+
 ### `rules-only-local.json`
 
 Use when routing should follow explicit patterns without the extra classifier call.

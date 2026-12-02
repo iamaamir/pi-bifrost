@@ -139,23 +139,36 @@ Use `economics.dimout.tiers[tier]` with `scopeRef`, `windowId` and exact
 `alternatives` from that tier. The defaults are enabled, threshold
 `remainingRatioAtOrBelow: 0.25` and `minimumAuthority: "declared"`; omit these
 unless the user needs different values. Optional `maxAgeMs` limits observation
-age. Start with `economics.mode: "observe"`; policy mode applies the preference
+age. Preserve the existing `economics.mode` unless the user explicitly approves
+a change. For new economics configuration, suggest observe unless the user
+requests policy. Switching to observe stops enforcement of configured reserves
+and billing preferences; switching to policy applies them. Policy applies Dimout
 only to automatically classified named tiers after hard eligibility and billing.
-See [the complete example](../../../examples/economic-dimout.json).
+The [complete example](../../../examples/economic-dimout.json) contains fictional
+models and stale fixture facts; do not use them as live data.
 
-Ask the user for actual allowance facts and their validity period. Do not infer
-quota from catalog prices, model names or subscription status. Derive observation
-timestamps, window period identity/sequence and monotonic revisions from the
-confirmed reading and existing state; do not reset revisions or extend expiry
-to make stale data appear fresh. Preserve existing source bindings and unrelated
-observations. Arrays replace in patches; update the intended observation without
-dropping the others. Across config layers the entire economics block replaces
-the inherited block, so edit the defining source unless the user approves a
-complete effective override. Use inspect, check, offline preview and approved
-apply. Apply confirms saving and reload, not acceptance of the new observation.
-Use `/bifrost inspect` to check observation diagnostics and source freshness, then
-preview to check the effect. A stale or conflicting revision can leave the prior
-accepted fact active; do not report the new reading as active without checking.
+1. Inspect the real model inventory and the defining economics layer. Ask only
+   for missing actual allowance facts: the reading, when it was observed, and
+   its validity or reset details. Do not infer quota from catalog prices, model
+   names or subscription status.
+2. Derive observation timestamps, period identity/sequence and monotonic revisions
+   from confirmed facts and existing state. Do not ask users for internal IDs
+   or revision numbers. If the underlying facts are insufficient, ask for those
+   facts; never invent a period or extend expiry to make data appear fresh.
+3. Preserve existing source bindings, unrelated reserve and billing rules, and
+   observations. Arrays replace in patches. Economics blocks replace across
+   layers; edit the defining source unless the user approves a complete override.
+4. Check the candidate and preview an automatic representative prompt, not an
+   inline tier prefix or forced-tier inventory row. Report the selected model,
+   Dimout result and reason. If a mode change is requested, explain its effect
+   on reserves and billing before approval. Apply only the checked and approved
+   proposal.
+5. Apply confirms saving and reload, not acceptance of a new observation. Use
+   `/bifrost inspect` to check diagnostics and source freshness, then offline
+   preview to check the effect. Agent preview uses authored facts, not retained
+   live history. A stale or conflicting revision can leave the prior accepted
+   fact active; do not claim the new reading is active without checking.
+
 Disable by setting `economics.dimout.enabled: false` while preserving
 the full rule payload.
 
