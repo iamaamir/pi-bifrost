@@ -108,14 +108,15 @@ describe("experimental resolve-only router", () => {
       windows: [{ id: "day", period: { id: "first", sequence: 1 }, unit: "ratio", remaining: 0.25 }],
     });
     assert.equal(publication.accepted, true);
-    const sdk = (mode: "policy" | "observe") => createRouter({ ...input, config,
-      economic: { policy: { ...policy, mode }, snapshot: publication.snapshot } });
-    for (const [mode, forcedTier, selected, status] of [
+    const sdk = (mode: "policy" | "observe", childMode?: "observe") => createRouter({ ...input, config,
+      economic: { policy: { ...policy, mode, dimout: { ...policy.dimout, mode: childMode } }, snapshot: publication.snapshot } });
+    for (const [mode, forcedTier, selected, status, childMode] of [
       ["policy", undefined, "fixture/general-model", "preferred"],
       ["observe", undefined, "fixture/quick-model", "would_prefer"],
+      ["policy", undefined, "fixture/quick-model", "would_prefer", "observe"],
       ["policy", "quick", "fixture/quick-model", "neutral"],
     ] as const) {
-      const result = await sdk(mode).resolve({ prompt: "work", forcedTier });
+      const result = await sdk(mode, childMode).resolve({ prompt: "work", forcedTier });
       assert.equal(result.status, "completed");
       if (result.status !== "completed") continue;
       assert.equal(result.decision.selected, selected);

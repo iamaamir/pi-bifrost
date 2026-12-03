@@ -10,6 +10,7 @@
 import {
   shortDigest,
   economicModeLines,
+  economicTransitionLines,
   type ConfigAgentApplyResult,
   type ConfigAgentChange,
   type ConfigAgentCheckResult,
@@ -262,7 +263,7 @@ function renderCheck(result: ConfigAgentCheckResult): string {
     for (const note of result.notes) lines.push(`  ${note}`);
     return boundedWithTail(lines, [...warningLines(result), "------------------------------"]).join("\n");
   }
-  lines.push(...economicModeLines(result.routingBefore?.economics, result.routingAfter?.economics, "Effective disk before", "Candidate"));
+  lines.push(...economicTransitionLines(result.loadedEconomics, result.routingBefore?.economics, result.routingAfter?.economics, "Candidate"));
   // A deep-merged patch changes nested fields, so report those paths. The plan
   // computes this list from the same source pair as `changes`, so the two are
   // non-empty together.
@@ -310,7 +311,7 @@ function renderPreview(result: ConfigAgentPreviewResult): string {
     if (classifier.projected) lines.push(`classifier policy projection: runtime would be ${classifier.projected.enabled ? "enabled" : "disabled"} (${classifier.projected.source}); configured=${classifier.projected.configuredEnabled ? "on" : "off"}; backend=${classifier.projected.backend ?? "auto"}`);
     if (classifier.runtimeStateIssue) lines.push(`runtime state invalid (${classifier.runtimeStateIssue}); classification stays paused despite session overrides until repair and reload`);
   }
-  lines.push(...economicModeLines(undefined, result.routing?.economics, "", "Candidate"));
+  lines.push(...economicTransitionLines(result.loadedEconomics, result.diskEconomics, result.routing?.economics, "Candidate"));
   lines.push("tier assignments (forced tier resolution, deterministic):");
   for (const tier of result.tiers) {
     lines.push(`  requested ${tier.requestedTier ?? tier.tier} (${tier.strategy}) -> ${tier.selectedTier ?? tier.tier}: ${tier.selected ?? "nothing resolved"}`);

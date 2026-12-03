@@ -43,6 +43,7 @@ interface HarnessOptions {
   readonly write?: (path: string, text: string) => void;
   /** Runs inside the confirm callback while the approval dialog is open. */
   readonly confirmHook?: () => void;
+  readonly loadedEconomics?: Parameters<typeof createBifrostConfigTool>[0]["loadedEconomics"];
   readonly runtimeAware?: boolean;
   readonly loadedClassifierEnabled?: boolean;
   /** Pi's synchronous status: is a credential stored for this provider? */
@@ -152,6 +153,7 @@ function freshHarness(options: HarnessOptions = {}) {
   const tool = createBifrostConfigTool({
     extensionDir,
     render: reportText,
+    loadedEconomics: options.loadedEconomics,
     now: options.now,
     reload: () => {
       reloadCalls += 1;
@@ -1922,6 +1924,53 @@ describe("preview is offline, deterministic, and non-mutating", () => {
       assert.equal(harness.probeCalls().length, 0);
       assert.equal(harness.reloadCalls(), 0);
       assert.equal(harness.readFile(".pi/bifrost.json"), before);
+    } finally { harness.cleanup(); }
+  });
+
+  for (const [loadedMode, diskMode, outcome] of [
+    ["policy", "observe", "ok"],
+    ["observe", "policy", "ok"],
+    ["policy", "observe", "cancelled"],
+    ["policy", "observe", "stale"],
+  ] as const) it(`shows loaded Economics ${loadedMode} before activating disk ${diskMode}: ${outcome}`, async () => {
+    const candidate = JSON.parse(readFileSync(new URL("../examples/economic-dimout.json", import.meta.url), "utf-8"));
+    candidate.economics.mode = diskMode;
+    candidate.economics.dimout.mode = "observe";
+    candidate.economics.admission = [{ id: "reserve", scopeRef: "premium", windowId: "weekly", reserveRatio: 0.1, unknown: "block" }];
+    candidate.economics.preference = { billingClass: "subscription" };
+    let activeMode: "observe" | "policy" = loadedMode;
+    const harness = freshHarness({
+      now: () => 1500, available: [makeModel("p", "premium"), makeModel("q", "standard")],
+      confirm: outcome !== "cancelled",
+      loadedEconomics: () => ({
+        configured: true, spendCap: false, mode: activeMode, reserveRules: 1, billingPreference: "subscription",
+        dimout: { enabled: true, mode: "observe", modeSource: "explicit" },
+      }),
+      confirmHook: () => { if (outcome === "stale") activeMode = diskMode; },
+    });
+    try {
+      harness.writeFile(".pi/bifrost.json", candidate);
+      const before = harness.readFile(".pi/bifrost.json");
+      const params = { patch: { strategy: "cheapest" } };
+      const { details, result } = await checkedCandidate(harness, params);
+      const loadedLine = `Loaded now: Economics: ${loadedMode}; reserves: ${loadedMode === "policy" ? "enforce" : "observe"} (1 rules)`;
+      const diskLine = `Effective disk before: Economics: ${diskMode}`;
+      assert.ok(contentOf(result).includes(loadedLine));
+      assert.ok(contentOf(result).includes(diskLine));
+      const preview = await harness.run({ operation: "preview", ...params, prompts: ["routine task"] });
+      assert.ok(contentOf(preview).includes(loadedLine));
+      assert.ok(contentOf(preview).includes(diskLine));
+      const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, params)));
+      assert.equal(applied.status, outcome);
+      const confirmation = harness.confirmations()[0]!;
+      for (const view of [confirmation.summary, confirmation.details]) {
+        assert.ok(view.includes(loadedLine));
+        assert.ok(view.includes(diskLine));
+        assert.ok(view.includes(`After apply and reload: Economics: ${diskMode}`));
+      }
+      assert.equal(harness.reloadCalls(), outcome === "ok" ? 1 : 0);
+      if (outcome !== "ok") assert.equal(harness.readFile(".pi/bifrost.json"), before);
+      else assert.deepEqual(JSON.parse(harness.readFile(".pi/bifrost.json")!).economics, candidate.economics);
     } finally { harness.cleanup(); }
   });
 
