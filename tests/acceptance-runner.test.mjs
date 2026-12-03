@@ -722,8 +722,6 @@ describe("acceptance runner boundary", () => {
     cpSync(join(process.cwd(), "package.json"), join(root, "package.json"));
     cpSync(join(process.cwd(), "package-lock.json"), join(root, "package-lock.json"));
     cpSync(join(process.cwd(), ".gitignore"), join(root, ".gitignore"));
-    mkdirSync(join(root, "tests", "fixtures"), { recursive: true });
-    cpSync(join(process.cwd(), "tests", "fixtures", "pack-lock.mjs"), join(root, "tests", "fixtures", "pack-lock.mjs"));
     symlinkSync(realpathSync(join(process.cwd(), "node_modules")), join(root, "node_modules"), "dir");
     // This owned copy keeps the real verifier and caller but makes release gates cheap.
     const acceptancePath = join(root, "scripts", "acceptance.mjs");
