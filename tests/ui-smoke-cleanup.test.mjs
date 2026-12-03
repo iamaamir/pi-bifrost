@@ -987,7 +987,10 @@ try:
     master = None
     read_fd, write_fd = os.pipe()
     try:
-        os.write(write_fd, b"peer")
+        # Exercise the original two-argument API used by the four other TUI drivers.
+        assert os.get_blocking(write_fd)
+        ui.send(write_fd, "peer")
+        assert os.get_blocking(write_fd), "legacy caller retains its descriptor mode"
         assert os.read(read_fd, 4) == b"peer"
     finally:
         os.close(read_fd)
