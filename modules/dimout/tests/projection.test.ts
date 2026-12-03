@@ -17,7 +17,7 @@ const candidates = [
 function evaluate({ reverse, maxAgeMs, now, remaining = 0.25, mode = "policy" }: { reverse?: boolean; maxAgeMs?: number; now: number; remaining?: number; mode?: ReservePolicy["mode"] }) {
   const effectivePolicy = { ...policy, mode };
   const rule = { scopeRef: "premium", windowId: "weekly", alternatives: ["q/x", "p/b", "q/y"], maxAgeMs };
-  const parsed = inspectDimoutConfig({ tiers: { routine: rule } }, policy.scopes);
+  const parsed = inspectDimoutConfig({ tiers: { routine: rule } }, effectivePolicy);
   assert.equal(parsed.valid, true);
   let snapshot = emptyEconomicSnapshot();
   const observations: EconomicSignal[] = [100, 110].map((observedAt, index) => ({

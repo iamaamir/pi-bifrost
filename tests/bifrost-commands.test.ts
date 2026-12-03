@@ -4865,7 +4865,7 @@ describe("diagnostics commands", () => {
     };
     state.economicPolicyValid = true;
     state.dimoutPolicy = {
-      enabled: true,
+      enabled: true, mode: "observe", modeSource: "inherited",
       tiers: {
         general: {
           scopeRef: "local", windowId: "monthly", alternatives: ["fixture/other"],

@@ -280,6 +280,18 @@ describe("G06 economic policy acceptance", { timeout: 60_000 }, () => {
     }
   });
 
+  it("keeps hard reserve enforcement when Dimout observes", async () => {
+    const config = baseConfig({
+      ...reserveEconomics({ observations: [ratioObservation({ remaining: 0.2 })] }),
+      dimout: { mode: "observe", tiers: { restricted: { scopeRef: "reserved", windowId: "day", alternatives: ["fixture/b"] } } },
+    });
+    const harness = makeHarness(config, [makeModel("fixture", "a")]);
+    try {
+      assert.deepEqual(await harness.run("work task"), { action: "handled" });
+      assert.deepEqual(harness.selected, [], "child observation must not disable hard admission");
+    } finally { harness.cleanup(); }
+  });
+
   it("reports and applies the same bounded Dimout preference in preview and input", async () => {
     const config = baseConfig({
       ...reserveEconomics({ admission: [], observations: [ratioObservation({ remaining: 0.25 })] }),
