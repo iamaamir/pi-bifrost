@@ -1,7 +1,8 @@
 import type { ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { assessDimoutRule, type DimoutFactAssessment, type DimoutObservationEvidence, type DimoutProjection } from "./modules/dimout/projection.ts";
 import type { EconomicSnapshot, ReservePolicy } from "./modules/economics/contracts.ts";
-import { dimoutWidgetLines, dimoutReasonText, isActionableAcquisitionLimit, escapeDimoutId as escapeId } from "./ui/dimout-observation.ts";
+import { dimoutWidgetLines } from "./ui/dimout-observation.ts";
+import { dimoutReasonText, isActionableAcquisitionLimit, escapeDimoutId as escapeId } from "./ui/dimout-diagnostics.ts";
 import { MAX_DIMOUT_RULES, type DimoutPolicy } from "./modules/dimout/configuration.ts";
 
 const WIDGET = "bifrost-dimout";
@@ -33,7 +34,7 @@ type ObservationContext = Pick<ExtensionContext, "sessionManager" | "mode" | "ha
 const EMPTY_REPORT: DimoutObservationReport = { state: "not_evaluated", total: 0, observations: [] };
 
 type TierState = { latest: Latest; episode?: string };
-type RuleAvailability = { tier: string; state: DimoutFactAssessment["state"]; reason: string; windowIds: readonly string[]; notified: boolean; limitNotified: boolean };
+type RuleAvailability = { tier: string; state: DimoutFactAssessment["state"]; reason: string; windowIds: readonly string[]; noticeLevel: 0 | 1 | 2 };
 type SessionState = { id: string; generation: number; tiers: Map<string, TierState>; rules: Map<string, RuleAvailability> };
 type Slot = {
   ui: ExtensionUIContext;
@@ -230,24 +231,23 @@ export function createDimoutObservations(now = Date.now) {
     const prior = state.rules.get(tier);
     const inactive = fact.state === "inactive";
     const reason = inactive && fact.reason === "missing_fact" ? acquisitionReason ?? fact.reason : fact.reason;
-    const next = { tier, state: fact.state, reason, windowIds: fact.windowIds,
-      notified: inactive && prior?.notified === true, limitNotified: inactive && prior?.limitNotified === true };
+    const next: RuleAvailability = { tier, state: fact.state, reason, windowIds: fact.windowIds,
+      noticeLevel: inactive ? prior?.noticeLevel ?? 0 : 0 };
     state.rules.set(tier, next);
     notifyInactiveRule(ctx, next);
-    if (inactive || fact.state === "healthy") {
-      const record = state.tiers.get(tier);
-      if (record) record.episode = undefined;
-    }
-    if (fact.state !== "pressure") hideTier(ctx.sessionManager, tier);
+    if (fact.state === "pressure") return;
+    hideTier(ctx.sessionManager, tier);
+    if (fact.state === "incomplete") return;
+    const record = state.tiers.get(tier);
+    if (record) record.episode = undefined;
   }
 
   function notifyInactiveRule(ctx: ObservationContext, rule: RuleAvailability): void {
     if (rule.state !== "inactive" || !ctx.hasUI) return;
-    const limit = isActionableAcquisitionLimit(rule.reason);
-    if (rule.notified && (!limit || rule.limitNotified)) return;
+    const level = isActionableAcquisitionLimit(rule.reason) ? 2 : 1;
+    if (rule.noticeLevel >= level) return;
     // Consume before optional UI, including the one actionable update.
-    rule.notified = true;
-    if (limit) rule.limitNotified = true;
+    rule.noticeLevel = level;
     try { ctx.ui.notify(`Dimout protection inactive for ${escapeId(rule.tier)}: ${dimoutReasonText(rule.reason)} Normal routing continues.`, "warning"); } catch { /* optional UI */ }
   }
 
@@ -262,7 +262,7 @@ export function createDimoutObservations(now = Date.now) {
       return {
         state: records.length ? "evaluated" : "not_evaluated",
         total: records.length,
-        ...(state.rules.size ? { rules: [...state.rules.values()].slice(0, MAX_DIMOUT_RULES).map(({ notified: _notified, limitNotified: _limitNotified, ...rule }) => ({
+        ...(state.rules.size ? { rules: [...state.rules.values()].slice(0, MAX_DIMOUT_RULES).map(({ noticeLevel: _noticeLevel, ...rule }) => ({
           ...rule, tier: escapeId(rule.tier), windowIds: rule.windowIds.map((id) => escapeId(id)),
         })) } : {}),
         observations: records.slice(0, MAX_INSPECT_RECORDS).map((latest) => reportObservation(latest, time)),

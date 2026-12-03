@@ -320,7 +320,7 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
             f.setPolicy(entry => entry.kind === 'generation' ? { bodyGate } : {});
             const pending = f.session.prompt('receipt freshness ' + age);
             try {
-                await until(() => f.hooks.slice(start).some(h => h.type === 'after_provider_response' && h.headers['x-fixture-origin'] === 'target' && f.operations.at(-1)?.start >= start));
+                await until(() => { const operation = f.operations.at(-1); return operation?.start >= start && f.hooks.slice(operation.start).some(h => h.type === 'after_provider_response' && h.headers['x-fixture-origin'] === 'target'); });
                 t.mock.timers.tick(age);
             } finally { release(); }
             await pending;

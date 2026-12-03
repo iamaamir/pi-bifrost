@@ -67,16 +67,19 @@ function finishOperation(operation: Operation, event: TurnEndEvent, ctx: Extensi
   const headers = copyHeaders(operation.headers ?? {}, capability.headerNames);
   const reason = capability.qualify({ ...operation, headers }, event, ctx);
   if (reason) return { reason, provider };
-  const observedAt = operation.receivedAt;
+  return settledObservation(capability, headers, operation.receivedAt, { provider, model: `${provider}/${message.model}` });
+}
+
+/** Settlement proves ownership, not freshness. Decode at receipt; discard elapsed windows. */
+function settledObservation(capability: AllowanceCapability, headers: Record<string, string>, observedAt: number | undefined, dispatch: Observation["dispatch"]): Result {
   const settledAt = Date.now();
   if (observedAt === undefined || settledAt < observedAt || settledAt - observedAt >= REPORTED_ALLOWANCE_MAX_AGE_MS) {
-    return { reason: "allowance.sample_expired", provider };
+    return { reason: "allowance.sample_expired", provider: dispatch.provider };
   }
   const decoded = capability.decode(headers, observedAt);
   const windows = decoded.filter((window) => window.resetsAt > settledAt);
-  if (decoded.length && !windows.length) return { reason: "allowance.sample_expired", provider };
-  return { binding: capability.binding, windows, observedAt,
-    dispatch: { provider: message.provider, model: `${message.provider}/${message.model}` } };
+  if (decoded.length && !windows.length) return { reason: "allowance.sample_expired", provider: dispatch.provider };
+  return { binding: capability.binding, windows, observedAt, dispatch };
 }
 
 /** Collect once, qualify only the settled producer, and retain no economic snapshot. */

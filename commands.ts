@@ -187,7 +187,7 @@ import { hasExplicitExtensionRoutingFile, hasUserBootstrapFiles } from "./auto-s
 import { getCostReportData } from "./cost-report.ts";
 import { formatCostText, showCostView } from "./ui/cost-view.ts";
 import { showInspectView } from "./ui/inspect-view.ts";
-import { dimoutRuleLine } from "./ui/dimout-observation.ts";
+import { dimoutRuleLine } from "./ui/dimout-diagnostics.ts";
 import { allowanceScopeReason } from "./runtime-allowance-composition.ts";
 
 // ── Mutable state shared across commands ────────────────────

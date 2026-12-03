@@ -7,7 +7,7 @@ import type {
 } from "../diagnostics.ts";
 import type { ExpandableRow } from "./expandable-rows.ts";
 import { jsonTreeRow } from "./json-tree.ts";
-import { dimoutRuleLine } from "./dimout-observation.ts";
+import { dimoutRuleLine } from "./dimout-diagnostics.ts";
 
 export type InspectReport = InspectDiagnosticsReport & {
   economics?: EconomicInspectEvidence;
