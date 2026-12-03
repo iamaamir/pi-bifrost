@@ -32,9 +32,12 @@ test("AX474-02: exact candidate ordering test passes, unit-first mutant fails by
     assert.equal(original.split(anchor).length, 2);
     const mutation = original.replace(anchor, '["unit", "typecheck", "router-build", "pinned-pi-ui", "pinned-pi-reliability-ui"]');
     assert.notEqual(mutation, original);
-    const args = ["--test", "--test-name-pattern=^typecheck runs before unit while a failure retains every gate in manifest order$", "tests/verify-release.test.mjs"];
+    const args = ["--test", "--test-reporter=tap", "--test-name-pattern=^typecheck runs before unit while a failure retains every gate in manifest order$", "tests/verify-release.test.mjs"];
+    // The nested runner must emit its own TAP, not inherit the parent test worker protocol.
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
     const run = () => {
-      const r = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", timeout: 7000 });
+      const r = spawnSync(process.execPath, args, { cwd: root, env, encoding: "utf8", timeout: 7000 });
       assert.equal(r.error, undefined, r.stderr);
       assert.equal(r.signal, null, r.stderr);
       return r;
