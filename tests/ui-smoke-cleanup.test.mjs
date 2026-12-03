@@ -1158,7 +1158,10 @@ print(json.dumps({"peak": peak, "stopped": True, "settled": sorted(settled)}))
 describe("ui-smoke capture cleanup", () => {
   it("bounds fixed batches and settles admitted peers before stopping admissions", () => {
     const result = runDriver(BATCH_ADMISSION_DRIVER, NORMAL_CHILD);
-    assert.deepEqual(result, { peak: 2, stopped: true, settled: ["first", "second"] });
+    assert.equal(result.peak, 2);
+    assert.equal(result.stopped, true);
+    assert.deepEqual(result.settled, ["first", "second"]);
+    assert.match(result.stderr, /injected capture failure/);
   });
 
   it("isolates held generation state, counters and exact network origin between providers", () => {
