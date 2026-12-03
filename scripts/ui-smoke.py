@@ -19,7 +19,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -426,14 +426,35 @@ def set_winsize(fd: int, rows: int, cols: int) -> None:
     fcntl.ioctl(fd, termios.TIOCSWINSZ, winsz)
 
 
+class CaptureCancelled(RuntimeError):
+    pass
+
+
+class CaptureStop(threading.Event):
+    """The main-thread signal handler must not take the Event's lock."""
+
+    signal_requested = False
+
+    def request_stop(self, _signum, _frame):
+        self.signal_requested = True
+
+    def is_set(self) -> bool:
+        return self.signal_requested or super().is_set()
+
+
 def check_cancel(cancel: threading.Event) -> None:
     if cancel.is_set():
-        raise RuntimeError("ui-smoke cancelled")
+        raise CaptureCancelled("ui-smoke cancelled")
 
 
 def pause(cancel: threading.Event, seconds: float) -> None:
-    if cancel.wait(seconds):
+    deadline = time.monotonic() + seconds
+    while True:
         check_cancel(cancel)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        cancel.wait(min(remaining, 0.1))
 
 
 def start_fake_provider(workspace: Path, cancel: threading.Event) -> tuple[subprocess.Popen[bytes], int]:
@@ -1105,6 +1126,18 @@ def send(master: int, text: str, *, cancel: threading.Event | None = None) -> No
         if was_blocking:
             os.set_blocking(master, True)
 
+def wait_for_output(path: Path, timeout: float = 5.5, *, cancel: threading.Event) -> None:
+    deadline = time.monotonic() + timeout
+    while True:
+        check_cancel(cancel)
+        if path.exists() and path.stat().st_size > 0:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError(f"missing or empty capture output: {path}")
+        pause(cancel, min(remaining, 0.1))
+
+
 def wait_stable(path: Path, timeout: float = 8.0, stable_for: float = 0.6, *, cancel: threading.Event) -> None:
     last_size = -1
     last_change = time.monotonic()
@@ -1212,6 +1245,7 @@ def capture(
         reader_thread.start()
 
         pause(cancel, 2.5)
+        wait_for_output(log_path, cancel=cancel)
         if reload_invalid_economics:
             fixture_config_path = workspace / "bifrost.json"
             fixture_config = json.loads(fixture_config_path.read_text())
@@ -1522,6 +1556,13 @@ def capture(
             cleanup_capture(workspace, capture, remove_fixture=False, close_master=retired)
         except BaseException as error:
             step_errors.append(error)
+        finally:
+            if not retired and capture is not None and capture.master is not None:
+                try:
+                    if retire_reader(reader_thread, stop):
+                        os.close(capture.master)
+                except BaseException as error:
+                    step_errors.append(error)
         try:
             if fake_process is not None and native_cancel:
                 set_generation_gate(fake_port, "release", "healthy")
@@ -1761,11 +1802,18 @@ def run_captures(captures, cancel: threading.Event, *, workers: int) -> list[Pat
     if workers not in (1, 2, 3):
         raise ValueError("expected one to three capture workers")
 
+    primary_failure = []
+    failure_lock = threading.Lock()
+
     def run(spec):
         try:
             check_cancel(cancel)
             return run_capture(spec, cancel)
         except BaseException as error:
+            if not isinstance(error, CaptureCancelled):
+                with failure_lock:
+                    if not primary_failure:
+                        primary_failure.append(error)
             cancel.set()
             print(f"ui-smoke capture {spec[0]} failed: {error}", file=sys.stderr, flush=True)
             raise
@@ -1781,6 +1829,9 @@ def run_captures(captures, cancel: threading.Event, *, workers: int) -> list[Pat
                 # Submit only this batch; wait for every admitted capture to
                 # settle before starting another. Workers check stop on entry.
                 batch = [executor.submit(run, spec) for spec in captures[offset:offset + workers]]
+                wait(batch)
+                if primary_failure:
+                    raise primary_failure[0]
                 results.extend(future.result() for future in batch)
     check_cancel(cancel)
     if results != [OUT / f"{name}.png" for name in names]:
@@ -1789,11 +1840,8 @@ def run_captures(captures, cancel: threading.Event, *, workers: int) -> list[Pat
 
 
 def main() -> int:
-    cancel = threading.Event()
-    def request_stop(_signum, _frame):
-        cancel.set()
-
-    previous = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGINT, signal.SIGTERM)}
+    cancel = CaptureStop()
+    previous = {sig: signal.signal(sig, cancel.request_stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         version = subprocess.run([PI, "--version"], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
         print(f"[ui-smoke] using pinned Pi {version}")
