@@ -31,32 +31,43 @@ function config(overrides: Partial<EconomicConfig> = {}): EconomicConfig {
   };
 }
 
-describe("economic config integration", () => {
-  it("accepts only an explicit Dimout observe override and preserves the parent", () => {
-    const tiers = { quick: { scopeRef: "selected", windowId: "day", alternatives: ["fixture/b"] } };
-    for (const parent of ["observe", "policy"] as const) {
-      for (const enabled of [true, false]) {
-        for (const mode of [undefined, "observe"] as const) {
-          const policy = { ...config({ mode: parent }), dimout: { tiers, enabled, mode } };
-          const result = inspectEconomicComposition(policy, { quick: [] });
-          assert.deepEqual(result.diagnostics, []);
-          assert.equal(result.invalidDimout, undefined);
-          assert.equal(result.dimout?.mode, mode ?? parent);
-          assert.equal(result.dimout?.modeSource, mode ? "explicit" : "inherited");
-          assert.equal(result.dimout?.enabled, enabled);
-          assert.equal(policy.mode, parent);
-          assert.equal(Object.isFrozen(result.dimout), true);
-        }
-      }
-    }
-    for (const mode of ["policy", "off", null, false]) {
-      for (const enabled of [true, false]) {
-        const economics = { ...config({ mode: "policy" }), dimout: { enabled, tiers, mode } } as unknown as NonNullable<BifrostConfig["economics"]>;
-        assert.ok(validateEconomicConfig({ schemaVersion: 2, models: { quick: ["fixture/a", "fixture/b"] }, economics })
-          .some((issue) => issue.code === "config.dimout_invalid" && issue.severity === "error"));
-      }
-    }
+const dimoutTiers = { quick: { scopeRef: "selected", windowId: "day", alternatives: ["fixture/b"] } };
+
+for (const [parent, enabled, mode, expectedMode, expectedSource] of [
+  ["observe", true, undefined, "observe", "inherited"],
+  ["observe", false, undefined, "observe", "inherited"],
+  ["observe", true, "observe", "observe", "explicit"],
+  ["observe", false, "observe", "observe", "explicit"],
+  ["policy", true, undefined, "policy", "inherited"],
+  ["policy", false, undefined, "policy", "inherited"],
+  ["policy", true, "observe", "observe", "explicit"],
+  ["policy", false, "observe", "observe", "explicit"],
+] as const) {
+  it(`normalizes Dimout ${parent}/${enabled}/${mode} without changing Economics`, () => {
+    const policy = { ...config({ mode: parent }), dimout: { tiers: dimoutTiers, enabled, mode } };
+    const result = inspectEconomicComposition(policy, { quick: [] });
+    assert.deepEqual(result.diagnostics, []);
+    assert.equal(result.invalidDimout, undefined);
+    assert.equal(result.dimout?.mode, expectedMode);
+    assert.equal(result.dimout?.modeSource, expectedSource);
+    assert.equal(result.dimout?.enabled, enabled);
+    assert.equal(policy.mode, parent);
+    assert.equal(Object.isFrozen(result.dimout), true);
   });
+}
+
+for (const [mode, enabled] of [
+  ["policy", true], ["policy", false], ["off", true], ["off", false],
+  [null, true], [null, false], [false, true], [false, false],
+] as const) {
+  it(`rejects invalid Dimout mode ${mode} with enabled=${enabled}`, () => {
+    const economics = { ...config({ mode: "policy" }), dimout: { enabled, tiers: dimoutTiers, mode } } as unknown as NonNullable<BifrostConfig["economics"]>;
+    assert.ok(validateEconomicConfig({ schemaVersion: 2, models: { quick: ["fixture/a", "fixture/b"] }, economics })
+      .some((issue) => issue.code === "config.dimout_invalid" && issue.severity === "error"));
+  });
+}
+
+describe("economic config integration", () => {
 
   it("retains root compatibility exports as the canonical Economics owners", () => {
     assert.equal(normalizeEconomicPolicy, normalizeEconomicPolicyOwner);
