@@ -744,7 +744,7 @@ describe("classifier chooser config", () => {
     }
   });
 
-  it("catalog default clears a prior explicit pi-native model", () => {
+  it("auto-pick clears a prior explicit pi-native model", () => {
     const next = nextClassifierConfig({ piNative: { model: "typesafe/old", maxAttempts: 2 } },
       { backend: "pi-native", piNativeModel: null });
     assert.deepEqual(next.piNative, { maxAttempts: 2 });
@@ -980,7 +980,7 @@ describe("bifrost command ui", () => {
     await createCommandRouter(state)("classifier status", ctx as never);
     const output = calls.find((call) => call.kind === "widget")?.lines?.join("\n") ?? "";
     assert.match(output, /Backend\s+auto: pi-native \(Pi-managed TypeSafe credential\)/);
-    assert.match(output, /Model\s+catalog default/);
+    assert.match(output, /Model\s+auto-pick/);
     assert.match(output, /Activity\s+0 observations/);
   });
 
@@ -1083,7 +1083,7 @@ describe("bifrost command ui", () => {
 
     assert(lines.includes("model: typesafe/jev-latest"), JSON.stringify(lines));
     assert(lines.includes("confidence: 0.73"));
-    assert.equal(lines.some((line) => line.includes("catalog default")), false, JSON.stringify(lines));
+    assert.equal(lines.some((line) => line.includes("auto-pick")), false, JSON.stringify(lines));
   });
 
   it("attributes a rejected attempt to its observed model over an explicitly configured one", () => {
@@ -2472,26 +2472,53 @@ describe("bifrost command ui", () => {
     }
   });
 
-  it("lists only available Pi classifier models and writes the chosen id", async () => {
+  it("lists available Pi classifier models across providers and writes the chosen id", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "bifrost-native-chooser-"));
     const previousCwd = process.cwd();
     process.chdir(tempDir);
     try {
       const available = makePiClassifierModel("typesafe", "jev-latest");
+      const other = makePiClassifierModel("openrouter", "typesafe/jev-1.14");
       const unavailable = makePiClassifierModel("typesafe", "jev-private");
       const registry = makeRegistry([], {
-        classifierModels: [available, unavailable], availableClassifierModels: [available],
+        classifierModels: [available, other, unavailable], availableClassifierModels: [available, other],
       });
       const { ctx, calls } = makeCtx([], (title, options) => title === "Classifier backend"
         ? options.find((item) => item.startsWith("pi-native"))
-        : options.find((item) => item === "typesafe/jev-latest"), undefined, registry);
+        : options.find((item) => item === "openrouter/typesafe/jev-1.14"), undefined, registry);
       const state = makeState();
       await createCommandRouter(state as never)("classifier", ctx as never);
       const saved = JSON.parse(readFileSync(join(tempDir, ".pi", "bifrost.json"), "utf8"));
       assert.equal(saved.classifier.backend, "pi-native");
-      assert.equal(saved.classifier.piNative.model, "typesafe/jev-latest");
+      assert.equal(saved.classifier.piNative.model, "openrouter/typesafe/jev-1.14");
       assert(calls.some((call) => call.kind === "select" && call.title === "Pi native classifier model"
-        && call.options?.includes("typesafe/jev-latest") && !call.options?.includes("typesafe/jev-private")));
+        && call.options?.[0] === "Auto-pick"
+        && call.options?.includes("typesafe/jev-latest")
+        && call.options?.includes("openrouter/typesafe/jev-1.14")
+        && !call.options?.includes("typesafe/jev-private")));
+    } finally {
+      process.chdir(previousCwd);
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("auto-pick removes an explicit classifier model without changing other settings", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "bifrost-native-auto-pick-"));
+    const previousCwd = process.cwd();
+    process.chdir(tempDir);
+    try {
+      mkdirSync(join(tempDir, ".pi"));
+      writeFileSync(join(tempDir, ".pi", "bifrost.json"), JSON.stringify({
+        classifier: { backend: "pi-native", piNative: { model: "typesafe/old", maxAttempts: 2 } },
+      }));
+      const available = makePiClassifierModel("openrouter", "typesafe/jev-1.14");
+      const registry = makeRegistry([], { classifierModels: [available] });
+      const { ctx, calls } = makeCtx([], (title, options) => title === "Classifier backend"
+        ? options.find((item) => item.startsWith("pi-native")) : options[0], undefined, registry);
+      await createCommandRouter(makeState() as never)("classifier", ctx as never);
+      const saved = JSON.parse(readFileSync(join(tempDir, ".pi", "bifrost.json"), "utf8"));
+      assert.deepEqual(saved.classifier.piNative, { maxAttempts: 2 });
+      assert(calls.some((call) => call.kind === "select" && call.title === "Pi native classifier model" && call.options?.[0] === "Auto-pick"));
     } finally {
       process.chdir(previousCwd);
       rmSync(tempDir, { recursive: true, force: true });

@@ -1520,6 +1520,7 @@ def main() -> int:
         ),
         ("dashboard", True, [(1.0, "/bifrost\r")]),
         ("classifier-picker", True, [(0.5, "/bifrost classifier\r")], {"classifier": {"enabled": False, "backend": "prompt"}}),
+        ("classifier-auto-pick-empty", True, [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r")], {"classifier": {"enabled": False, "backend": "prompt"}}),
         (
             "classifier-status",
             True,
@@ -1750,6 +1751,10 @@ def main() -> int:
                 # the real signal: the 42-column endpoint only stays contiguous
                 # when no renderer line wrapped it. Renderer width is asserted
                 # in tests/classifier-status.test.ts, before terminal replay.
+            if name == "classifier-auto-pick-empty":
+                picker_text = (OUT / "classifier-auto-pick-empty.txt").read_text(errors="ignore")
+                if "Pi native classifier model" not in picker_text or "Auto-pick" not in picker_text:
+                        raise AssertionError(f"native classifier picker did not show Auto-pick: {picker_text}")
             if name == "classifier-picker":
                 picker_text = (OUT / "classifier-picker.txt").read_text(errors="ignore")
                 if "Classifier backend" not in picker_text or "prompt — choose a Pi model" not in picker_text:

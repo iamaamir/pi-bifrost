@@ -130,6 +130,10 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     assert.equal(green.status, 0, `${green.stdout}\n${green.stderr}`);
     assert.equal(readFileSync(violations, "utf8"), "", "native classifier AgentSession made blocked outbound attempt");
 
+    const autoPick = await runChild({ BIFROST_NATIVE_CLASSIFIER_SCENARIO: "auto-pick" });
+    assert.equal(autoPick.status, 0, `${autoPick.stdout}\n${autoPick.stderr}`);
+    assert.equal(readFileSync(violations, "utf8"), "", "auto-pick scenario made blocked outbound attempt");
+
     const precedence = await runChild({ BIFROST_NATIVE_CLASSIFIER_SCENARIO: "backend-precedence" });
     assert.equal(precedence.status, 0, `${precedence.stdout}\n${precedence.stderr}`);
     assert.equal(readFileSync(violations, "utf8"), "", "backend precedence scenario made blocked outbound attempt");
@@ -155,6 +159,19 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     const originalNative = readFileSync(nativePath, "utf8");
     const indexPath = join(faultRoot, "index.ts");
     const originalIndex = readFileSync(indexPath, "utf8");
+    const typeSafeOnly = originalNative.replace(
+      'getAvailableOfType("classifier", undefined, { signal })',
+      'getAvailableOfType("classifier", "typesafe", { signal })',
+    );
+    assert.notEqual(typeSafeOnly, originalNative, "auto-pick mutant must restore the old provider filter");
+    writeFileSync(nativePath, typeSafeOnly);
+    const autoPickFault = await runChild(
+      { BIFROST_NATIVE_CLASSIFIER_SCENARIO: "auto-pick" },
+      join(faultRoot, "tests/fixtures/native-classifier-child.mjs"),
+    );
+    assert.notEqual(autoPickFault.status, 0, "TypeSafe-only auto-pick must fail real Pi dispatch");
+    assert.match(`${autoPickFault.stdout}\n${autoPickFault.stderr}`, /native classifier must be invoked exactly once/, "auto-pick mutant must fail its intended assertion");
+    writeFileSync(nativePath, originalNative);
     const faultyPipeline = originalPipeline
       .replace("const abort = () => finish({ status: \"aborted\" });", "const abort = () => {};" )
       .replace("if (classificationOutcome === \"deadline\" || (deadlineAt !== undefined && performance.now() >= deadlineAt)) {", "if (false) {")

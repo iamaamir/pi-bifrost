@@ -2750,7 +2750,7 @@ export function buildClassifierTestReport(input: {
         (backend === CLASSIFIER_BACKEND_IDS.typesafe
           ? (classifier?.typesafe?.model ?? TYPE_SAFE_MODEL)
           : backend === CLASSIFIER_BACKEND_IDS.piNative
-            ? (classifier?.piNative?.model ?? "catalog default")
+            ? (classifier?.piNative?.model ?? "auto-pick")
             : configuredModel));
   const finalResult = result.kind === "unclassified" ? "unclassified" : result.tier;
   const finalSource = result.kind === "classified" ? result.source : result.kind;
@@ -3871,7 +3871,7 @@ function classifierStatusFacts(state: BifrostState, ctx: ExtensionContext): Clas
         }
       : backend === CLASSIFIER_BACKEND_IDS.piNative
         ? {
-            model: classifier?.piNative?.model ?? "catalog default",
+            model: classifier?.piNative?.model ?? "auto-pick",
             minConfidence,
             fallback,
             fallbackModel,
@@ -4397,7 +4397,7 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
   ];
   if (piClassificationSupported(ctx.modelRegistry)) {
     backendOptions.push(
-      `${CLASSIFIER_BACKEND_IDS.piNative} — use Pi native classify (requires Pi TypeSafe auth)`,
+      `${CLASSIFIER_BACKEND_IDS.piNative} — use Pi native classify (requires provider credentials)`,
     );
   }
   const selected = await ctx.ui.select("Classifier backend", backendOptions);
@@ -4430,29 +4430,30 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
   if (backend === CLASSIFIER_BACKEND_IDS.piNative) {
     let catalogModels: string[] = [];
     try {
-      catalogModels = (await ctx.modelRegistry.getAvailableOfType("classifier", "typesafe")).map(
+      catalogModels = (await ctx.modelRegistry.getAvailableOfType("classifier")).map(
         (model) => `${model.provider}/${model.id}`,
       );
     } catch {
       log(
         ctx,
-        "Pi classifier catalog unavailable; choose catalog default and check credentials before use.",
+        "Pi classifier catalog unavailable; Auto-pick may fail. Check provider credentials before use.",
         "warning",
       );
     }
     if (catalogModels.length === 0) {
       log(
         ctx,
-        `No TypeSafe classifier available now; run /login or set ${TYPE_SAFE_API_KEY_ENV} before use.`,
+        "No classifier available now; run /login or check provider credentials before use.",
         "warning",
       );
     }
+    log(ctx, "Auto-pick uses the first available classifier; its provider can change.");
     const picked = await ctx.ui.select("Pi native classifier model", [
-      "Catalog default",
+      "Auto-pick",
       ...catalogModels,
     ]);
     if (!picked) return;
-    selectedPiNativeModel = picked === "Catalog default" ? null : picked;
+    selectedPiNativeModel = picked === "Auto-pick" ? null : picked;
   }
   const path = join(process.cwd(), CONFIG_DIR_NAME, "bifrost.json");
   let current: Record<string, unknown> = {};

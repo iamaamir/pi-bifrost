@@ -96,7 +96,7 @@ Or configure it in `.pi/bifrost.json`:
 
 ## Pi-native classifier
 
-The `pi-native` backend calls Pi's native classification API. Pi resolves the TypeSafe credential and classifier model. Set up TypeSafe through Pi's `/login` command, or set `TYPESAFE_API_KEY` in your environment. Select `pi-native` in `/bifrost classifier` or set it in `.pi/bifrost.json`. The `pi-native` picker entry appears only when the host exposes classification support (`classify()`).
+The `pi-native` backend calls Pi's native classification API. Pi resolves the selected provider's credentials and classifier model. Set up the provider through Pi's `/login` command or its environment variable. Select `pi-native` in `/bifrost classifier` or set it in `.pi/bifrost.json`. The `pi-native` picker entry appears only when the host exposes classification support (`classify()`).
 
 ```json
 {
@@ -115,7 +115,7 @@ The `pi-native` backend calls Pi's native classification API. Pi resolves the Ty
 }
 ```
 
-You can omit `classifier.piNative.model`. Pi then uses the first available TypeSafe classifier model in its catalog. Bifrost skips its fuzzy classification cache in this mode because the catalog choice can change. Set a model id to enable that cache for Pi-native classification. If no model is available, Bifrost reports whether credentials or the catalog need attention. Set `fallback` to `prompt` and provide `classifier.model` to use a chat model after a direct-classifier miss. Set it to `regex` to skip that extra model call. The direct transport retries bounded errors within the classifier call and keeps the user turn intact.
+Select **Auto-pick** or omit `classifier.piNative.model` to use the first available classifier in Pi's catalog, across providers. The selected provider can change when availability or catalog order changes. Your prompt is sent to that provider. Existing configurations without a model can select a different provider after this update. Set a model id to keep a fixed provider and enable Bifrost's fuzzy classification cache. Bifrost skips that cache for Auto-pick because the catalog choice can change. If no model is available, check provider credentials and the catalog. Set `fallback` to `prompt` and provide `classifier.model` to use a chat model after a direct-classifier miss. Set it to `regex` to skip that extra model call. The direct transport retries bounded errors within the classifier call and keeps the user turn intact.
 
 See [the full example](../../examples/classifier-pi-native.json).
 
