@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { createServer } from 'node:http';
-import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,7 @@ import { zstdDecompressSync } from 'node:zlib';
 import * as pinnedHost from '@earendil-works/pi-coding-agent';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createOwnedRunner } from '../fixtures/owned-process.mjs';
+import { prepareCodexAllowanceHost, codexSse } from '../fixtures/codex-allowance-host.mjs';
 const token = `e30.${Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture-account' } })).toString('base64url')}.fixture`;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const until = async (predicate) => { for (let i = 0; i < 500; i++) {
@@ -16,18 +17,6 @@ const until = async (predicate) => { for (let i = 0; i < 500; i++) {
         return;
     await delay(10);
 } throw Error('fixture condition timed out'); };
-function sse(res, text, id) {
-    const item = { id: `msg_${id}`, type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] };
-    const events = [
-        { type: 'response.created', response: { id, status: 'in_progress' } },
-        { type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } },
-        { type: 'response.content_part.added', item_id: item.id, output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } },
-        { type: 'response.output_text.delta', item_id: item.id, output_index: 0, content_index: 0, delta: text },
-        { type: 'response.output_item.done', output_index: 0, item },
-        { type: 'response.completed', response: { id, status: 'completed', output: [item], usage: { input_tokens: 100, output_tokens: 5, total_tokens: 105, input_tokens_details: { cached_tokens: 0 } } } },
-    ];
-    res.end(events.map(e => `data: ${JSON.stringify(e)}\n\n`).join(''));
-}
 async function respond(res, behavior, kind, index, resetAt) {
     if (behavior.status) {
         res.writeHead(behavior.status, { 'content-type': 'application/json' });
@@ -47,7 +36,7 @@ async function respond(res, behavior, kind, index, resetAt) {
     if (behavior.bodyGate)
         await behavior.bodyGate;
     if (!res.destroyed)
-        sse(res, kind === 'classifier' ? 'quick' : 'fixture answer', `resp_${index}`);
+        codexSse(res, kind === 'classifier' ? 'quick' : 'fixture answer', `resp_${index}`);
 }
 async function executingHost(scratch) {
     if (!process.env.D451_DISTINCT_HOST && !process.env.D451_HOST_MODULE) return pinnedHost;
@@ -120,37 +109,10 @@ async function fixture(t, settings = {}) {
     const origin = `http://127.0.0.1:${server.address().port}`;
     process.env.BIFROST_TEST_ALLOWED_ORIGIN = origin;
     process.env.BIFROST_TEST_NETWORK_VIOLATIONS = join(scratch, 'violations');
-    const hostPath = fileURLToPath(new URL('../../index.ts', import.meta.url));
-    const copiedHost = join(scratch, 'index.ts');
-    symlinkSync(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(scratch, 'node_modules'), 'dir');
-    const source = readFileSync(hostPath, 'utf8');
-    const acquisitionPath = fileURLToPath(new URL('../../modules/allowance-acquisition/pi/codex.ts', import.meta.url));
-    const copiedAcquisition = join(scratch, 'runtime-codex-allowance.ts');
-    const binding = 'model.baseUrl !== "https://chatgpt.com/backend-api"';
-    const acquisition = readFileSync(acquisitionPath, 'utf8');
-    assert.equal(acquisition.split(binding).length, 2);
-    let copiedCapability = process.env.D451_UNSUPPORTED_ORIGIN ? acquisition : acquisition.replace(binding, `model.baseUrl !== ${JSON.stringify(origin)}`);
-    for (const specifier of ['./observer.ts', '../protocols/codex.ts']) {
-        const anchor = `from "${specifier}"`;
-        assert.equal(copiedCapability.split(anchor).length, 2);
-        copiedCapability = copiedCapability.replace(anchor, `from ${JSON.stringify(new URL(specifier, pathToFileURL(acquisitionPath)).href)}`);
-    }
-    writeFileSync(copiedAcquisition, copiedCapability);
-    let copiedSource = source;
-    if (process.env.D451_DUPLICATE_CAPABILITY) {
-        const anchor = 'createAllowanceObserver(pi, [codexAllowance])';
-        assert.equal(copiedSource.split(anchor).length, 2);
-        copiedSource = copiedSource.replace(anchor, 'createAllowanceObserver(pi, [codexAllowance, codexAllowance])');
-    }
-    const commitAnchor = '        state.economicSnapshot = result.snapshot;';
-    assert.equal(copiedSource.split(commitAnchor).length, 2);
-    copiedSource = copiedSource.replace(commitAnchor, commitAnchor + '\n        d451Snapshot = result.snapshot;');
-    copiedSource = copiedSource.replace(/(from\s+)["'](\.[^"']+)["']/g, (_match, prefix, specifier) => `${prefix}${JSON.stringify(new URL(specifier, pathToFileURL(hostPath)).href)}`)
-        .replace('new URL(".", import.meta.url)', `new URL(${JSON.stringify(new URL('../../', import.meta.url).href)})`);
-    assert.equal(copiedSource.split(pathToFileURL(acquisitionPath).href).length, 2);
-    copiedSource = copiedSource.replace(pathToFileURL(acquisitionPath).href, pathToFileURL(copiedAcquisition).href);
-    copiedSource += '\nlet d451Snapshot;\nexport function d451Evidence() { return d451Snapshot; }\n';
-    writeFileSync(copiedHost, copiedSource);
+    const copiedHost = prepareCodexAllowanceHost(scratch, origin, {
+        unsupportedOrigin: process.env.D451_UNSUPPORTED_ORIGIN,
+        duplicateCapability: process.env.D451_DUPLICATE_CAPABILITY,
+    });
     // Existing socket/fetch fence; model calls use real native fetch, not fake responses.
     await import('../../scripts/test-outbound-guard.cjs');
     const { default: bifrost, d451Evidence } = await import(pathToFileURL(copiedHost).href);
