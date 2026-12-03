@@ -308,6 +308,28 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
         assert.equal(report.economics.dimout.rules[0].triggeringWindowIds.length, 0, 'observe remains neutral above threshold');
         assert.equal(f.requests.slice(before).filter(x => x.body.model === 'classifier').length, 1, 'normal classifier succeeds once');
     }
+    // Hold the actual native SSE body after receipt. Advance only Date, not timers.
+    const realNow = Date.now();
+    t.mock.timers.enable({ apis: ['Date'], now: realNow });
+    try {
+        for (const age of [1000, 120000]) {
+            await f.command('reload');
+            let release;
+            const bodyGate = new Promise(resolve => release = resolve);
+            const start = f.hooks.length;
+            f.setPolicy(entry => entry.kind === 'generation' ? { bodyGate } : {});
+            const pending = f.session.prompt('receipt freshness ' + age);
+            try {
+                await until(() => f.hooks.slice(start).some(h => h.type === 'after_provider_response' && h.headers['x-fixture-origin'] === 'target' && f.operations.at(-1)?.start >= start));
+                t.mock.timers.tick(age);
+            } finally { release(); }
+            await pending;
+            const report = await f.inspect();
+            assert.equal(report.economics.sources.length, age === 1000 ? 1 : 0, 'receipt age controls automatic publication');
+            if (age === 120000) assert.equal(report.economics.dimout.rules[0].acquisitionReason, 'allowance.sample_expired');
+        }
+    } finally { t.mock.timers.reset(); f.setPolicy(() => ({})); }
+    await f.command('reload');
     const unchangedConfig = readFileSync(f.configPath, 'utf8');
     f.setPolicy(() => ({ headers: { 'x-codex-primary-used-percent': '80' } }));
     await f.session.prompt('observe pressure seed');

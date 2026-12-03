@@ -8,6 +8,7 @@ import pty
 import re
 import select
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import termios
 import threading
 import time
 from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing, suppress
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
@@ -28,7 +30,6 @@ OUT = ROOT / "screenshots" / "ui-smoke"
 PI = os.environ.get("PI_BIN") or str(ROOT / "node_modules" / ".bin" / "pi")
 FAKE_SERVER = ROOT / "scripts" / "fake-provider-server.mjs"
 OUTBOUND_GUARD = ROOT / "scripts" / "test-outbound-guard.cjs"
-FAKE_PORT: int | None = None
 
 WIDTH = 120
 HEIGHT = 36
@@ -425,39 +426,102 @@ def set_winsize(fd: int, rows: int, cols: int) -> None:
     fcntl.ioctl(fd, termios.TIOCSWINSZ, winsz)
 
 
-def start_fake_provider() -> tuple[subprocess.Popen[str], int]:
-    proc = subprocess.Popen(
-        ["node", str(FAKE_SERVER)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        cwd=str(ROOT),
-    )
-    assert proc.stdout is not None
-    ready, _, _ = select.select([proc.stdout], [], [], 10)
-    if not ready:
-        stop_process(proc)
-        raise TimeoutError("local fake provider did not start within 10 seconds")
+class CaptureCancelled(RuntimeError):
+    pass
+
+
+class CaptureStop(threading.Event):
+    """The main-thread signal handler must not take the Event's lock."""
+
+    signal_requested = False
+
+    def request_stop(self, _signum, _frame):
+        self.signal_requested = True
+
+    def is_set(self) -> bool:
+        return self.signal_requested or super().is_set()
+
+
+def check_cancel(cancel: threading.Event) -> None:
+    if cancel.is_set():
+        raise CaptureCancelled("ui-smoke cancelled")
+
+
+def pause(cancel: threading.Event, seconds: float) -> None:
+    deadline = time.monotonic() + seconds
+    while True:
+        check_cancel(cancel)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        cancel.wait(min(remaining, 0.1))
+
+
+def start_fake_provider(workspace: Path, cancel: threading.Event) -> tuple[subprocess.Popen[bytes], int]:
+    check_cancel(cancel)
+    with (workspace / "fake-provider.stderr.log").open("wb") as diagnostics:
+        proc = subprocess.Popen(
+            ["node", str(FAKE_SERVER)],
+            stdout=subprocess.PIPE,
+            stderr=diagnostics,
+            cwd=str(ROOT),
+            env={**os.environ, "PORT": "0"},
+        )
     try:
-        payload = json.loads(proc.stdout.readline())
-        port = payload.get("port")
-        if not isinstance(port, int):
-            raise ValueError("fake provider did not report a local port")
+        assert proc.stdout is not None
+        fd = proc.stdout.fileno()
+        os.set_blocking(fd, False)
+        deadline = time.monotonic() + 10
+        data = bytearray()
+        while b"\n" not in data:
+            check_cancel(cancel)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("local fake provider did not start within 10 seconds")
+            if not select.select([fd], [], [], min(remaining, 0.1))[0]:
+                continue
+            try:
+                chunk = os.read(fd, 1024)
+            except BlockingIOError:
+                continue
+            if not chunk or len(data) + len(chunk) > 1024:
+                raise ValueError("fake provider readiness missing or oversized")
+            data.extend(chunk)
+        line, _, rest = data.partition(b"\n")
+        payload = json.loads(line)
+        port = payload.get("port") if isinstance(payload, dict) else None
+        if rest or type(port) is not int or not 1 <= port <= 65535 or proc.poll() is not None:
+            raise ValueError("fake provider did not report a live local port")
+        stats = fake_stats(port)
+        if stats.get("attempts") != {} or stats.get("stats") != []:
+            raise ValueError("fake provider did not report fresh state")
+        check_cancel(cancel)
+        if proc.poll() is not None:
+            raise RuntimeError("fake provider exited during readiness")
+        proc.stdout.close()
         return proc, port
-    except Exception:
-        stop_process(proc)
+    except BaseException:
+        try:
+            stop_process(proc)
+        except BaseException as cleanup_error:
+            print(f"provider startup cleanup failed: {cleanup_error}", file=sys.stderr)
         raise
 
 
-def stop_process(proc: subprocess.Popen[str]) -> None:
-    if proc.poll() is not None:
-        return
-    proc.terminate()
+def stop_process(proc: subprocess.Popen[bytes]) -> None:
     try:
-        proc.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(timeout=2)
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+        if proc.poll() is None:
+            raise RuntimeError("fake provider termination could not be verified")
+    finally:
+        if proc.stdout is not None:
+            proc.stdout.close()
 
 
 class FakeStats(TypedDict):
@@ -485,9 +549,10 @@ def set_generation_gate(port: int, action: str, model: str) -> None:
         raise AssertionError(f"generation gate did not {action} {model}: {result}")
 
 
-def wait_for_model_attempts(port: int, before: dict[str, int], models: Sequence[str], timeout: float = 25.0) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+def wait_for_model_attempts(port: int, before: dict[str, int], models: tuple[str, ...], timeout: float = 25.0, *, cancel: threading.Event) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        check_cancel(cancel)
         try:
             stats = fake_stats(port)
             attempts = stats.get("attempts", {})
@@ -495,25 +560,27 @@ def wait_for_model_attempts(port: int, before: dict[str, int], models: Sequence[
                 return
         except (OSError, HTTPException, ValueError):
             pass
-        time.sleep(0.1)
+        pause(cancel, 0.1)
     raise TimeoutError(f"expected bounded fake-provider requests were not observed for {', '.join(models)}")
 
 
-def wait_for_closed_alternate(port: int, start: int, timeout: float = 25.0) -> None:
+def wait_for_closed_alternate(port: int, start: int, timeout: float = 25.0, *, cancel: threading.Event) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        check_cancel(cancel)
         requests = fake_stats(port)["stats"][start:]
         held = [entry for entry in requests if entry["kind"] == "generation"
                 and entry["provider"] == "fake-backup" and entry["model"] == "healthy"]
         if len(held) == 1 and held[0].get("clientClosed") and not held[0].get("completed"):
             return
-        time.sleep(0.1)
+        pause(cancel, 0.1)
     raise AssertionError("Escape did not close the held alternate without completing")
 
 
-def wait_for_provider_request(port: int, provider: str, model: str, timeout: float = 25.0) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+def wait_for_provider_request(port: int, provider: str, model: str, timeout: float = 25.0, *, cancel: threading.Event) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        check_cancel(cancel)
         try:
             requests = fake_stats(port).get("stats", [])
             if isinstance(requests, list) and any(
@@ -523,7 +590,7 @@ def wait_for_provider_request(port: int, provider: str, model: str, timeout: flo
                 return
         except (OSError, HTTPException, ValueError):
             pass
-        time.sleep(0.1)
+        pause(cancel, 0.1)
     raise TimeoutError(f"expected request to {provider}/{model} was not observed")
 
 
@@ -754,6 +821,8 @@ def spawn_pi(
     model: str = "healthy",
     enable_tools: bool = False,
     size: tuple[int, int] = (WIDTH, HEIGHT),
+    *,
+    fake_port: int,
 ) -> CaptureProcess:
     if not PI or not Path(PI).exists():
         raise SystemExit(f"pinned Pi binary not found: {PI}")
@@ -762,8 +831,7 @@ def spawn_pi(
     master, slave = pty.openpty()
     try:
         set_winsize(master, rows, columns)
-        assert FAKE_PORT is not None
-        env = pi_test_environment(agent_dir.parent.parent, agent_dir, FAKE_PORT)
+        env = pi_test_environment(agent_dir.parent.parent, agent_dir, fake_port)
         env.update({
             "PI_TUI_WRITE_LOG": str(log_path),
             "TERM": "xterm-256color",
@@ -982,7 +1050,7 @@ def stop_capture(capture: CaptureProcess) -> CleanupResult:
     return CleanupResult(True, escalated, detail)
 
 
-def cleanup_capture(workspace: Path, capture: CaptureProcess | None) -> CleanupResult:
+def cleanup_capture(workspace: Path, capture: CaptureProcess | None, *, remove_fixture: bool = True, close_master: bool = True) -> CleanupResult:
     """Stop the capture's processes, then remove its fixture.
 
     The fixture is deleted only after the owned group has verifiably settled and
@@ -1001,13 +1069,15 @@ def cleanup_capture(workspace: Path, capture: CaptureProcess | None) -> CleanupR
             # runs even when stopping raised and must not be skipped.
             with suppress(OSError):
                 os.close(capture.control)
-            if capture.master is not None:
+            if close_master and capture.master is not None:
                 with suppress(OSError):
                     os.close(capture.master)
     if not result.ok:
         raise RuntimeError(
             f"ui-smoke cleanup failed: {result.detail}; fixture preserved at {workspace}"
         )
+    if not remove_fixture:
+        return result
     try:
         shutil.rmtree(workspace)
     except OSError as error:
@@ -1020,29 +1090,77 @@ def cleanup_capture(workspace: Path, capture: CaptureProcess | None) -> CleanupR
 def reader(master: int, stop: threading.Event) -> None:
     while not stop.is_set():
         try:
-            data = os.read(master, 4096)
-            if not data:
+            if not select.select([master], [], [], 0.1)[0] or stop.is_set():
+                continue
+            if not os.read(master, 4096):
                 break
+        except BlockingIOError:
+            continue
         except OSError:
             break
 
 
-def send(master: int, text: str) -> None:
-    os.write(master, text.encode())
+def retire_reader(thread: threading.Thread | None, stop: threading.Event) -> bool:
+    stop.set()
+    if thread is None or thread.ident is None:
+        return True
+    thread.join(timeout=2)
+    return not thread.is_alive()
 
 
-def wait_stable(path: Path, timeout: float = 8.0, stable_for: float = 0.6) -> None:
+def send(master: int, text: str, *, cancel: threading.Event | None = None) -> None:
+    # Other UI drivers share this helper without a capture cancellation event.
+    cancel = cancel if cancel is not None else threading.Event()
+    remaining = memoryview(text.encode())
+    deadline = time.monotonic() + 5
+    was_blocking = os.get_blocking(master)
+    if was_blocking:
+        os.set_blocking(master, False)
+    try:
+        while remaining:
+            check_cancel(cancel)
+            seconds = deadline - time.monotonic()
+            if seconds <= 0:
+                raise TimeoutError("Pi PTY write timed out")
+            if not select.select([], [master], [], min(seconds, 0.1))[1]:
+                continue
+            check_cancel(cancel)
+            try:
+                written = os.write(master, remaining)
+            except BlockingIOError:
+                continue
+            if written <= 0:
+                raise RuntimeError("Pi PTY write made no progress")
+            remaining = remaining[written:]
+    finally:
+        if was_blocking:
+            os.set_blocking(master, True)
+
+def wait_for_output(path: Path, timeout: float = 5.5, *, cancel: threading.Event) -> None:
+    deadline = time.monotonic() + timeout
+    while True:
+        check_cancel(cancel)
+        if path.exists() and path.stat().st_size > 0:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError(f"missing or empty capture output: {path}")
+        pause(cancel, min(remaining, 0.1))
+
+
+def wait_stable(path: Path, timeout: float = 8.0, stable_for: float = 0.6, *, cancel: threading.Event) -> None:
     last_size = -1
-    last_change = time.time()
-    start = time.time()
-    while time.time() - start < timeout:
+    last_change = time.monotonic()
+    start = time.monotonic()
+    while time.monotonic() - start < timeout:
+        check_cancel(cancel)
         size = path.stat().st_size if path.exists() else 0
         if size != last_size:
             last_size = size
-            last_change = time.time()
-        elif time.time() - last_change >= stable_for:
+            last_change = time.monotonic()
+        elif time.monotonic() - last_change >= stable_for:
             return
-        time.sleep(0.1)
+        pause(cancel, 0.1)
     raise TimeoutError(f"log not stable: {path}")
 
 
@@ -1059,23 +1177,36 @@ def capture(
     runtime_state_override: str | None = None,
     enable_tools: bool = False,
     size: tuple[int, int] = (WIDTH, HEIGHT),
+    *,
+    cancel: threading.Event | None = None,
 ) -> Path:
+    cancel = cancel if cancel is not None else threading.Event()
+    check_cancel(cancel)
     OUT.mkdir(parents=True, exist_ok=True)
     log_path = OUT / f"{name}.ansi.log"
     png_path = OUT / f"{name}.png"
     txt_path = OUT / f"{name}.txt"
-    if log_path.exists():
-        log_path.unlink()
+    expected = capture_outputs(name)
+    for path in expected:
+        path.unlink(missing_ok=True)
 
     workspace = Path(tempfile.mkdtemp(prefix="ui-smoke-"))
+    home = workspace / "isolated-home"
     stop = threading.Event()
+    reader_thread: threading.Thread | None = None
     capture: CaptureProcess | None = None
+    fake_process: subprocess.Popen[bytes] | None = None
     native_cancel = False
     launch_pending = False
+    provider_pending = False
     # One cleanup-protected scope: once spawn_pi returns, `capture` owns the
     # group and every later failure, including the reader thread start, runs
     # through the same verified cleanup before the fixture is removed.
     try:
+        provider_pending = True
+        fake_process, fake_port = start_fake_provider(workspace, cancel)
+        provider_pending = False
+        check_cancel(cancel)
         if runtime_state_override is not None:
             state_path = workspace / ".pi" / "bifrost-state.json"
             state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1091,28 +1222,27 @@ def capture(
             config_path = workspace / ".pi" / "bifrost.json" if name == "init-refresh" else workspace / "bifrost.json"
             config_path.parent.mkdir(parents=True, exist_ok=True)
             config_path.write_text(json.dumps(config, indent=2) + "\n")
-        home = workspace / "isolated-home"
         agent_dir = home / ".pi" / "agent"
-        assert FAKE_PORT is not None
         native_retry = name in ("native-failover-success", "native-failover-exhausted", "native-failover-cancelled")
         native_cancel = name == "native-failover-cancelled"
-        write_agent_fixture(agent_dir, FAKE_PORT, model_inventory, only_models, name in ("allowance-recovery", "native-failover-success", "native-failover-cancelled"))
+        write_agent_fixture(agent_dir, fake_port, model_inventory, only_models, name in ("allowance-recovery", "native-failover-success", "native-failover-cancelled"))
         if native_retry:
             (agent_dir / "settings.json").write_text(json.dumps({
                 "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 1,
                           "provider": {"maxRetries": 0, "maxRetryDelayMs": 1000}},
             }) + "\n")
         if name in ("fresh-physical", "fresh-auto"):
-            assert_fake_only_inventory(home, workspace, agent_dir, FAKE_PORT)
+            assert_fake_only_inventory(home, workspace, agent_dir, fake_port)
 
-        before = fake_stats(FAKE_PORT)
+        before = fake_stats(fake_port)
         previous_attempts = before.get("attempts", {})
         attempts_before = previous_attempts if isinstance(previous_attempts, dict) else {}
         provider, model = ("bifrost", "auto") if launch_auto or native_retry or name in ("allowance-recovery", "auto-large-pool") else ("fake", "healthy")
         if name == "probe-consent-narrow":
             provider, model = "fake", "config-consent"
+        check_cancel(cancel)
         launch_pending = True
-        capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size)
+        capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size, fake_port=fake_port)
         launch_pending = False
         if not capture.owned:
             raise RuntimeError("capture session anchor did not own its process group")
@@ -1120,10 +1250,12 @@ def capture(
             raise RuntimeError(capture.launch_error)
         master = capture.master
         assert master is not None  # spawn_pi always returns its PTY master
-        t = threading.Thread(target=reader, args=(master, stop), daemon=True)
-        t.start()
+        os.set_blocking(master, False)
+        reader_thread = threading.Thread(target=reader, args=(master, stop), daemon=True)
+        reader_thread.start()
 
-        time.sleep(2.5)
+        pause(cancel, 2.5)
+        wait_for_output(log_path, cancel=cancel)
         if reload_invalid_economics:
             fixture_config_path = workspace / "bifrost.json"
             fixture_config = json.loads(fixture_config_path.read_text())
@@ -1136,27 +1268,27 @@ def capture(
             }
             fixture_config_path.write_text(json.dumps(fixture_config, indent=2) + "\n")
         if native_cancel:
-            set_generation_gate(FAKE_PORT, "hold", "healthy")
+            set_generation_gate(fake_port, "hold", "healthy")
         for delay, payload in actions:
-            time.sleep(delay)
-            send(master, payload)
-            time.sleep(1.5)
+            pause(cancel, delay)
+            send(master, payload, cancel=cancel)
+            pause(cancel, 1.5)
 
         if name == "classify":
             wait_for_model_attempts(
-                FAKE_PORT,
+                fake_port,
                 {key: int(value) for key, value in attempts_before.items() if isinstance(value, int)},
-                ("classifier", "healthy"),
+                ("classifier", "healthy"), cancel=cancel,
             )
         if name == "classifier-degradation":
             wait_for_model_attempts(
-                FAKE_PORT,
+                fake_port,
                 {key: int(value) for key, value in attempts_before.items() if isinstance(value, int)},
-                ("classifier", "healthy"),
+                ("classifier", "healthy"), cancel=cancel,
             )
         if name == "classifier-runtime-invalid":
-            wait_for_model_attempts(FAKE_PORT, attempts_before, ("healthy",))
-            attempts_after = fake_stats(FAKE_PORT).get("attempts", {})
+            wait_for_model_attempts(fake_port, attempts_before, ("healthy",), cancel=cancel)
+            attempts_after = fake_stats(fake_port).get("attempts", {})
             if not isinstance(attempts_after, dict):
                 raise AssertionError("fake provider returned malformed attempt counts")
             if int(attempts_after.get("classifier", 0)) != int(attempts_before.get("classifier", 0)):
@@ -1166,33 +1298,33 @@ def capture(
                 raise AssertionError("classifier commands rewrote invalid runtime-state bytes")
         if name == "allowance-recovery":
             wait_for_model_attempts(
-                FAKE_PORT,
+                fake_port,
                 {key: int(value) for key, value in attempts_before.items() if isinstance(value, int)},
-                ("usage-exhausted",),
+                ("usage-exhausted",), cancel=cancel,
             )
-            wait_for_provider_request(FAKE_PORT, "fake-backup", "healthy")
+            wait_for_provider_request(fake_port, "fake-backup", "healthy", cancel=cancel)
         if native_retry:
             expected = ["fail"] if name == "native-failover-exhausted" else ["fail", "healthy"]
-            wait_for_model_attempts(FAKE_PORT, attempts_before, expected)
+            wait_for_model_attempts(fake_port, attempts_before, expected, cancel=cancel)
             if native_cancel:
                 # Cancel only after the alternate has reached the held provider.
-                send(master, "\x1b")
-                wait_for_closed_alternate(FAKE_PORT, len(before["stats"]))
-                wait_stable(log_path)
+                send(master, "\x1b", cancel=cancel)
+                wait_for_closed_alternate(fake_port, len(before["stats"]), cancel=cancel)
+                wait_stable(log_path, cancel=cancel)
             elif name == "native-failover-success":
-                wait_stable(log_path)
+                wait_stable(log_path, cancel=cancel)
         if name == "auto-large-pool":
-            wait_for_model_attempts(FAKE_PORT, attempts_before, ("pool-000",))
-            stats = fake_stats(FAKE_PORT)
+            wait_for_model_attempts(fake_port, attempts_before, ("pool-000",), cancel=cancel)
+            stats = fake_stats(fake_port)
             attempts = stats.get("attempts", {})
             if not isinstance(attempts, dict) or int(attempts.get("pool-000", 0)) <= int(attempts_before.get("pool-000", 0)):
                 raise AssertionError("large-pool Auto routing did not generate with the first configured model")
             if any(int(attempts.get(f"pool-{index:03d}", 0)) > int(attempts_before.get(f"pool-{index:03d}", 0)) for index in range(1, 513)):
                 raise AssertionError("large-pool Auto routing generated with a model other than the configured first model")
         if name == "reload-invalid-economics":
-            wait_for_model_attempts(FAKE_PORT, attempts_before, ("healthy",))
+            wait_for_model_attempts(fake_port, attempts_before, ("healthy",), cancel=cancel)
         if name in ("fresh-physical", "fresh-auto"):
-            wait_for_model_attempts(FAKE_PORT, attempts_before, ("healthy",))
+            wait_for_model_attempts(fake_port, attempts_before, ("healthy",), cancel=cancel)
             if (workspace / "bifrost.json").exists():
                 raise AssertionError("fresh background setup wrote workspace config instead of project config")
             config_path = workspace / ".pi" / "bifrost.json"
@@ -1301,13 +1433,13 @@ def capture(
             if sum(int(n) for n in re.findall(r"\+(\d+)", init_screen[init_screen.index("model tiers"):init_screen.index("classifier", init_screen.index("model tiers"))])) != 2:
                 raise AssertionError("manual init did not preview two added model assignments")
 
-        time.sleep(2.0)
+        pause(cancel, 2.0)
         raw = log_path.read_text(errors="ignore") if log_path.exists() else ""
         screen = Screen(*size)
         screen.parse(raw)
         text = " ".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", raw).split())
         if native_retry:
-            generation_models = [f'{entry["provider"]}/{entry["model"]}' for entry in fake_stats(FAKE_PORT)["stats"][len(before["stats"]):]
+            generation_models = [f'{entry["provider"]}/{entry["model"]}' for entry in fake_stats(fake_port)["stats"][len(before["stats"]):]
                                  if entry["kind"] == "generation"]
             expected_routes = ["fake/fail"] if name == "native-failover-exhausted" else ["fake/fail", "fake-backup/healthy"]
             if generation_models != expected_routes:
@@ -1336,7 +1468,7 @@ def capture(
             for required in ("Bifrost · Allowance pressure", allowance_label, "Alternatives (1): fake/classifier", "Dimout did not change selection.", "preview protection for approval."):
                 if required not in visible:
                     raise AssertionError(f"Dimout observe widget lost {required!r}: {visible}")
-            generated = [entry["model"] for entry in fake_stats(FAKE_PORT)["stats"][len(before["stats"]):]
+            generated = [entry["model"] for entry in fake_stats(fake_port)["stats"][len(before["stats"]):]
                          if entry["kind"] == "generation"]
             if generated != ["healthy"]:
                 raise AssertionError(f"Dimout observe changed dispatch: {generated}")
@@ -1371,7 +1503,7 @@ def capture(
         if name == "dimout-observe":
             # No input after the visible capture: the native timer must clear
             # the widget while the editor remains idle.
-            time.sleep(31)
+            pause(cancel, 31)
             idle = Screen(*size)
             idle.parse(log_path.read_text(errors="ignore"))
             if "Bifrost · Allowance pressure" in " ".join(idle.lines()):
@@ -1381,23 +1513,23 @@ def capture(
         if name == "dimout-observe-narrow":
             # Reload while the first widget is live. The new configuration
             # generation owns neither its presentation nor its episode latch.
-            send(master, "/bifrost reload\r")
-            time.sleep(1.5)
-            wait_stable(log_path)
+            send(master, "/bifrost reload\r", cancel=cancel)
+            pause(cancel, 1.5)
+            wait_stable(log_path, cancel=cancel)
             reloaded = Screen(*size)
             reloaded.parse(log_path.read_text(errors="ignore"))
             if "Bifrost · Allowance pressure" in " ".join(reloaded.lines()):
                 raise AssertionError("config replacement retained the old Dimout widget")
             reloaded.draw(OUT / "dimout-observe-reloaded.png")
-            next_before = fake_stats(FAKE_PORT)
-            send(master, "dimout pressure witness\r")
-            wait_for_model_attempts(FAKE_PORT, next_before["attempts"], ("healthy",))
-            wait_stable(log_path)
+            next_before = fake_stats(fake_port)
+            send(master, "dimout pressure witness\r", cancel=cancel)
+            wait_for_model_attempts(fake_port, next_before["attempts"], ("healthy",), cancel=cancel)
+            wait_stable(log_path, cancel=cancel)
             next_screen = Screen(*size)
             next_screen.parse(log_path.read_text(errors="ignore"))
             if "Bifrost · Allowance pressure" not in " ".join(next_screen.lines()):
                 raise AssertionError("new config generation did not present a fresh Dimout observation")
-            next_routes = [entry["model"] for entry in fake_stats(FAKE_PORT)["stats"][len(next_before["stats"]):]
+            next_routes = [entry["model"] for entry in fake_stats(fake_port)["stats"][len(next_before["stats"]):]
                            if entry["kind"] == "generation"]
             if next_routes != ["healthy"]:
                 raise AssertionError(f"Dimout reload changed dispatch: {next_routes}")
@@ -1411,16 +1543,16 @@ def capture(
             missing["economics"]["observations"] = []
             missing["economics"]["sources"] = []
             config_path.write_text(json.dumps(missing) + "\n")
-            send(master, "/bifrost reload\r")
-            time.sleep(1.5)
-            inactive_before = fake_stats(FAKE_PORT)
-            send(master, "dimout pressure witness\r")
-            wait_for_model_attempts(FAKE_PORT, inactive_before["attempts"], ("healthy",))
-            wait_stable(log_path)
+            send(master, "/bifrost reload\r", cancel=cancel)
+            pause(cancel, 1.5)
+            inactive_before = fake_stats(fake_port)
+            send(master, "dimout pressure witness\r", cancel=cancel)
+            wait_for_model_attempts(fake_port, inactive_before["attempts"], ("healthy",), cancel=cancel)
+            wait_stable(log_path, cancel=cancel)
             inactive = Screen(*size)
             inactive.parse(log_path.read_text(errors="ignore"))
             text = " ".join(" ".join(inactive.lines()).split())
-            for required in ("Dimout protection inactive for general", "Normal routing continues."):
+            for required in ("Dimout protection inactive for general", "Automatic acquisition is unsupported", "Normal routing continues."):
                 if required not in text:
                     raise AssertionError(f"inactive Dimout lost {required!r}: {text}")
             if "Bifrost · Allowance pressure" in text:
@@ -1432,19 +1564,19 @@ def capture(
                 "expiresAt": int(time.time() * 1000) + 600000,
             })
             config_path.write_text(json.dumps(fresh) + "\n")
-            send(master, "/bifrost reload\r")
-            time.sleep(1.5)
-            recovered_before = fake_stats(FAKE_PORT)
-            send(master, "dimout pressure witness\r")
-            wait_for_model_attempts(FAKE_PORT, recovered_before["attempts"], ("healthy",))
-            wait_stable(log_path)
+            send(master, "/bifrost reload\r", cancel=cancel)
+            pause(cancel, 1.5)
+            recovered_before = fake_stats(fake_port)
+            send(master, "dimout pressure witness\r", cancel=cancel)
+            wait_for_model_attempts(fake_port, recovered_before["attempts"], ("healthy",), cancel=cancel)
+            wait_stable(log_path, cancel=cancel)
             recovered = Screen(*size)
             recovered.parse(log_path.read_text(errors="ignore"))
             text = " ".join(" ".join(recovered.lines()).split())
             for required in ("Bifrost · Allowance pressure", "18% left · weekly", "Dimout did not change selection."):
                 if required not in text:
                     raise AssertionError(f"recovered Dimout lost {required!r}: {text}")
-            generated = [entry["model"] for entry in fake_stats(FAKE_PORT)["stats"][len(inactive_before["stats"]):]
+            generated = [entry["model"] for entry in fake_stats(fake_port)["stats"][len(inactive_before["stats"]):]
                          if entry["kind"] == "generation"]
             if generated != ["healthy", "healthy"]:
                 raise AssertionError(f"Dimout inactive/recovery changed dispatch: {generated}")
@@ -1453,47 +1585,324 @@ def capture(
         if native_cancel:
             # Keep the cancellation screenshot, then prove the editor accepts a
             # fresh turn and the cancelled alternate did not become an anchor.
-            set_generation_gate(FAKE_PORT, "release", "healthy")
-            next_before = fake_stats(FAKE_PORT)
-            send(master, "native retry after cancellation\r")
-            wait_for_model_attempts(FAKE_PORT, next_before["attempts"], ("fail", "healthy"))
-            wait_stable(log_path)
+            set_generation_gate(fake_port, "release", "healthy")
+            next_before = fake_stats(fake_port)
+            send(master, "native retry after cancellation\r", cancel=cancel)
+            wait_for_model_attempts(fake_port, next_before["attempts"], ("fail", "healthy"), cancel=cancel)
+            wait_stable(log_path, cancel=cancel)
             next_routes = [f'{entry["provider"]}/{entry["model"]}'
-                           for entry in fake_stats(FAKE_PORT)["stats"][len(next_before["stats"]):]
+                           for entry in fake_stats(fake_port)["stats"][len(next_before["stats"]):]
                            if entry["kind"] == "generation"]
             if next_routes != ["fake/fail", "fake-backup/healthy"]:
                 raise AssertionError(f"cancelled alternate changed next-turn affinity: {next_routes}")
             assert_no_network_violations(home)
+        check_cancel(cancel)
+        validate_capture_output(name)
         return png_path
     finally:
-        stop.set()
         capture_error = sys.exc_info()[1]
-        step_errors: list[Exception] = []
+        step_errors: list[BaseException] = []
+        retired = False
+        try:
+            retired = retire_reader(reader_thread, stop)
+            if not retired:
+                raise RuntimeError("PTY reader did not retire; master retained")
+        except BaseException as error:
+            step_errors.append(error)
         try:
             if launch_pending and capture is None:
-                # A launch attempt raised before returning ownership. The EOF
-                # sweep is not proof that the group stopped.
-                print(f"ui-smoke launch ownership not returned; fixture preserved at {workspace}",
-                      file=sys.stderr)
-            else:
-                cleanup_capture(workspace, capture)
-        except Exception as error:  # noqa: BLE001 - reported with the capture result
+                raise RuntimeError("ui-smoke launch ownership not returned")
+            cleanup_capture(workspace, capture, remove_fixture=False, close_master=retired)
+        except BaseException as error:
+            step_errors.append(error)
+        finally:
+            if not retired and capture is not None and capture.master is not None:
+                try:
+                    if retire_reader(reader_thread, stop):
+                        os.close(capture.master)
+                except BaseException as error:
+                    step_errors.append(error)
+        try:
+            if fake_process is not None and native_cancel:
+                set_generation_gate(fake_port, "release", "healthy")
+        except BaseException as error:
             step_errors.append(error)
         try:
-            if capture is not None and native_cancel:
-                assert FAKE_PORT is not None
-                set_generation_gate(FAKE_PORT, "release", "healthy")
-        except Exception as error:  # noqa: BLE001 - reported with the capture result
+            if fake_process is not None:
+                stop_process(fake_process)
+            elif provider_pending:
+                raise RuntimeError("provider startup failed; diagnostics retained")
+        except BaseException as error:
             step_errors.append(error)
-        for error in step_errors:
+        try:
+            assert_no_network_violations(home)
+        except BaseException as error:
+            step_errors.append(error)
+        if not step_errors:
+            try:
+                shutil.rmtree(workspace)
+            except OSError as error:
+                step_errors.append(error)
+        if step_errors:
+            for error in step_errors:
+                print(f"ui-smoke cleanup step failed: {error}; fixture preserved at {workspace}", file=sys.stderr)
             if capture_error is None:
-                raise error
-            print(f"ui-smoke cleanup step failed: {error}", file=sys.stderr)
+                raise step_errors[0]
+        if capture_error is None:
+            check_cancel(cancel)
+
+
+def capture_outputs(name: str) -> list[Path]:
+    paths = [OUT / f"{name}{suffix}" for suffix in (".ansi.log", ".txt", ".png")]
+    if name == "dimout-observe":
+        paths.append(OUT / "dimout-observe-expired.png")
+    if name == "dimout-observe-narrow":
+        paths.append(OUT / "dimout-observe-reloaded.png")
+    if name == "dimout-any-window-narrow":
+        paths.extend([OUT / "dimout-any-window-inactive.png", OUT / "dimout-any-window-recovered.png"])
+    return paths
+
+
+def validate_capture_output(name: str) -> None:
+    for path in capture_outputs(name):
+        if not path.is_file() or path.stat().st_size == 0:
+            raise AssertionError(f"missing or empty capture output: {path}")
+
+
+def validate_capture_assertions(name: str) -> None:
+    if name == "startup":
+        startup_text = (OUT / "startup.txt").read_text(errors="ignore")
+        # Footer stays Pi-owned: Pi renders the physical model label and
+        # Bifrost contributes only a separate status line.
+        if "(fake) healthy" not in startup_text:
+            raise AssertionError("startup footer lost Pi's physical model label (footer must stay Pi-owned)")
+        if "Bifrost ·" not in startup_text:
+            raise AssertionError("startup did not render the Bifrost status line")
+    if name == "dashboard":
+        dashboard_text = (OUT / "dashboard.txt").read_text(errors="ignore")
+        if "→ /bifrost off" not in dashboard_text or "Choose classifier backend" not in dashboard_text:
+            raise AssertionError("dashboard picker did not render the root command list")
+        if "(fake) healthy" not in dashboard_text or "Bifrost ·" not in dashboard_text:
+            raise AssertionError("dashboard footer is not Pi-owned with a separate Bifrost status")
+    if name == "classifier-runtime-invalid":
+        runtime_log = (OUT / "classifier-runtime-invalid.ansi.log").read_text(errors="ignore")
+        runtime_text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\\\)", "", runtime_log).lower()
+        if "off · blocked (runtime-state-invalid)" not in runtime_text or "classification is paused" not in runtime_text:
+            raise AssertionError("classifier status did not consistently report the fail-closed runtime state")
+        if "runtime state is invalid" not in runtime_text:
+            raise AssertionError("classifier on did not refuse while runtime state was invalid")
+    if name.startswith("classifier-status"):
+        status_text = (OUT / f"{name}.txt").read_text(errors="ignore")
+        for required in (
+            "Bifrost · classifier status",
+            "Status",
+            "Configured",
+            "Backend",
+            "typesafe",
+            "Endpoint",
+            "https://api.typesafe.ai/v1/systemone",
+            "Credential",
+            "missing",
+            "Fallback",
+            "fake/classifier",
+        ):
+            if required not in status_text:
+                raise AssertionError(f"classifier status lost {required!r}; captured screen:\n{status_text}")
+        if "On · ready (configuration)" not in status_text:
+            raise AssertionError(f"classifier status did not lead with the effective state; captured screen:\n{status_text}")
+        # Screen lines are already replayed at the screen width, so a
+        # width check here cannot fail. The required values above are
+        # the real signal: the 42-column endpoint only stays contiguous
+        # when no renderer line wrapped it. Renderer width is asserted
+        # in tests/classifier-status.test.ts, before terminal replay.
+    if name == "classifier-picker":
+        picker_text = (OUT / "classifier-picker.txt").read_text(errors="ignore")
+        if "Classifier backend" not in picker_text or "prompt — choose a Pi model" not in picker_text:
+            raise AssertionError("classifier picker did not render the backend choices")
+        if "(fake) healthy" not in picker_text or "Bifrost ·" not in picker_text:
+            raise AssertionError("classifier picker footer is not Pi-owned with a separate Bifrost status")
+    if name == "preview-trace":
+        trace_text = (OUT / "preview-trace.txt").read_text(errors="ignore")
+        if "route trace v1" not in trace_text:
+            raise AssertionError("preview trace UI did not render the versioned route trace")
+    if name == "validate":
+        validate_text = (OUT / "validate.txt").read_text(errors="ignore")
+        if "validation (loaded effective config)" not in validate_text:
+            raise AssertionError("validate UI did not render the loaded-config label")
+    if name == "inspect":
+        text = (OUT / "inspect.txt").read_text(errors="ignore")
+        if "Loaded configuration · local snapshot" not in text or "Tier: general" in text or "Full configuration" not in text or "Diagnostics" not in text:
+            raise AssertionError("inspect did not show the interactive local snapshot")
+    if name == "inspect-expanded":
+        text = (OUT / "inspect-expanded.txt").read_text(errors="ignore")
+        for required in ("Classification", "Setting source:", "Readiness:"):
+            if required not in text:
+                raise AssertionError(f"expanded inspect missing {required}")
+    if name == "inspect-config":
+        text = (OUT / "inspect-config.txt").read_text(errors="ignore")
+        if "Full configuration" not in text or '"strategy": "first"' not in text or '"backend": "prompt"' not in text or '"enabled": false' not in text:
+            raise AssertionError("inspect did not expand effective configuration")
+    if name == "inspect-escape":
+        text = (OUT / "inspect-escape.txt").read_text(errors="ignore")
+        if "escape-check" not in text or "Bifrost inspect" in text:
+            raise AssertionError("escape did not close inspect")
+    if name == "inspect-report":
+        text = (OUT / "inspect-report.txt").read_text(errors="ignore")
+        for required in ("Diagnostics · local snapshot", "Model catalog", "Models by tier", "Reliability ·"):
+            if required not in text:
+                raise AssertionError(f"inspect report missing {required}")
+    if name == "inspect-narrow":
+        text = (OUT / "inspect-narrow.txt").read_text(errors="ignore")
+        if "Bifrost inspect" not in text or "Setting source: configuration" not in text or "Enter expand" not in text:
+            raise AssertionError("narrow inspect did not expose expanded classification and controls")
+    if name == "inspect-short":
+        text = (OUT / "inspect-short.txt").read_text(errors="ignore")
+        if "▸ Classification" not in text or "Enter expand" not in text or "Esc close" not in text:
+            raise AssertionError("short inspect did not show the compact classification and controls")
+    if name == "inspect-short-expanded":
+        text = (OUT / "inspect-short-expanded.txt").read_text(errors="ignore")
+        if "Setting source: configuration" not in text or "Enter expand" not in text:
+            raise AssertionError("short inspect did not navigate to expanded classification")
+    if name == "inspect-narrow-scrolled":
+        text = (OUT / "inspect-narrow-scrolled.txt").read_text(errors="ignore")
+        if "Bifrost inspect" not in text or "Cooldown scope:" not in text:
+            raise AssertionError("narrow inspect did not reveal report content after scrolling")
+    if name == "inspect-reserve":
+        reserve_text = (OUT / "inspect-reserve.txt").read_text(errors="ignore")
+        if "Economics policy · observe" not in reserve_text or "Source: manual-estimate · scope: example-provider · authority: estimated" not in reserve_text:
+            raise AssertionError("inspect UI did not render sanitized reserve policy evidence")
+        if "Dimout: enabled (2 configured tiers)" not in reserve_text:
+            raise AssertionError("inspect UI did not render the Dimout configuration and plural tier count")
+        footers = [line for line in reserve_text.splitlines() if "● Bifrost" in line]
+        if not footers or any("Dimout" in line for line in footers):
+            raise AssertionError("persistent footer must not show Dimout state")
+        if not any("reserve observe" in line for line in footers):
+            raise AssertionError("persistent footer lost the reserve state")
+    if name == "classifier-degradation":
+        degradation_text = (OUT / "classifier-degradation.txt").read_text(errors="ignore").lower()
+        if "pi-native classifier" not in degradation_text or "prompt classifier" not in degradation_text:
+            raise AssertionError("classifier degradation UI did not show the primary failure and actual prompt fallback")
+    if name == "allowance-recovery":
+        recovery_text = (OUT / "allowance-recovery.txt").read_text(errors="ignore").lower()
+        if "retrying once with fake-backup/healthy" not in recovery_text:
+            raise AssertionError("allowance recovery UI did not show the alternate model action")
+        if "fake-backup/healthy" not in recovery_text or "healthy" not in recovery_text:
+            raise AssertionError("allowance recovery UI did not show the resulting model response or active model")
+        if "(bifrost) auto" not in recovery_text or "→ healthy" not in recovery_text:
+            raise AssertionError("allowance recovery UI did not restore the Auto footer to the successful alternate model")
+    if name == "strict-no-route":
+        strict_text = (OUT / "strict-no-route.txt").read_text(errors="ignore")
+        if "restricted keep this text" not in strict_text or "turn was not sent" not in strict_text:
+            raise AssertionError("strict no-route did not show the rejection and restore the typed prompt")
+    if name == "strict-no-route-pending-inspect":
+        pending_text = (OUT / "strict-no-route-pending-inspect.txt").read_text(errors="ignore")
+        pending_log = (OUT / "strict-no-route-pending-inspect.ansi.log").read_text(errors="ignore")
+        if "turn was not sent" not in pending_log:
+            raise AssertionError("pending-state scenario did not reject the no-route turn")
+        if "Warning: Model catalog refresh needed." not in pending_text:
+            raise AssertionError("inspect did not show the refresh-needed state after a no-route turn")
+    if name == "auto-large-pool":
+        large_pool_text = (OUT / "auto-large-pool.txt").read_text(errors="ignore").lower()
+        if "(bifrost) auto" not in large_pool_text:
+            raise AssertionError("large-pool Auto routing did not restore the Auto status in the footer")
+    if name == "reload-invalid-economics":
+        reload_text = " ".join((OUT / "reload-invalid-economics.txt").read_text(errors="ignore").split())
+        prefix = "Bifrost config reload rejected:"
+        body = "workspace config economics contains an invalid source-local policy."
+        if reload_text.count(prefix) != 1 or reload_text.count(body) != 1:
+            raise AssertionError("invalid economics reload should report the rejection once in the current UI")
+        if "hello after rejected reload" not in reload_text or "healthy" not in reload_text:
+            raise AssertionError("last-good routing config did not remain active after the rejected reload")
+
+
+def run_capture(capture_spec, cancel: threading.Event) -> Path:
+    check_cancel(cancel)
+    name, enabled, actions = capture_spec[:3]
+    config_override = capture_spec[3] if len(capture_spec) > 3 else None
+    if name in ("dimout-observe", "dimout-observe-narrow", "dimout-any-window", "dimout-any-window-narrow"):
+        config_override = json.loads(json.dumps(config_override))
+        observation = config_override["economics"]["observations"][0]
+        now = int(time.time() * 1000)
+        observation.update(observedAt=now - 1000, expiresAt=now + 600000)
+    model_inventory = capture_spec[4] if len(capture_spec) > 4 else []
+    reload_invalid_economics = capture_spec[5] if len(capture_spec) > 5 else False
+    fresh_install = capture_spec[6] if len(capture_spec) > 6 else False
+    launch_auto = capture_spec[7] if len(capture_spec) > 7 else False
+    only_models = capture_spec[8] if len(capture_spec) > 8 else None
+    runtime_state_override = capture_spec[9] if len(capture_spec) > 9 else None
+    enable_tools = capture_spec[10] if len(capture_spec) > 10 else False
+    size = capture_spec[11] if len(capture_spec) > 11 else (WIDTH, HEIGHT)
+    print(f"[ui-smoke] capturing {name}…", flush=True)
+    started = time.monotonic()
+    result = capture(
+        name,
+        enabled,
+        actions,
+        config_override,
+        model_inventory,
+        reload_invalid_economics,
+        fresh_install,
+        launch_auto,
+        only_models,
+        runtime_state_override,
+        enable_tools,
+        size,
+        cancel=cancel,
+    )
+    check_cancel(cancel)
+    validate_capture_assertions(name)
+    print(f"[ui-smoke] captured {name} in {time.monotonic() - started:.3f}s", flush=True)
+    return result
+
+
+def run_captures(captures, cancel: threading.Event, *, workers: int) -> list[Path]:
+    names = [spec[0] for spec in captures]
+    outputs = [path for name in names for path in capture_outputs(name)]
+    if len(outputs) != len(set(outputs)):
+        raise AssertionError("duplicate capture output names")
+    if workers not in (1, 2, 3):
+        raise ValueError("expected one to three capture workers")
+
+    primary_failure = []
+    failure_lock = threading.Lock()
+
+    def run(spec):
+        try:
+            check_cancel(cancel)
+            return run_capture(spec, cancel)
+        except BaseException as error:
+            if not isinstance(error, CaptureCancelled):
+                with failure_lock:
+                    if not primary_failure:
+                        primary_failure.append(error)
+            cancel.set()
+            print(f"ui-smoke capture {spec[0]} failed: {error}", file=sys.stderr, flush=True)
+            raise
+
+    results = []
+    if workers == 1:
+        for spec in captures:
+            results.append(run(spec))
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            for offset in range(0, len(captures), workers):
+                check_cancel(cancel)
+                # Submit only this batch; wait for every admitted capture to
+                # settle before starting another. Workers check stop on entry.
+                batch = [executor.submit(run, spec) for spec in captures[offset:offset + workers]]
+                wait(batch)
+                if primary_failure:
+                    raise primary_failure[0]
+                results.extend(future.result() for future in batch)
+    check_cancel(cancel)
+    if results != [OUT / f"{name}.png" for name in names]:
+        raise AssertionError("capture result inventory mismatch")
+    return results
 
 
 def main() -> int:
-    global FAKE_PORT
-    provider, FAKE_PORT = start_fake_provider()
+    cancel = CaptureStop()
+    previous = {sig: signal.signal(sig, cancel.request_stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         version = subprocess.run([PI, "--version"], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
         print(f"[ui-smoke] using pinned Pi {version}")
@@ -1746,182 +2155,14 @@ def main() -> int:
             (60, 24),
         ),
     ]
-        results = []
-        for capture_spec in captures:
-            name, enabled, actions = capture_spec[:3]
-            config_override = capture_spec[3] if len(capture_spec) > 3 else None
-            model_inventory = capture_spec[4] if len(capture_spec) > 4 else []
-            reload_invalid_economics = capture_spec[5] if len(capture_spec) > 5 else False
-            fresh_install = capture_spec[6] if len(capture_spec) > 6 else False
-            launch_auto = capture_spec[7] if len(capture_spec) > 7 else False
-            only_models = capture_spec[8] if len(capture_spec) > 8 else None
-            runtime_state_override = capture_spec[9] if len(capture_spec) > 9 else None
-            enable_tools = capture_spec[10] if len(capture_spec) > 10 else False
-            size = capture_spec[11] if len(capture_spec) > 11 else (WIDTH, HEIGHT)
-            print(f"[ui-smoke] capturing {name}…")
-            results.append(capture(
-                name,
-                enabled,
-                actions,
-                config_override,
-                model_inventory,
-                reload_invalid_economics,
-                fresh_install,
-                launch_auto,
-                only_models,
-                runtime_state_override,
-                enable_tools,
-                size,
-            ))
-            if name == "startup":
-                startup_text = (OUT / "startup.txt").read_text(errors="ignore")
-                # Footer stays Pi-owned: Pi renders the physical model label and
-                # Bifrost contributes only a separate status line.
-                if "(fake) healthy" not in startup_text:
-                    raise AssertionError("startup footer lost Pi's physical model label (footer must stay Pi-owned)")
-                if "Bifrost ·" not in startup_text:
-                    raise AssertionError("startup did not render the Bifrost status line")
-            if name == "dashboard":
-                dashboard_text = (OUT / "dashboard.txt").read_text(errors="ignore")
-                if "→ /bifrost off" not in dashboard_text or "Choose classifier backend" not in dashboard_text:
-                    raise AssertionError("dashboard picker did not render the root command list")
-                if "(fake) healthy" not in dashboard_text or "Bifrost ·" not in dashboard_text:
-                    raise AssertionError("dashboard footer is not Pi-owned with a separate Bifrost status")
-            if name == "classifier-runtime-invalid":
-                runtime_log = (OUT / "classifier-runtime-invalid.ansi.log").read_text(errors="ignore")
-                runtime_text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\\\)", "", runtime_log).lower()
-                if "off · blocked (runtime-state-invalid)" not in runtime_text or "classification is paused" not in runtime_text:
-                    raise AssertionError("classifier status did not consistently report the fail-closed runtime state")
-                if "runtime state is invalid" not in runtime_text:
-                    raise AssertionError("classifier on did not refuse while runtime state was invalid")
-            if name.startswith("classifier-status"):
-                status_text = (OUT / f"{name}.txt").read_text(errors="ignore")
-                for required in (
-                    "Bifrost · classifier status",
-                    "Status",
-                    "Configured",
-                    "Backend",
-                    "typesafe",
-                    "Endpoint",
-                    "https://api.typesafe.ai/v1/systemone",
-                    "Credential",
-                    "missing",
-                    "Fallback",
-                    "fake/classifier",
-                ):
-                    if required not in status_text:
-                        raise AssertionError(f"classifier status lost {required!r}; captured screen:\n{status_text}")
-                if "On · ready (configuration)" not in status_text:
-                    raise AssertionError(f"classifier status did not lead with the effective state; captured screen:\n{status_text}")
-                # Screen lines are already replayed at the screen width, so a
-                # width check here cannot fail. The required values above are
-                # the real signal: the 42-column endpoint only stays contiguous
-                # when no renderer line wrapped it. Renderer width is asserted
-                # in tests/classifier-status.test.ts, before terminal replay.
-            if name == "classifier-picker":
-                picker_text = (OUT / "classifier-picker.txt").read_text(errors="ignore")
-                if "Classifier backend" not in picker_text or "prompt — choose a Pi model" not in picker_text:
-                    raise AssertionError("classifier picker did not render the backend choices")
-                if "(fake) healthy" not in picker_text or "Bifrost ·" not in picker_text:
-                    raise AssertionError("classifier picker footer is not Pi-owned with a separate Bifrost status")
-            if name == "preview-trace":
-                trace_text = (OUT / "preview-trace.txt").read_text(errors="ignore")
-                if "route trace v1" not in trace_text:
-                    raise AssertionError("preview trace UI did not render the versioned route trace")
-            if name == "validate":
-                validate_text = (OUT / "validate.txt").read_text(errors="ignore")
-                if "validation (loaded effective config)" not in validate_text:
-                    raise AssertionError("validate UI did not render the loaded-config label")
-            if name == "inspect":
-                text = (OUT / "inspect.txt").read_text(errors="ignore")
-                if "Loaded configuration · local snapshot" not in text or "Tier: general" in text or "Full configuration" not in text or "Diagnostics" not in text:
-                    raise AssertionError("inspect did not show the interactive local snapshot")
-            if name == "inspect-expanded":
-                text = (OUT / "inspect-expanded.txt").read_text(errors="ignore")
-                for required in ("Classification", "Setting source:", "Readiness:"):
-                    if required not in text:
-                        raise AssertionError(f"expanded inspect missing {required}")
-            if name == "inspect-config":
-                text = (OUT / "inspect-config.txt").read_text(errors="ignore")
-                if "Full configuration" not in text or '"strategy": "first"' not in text or '"backend": "prompt"' not in text or '"enabled": false' not in text:
-                    raise AssertionError("inspect did not expand effective configuration")
-            if name == "inspect-escape":
-                text = (OUT / "inspect-escape.txt").read_text(errors="ignore")
-                if "escape-check" not in text or "Bifrost inspect" in text:
-                    raise AssertionError("escape did not close inspect")
-            if name == "inspect-report":
-                text = (OUT / "inspect-report.txt").read_text(errors="ignore")
-                for required in ("Diagnostics · local snapshot", "Model catalog", "Models by tier", "Reliability ·"):
-                    if required not in text:
-                        raise AssertionError(f"inspect report missing {required}")
-            if name == "inspect-narrow":
-                text = (OUT / "inspect-narrow.txt").read_text(errors="ignore")
-                if "Bifrost inspect" not in text or "Setting source: configuration" not in text or "Enter expand" not in text:
-                    raise AssertionError("narrow inspect did not expose expanded classification and controls")
-            if name == "inspect-short":
-                text = (OUT / "inspect-short.txt").read_text(errors="ignore")
-                if "▸ Classification" not in text or "Enter expand" not in text or "Esc close" not in text:
-                    raise AssertionError("short inspect did not show the compact classification and controls")
-            if name == "inspect-short-expanded":
-                text = (OUT / "inspect-short-expanded.txt").read_text(errors="ignore")
-                if "Setting source: configuration" not in text or "Enter expand" not in text:
-                    raise AssertionError("short inspect did not navigate to expanded classification")
-            if name == "inspect-narrow-scrolled":
-                text = (OUT / "inspect-narrow-scrolled.txt").read_text(errors="ignore")
-                if "Bifrost inspect" not in text or "Cooldown scope:" not in text:
-                    raise AssertionError("narrow inspect did not reveal report content after scrolling")
-            if name == "inspect-reserve":
-                reserve_text = (OUT / "inspect-reserve.txt").read_text(errors="ignore")
-                if "Economics policy · observe" not in reserve_text or "Source: manual-estimate · scope: example-provider · authority: estimated" not in reserve_text:
-                    raise AssertionError("inspect UI did not render sanitized reserve policy evidence")
-                if "Dimout: enabled (2 configured tiers)" not in reserve_text:
-                    raise AssertionError("inspect UI did not render the Dimout configuration and plural tier count")
-                footers = [line for line in reserve_text.splitlines() if "● Bifrost" in line]
-                if not footers or any("Dimout" in line for line in footers):
-                    raise AssertionError("persistent footer must not show Dimout state")
-                if not any("reserve observe" in line for line in footers):
-                    raise AssertionError("persistent footer lost the reserve state")
-            if name == "classifier-degradation":
-                degradation_text = (OUT / "classifier-degradation.txt").read_text(errors="ignore").lower()
-                if "pi-native classifier" not in degradation_text or "prompt classifier" not in degradation_text:
-                    raise AssertionError("classifier degradation UI did not show the primary failure and actual prompt fallback")
-            if name == "allowance-recovery":
-                recovery_text = (OUT / "allowance-recovery.txt").read_text(errors="ignore").lower()
-                if "retrying once with fake-backup/healthy" not in recovery_text:
-                    raise AssertionError("allowance recovery UI did not show the alternate model action")
-                if "fake-backup/healthy" not in recovery_text or "healthy" not in recovery_text:
-                    raise AssertionError("allowance recovery UI did not show the resulting model response or active model")
-                if "(bifrost) auto" not in recovery_text or "→ healthy" not in recovery_text:
-                    raise AssertionError("allowance recovery UI did not restore the Auto footer to the successful alternate model")
-            if name == "strict-no-route":
-                strict_text = (OUT / "strict-no-route.txt").read_text(errors="ignore")
-                if "restricted keep this text" not in strict_text or "turn was not sent" not in strict_text:
-                    raise AssertionError("strict no-route did not show the rejection and restore the typed prompt")
-            if name == "strict-no-route-pending-inspect":
-                pending_text = (OUT / "strict-no-route-pending-inspect.txt").read_text(errors="ignore")
-                pending_log = (OUT / "strict-no-route-pending-inspect.ansi.log").read_text(errors="ignore")
-                if "turn was not sent" not in pending_log:
-                    raise AssertionError("pending-state scenario did not reject the no-route turn")
-                if "Warning: Model catalog refresh needed." not in pending_text:
-                    raise AssertionError("inspect did not show the refresh-needed state after a no-route turn")
-            if name == "auto-large-pool":
-                large_pool_text = (OUT / "auto-large-pool.txt").read_text(errors="ignore").lower()
-                if "(bifrost) auto" not in large_pool_text:
-                    raise AssertionError("large-pool Auto routing did not restore the Auto status in the footer")
-            if name == "reload-invalid-economics":
-                reload_text = " ".join((OUT / "reload-invalid-economics.txt").read_text(errors="ignore").split())
-                prefix = "Bifrost config reload rejected:"
-                body = "workspace config economics contains an invalid source-local policy."
-                if reload_text.count(prefix) != 1 or reload_text.count(body) != 1:
-                    raise AssertionError("invalid economics reload should report the rejection once in the current UI")
-                if "hello after rejected reload" not in reload_text or "healthy" not in reload_text:
-                    raise AssertionError("last-good routing config did not remain active after the rejected reload")
+        results = run_captures(captures, cancel, workers=2)
         print("[ui-smoke] done")
         for p in results:
             print(p)
         return 0
     finally:
-        stop_process(provider)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 if __name__ == "__main__":
