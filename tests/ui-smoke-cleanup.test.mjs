@@ -1,8 +1,8 @@
 // Cleanup coverage for the PTY smoke harness. The capture's owned process
 // group must be stopped before its fixture is removed, and any group that
 // cannot be verified must keep the fixture. Each case drives the real helpers
-// in `scripts/ui-smoke.py` with real processes; nothing here needs Pillow, Pi,
-// or the fake provider.
+// in `scripts/ui-smoke.py` with real processes. The provider controls also
+// start the shipped fake server; none of these cases needs Pillow or Pi.
 //
 // Ownership rules this suite follows itself: teardown never signals a marker
 // PID. In-group children are stopped through the production anchor, and the
@@ -630,7 +630,6 @@ workspace = tempfile.mkdtemp(prefix="ui-smoke-test-")
 agent_dir = pathlib.Path(workspace) / ".pi" / "agent"
 log = pathlib.Path(workspace) / "pi.log"
 ui.PI = sys.executable
-ui.FAKE_PORT = 1
 seen = {}
 
 
@@ -652,11 +651,11 @@ try:
     before = open_fds()
     masters = []
     slaves_open = []
-    first = ui.spawn_pi(log, pathlib.Path(workspace), agent_dir)
+    first = ui.spawn_pi(log, pathlib.Path(workspace), agent_dir, fake_port=1)
     slave_closed = closed(seen["slave"])
     master_retained = first.master == seen["master"] and not closed(first.master)
     for _ in range(16):
-        masters.append(ui.spawn_pi(log, pathlib.Path(workspace), agent_dir).master)
+        masters.append(ui.spawn_pi(log, pathlib.Path(workspace), agent_dir, fake_port=1).master)
         slaves_open.append(not closed(seen["slave"]))
     growth = open_fds() - before
 
@@ -668,7 +667,7 @@ try:
     ui.spawn_anchor = launch_fails
     error = None
     try:
-        ui.spawn_pi(log, pathlib.Path(workspace), agent_dir)
+        ui.spawn_pi(log, pathlib.Path(workspace), agent_dir, fake_port=1)
     except RuntimeError as exc:
         error = str(exc)
     failure_closed = closed(seen["fail_slave"]) and closed(seen["fail_master"])
@@ -743,7 +742,7 @@ def recording_mkdtemp(*args, **kwargs):
 
 prepared = {}
 
-def fake_spawn(log_path, cwd, agent_dir, provider="fake", model="healthy", enable_tools=False, size=(80, 24)):
+def fake_spawn(log_path, cwd, agent_dir, provider="fake", model="healthy", enable_tools=False, size=(80, 24), *, fake_port):
     marker = os.path.join(str(cwd), "leader")
     capture = ui.spawn_anchor(
         [sys.executable, CHILD, marker],
@@ -757,6 +756,7 @@ def fake_spawn(log_path, cwd, agent_dir, provider="fake", model="healthy", enabl
     return capture
 
 class BrokenThread:
+    ident = None
     def __init__(self, *args, **kwargs):
         pass
     def start(self):
@@ -765,7 +765,7 @@ class BrokenThread:
 ui.tempfile.mkdtemp = recording_mkdtemp
 ui.write_agent_fixture = lambda *args, **kwargs: None
 ui.fake_stats = lambda port: {"attempts": {}, "stats": []}
-ui.FAKE_PORT = 1
+ui.start_fake_provider = lambda workspace, cancel: (None, 1)
 ui.spawn_pi = fake_spawn
 ui.threading = types.SimpleNamespace(Event=real_threading.Event, Thread=BrokenThread)
 
@@ -813,7 +813,7 @@ def unattributable(pid):
 
 prepared = {}
 
-def fake_spawn(log_path, cwd, agent_dir, provider="fake", model="healthy", enable_tools=False, size=(80, 24)):
+def fake_spawn(log_path, cwd, agent_dir, provider="fake", model="healthy", enable_tools=False, size=(80, 24), *, fake_port):
     marker = os.path.join(str(cwd), "leader")
     command = [sys.executable, CHILD, marker]
     if mode == "exec":
@@ -835,7 +835,7 @@ def fake_spawn(log_path, cwd, agent_dir, provider="fake", model="healthy", enabl
 ui.tempfile.mkdtemp = recording_mkdtemp
 ui.write_agent_fixture = lambda *args, **kwargs: None
 ui.fake_stats = lambda port: {"attempts": {}, "stats": []}
-ui.FAKE_PORT = 1
+ui.start_fake_provider = lambda workspace, cancel: (None, 1)
 ui.spawn_pi = fake_spawn
 if mode != "exec":
     ui.os.getpgid = unattributable
@@ -882,7 +882,216 @@ finally:
 print(json.dumps({"denied_alive": denied_alive, "missing_alive": missing_alive}))
 `;
 
+
+// Real provider and descriptor controls. No Pi or Pillow needed.
+const ISOLATED_PROVIDER_DRIVER = String.raw`
+import threading, urllib.request
+first = second = None
+with tempfile.TemporaryDirectory(prefix="ui-provider-proof-") as directory:
+    root = pathlib.Path(directory)
+    a, b = root / "a", root / "b"
+    a.mkdir()
+    b.mkdir()
+    cancel = threading.Event()
+    old_port = os.environ.get("PORT")
+    try:
+        # The occupied inherited port must not select the second provider.
+        first, port_a = ui.start_fake_provider(a, cancel)
+        os.environ["PORT"] = str(port_a)
+        second, port_b = ui.start_fake_provider(b, cancel)
+        assert port_a != port_b
+        ui.set_generation_gate(port_a, "hold", "healthy")
+        body = json.dumps({"model": "healthy", "messages": [{"role": "user", "content": "test"}]}).encode()
+        def generate(port):
+            request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=body,
+                                             headers={"content-type": "application/json"})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                response.read()
+        errors = []
+        def held():
+            try:
+                generate(port_a)
+            except BaseException as exc:
+                errors.append(str(exc))
+        thread = threading.Thread(target=held)
+        thread.start()
+        try:
+            ui.wait_for_model_attempts(port_a, {}, ("healthy",), timeout=3, cancel=cancel)
+            assert ui.fake_stats(port_b)["attempts"] == {}
+            generate(port_b)
+            assert ui.fake_stats(port_b)["attempts"] == {"healthy": 1}
+            assert ui.fake_stats(port_a)["attempts"] == {"healthy": 1}
+            assert not ui.fake_stats(port_a)["stats"][0]["completed"]
+            assert ui.fake_stats(port_b)["stats"][0]["completed"]
+            home = a / "home"
+            home.mkdir()
+            guard = ui.pi_test_environment(home, home, port_a)
+            result = subprocess.run(["node", "-e", "fetch(process.argv[1]).then(()=>process.exitCode=0).catch(()=>process.exitCode=1)", f"http://127.0.0.1:{port_b}/v1/models"],
+                                    env=guard, capture_output=True, timeout=5)
+            assert result.returncode != 0
+            assert (home / "test-network-violations.log").read_text()
+            assert ui.fake_stats(port_b)["catalogRequests"] == 0
+        finally:
+            ui.set_generation_gate(port_a, "release", "healthy")
+            thread.join(timeout=6)
+        assert not thread.is_alive() and not errors, errors
+        assert ui.fake_stats(port_a)["stats"][0]["completed"]
+    finally:
+        if old_port is None:
+            os.environ.pop("PORT", None)
+        else:
+            os.environ["PORT"] = old_port
+        for proc in (second, first):
+            if proc is not None:
+                ui.stop_process(proc)
+    print(json.dumps({"distinct": port_a != port_b, "reaped": all(p.poll() is not None and p.stdout.closed for p in (first, second))}))
+`;
+
+const BOUNDED_IO_DRIVER = String.raw`
+import threading, pty
+master, slave = pty.openpty()
+stop = threading.Event()
+cancel = threading.Event()
+try:
+    os.set_blocking(master, False)
+    thread = threading.Thread(target=ui.reader, args=(master, stop), daemon=True)
+    thread.start()
+    assert ui.retire_reader(thread, stop), "quiet retained slave must not prevent retirement"
+    assert not thread.is_alive()
+    assert not closed(master)
+    # Fill a nonblocking descriptor with no consumer. The same bounded send
+    # helper used by the PTY must observe cancellation while waiting to write.
+    blocked_read, blocked_write = os.pipe()
+    os.set_blocking(blocked_write, False)
+    try:
+        while True:
+            try:
+                os.write(blocked_write, b"x" * 4096)
+            except BlockingIOError:
+                break
+        timer = threading.Timer(0.1, cancel.set)
+        timer.start()
+        try:
+            try:
+                ui.send(blocked_write, "not admitted", cancel=cancel)
+                raise AssertionError("cancelled write succeeded")
+            except RuntimeError as error:
+                assert "cancelled" in str(error)
+        finally:
+            timer.cancel()
+            timer.join()
+    finally:
+        os.close(blocked_read)
+        os.close(blocked_write)
+    os.close(master)
+    master = None
+    read_fd, write_fd = os.pipe()
+    try:
+        # Exercise the original two-argument API used by the four other TUI drivers.
+        assert os.get_blocking(write_fd)
+        ui.send(write_fd, "peer")
+        assert os.get_blocking(write_fd), "legacy caller retains its descriptor mode"
+        assert os.read(read_fd, 4) == b"peer"
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+finally:
+    if master is not None:
+        os.close(master)
+    os.close(slave)
+print(json.dumps({"retired": True, "cancelled": True}))
+`;
+
+const READINESS_FAULT_DRIVER = String.raw`
+import threading
+with tempfile.TemporaryDirectory(prefix="ui-provider-readiness-") as directory:
+    root = pathlib.Path(directory)
+    server = root / "fake.mjs"
+    original = ui.FAKE_SERVER
+    real_popen = ui.subprocess.Popen
+    real_read = os.read
+    children = []
+    def record(*args, **kwargs):
+        child = real_popen(*args, **kwargs)
+        children.append(child)
+        return child
+    ui.subprocess.Popen = record
+    ui.FAKE_SERVER = server
+    try:
+        server.write_text('process.stdout.write(JSON.stringify({port:true})+"\\n");setInterval(()=>{},1000);')
+        try:
+            ui.start_fake_provider(root, threading.Event())
+            raise AssertionError("invalid readiness accepted")
+        except ValueError:
+            pass
+        server.write_text('process.stdout.write("{");setInterval(()=>{},1000);')
+        cancel = threading.Event()
+        saw_partial = []
+        def read_then_cancel(fd, size):
+            data = real_read(fd, size)
+            if data == b"{" and fd == children[-1].stdout.fileno():
+                saw_partial.append(True)
+                cancel.set()
+            return data
+        os.read = read_then_cancel
+        try:
+            ui.start_fake_provider(root, cancel)
+            raise AssertionError("partial readiness accepted")
+        except RuntimeError as error:
+            assert "cancelled" in str(error)
+        assert saw_partial == [True]
+    finally:
+        os.read = real_read
+        ui.FAKE_SERVER = original
+        ui.subprocess.Popen = real_popen
+        for child in children:
+            if child.poll() is None:
+                ui.stop_process(child)
+    print(json.dumps({"count": len(children), "reaped": all(child.poll() is not None and child.stdout.closed for child in children)}))
+`;
+
+const FRESH_OUTPUT_DRIVER = String.raw`
+with tempfile.TemporaryDirectory(prefix="ui-output-proof-") as directory:
+    ui.OUT = pathlib.Path(directory)
+    paths = ui.capture_outputs("dimout-observe")
+    assert len(paths) == 4
+    for path in paths[:-1]:
+        path.write_text("evidence")
+    try:
+        ui.validate_capture_output("dimout-observe")
+        raise AssertionError("missing extra PNG accepted")
+    except AssertionError as error:
+        assert "missing or empty capture output" in str(error)
+    paths[-1].write_text("evidence")
+    ui.validate_capture_output("dimout-observe")
+    print(json.dumps({"missing_rejected": True, "count": len(paths)}))
+`;
+
 describe("ui-smoke capture cleanup", () => {
+  it("isolates held generation state, counters and exact network origin between providers", () => {
+    const result = runDriver(ISOLATED_PROVIDER_DRIVER, NORMAL_CHILD);
+    assert.equal(result.distinct, true);
+    assert.equal(result.reaped, true);
+  });
+
+  it("rejects malformed and interrupted partial readiness and reaps both providers", () => {
+    const result = runDriver(READINESS_FAULT_DRIVER, NORMAL_CHILD);
+    assert.equal(result.count, 2);
+    assert.equal(result.reaped, true);
+  });
+
+  it("retires a quiet PTY reader before closing the descriptor and cancels input", () => {
+    const result = runDriver(BOUNDED_IO_DRIVER, NORMAL_CHILD);
+    assert.equal(result.retired, true);
+    assert.equal(result.cancelled, true);
+  });
+
+  it("rejects a missing additional Dimout capture output", () => {
+    const result = runDriver(FRESH_OUTPUT_DRIVER, NORMAL_CHILD);
+    assert.equal(result.missing_rejected, true);
+    assert.equal(result.count, 4);
+  });
+
   it("stops the group and removes the fixture on a cooperative exit", () => {
     const result = runDriver(COOPERATIVE_EXIT_DRIVER, NORMAL_CHILD);
     assert.equal(result.ok, true, result.detail);
