@@ -9,7 +9,7 @@
  */
 import {
   shortDigest,
-  economicModeLine,
+  economicModeLines,
   type ConfigAgentApplyResult,
   type ConfigAgentChange,
   type ConfigAgentCheckResult,
@@ -92,10 +92,7 @@ function renderInspect(result: ConfigAgentInspectResult): string {
     `schemaVersion: ${result.routing.schemaVersion}`,
     `default tier: ${result.routing.defaultTier ?? "none"}`,
     `global strategy: ${result.routing.strategy ?? "first"}`,
-    ...(result.loadedEconomics?.configured || result.routing.economics.configured ? [
-      ...(result.loadedEconomics ? [`Loaded: ${economicModeLine(result.loadedEconomics)}`] : []),
-      `Effective disk: ${economicModeLine(result.routing.economics)}`,
-    ] : []),
+    ...economicModeLines(result.loadedEconomics, result.routing.economics, "Loaded", "Effective disk"),
     ...dimoutObservationLines(result.dimoutObservation),
     "layers (lowest to highest precedence):",
     ...result.layers.map((layer) => `  ${layer.layer}${layer.editable ? "" : " (read-only)"}: ${layer.path}${layer.exists ? ` [${layer.bytes} bytes, ${layer.fields.length} field(s)]` : " [absent]"}${layer.readError ? ` -- ${layer.readError}` : ""}`),
@@ -265,10 +262,7 @@ function renderCheck(result: ConfigAgentCheckResult): string {
     for (const note of result.notes) lines.push(`  ${note}`);
     return boundedWithTail(lines, [...warningLines(result), "------------------------------"]).join("\n");
   }
-  if (result.routingBefore?.economics.configured || result.routingAfter?.economics.configured) {
-    if (result.routingBefore) lines.push(`Effective disk before: ${economicModeLine(result.routingBefore.economics)}`);
-    if (result.routingAfter) lines.push(`Candidate: ${economicModeLine(result.routingAfter.economics)}`);
-  }
+  lines.push(...economicModeLines(result.routingBefore?.economics, result.routingAfter?.economics, "Effective disk before", "Candidate"));
   // A deep-merged patch changes nested fields, so report those paths. The plan
   // computes this list from the same source pair as `changes`, so the two are
   // non-empty together.
@@ -316,7 +310,7 @@ function renderPreview(result: ConfigAgentPreviewResult): string {
     if (classifier.projected) lines.push(`classifier policy projection: runtime would be ${classifier.projected.enabled ? "enabled" : "disabled"} (${classifier.projected.source}); configured=${classifier.projected.configuredEnabled ? "on" : "off"}; backend=${classifier.projected.backend ?? "auto"}`);
     if (classifier.runtimeStateIssue) lines.push(`runtime state invalid (${classifier.runtimeStateIssue}); classification stays paused despite session overrides until repair and reload`);
   }
-  if (result.routing?.economics.configured) lines.push(`Candidate: ${economicModeLine(result.routing.economics)}`);
+  lines.push(...economicModeLines(undefined, result.routing?.economics, "", "Candidate"));
   lines.push("tier assignments (forced tier resolution, deterministic):");
   for (const tier of result.tiers) {
     lines.push(`  requested ${tier.requestedTier ?? tier.tier} (${tier.strategy}) -> ${tier.selectedTier ?? tier.tier}: ${tier.selected ?? "nothing resolved"}`);
@@ -363,7 +357,7 @@ function renderApply(result: ConfigAgentApplyResult): string {
   lines.push(...changeLines(result.nestedChanges));
   if (result.routing) {
     const classifier = result.routing.classifier;
-    if (result.routing.economics.configured) lines.push(`${result.reloaded ? "Loaded" : "Saved"}: ${economicModeLine(result.routing.economics)}`);
+    lines.push(...economicModeLines(undefined, result.routing.economics, "", "Effective after write"));
     lines.push(`active default tier: ${result.routing.defaultTier ?? "none"}; tiers: ${result.routing.tiers.map((tier) => tier.tier).join(", ") || "none"}`);
     lines.push(`classifier runtime (loaded${classifier.configGeneration === undefined ? "" : ` generation ${classifier.configGeneration}`}): ${classifier.enabled ? "enabled" : "disabled"} (${classifier.source}); configured=${classifier.configuredEnabled ? "on" : "off"}; backend=${classifier.backend ?? "auto"}`);
     if (classifier.projected) lines.push(`classifier policy projection: runtime would be ${classifier.projected.enabled ? "enabled" : "disabled"} (${classifier.projected.source}); configured=${classifier.projected.configuredEnabled ? "on" : "off"}; backend=${classifier.projected.backend ?? "auto"}`);

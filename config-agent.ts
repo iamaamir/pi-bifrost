@@ -1169,6 +1169,20 @@ export function economicModeLine(value: ConfigAgentRoutingSummary["economics"]):
   return `Economics: ${value.mode}; reserves: ${reserves}; billing: ${billing}; Dimout: ${dimout}`;
 }
 
+/** Show both effective configurations when either has Economics enabled. */
+export function economicModeLines(
+  before: ConfigAgentRoutingSummary["economics"] | undefined,
+  after: ConfigAgentRoutingSummary["economics"] | undefined,
+  beforeLabel: string,
+  afterLabel: string,
+): string[] {
+  if (!before?.configured && !after?.configured) return [];
+  return [
+    ...(before ? [`${beforeLabel}: ${economicModeLine(before)}`] : []),
+    ...(after ? [`${afterLabel}: ${economicModeLine(after)}`] : []),
+  ];
+}
+
 function routingSummary(
   config: BifrostConfig,
   cwd: string,
@@ -1921,10 +1935,7 @@ function approvalDetails(checked: ConfigAgentCheckResult): string | null {
   if (runtime) {
     lines.push(`Classifier runtime: ${runtime.enabled ? "enabled" : "disabled"} (${runtime.source}); configured=${runtime.configuredEnabled ? "on" : "off"}; backend=${runtime.backend ?? "unresolved"}${runtime.legacyConflict ? `; legacy saved=${runtime.legacyConflict.saved} conflicts with configured=${runtime.legacyConflict.configured}` : ""}`);
   }
-  if (checked.routingAfter?.economics.configured || checked.routingBefore?.economics.configured) {
-    if (checked.routingBefore) lines.push(`Effective disk before: ${economicModeLine(checked.routingBefore.economics)}`);
-    if (checked.routingAfter) lines.push(`After apply and reload: ${economicModeLine(checked.routingAfter.economics)}`);
-  }
+  lines.push(...economicModeLines(checked.routingBefore?.economics, checked.routingAfter?.economics, "Effective disk before", "After apply and reload"));
   const tiers = checked.routingAfter?.tiers ?? [];
   if (tiers.length > 0) {
     lines.push("Tiers after the change:");
@@ -2086,10 +2097,7 @@ function approvalSummary(checked: ConfigAgentCheckResult): string {
   const before = asRecord(checked.effectiveBefore);
   const after = asRecord(checked.effectiveAfter);
   summarizeClassifier(checked, before, after, lines);
-  if (checked.routingAfter?.economics.configured || checked.routingBefore?.economics.configured) {
-    if (checked.routingBefore) lines.push(`Effective disk before: ${economicModeLine(checked.routingBefore.economics)}`);
-    if (checked.routingAfter) lines.push(`After apply and reload: ${economicModeLine(checked.routingAfter.economics)}`);
-  }
+  lines.push(...economicModeLines(checked.routingBefore?.economics, checked.routingAfter?.economics, "Effective disk before", "After apply and reload"));
   const runtimeBefore = checked.routingBefore?.classifier;
   const runtimeAfter = checked.routingAfter?.classifier;
   const projectedAfter = runtimeAfter?.projected;

@@ -68,19 +68,23 @@ function normalizeRule(raw: unknown, scopes: EconomicEvidencePolicy["scopes"]): 
   return Object.freeze({ scopeRef, windowId, alternatives: keys, remainingRatioAtOrBelow, minimumAuthority, maxAgeMs });
 }
 
+function normalizeActivation(raw: Record<string, unknown>, inherited: ReservePolicy["mode"]): Pick<DimoutPolicy, "enabled" | "mode" | "modeSource"> | undefined {
+  const { enabled = true, mode } = raw;
+  if (typeof enabled !== "boolean" || (mode !== undefined && mode !== "observe")) return;
+  return { enabled, mode: mode ?? inherited, modeSource: mode === "observe" ? "explicit" : "inherited" };
+}
+
 export function inspectDimoutConfig(raw: unknown, policy: Pick<ReservePolicy, "mode" | "scopes">, tiers?: Readonly<Record<string, unknown>>): Inspection {
-  if (!record(raw) || !Object.keys(raw).every((key) => key === "enabled" || key === "mode" || key === "tiers")) return { valid: false };
-  const { enabled = true, tiers: rules } = raw;
-  if (typeof enabled !== "boolean") return { valid: false };
-  if (raw.mode !== undefined && raw.mode !== "observe") return { valid: false, field: "mode" };
-  const mode = raw.mode ?? policy.mode;
-  const modeSource = raw.mode === "observe" ? "explicit" : "inherited";
-  if (!enabled && rules === undefined) {
-    return { valid: true, hasRules: false, policy: Object.freeze({ enabled, mode, modeSource, tiers: Object.freeze(Object.create(null)) }) };
+  if (!record(raw) || !Object.keys(raw).every((key) => ["enabled", "mode", "tiers"].includes(key))) return { valid: false };
+  const activation = normalizeActivation(raw, policy.mode);
+  if (!activation) return { valid: false, field: "enabled/mode" };
+  const rules = raw.tiers;
+  if (!activation.enabled && rules === undefined) {
+    return { valid: true, hasRules: false, policy: Object.freeze({ ...activation, tiers: Object.freeze(Object.create(null)) }) };
   }
   const normalized = normalizeRules(rules, policy.scopes, tiers);
   return typeof normalized === "string" ? { valid: false, field: normalized }
-    : { valid: true, hasRules: Object.keys(normalized).length > 0, policy: Object.freeze({ enabled, mode, modeSource, tiers: normalized }) };
+    : { valid: true, hasRules: Object.keys(normalized).length > 0, policy: Object.freeze({ ...activation, tiers: normalized }) };
 }
 
 function normalizeRules(raw: unknown, scopes: EconomicEvidencePolicy["scopes"], tiers?: Readonly<Record<string, unknown>>) {
