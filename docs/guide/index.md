@@ -69,7 +69,7 @@ Optional classifiers, including TypeSafe/Jev and Pi-native, choose a tier. Bifro
 | Does preview send my prompt anywhere? | [Preview before generation](workflows.md#preview-before-generation) |
 | How do prefixes and pinning interact? | [Routing controls](routing-controls.md) |
 | What happens across A → B → A or N model switches? | [Provider prompt caching](prompt-caching.md) |
-| What does Jev decide? | [TypeSafe/Jev](classifiers.md#typesafejev) |
+| What does Jev decide? | [TypeSafe classifier](classifiers.md#typesafe-classifier) |
 | Why was a model skipped or route unexpected? | [Troubleshooting](troubleshooting.md) |
 | What does Bifrost store locally? | [Local classification cache](reliability-and-cache.md#local-classification-cache) |
 
