@@ -1,6 +1,6 @@
 import { buildInitOwnershipReceipt } from "../reconciliation-command.ts";
 import { makeModel } from "./helpers.ts";
-import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence } from "../economic-composition.ts";
+import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence } from "../runtime-allowance-composition.ts";
 import { isRuntimeEconomicSignal } from "../modules/economics/immutability.ts";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -530,20 +530,22 @@ describe("config reconciliation command router", () => {
 });
 
 
+const codexBinding = { provider: "openai-codex", expectedWindowIds: ["5h", "weekly"] };
+
 it("D451 source composition preserves authored order/authority and skips mixed policy or capacity without invalidating config", () => {
   const economics = { mode: "policy" as const, scopes: { premium: { kind: "provider" as const, provider: "openai-codex" } },
     sources: [{ id: "bifrost-runtime", scopeRef: "premium", authority: "authoritative" as const }], admission: [],
     dimout: { tiers: { general: { scopeRef: "premium", alternatives: ["openai/alt"] } } } };
   const result = reconcileComposedEconomics(undefined, undefined, economics, { general: ["openai-codex/m", "openai/alt"] });
-  const registered = registerDimoutRuntimeSources(result.policy, result.dimout)!;
+  const registered = registerDimoutRuntimeSources(result.policy, result.dimout, codexBinding)!;
   assert.equal(registered.sources[0]?.authority, "authoritative");
   assert.equal(registered.sources[1]?.id, "bifrost-runtime-1");
   assert.equal(registered.sources[1]?.authority, "declared");
-  assert.equal(registerDimoutRuntimeSources(registered, result.dimout)?.sources.length, 2, "no registration churn");
+  assert.equal(registerDimoutRuntimeSources(registered, result.dimout, codexBinding)?.sources.length, 2, "no registration churn");
   for (const scope of [{ kind: "model" as const, model: "openai-codex/m" },
     { kind: "account" as const, provider: "openai-codex", accountRef: "account", epoch: "one" }]) {
     const unsupported = { ...result.policy!, scopes: { premium: scope } };
-    assert.equal(registerDimoutRuntimeSources(unsupported, result.dimout), unsupported, `${scope.kind} cannot acquire automatically`);
+    assert.equal(registerDimoutRuntimeSources(unsupported, result.dimout, codexBinding), unsupported, `${scope.kind} cannot acquire automatically`);
     const forgedPolicy = { ...registered, scopes: { premium: scope } };
     const fact = { id: "5h", period: { id: "local-1", sequence: 1 }, unit: "ratio" as const, remaining: 0.1, resetsAt: 200_000 };
     const published = publishDimoutRuntimeEvidence(result.snapshot, forgedPolicy,
@@ -552,23 +554,23 @@ it("D451 source composition preserves authored order/authority and skips mixed p
     assert.equal(published.snapshot, result.snapshot);
   }
   const ordered = { ...result.policy!, sourceOrder: { premium: ["bifrost-runtime"] } };
-  assert.equal(registerDimoutRuntimeSources(ordered, result.dimout), ordered);
+  assert.equal(registerDimoutRuntimeSources(ordered, result.dimout, codexBinding), ordered);
   assert.deepEqual(ordered.sourceOrder, { premium: ["bifrost-runtime"] });
   const full = { ...result.policy!, sources: Array.from({ length: 16 }, (_, i) => ({ id: `manual-${i}`, scopeRef: "premium", authority: "declared" as const })) };
-  assert.equal(registerDimoutRuntimeSources(full, result.dimout)?.sources.length, 16);
+  assert.equal(registerDimoutRuntimeSources(full, result.dimout, codexBinding)?.sources.length, 16);
   for (const mixed of [
     { ...result.policy!, admission: [{ id: "reserve", scopeRef: "premium", windowId: "weekly", reserveRatio: 0.1, unknown: "ignore" as const }] },
     { ...result.policy!, mode: "observe" as const, admission: [{ id: "observe", scopeRef: "premium", windowId: "weekly", reserveRatio: 0.1, unknown: "ignore" as const }] },
     { ...result.policy!, preference: { billingClass: "subscription" as const } },
     { ...result.policy!, tierOverrides: { general: { reserve: { reserveRatio: 0.2 } } } },
-  ]) assert.equal(registerDimoutRuntimeSources(mixed, result.dimout), mixed);
+  ]) assert.equal(registerDimoutRuntimeSources(mixed, result.dimout, codexBinding), mixed);
 });
 
 it("D451 automatic aliases commit atomically or retain exact original snapshot on one stale alias", async () => {
   const economics = { mode: "policy" as const, scopes: { a: { kind: "provider" as const, provider: "openai-codex" }, b: { kind: "provider" as const, provider: "openai-codex" } },
     sources: [], admission: [], dimout: { tiers: { general: { scopeRef: "a", alternatives: ["openai/alt"] }, other: { scopeRef: "b", alternatives: ["openai/alt"] } } } };
   const initial = reconcileComposedEconomics(undefined, undefined, economics, { general: [], other: [] });
-  const policy = registerDimoutRuntimeSources(initial.policy, initial.dimout)!;
+  const policy = registerDimoutRuntimeSources(initial.policy, initial.dimout, codexBinding)!;
   const fact = { id: "5h", remaining: 0.25, resetsAt: 200_000 };
   const first = publishDimoutRuntimeEvidence(initial.snapshot, policy, { provider: "openai-codex", model: "openai-codex/m" }, [fact], 1000);
   assert.equal(first.accepted, true);
@@ -595,7 +597,7 @@ it("D451 actual rejected reload preserves installed automatic and manual facts; 
       expiresAt: now + 60000, revision: 2, windows: [{ id: "weekly", period: { id: "manual", sequence: 1 }, unit: "ratio" as const, remaining: 0.2 }] }] };
   h.state.config = { ...h.state.config, schemaVersion: 2, economics };
   const initial = reconcileComposedEconomics(undefined, undefined, economics, h.state.config.models ?? {});
-  const runtimePolicy = registerDimoutRuntimeSources(initial.policy, initial.dimout)!;
+  const runtimePolicy = registerDimoutRuntimeSources(initial.policy, initial.dimout, codexBinding)!;
   const live = publishDimoutRuntimeEvidence(initial.snapshot, runtimePolicy, { provider: "openai-codex", model: "openai-codex/m" },
     [{ id: "5h", remaining: 0.1, resetsAt: now + 60_000 }], now).snapshot;
   const quarantine = new Map([["unrelated-manual", 7]]);
@@ -636,7 +638,7 @@ it("D451 current inspect reuses rule facts and never reports a sparse expired pe
   const economics = { mode: "observe" as const, scopes: { premium: { kind: "provider" as const, provider: "openai-codex" } },
     sources: [], admission: [], dimout: { tiers: { general: { scopeRef: "premium", alternatives: ["openai/new-model"] } } } };
   const initial = reconcileComposedEconomics(undefined, undefined, economics, { general: [] });
-  const policy = registerDimoutRuntimeSources(initial.policy, initial.dimout)!;
+  const policy = registerDimoutRuntimeSources(initial.policy, initial.dimout, codexBinding)!;
   const first = publishDimoutRuntimeEvidence(initial.snapshot, policy, { model: "openai-codex/m", provider: "openai-codex" },
     ["5h", "weekly"].map(id => ({ id, remaining: 0.18, resetsAt: 200_000 })), 1000).snapshot;
   const second = publishDimoutRuntimeEvidence(first, policy, { model: "openai-codex/m", provider: "openai-codex" },

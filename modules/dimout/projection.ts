@@ -1,5 +1,5 @@
-import { allowanceRatio, selectWindowFact, windowEvidenceDeadline } from "../economics/allowance-window-selection.ts";
-import { effectiveWindowStamp, isRuntimeEconomicSignal } from "../economics/immutability.ts";
+import { allowanceRatio, allowanceWindowInventory, selectWindowFact, windowEvidenceDeadline } from "../economics/allowance-window-selection.ts";
+import { effectiveWindowStamp } from "../economics/immutability.ts";
 import { AUTHORITY_RANK } from "../economics/authority.ts";
 import type { EconomicSnapshot, ReservePolicy } from "../economics/contracts.ts";
 import { matchScope, type DispatchScope, type EconomicScope } from "../economics/scope.ts";
@@ -72,13 +72,9 @@ export interface DimoutFactAssessment {
 /** Rule facts, independent of route permission, pool membership and alternatives. */
 export function assessDimoutRule(input: Pick<PressureInput, "policy" | "snapshot" | "now">, rule: Rule): DimoutFactAssessment {
   const scope = input.policy.scopes[rule.scopeRef];
-  const signals = input.snapshot.signals.filter((signal) => signal.scopeRef === rule.scopeRef);
-  const known = signals.some(isRuntimeEconomicSignal);
-  const windowIds = rule.windowId !== undefined ? [rule.windowId] : [...new Set([
-    ...(known ? ["5h", "weekly"] : []),
-    ...signals.flatMap((signal) => signal.windows.map((window) => window.id)),
-  ])].sort();
-  return assessWindows(input, rule, scope, windowIds, known);
+  const inventory = allowanceWindowInventory(input.snapshot, input.policy, rule.scopeRef);
+  const windowIds = rule.windowId !== undefined ? [rule.windowId] : inventory.windowIds;
+  return assessWindows(input, rule, scope, windowIds, inventory.known);
 }
 
 function assessmentState(pressure: number, available: number, incomplete: boolean): DimoutFactAssessment["state"] {

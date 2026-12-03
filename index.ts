@@ -1,6 +1,7 @@
 import { registerBifrostNotices } from "./ui/notice.ts";
 import { createDimoutObservations } from "./runtime-dimout-observation.ts";
-import { createCodexAllowanceObserver } from "./runtime-codex-allowance.ts";
+import { createAllowanceObserver } from "./modules/allowance-acquisition/observer.ts";
+import { codexAllowance } from "./modules/allowance-acquisition/codex.ts";
 import type { ExtensionAPI, ExtensionContext, TurnEndEvent, AgentBeforeSettleEvent, SessionMessageEntry, ModelRouteRequest, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
@@ -61,7 +62,8 @@ import {
   type AffinityRoutingContext,
 } from "./routing.ts";
 import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
-import { reconcileComposedEconomics, registerDimoutRuntimeSources, publishDimoutRuntimeEvidence } from "./economic-composition.ts";
+import { reconcileComposedEconomics } from "./economic-composition.ts";
+import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence } from "./runtime-allowance-composition.ts";
 import { retireRuntimeEconomicEvidence } from "./modules/economics/publication.ts";
 import { isRuntimeEconomicSource, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
 import { emptyEconomicSnapshot, evaluateReserves, hasHardEconomicAdmission } from "./economic-signals.ts";
@@ -1127,7 +1129,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   };
 
   const dimoutObservations = createDimoutObservations();
-  const allowanceObserver = createCodexAllowanceObserver(pi);
+  const allowanceObserver = createAllowanceObserver(pi, [codexAllowance]);
   function retireAllowanceBinding(): void {
     allowanceObserver.retire();
     const retired = new Set(state.economicPolicy?.sources.filter(isRuntimeEconomicSource) ?? []);
@@ -1142,7 +1144,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   }
   function allowanceDiagnostic(code: string): void {
     state.economicDiagnostics = [...(state.economicDiagnostics ?? []).filter((item) => !item.code.startsWith("allowance.")),
-      { code, severity: "warning", repair: "Check the supported Codex binding and foreground turn, or use valid manual allowance facts." }];
+      { code, severity: "warning", repair: "Check the supported allowance binding and foreground turn, or use valid manual allowance facts." }];
   }
 
   pi.on("turn_start", (event, ctx) => {
@@ -1161,11 +1163,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         return;
       }
       if (!observation.windows.length || !state.economicSnapshot || !state.economicPolicy) return;
-      state.economicPolicy = registerDimoutRuntimeSources(state.economicPolicy, state.dimoutPolicy);
-      if (!state.economicPolicy) return;
-      const result = publishDimoutRuntimeEvidence(state.economicSnapshot, state.economicPolicy,
+      const policy = registerDimoutRuntimeSources(state.economicPolicy, state.dimoutPolicy, observation.binding);
+      if (!policy) return;
+      const result = publishDimoutRuntimeEvidence(state.economicSnapshot, policy,
         observation.dispatch, observation.windows, observation.observedAt);
       if (result.accepted) {
+        state.economicPolicy = policy;
         state.economicSnapshot = result.snapshot;
         state.economicDiagnostics = state.economicDiagnostics?.filter((item) => !item.code.startsWith("allowance."));
       } else allowanceDiagnostic("allowance.publication_unavailable");

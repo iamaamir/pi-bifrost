@@ -1,5 +1,5 @@
 import { publishReportedAllowance, publishEconomicEvidence, publishSparseEconomicEvidence, retireRuntimeEconomicEvidence } from "../publication.ts";
-import { runtimeEconomicSource, retireRuntimeEconomicSource, effectiveWindowStamp, cloneEconomicSignal } from "../immutability.ts";
+import { runtimeEconomicSource, runtimeAllowanceBinding, retireRuntimeEconomicSource, effectiveWindowStamp, cloneEconomicSignal } from "../immutability.ts";
 import { selectWindowFact, windowEvidenceDeadline } from "../allowance-window-selection.ts";
 import { validateEconomicEvidenceSnapshot } from "../snapshot-validation.ts";
 import { candidateFact } from "../billing-facts.ts";
@@ -213,7 +213,7 @@ it("accepts the watermark limit and rejects only a valid insertion beyond it", (
 // D451 tests use trusted synthetic facts, not claims about a live bucket/reset protocol.
 
 function sparseFixture() {
-  const source = runtimeEconomicSource({ id: "runtime", scopeRef: "selected", authority: "declared" });
+  const source = runtimeEconomicSource({ id: "runtime", scopeRef: "selected", authority: "declared" }, { provider: "fixture" });
   const current = { ...policy, sources: [...policy.sources, source] };
   const sample = (revision: number, observedAt: number, windows: readonly AllowanceWindow[]): EconomicSignal => ({
     sourceId: "runtime", scopeRef: "selected", billing: "unknown", observedAt, expiresAt: observedAt + 120_000, revision, windows,
@@ -357,4 +357,27 @@ it("D451 invalid reconciliation cannot retire or alter the installed runtime sna
   assert.equal(rejected.snapshot, snapshot);
   assert.equal(rejected.quarantinedSourceRevisions, quarantine);
   assert.ok(rejected.diagnostics.length > 0);
+});
+
+
+it("runtime source binding is copied, bounded, and cannot be rebound by a policy or copied handle", () => {
+  const binding = { provider: "fixture", expectedWindowIds: ["daily", "monthly"] };
+  const source = runtimeEconomicSource({ id: "runtime", scopeRef: "selected", authority: "declared" }, binding);
+  binding.expectedWindowIds.push("foreign");
+  assert.deepEqual(runtimeAllowanceBinding(source)?.expectedWindowIds, ["daily", "monthly"]);
+  const current = { ...policy, sources: [source] };
+  const report = { id: "daily", remaining: 0.2, resetsAt: 200_000 };
+  const first = publishReportedAllowance(emptyEconomicSnapshot(), current, source, [report], 1000);
+  assert.equal(first.accepted, true);
+  const wrongScope = { ...current, scopes: { selected: { kind: "provider" as const, provider: "foreign" } } };
+  for (const result of [
+    publishReportedAllowance(first.snapshot, wrongScope, source, [report], 1001),
+    publishReportedAllowance(first.snapshot, current, { ...source }, [report], 1001),
+    publishReportedAllowance(first.snapshot, current, source, [{ ...report, id: "foreign" }], 1001),
+  ]) {
+    assert.equal(result.accepted, false);
+    assert.equal(result.snapshot, first.snapshot);
+  }
+  assert.throws(() => runtimeEconomicSource(source, { provider: "fixture", expectedWindowIds: ["daily", "daily"] }), /Invalid runtime allowance binding/);
+  assert.throws(() => runtimeEconomicSource(source, { provider: "fixture", expectedWindowIds: Array.from({ length: 17 }, (_, i) => String(i)) }), /Invalid runtime allowance binding/);
 });

@@ -1,5 +1,5 @@
 import type { AcceptedEconomicSignal, AcceptedEconomicWindowWatermark, AllowanceWindow, EconomicDiagnostic, EconomicSignal, EconomicSource, EconomicSnapshot, PublishObservationResult, ReservePolicy } from "./contracts.ts";
-import { acceptRuntimeEconomicSignal, isRuntimeEconomicSignal, isRuntimeEconomicSource, cloneEconomicSignal, deepFreeze } from "./immutability.ts";
+import { acceptRuntimeEconomicSignal, isRuntimeEconomicSignal, isRuntimeEconomicSource, runtimeAllowanceBinding, cloneEconomicSignal, deepFreeze } from "./immutability.ts";
 import { validateEconomicSignal, REPAIR_OBSERVATION } from "./observation-validation.ts";
 import { validateEconomicEvidencePolicy, validateEconomicPolicy, type EconomicEvidencePolicy } from "./policy-validation.ts";
 import {
@@ -17,6 +17,9 @@ export function publishReportedAllowance(
   snapshot: EconomicSnapshot, policy: EconomicEvidencePolicy, source: EconomicSource,
   windows: readonly ReportedAllowanceWindow[], observedAt: number,
 ): PublishObservationResult {
+  if (!Array.isArray(policy.sources) || !policy.sources.includes(source) || !isRuntimeEconomicSource(source)) {
+    return publicationFailure(snapshot, "observation_invalid", diagnostic("observation.runtime_source"));
+  }
   const matches = (item: { sourceId: string; scopeRef: string }) => item.sourceId === source.id && item.scopeRef === source.scopeRef;
   const marks = snapshot.watermarks.filter(matches);
   if (marks.some((mark) => !/^[1-9]\d*$/.test(mark.periodId))) {
@@ -240,6 +243,9 @@ export function publishSparseEconomicEvidence(
     || withdraw.length > 16 || withdraw.some((id) => typeof id !== "string")) {
     return { accepted: false, code: "observation_invalid", snapshot, diagnostics: validation.diagnostics };
   }
+  if (!matchesRuntimeBinding(source, policy, observation)) {
+    return publicationFailure(snapshot, "observation_invalid", diagnostic("observation.runtime_binding"));
+  }
   const prior = snapshot.signals.find((signal) => signal.sourceId === observation.sourceId && signal.scopeRef === observation.scopeRef);
   const conflicts: string[] = [];
   const windows = observation.windows.filter((window) => {
@@ -256,6 +262,15 @@ export function publishSparseEconomicEvidence(
     return true;
   });
   return publishValidatedObservation(snapshot, policy, { ...observation, windows }, true, [...withdraw, ...conflicts], conflicts);
+}
+
+function matchesRuntimeBinding(source: EconomicSource, policy: EconomicEvidencePolicy, observation: EconomicSignal): boolean {
+  const binding = runtimeAllowanceBinding(source);
+  if (!binding) return false;
+  const scope = policy.scopes[source.scopeRef];
+  const ids = binding.expectedWindowIds;
+  return scope?.kind === "provider" && scope.provider === binding.provider
+    && (!ids || observation.windows.every((window) => ids.includes(window.id)));
 }
 
 /** Canonical retirement also drops ordering state; manual/quarantine state is untouched. */

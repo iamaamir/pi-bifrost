@@ -1,7 +1,7 @@
 import { AUTHORITY_RANK, type EconomicAuthority } from "./authority.ts";
 import type { AllowanceWindow, EconomicSignal, EconomicSnapshot, ReserveRuleReason } from "./contracts.ts";
 import type { EconomicEvidencePolicy } from "./policy-validation.ts";
-import { effectiveWindowStamp } from "./immutability.ts";
+import { effectiveWindowStamp, isRuntimeEconomicSignal, runtimeAllowanceBinding } from "./immutability.ts";
 import { safeEpoch } from "./validation-primitives.ts";
 
 function windowFresh(signal: EconomicSignal, window: AllowanceWindow, now: number): boolean {
@@ -92,4 +92,21 @@ function selectHighestAuthority(usable: readonly RankedWindow[]): WinningWindow 
       : "source_conflict";
   }
   return { ...chosen, oldestObservedAt: Math.min(...top.map(({ signal, window }) => effectiveWindowStamp(signal, window).observedAt)) };
+}
+
+/** Only an accepted, bound source can establish expected coverage. Facts may be sparse. */
+export function allowanceWindowInventory(snapshot: EconomicSnapshot, policy: EconomicEvidencePolicy, scopeRef: string): { windowIds: readonly string[]; known: boolean } {
+  const signals = snapshot.signals.filter((signal) => signal.scopeRef === scopeRef);
+  const windowIds = new Set(signals.flatMap((signal) => signal.windows.map((window) => window.id)));
+  const scope = policy.scopes[scopeRef];
+  let known = false;
+  for (const signal of signals) {
+    if (!isRuntimeEconomicSignal(signal)) continue;
+    const source = policy.sources.find((item) => item.id === signal.sourceId && item.scopeRef === scopeRef);
+    const binding = source && runtimeAllowanceBinding(source);
+    if (scope?.kind !== "provider" || !binding || binding.provider !== scope.provider || !binding.expectedWindowIds) continue;
+    known = true;
+    for (const id of binding.expectedWindowIds) windowIds.add(id);
+  }
+  return { windowIds: [...windowIds].sort(), known };
 }

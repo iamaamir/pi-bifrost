@@ -1,12 +1,11 @@
-import { registerDimoutRuntimeSources } from "../../../economic-composition.ts";
+import { runtimeEconomicSource } from "../../economics/immutability.ts";
 import { publishSparseEconomicEvidence } from "../../economics/publication.ts";
-import { assessDimoutRule } from "../projection.ts";
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { EconomicSignal, ReservePolicy } from "../../economics/contracts.ts";
 import { emptyEconomicSnapshot, publishEconomicEvidence } from "../../economics/publication.ts";
 import { inspectDimoutConfig } from "../configuration.ts";
-import { projectDimout } from "../projection.ts";
+import { assessDimoutRule, projectDimout } from "../projection.ts";
 
 const policy: ReservePolicy = {
   mode: "policy", admission: [], scopes: { premium: { kind: "provider", provider: "p" } },
@@ -70,11 +69,16 @@ it("expires observation evidence at a future accepted source transition", () => 
 });
 
 
+function withRuntimeSource(base: ReservePolicy): ReservePolicy {
+  const source = runtimeEconomicSource({ id: "runtime", scopeRef: "premium", authority: "declared" }, { provider: "openai-codex", expectedWindowIds: ["5h", "weekly"] });
+  return { ...base, sources: [...base.sources, source] };
+}
+
 function automaticRuleFixture() {
   const base = { ...policy, mode: "observe" as const, scopes: { premium: { kind: "provider" as const, provider: "openai-codex" } }, sources: [] };
   const parsed = inspectDimoutConfig({ tiers: { routine: { scopeRef: "premium", alternatives: ["q/y"] } } }, base);
   assert.ok(parsed.valid);
-  const current = registerDimoutRuntimeSources(base, parsed.policy)!;
+  const current = withRuntimeSource(base);
   const source = current.sources[0]!;
   const publish = (values: [string, number][], observedAt = 100, revision = 1, prior = emptyEconomicSnapshot()) => publishSparseEconomicEvidence(prior, current, {
     sourceId: source.id, scopeRef: "premium", billing: "unknown", observedAt, expiresAt: observedAt + 100, revision,
@@ -122,7 +126,7 @@ it("D451 exact legacy selector, authority, age and manual conflicts remain per-r
     tight: { scopeRef: "premium", alternatives: ["q/y"], maxAgeMs: 1 },
   } }, base);
   assert.ok(parsed.valid);
-  const current = registerDimoutRuntimeSources(base, parsed.policy)!;
+  const current = withRuntimeSource(base);
   const source = current.sources.at(-1)!;
   let snapshot = publishSparseEconomicEvidence(emptyEconomicSnapshot(), current, {
     sourceId: source.id, scopeRef: "premium", billing: "unknown", observedAt: 100, expiresAt: 200, revision: 1,
@@ -155,7 +159,7 @@ it("D451 registered-but-unqualified source cannot establish complete manual wind
   const base = { ...policy, scopes: { premium: { kind: "provider" as const, provider: "openai-codex" } } };
   const parsed = inspectDimoutConfig({ tiers: { routine: { scopeRef: "premium", alternatives: ["q/y"] } } }, base);
   assert.ok(parsed.valid);
-  const current = registerDimoutRuntimeSources(base, parsed.policy)!;
+  const current = withRuntimeSource(base);
   const snapshot = publishEconomicEvidence(emptyEconomicSnapshot(), current, { sourceId: "older", scopeRef: "premium", billing: "subscription",
     observedAt: 100, expiresAt: 300, revision: 1, windows: ["5h", "weekly"].map(id => ({ id, period: { id: "manual", sequence: 1 }, unit: "ratio", remaining: 0.8 })) }).snapshot;
   assert.equal(assessDimoutRule({ policy: current, snapshot, now: 150 }, parsed.policy.tiers.routine!).state, "incomplete");

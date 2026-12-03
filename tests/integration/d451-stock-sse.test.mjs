@@ -124,12 +124,14 @@ async function fixture(t, settings = {}) {
     const copiedHost = join(scratch, 'index.ts');
     symlinkSync(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(scratch, 'node_modules'), 'dir');
     const source = readFileSync(hostPath, 'utf8');
-    const acquisitionPath = fileURLToPath(new URL('../../runtime-codex-allowance.ts', import.meta.url));
+    const acquisitionPath = fileURLToPath(new URL('../../modules/allowance-acquisition/codex.ts', import.meta.url));
     const copiedAcquisition = join(scratch, 'runtime-codex-allowance.ts');
     const binding = 'model.baseUrl !== "https://chatgpt.com/backend-api"';
     const acquisition = readFileSync(acquisitionPath, 'utf8');
     assert.equal(acquisition.split(binding).length, 2);
-    writeFileSync(copiedAcquisition, process.env.D451_UNSUPPORTED_ORIGIN ? acquisition : acquisition.replace(binding, `model.baseUrl !== ${JSON.stringify(origin)}`));
+    const copiedDecoder = (process.env.D451_UNSUPPORTED_ORIGIN ? acquisition : acquisition.replace(binding, `model.baseUrl !== ${JSON.stringify(origin)}`))
+        .replace('from "./observer.ts"', `from ${JSON.stringify(new URL('./observer.ts', pathToFileURL(acquisitionPath)).href)}`);
+    writeFileSync(copiedAcquisition, copiedDecoder);
     let copiedSource = source;
     const commitAnchor = '        state.economicSnapshot = result.snapshot;';
     assert.equal(copiedSource.split(commitAnchor).length, 2);

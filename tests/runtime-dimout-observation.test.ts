@@ -1,4 +1,4 @@
-import { registerDimoutRuntimeSources } from "../economic-composition.ts";
+import { registerDimoutRuntimeSources } from "../runtime-allowance-composition.ts";
 import { emptyEconomicSnapshot, publishEconomicEvidence, publishSparseEconomicEvidence } from "../modules/economics/publication.ts";
 import { inspectDimoutConfig } from "../modules/dimout/configuration.ts";
 import type { ReservePolicy } from "../modules/economics/contracts.ts";
@@ -260,7 +260,7 @@ it("D451 current per-rule inactivity, manual fallback, expiry and notification f
     custom: { scopeRef: "unsupported", alternatives: ["q/a"] },
   } }, base);
   assert.ok(parsed.valid);
-  const policy = registerDimoutRuntimeSources(base, parsed.policy)!;
+  const policy = registerDimoutRuntimeSources(base, parsed.policy, { provider: "openai-codex", expectedWindowIds: ["5h", "weekly"] })!;
   let snapshot = emptyEconomicSnapshot();
   const assess = () => state.assess(ctx, 1, policy, snapshot, parsed.policy);
   for (let i = 0; i < 100; i++) assess();

@@ -168,3 +168,9 @@ export interface AcceptedEconomicSignal extends EconomicSignal {
 export interface AcceptedEconomicWindowWatermark extends EconomicWindowWatermark {
   readonly conflictedUntil?: number;
 }
+
+/** Internal, qualified provider evidence coverage; absence means unknown inventory. */
+export interface RuntimeAllowanceBinding {
+  readonly provider: string;
+  readonly expectedWindowIds?: readonly string[];
+}

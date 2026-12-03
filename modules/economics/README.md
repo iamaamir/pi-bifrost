@@ -6,7 +6,7 @@ validation, pure observation publication and watermark progression, snapshot rec
 validated-policy normalization and the copy/freeze helper, reserve evaluation and billing projection.
 
 [Dimout](../dimout/README.md) is an optional sibling consumer. Economics does not import it,
-observe live usage, or authorize pressure-based routing. The existing resolver composes both.
+observe live usage, or authorize pressure-based routing. Runtime acquisition supplies reported quantities and deadlines to the canonical publisher; Economics owns source-bound expected window coverage, independent freshness, local continuity, conflict withdrawal and retirement. Unknown coverage is not complete coverage. The existing resolver composes both.
 
 ## Ownership
 
@@ -51,7 +51,8 @@ flowchart LR
   billingFacts --> contracts & authority & scope
   root --> reserveEvaluation["reserve-evaluation"]
   reserveEvaluation --> allowanceWindowSelection["allowance-window-selection"] & scope & policyValidation & snapshotValidation & validationPrimitives
-  allowanceWindowSelection --> contracts & authority & validationPrimitives
+  allowanceWindowSelection --> contracts & authority & validationPrimitives & immutability
+  immutability --> contracts & observationValidation & validationPrimitives
   policyValidation --> contracts & authority & scope & validationPrimitives
   observationValidation --> contracts & validationPrimitives
   snapshotValidation --> contracts & observationValidation & policyValidation & validationPrimitives

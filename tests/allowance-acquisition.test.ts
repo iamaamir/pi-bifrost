@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import type { ExtensionAPI, ExtensionContext, AfterProviderResponseEvent, ProviderStreamEvent, TurnEndEvent } from "@earendil-works/pi-coding-agent";
+import { codexAllowance } from "../modules/allowance-acquisition/codex.ts";
+import { createAllowanceObserver, settledUniqueResponse, type AllowanceCapability } from "../modules/allowance-acquisition/observer.ts";
+import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence } from "../runtime-allowance-composition.ts";
+import { emptyEconomicSnapshot, retireRuntimeEconomicEvidence } from "../modules/economics/publication.ts";
+import { retireRuntimeEconomicSource } from "../modules/economics/immutability.ts";
+import type { ReservePolicy } from "../modules/economics/contracts.ts";
+import { inspectDimoutConfig } from "../modules/dimout/configuration.ts";
+import { assessDimoutRule, projectDimout } from "../modules/dimout/projection.ts";
+
+// Synthetic second producer. Deliberately distinct header names, status and windows;
+// this is a seam control, not a claim of another native provider's qualification.
+const fixtureCapability: AllowanceCapability = {
+  binding: { provider: "fixture-beta", expectedWindowIds: ["daily", "monthly"] },
+  headerNames: ["x-fixture-day", "x-fixture-month"],
+  supportsHost: (_pi, ctx) => ctx.mode === "print",
+  qualify: (evidence, event, ctx) => settledUniqueResponse(evidence, event, ctx, 201) ? undefined : "allowance.attribution_unavailable",
+  decode: (headers, now) => [["daily", "x-fixture-day"], ["monthly", "x-fixture-month"]].flatMap(([id, key]) => {
+    if (!id || !key || headers[key] === undefined) return [];
+    const remaining = Number(headers[key]);
+    return Number.isFinite(remaining) && remaining >= 0 && remaining <= 1 ? [{ id, remaining, resetsAt: now + 60_000 }] : [];
+  }),
+};
+
+const base: ReservePolicy = { mode: "policy", admission: [], sources: [],
+  scopes: { beta: { kind: "provider", provider: "fixture-beta" }, codex: { kind: "provider", provider: "openai-codex" } } };
+
+function policies() {
+  const parsed = inspectDimoutConfig({ tiers: {
+    beta: { scopeRef: "beta", alternatives: ["other/alt"] },
+    codex: { scopeRef: "codex", alternatives: ["other/alt"] },
+  } }, base);
+  assert.ok(parsed.valid);
+  return parsed.policy;
+}
+
+function collect(capability: AllowanceCapability, headers: Record<string, string>, options: { unsupported?: boolean; duplicate?: boolean; retired?: boolean; status?: number } = {}) {
+  const observer = createAllowanceObserver({} as ExtensionAPI, [codexAllowance, capability]);
+  const config = {};
+  const message = { role: "assistant", stopReason: "stop", provider: "fixture-beta", model: "main", api: "fixture-api" };
+  const ctx = {
+    mode: options.unsupported ? "tui" : "print",
+    sessionManager: { getSessionId: () => "session", getBranch: () => [{ type: "message", id: "entry", message }] },
+  } as unknown as ExtensionContext;
+  const response = { status: options.status ?? 201, headers } as AfterProviderResponseEvent;
+  observer.start(ctx, 1, config, 1);
+  observer.response(response, ctx);
+  if (options.duplicate) observer.response(response, ctx);
+  observer.stream({ provider: message.provider, model: message.model, api: message.api } as unknown as ProviderStreamEvent, ctx);
+  if (options.retired) observer.retire();
+  return observer.finish({ message, messageEntryId: "entry", turnIndex: 1 } as unknown as TurnEndEvent, ctx, config, 1);
+}
+
+function publish(capability: AllowanceCapability, headers: Record<string, string>) {
+  const result = collect(capability, headers);
+  assert.ok(result && !("reason" in result));
+  const dimout = policies();
+  const policy = registerDimoutRuntimeSources(base, dimout, result.binding)!;
+  assert.equal(policy.sources.length, 1, "registration is limited to the qualified provider");
+  assert.equal(policy.sources[0]!.scopeRef, "beta");
+  const published = publishDimoutRuntimeEvidence(emptyEconomicSnapshot(), policy, result.dispatch, result.windows, result.observedAt);
+  assert.ok(published.accepted);
+  return { result, policy, dimout, snapshot: published.snapshot };
+}
+
+it("second capability traverses shared collection, source binding, canonical publication and pressure projection", () => {
+  const { result, policy, dimout, snapshot } = publish(fixtureCapability, {
+    "x-fixture-day": "0.8", "x-fixture-month": "0.2", "x-codex-primary-used-percent": "99",
+  });
+  assert.deepEqual(snapshot.signals[0]!.windows.map((window) => window.id), ["daily", "monthly"]);
+  const input = { policy, snapshot, dimout, now: result.observedAt, intent: "automatic_classified_tier" as const,
+    requestedTier: "beta", evaluatedTier: "beta", candidates: [
+      { provider: "fixture-beta", model: "fixture-beta/main" }, { provider: "other", model: "other/alt" },
+    ] };
+  assert.equal(assessDimoutRule(input, dimout.tiers.beta!).state, "pressure");
+  assert.equal(assessDimoutRule(input, dimout.tiers.codex!).state, "inactive");
+  const observed = projectDimout({ ...input, dimout: { ...dimout, mode: "observe" } });
+  assert.equal(observed.status, "would_prefer");
+  assert.deepEqual(projectDimout(input), { status: "preferred", reason: "pressure_reached", modelKeys: ["other/alt"] });
+  const foreign = { provider: "openai-codex", model: "openai-codex/m" };
+  assert.equal(publishDimoutRuntimeEvidence(snapshot, policy, foreign, result.windows, result.observedAt).snapshot, snapshot);
+  const invalid = publishDimoutRuntimeEvidence(snapshot, policy, result.dispatch, [{ id: "foreign", remaining: 0.1, resetsAt: result.observedAt + 60_000 }], result.observedAt);
+  assert.equal(invalid.accepted, false, "known coverage rejects a foreign window");
+  assert.equal(invalid.snapshot, snapshot);
+  const forged = { ...policy, scopes: { ...policy.scopes, beta: { kind: "provider" as const, provider: foreign.provider } } };
+  assert.equal(publishDimoutRuntimeEvidence(snapshot, forged, foreign, result.windows, result.observedAt).accepted, false);
+  retireRuntimeEconomicSource(policy.sources[0]!);
+  const retired = retireRuntimeEconomicEvidence(snapshot);
+  assert.equal(retired.signals.length, 0);
+  assert.equal(publishDimoutRuntimeEvidence(retired, policy, result.dispatch, result.windows, result.observedAt).accepted, false);
+});
+
+it("coverage comes from the capability, not a fixed window list or runtime provenance", () => {
+  const full = publish(fixtureCapability, { "x-fixture-day": "0.8", "x-fixture-month": "0.9" });
+  const assessment = (value: ReturnType<typeof publish>) => assessDimoutRule({ ...value, now: value.result.observedAt }, value.dimout.tiers.beta!);
+  assert.deepEqual(assessment(full).windowIds, ["daily", "monthly"]);
+  assert.equal(assessment(full).state, "healthy");
+  const partial = publish(fixtureCapability, { "x-fixture-day": "0.8" });
+  assert.deepEqual(assessment(partial).windowIds, ["daily", "monthly"]);
+  assert.equal(assessment(partial).state, "incomplete");
+  const unknown = publish({ ...fixtureCapability, binding: { provider: "fixture-beta" } }, { "x-fixture-day": "0.8" });
+  assert.deepEqual(assessment(unknown).windowIds, ["daily"]);
+  assert.equal(assessment(unknown).state, "incomplete");
+});
+
+it("second capability cannot use foreign headers, unsupported host, ambiguous response or retired operation", () => {
+  for (const options of [{ unsupported: true }, { duplicate: true }, { status: 200 }]) {
+    const result = collect(fixtureCapability, { "x-fixture-day": "0.1" }, options);
+    assert.deepEqual(result, { reason: "allowance.attribution_unavailable" });
+  }
+  assert.equal(collect(fixtureCapability, { "x-fixture-day": "0.1" }, { retired: true }), undefined);
+  const result = collect(fixtureCapability, { "x-codex-primary-used-percent": "99" });
+  assert.ok(result && !("reason" in result));
+  assert.deepEqual(result.windows, []);
+});
