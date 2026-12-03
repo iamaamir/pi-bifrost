@@ -503,7 +503,7 @@ export function validateEconomicConfig(config: BifrostConfig, boundary: "effecti
   // SAFETY: Composition checks the untrusted policy before evidence publication or installation.
   const policy = policyValue as unknown as ReservePolicy;
   const validation = inspectEconomicComposition(policy, boundary === "effective" ? config.models ?? {} : undefined);
-  if (validation.invalidDimout) add("config.dimout_invalid", "economics.dimout", `Check economics.dimout.${validation.invalidDimoutField ?? "enabled/tiers"}: use configured tier and scope names, one window, and 1–64 unique provider/model alternatives. Threshold must be 0–1; authority must be estimated, declared or authoritative; maxAgeMs must be a positive safe integer.`);
+  if (validation.invalidDimout) add("config.dimout_invalid", "economics.dimout", `Check economics.dimout.${validation.invalidDimoutField ?? "enabled/tiers"}: mode may only be observe; use configured tier and scope names, one window, and 1–64 unique provider/model alternatives. Threshold must be 0–1; authority must be estimated, declared or authoritative; maxAgeMs must be a positive safe integer.`);
   for (const issue of validation.diagnostics) {
     if (issue.code === "policy.invalid_preference") continue;
     const code = issue.code === "policy.unsupported_account_scope" ? "config.economics_account_scope_unsupported" : `config.economics_${issue.code.replaceAll(".", "_")}`;

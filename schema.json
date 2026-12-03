@@ -513,6 +513,7 @@
           "type": "object", "additionalProperties": false,
           "properties": {
             "enabled": { "type": "boolean", "default": true },
+            "mode": { "type": "string", "enum": ["observe"], "description": "Observe Dimout without applying its preference. Omit to inherit economics.mode. Never changes reserves or billing preferences." },
             "tiers": {
               "type": "object",
               "properties": { "description": { "anyOf": [{ "$ref": "#/definitions/DimoutRule" }, { "$ref": "#/definitions/V3MetadataDescription" }] } },

@@ -97,7 +97,7 @@ function projectSupportedScope(input: PressureInput, rule: Rule, scope: Economic
   const pressure = pressureFact(input, rule);
   if (typeof pressure === "string") return neutral(pressure);
   if (!modelKeys.length) return neutral("no_eligible_alternative");
-  if (input.policy.mode === "policy") return { status: "preferred", reason: "pressure_reached", modelKeys };
+  if (input.policy.mode === "policy" && input.dimout.mode === "policy") return { status: "preferred", reason: "pressure_reached", modelKeys };
   return { status: "would_prefer", reason: "pressure_reached", modelKeys, evidence: observationEvidence(input, rule, pressure) };
 }
 

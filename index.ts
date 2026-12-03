@@ -3612,7 +3612,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           dimoutObservations.update(ctx, dimoutGeneration, resolved.requestedTier, resolved.primary.dimout,
             () => dimoutGenerationCurrent(dimoutGeneration, signal) && dimoutGenerationCurrent(dimoutGeneration, ctx.signal)
               && !!autoBoundary && autoBoundaryStillActive(ctx, autoBoundary)
-              && state.economicPolicy?.mode === "observe" && !routingPolicyInvalid(state),
+              && state.dimoutPolicy?.mode === "observe" && !routingPolicyInvalid(state),
             state.config.dimoutWidget);
           dimoutGeneration = resolved.primary.dimout?.status === "preferred" ? dimoutGeneration : undefined;
           if (state.config.debug?.enabled) {
@@ -4591,7 +4591,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       const endClassify = debugMeasure("input", "classify");
       const classificationConfig = state.config;
       const classificationGeneration = state.configGeneration ?? 0;
-      const observationOwner = dimoutObservations.capture(ctx, classificationGeneration, state.economicPolicy?.mode, state.dimoutPolicy?.enabled);
+      const observationOwner = dimoutObservations.capture(ctx, classificationGeneration, state.dimoutPolicy?.mode, state.dimoutPolicy?.enabled);
       const classifierSession = classifierSessionFor(ctx.sessionManager);
       const classifierGeneration = classifierSession.generation;
       const classifierWasEnabled = classifierEnablementFor(ctx).enabled;
@@ -4692,7 +4692,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       const resolved = attempt.resolution;
       dimoutObservations.update(ctx, dimoutGeneration, resolved.requestedTier, resolved.primary.dimout,
         () => physicalDimoutCurrent() && dimoutGenerationCurrent(dimoutGeneration, ctx.signal) && observationOwner()
-          && state.economicPolicy?.mode === "observe" && !routingPolicyInvalid(state),
+          && state.dimoutPolicy?.mode === "observe" && !routingPolicyInvalid(state),
         state.config.dimoutWidget);
       recordPressureModel(resolved);
       if (state.config.debug?.enabled) {

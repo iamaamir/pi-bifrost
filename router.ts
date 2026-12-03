@@ -298,7 +298,7 @@ const routerSnapshotSchema: DataSchema = {
       sourceOrder: { map: stringArray }, admission: { array: reserveRuleSchema },
       preference: { billingClass: scalar }, tierOverrides: { map: { map: { reserveRatio: scalar, unknown: scalar } } },
       observations: { array: economicSignalSchema },
-      dimout: { enabled: scalar, tiers: { limit: MAX_DIMOUT_RULES, map: {
+      dimout: { enabled: scalar, mode: scalar, tiers: { limit: MAX_DIMOUT_RULES, map: {
         scopeRef: scalar, windowId: scalar, alternatives: { array: scalar, limit: MAX_DIMOUT_ALTERNATIVES },
         remainingRatioAtOrBelow: scalar, minimumAuthority: scalar, maxAgeMs: scalar,
       } } },
