@@ -216,7 +216,7 @@ async function assertReserveEqualityInCopy(scratch) {
   const harness = makeHarness(
     baseConfig({
       ...reserveEconomics({ observations: [ratioObservation({ remaining: 0.2 })] }),
-      dimout: { mode: "observe", tiers: { restricted: { scopeRef: "reserved", windowId: "day", alternatives: ["fixture/b"] } } },
+      dimout: { enabled: false, tiers: { restricted: { scopeRef: "reserved", windowId: "day", alternatives: ["fixture/b"] } } },
     }),
     [makeModel("fixture", "a")],
     { extension },
@@ -225,6 +225,55 @@ async function assertReserveEqualityInCopy(scratch) {
     await assertReserveEqualityRejects(harness);
   } finally {
     harness.cleanup();
+  }
+}
+
+
+/** One registered-handler witness for each authority: observe must not apply
+ * the preference, and must not relax the parent hard reserve. */
+async function assertObserveOverrideInCopy(scratch, reserve) {
+  const extension = (await import(pathToFileURL(join(scratch, "index.ts")).href)).default;
+  const config = baseConfig({
+    ...reserveEconomics({ ...(reserve ? {} : { admission: [] }), observations: [ratioObservation({ remaining: 0.2 })] }),
+    dimout: { mode: "observe", tiers: { restricted: { scopeRef: "reserved", windowId: "day", alternatives: ["fixture/b"] } } },
+  });
+  if (!reserve) config.models.restricted.push("fixture/b");
+  const harness = makeHarness(config, reserve ? [makeModel("fixture", "a")] : [makeModel("fixture", "a"), makeModel("fixture", "b")], { extension });
+  try {
+    if (reserve) {
+      await assertReserveEqualityRejects(harness);
+    } else {
+      const preview = await harness.preview("work task");
+      assert.equal(preview.dimout?.status, "would_prefer", "child observe must not apply the preference");
+      assert.equal(preview.selected, "fixture/a", "child observe must preserve the selection");
+      assert.deepEqual(await harness.run("work task"), { action: "continue" });
+      assert.deepEqual(harness.selected, ["fixture/a"], "child observe must preserve dispatch");
+    }
+  } finally {
+    harness.cleanup();
+  }
+}
+
+async function assertDimoutAuthorityFault({ path, needle, replacement, reserve, message }) {
+  const pristine = readFileSync(join(ROOT, path), "utf8");
+  const mutant = pristine.replace(needle, replacement);
+  assert.notEqual(mutant, pristine, "fault anchor must exist");
+  const green = createIsolatedCopy("bifrost-dimout-green-");
+  const red = createIsolatedCopy("bifrost-dimout-red-");
+  const restored = createIsolatedCopy("bifrost-dimout-restored-");
+  try {
+    await assertObserveOverrideInCopy(green, reserve);
+    writeFileSync(join(red, path), mutant);
+    await assert.rejects(() => assertObserveOverrideInCopy(red, reserve),
+      (error) => error?.name === "AssertionError" && String(error.message).includes(message),
+      "fault must fail the authority assertion, not startup");
+    writeFileSync(join(red, path), pristine);
+    assert.equal(sha256(readFileSync(join(red, path))), sha256(pristine));
+    cpSync(join(red, path), join(restored, path));
+    await assertObserveOverrideInCopy(restored, reserve);
+    assert.equal(sha256(readFileSync(join(ROOT, path))), sha256(pristine));
+  } finally {
+    for (const scratch of [green, red, restored]) rmSync(scratch, { recursive: true, force: true });
   }
 }
 
@@ -438,6 +487,24 @@ describe("G06 economic policy acceptance", { timeout: 60_000 }, () => {
     } finally {
       harness.cleanup();
     }
+  });
+
+  it("detects an ignored child observe mode with a restored-green control", async () => {
+    await assertDimoutAuthorityFault({
+      path: "modules/dimout/projection.ts",
+      needle: 'input.policy.mode === "policy" && input.dimout.mode === "policy"',
+      replacement: 'input.policy.mode === "policy"',
+      reserve: false, message: "child observe must not apply the preference",
+    });
+  });
+
+  it("detects child mode weakening parent reserves with a restored-green control", async () => {
+    await assertDimoutAuthorityFault({
+      path: "economic-composition.ts",
+      needle: "return { ...facts, policy, historyPolicy: policy, dimout: inspection.dimout };",
+      replacement: "return { ...facts, policy: { ...policy, mode: inspection.dimout?.mode ?? policy.mode }, historyPolicy: policy, dimout: inspection.dimout };",
+      reserve: true, message: "reserve equality must",
+    });
   });
 
   it("fails the named reserve-equality assertion under a hard-filter-bypass fault in an isolated copy", async () => {
