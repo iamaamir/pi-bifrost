@@ -58,6 +58,7 @@ function registrationBlocker(policy: ReservePolicy, sources: readonly EconomicSo
   if (hasOtherEconomicConsumers(policy)) return "allowance.scope_mixed_consumers";
   if (Object.hasOwn(policy.sourceOrder ?? {}, scopeRef)) return "allowance.scope_explicit_source_order";
   if (sources.length >= 16 && !hasRuntimeSource(sources, scopeRef)) return "allowance.scope_source_capacity";
+  return undefined;
 }
 
 /** Explain known configuration limits, not whether a future response contains allowance data. */
@@ -104,7 +105,7 @@ export function describeAllowanceScopes(policy: ReservePolicy, dimout: DimoutPol
 
 /** A terminal attempt may explain a scope but never establishes a quota fact. No separate diagnostic store. */
 export function recordAllowanceAttempt(policy: ReservePolicy | undefined, dimout: DimoutPolicy | undefined, diagnostics: readonly EconomicDiagnostic[], code: string | undefined, provider?: string): readonly EconomicDiagnostic[] {
-  const scopes = provider === undefined ? [undefined] : allowanceScopes(dimout).filter((scopeRef) => {
+  const scopes: (string | undefined)[] = provider === undefined ? [undefined] : allowanceScopes(dimout).filter((scopeRef) => {
     const scope = policy?.scopes[scopeRef];
     return scope?.kind === "provider" && scope.provider === provider;
   });
