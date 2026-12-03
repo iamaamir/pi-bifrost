@@ -12,7 +12,7 @@ export function inspectEconomicComposition(
   tiers?: Readonly<Record<string, unknown>>,
 ): { diagnostics: readonly EconomicDiagnostic[]; dimout?: DimoutPolicy; invalidDimout?: true; invalidDimoutField?: string } {
   if (policy.dimout === undefined) return validateEconomicPolicy(policy);
-  const dimout = inspectDimoutConfig(policy.dimout, policy.scopes, tiers);
+  const dimout = inspectDimoutConfig(policy.dimout, policy, tiers);
   const { beforePurpose, missingPurpose, afterPurpose } = inspectEconomicPolicyStructure(policy);
   const diagnostics = [...beforePurpose, ...(missingPurpose && !(dimout.valid && dimout.hasRules) ? [missingPurpose] : []), ...afterPurpose];
   return dimout.valid ? { diagnostics, dimout: dimout.policy } : { diagnostics, invalidDimout: true, invalidDimoutField: dimout.field };

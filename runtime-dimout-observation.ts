@@ -1,8 +1,7 @@
 import type { ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { DimoutObservationEvidence, DimoutProjection } from "./modules/dimout/projection.ts";
-import type { ReservePolicy } from "./modules/economics/contracts.ts";
 import { dimoutWidgetLines } from "./ui/dimout-observation.ts";
-import { MAX_DIMOUT_RULES } from "./modules/dimout/configuration.ts";
+import { MAX_DIMOUT_RULES, type DimoutPolicy } from "./modules/dimout/configuration.ts";
 
 const WIDGET = "bifrost-dimout";
 const MAX_VISIBLE_MS = 30_000;
@@ -126,7 +125,7 @@ export function createDimoutObservations(now = Date.now) {
   }
 
   // An awaited physical classification must not repopulate a replaced session.
-  function capture(ctx: SessionContext, generation: number, mode: ReservePolicy["mode"] | undefined, enabled: boolean | undefined): () => boolean {
+  function capture(ctx: SessionContext, generation: number, mode: DimoutPolicy["mode"] | undefined, enabled: boolean | undefined): () => boolean {
     if (mode !== "observe" || enabled !== true) return () => false;
     try {
       const manager = ctx.sessionManager;

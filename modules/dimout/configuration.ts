@@ -1,4 +1,4 @@
-import type { EconomicSource } from "../economics/contracts.ts";
+import type { EconomicSource, ReservePolicy } from "../economics/contracts.ts";
 import type { EconomicEvidencePolicy } from "../economics/policy-validation.ts";
 import { boundedId, canonicalModelId, MAX_SCOPE_ALIASES } from "../economics/validation-primitives.ts";
 
@@ -16,12 +16,15 @@ interface DimoutRule {
 
 export interface DimoutConfig {
   readonly enabled?: boolean;
+  readonly mode?: "observe";
   readonly tiers?: Readonly<Record<string, DimoutRule>>;
 }
 
 type NormalizedRule = DimoutRule & Required<Pick<DimoutRule, "remainingRatioAtOrBelow" | "minimumAuthority">>;
 export interface DimoutPolicy {
   readonly enabled: boolean;
+  readonly mode: ReservePolicy["mode"];
+  readonly modeSource: "inherited" | "explicit";
   readonly tiers: Readonly<Record<string, NormalizedRule>>;
 }
 
@@ -65,16 +68,19 @@ function normalizeRule(raw: unknown, scopes: EconomicEvidencePolicy["scopes"]): 
   return Object.freeze({ scopeRef, windowId, alternatives: keys, remainingRatioAtOrBelow, minimumAuthority, maxAgeMs });
 }
 
-export function inspectDimoutConfig(raw: unknown, scopes: EconomicEvidencePolicy["scopes"], tiers?: Readonly<Record<string, unknown>>): Inspection {
-  if (!record(raw) || !Object.keys(raw).every((key) => key === "enabled" || key === "tiers")) return { valid: false };
+export function inspectDimoutConfig(raw: unknown, policy: Pick<ReservePolicy, "mode" | "scopes">, tiers?: Readonly<Record<string, unknown>>): Inspection {
+  if (!record(raw) || !Object.keys(raw).every((key) => key === "enabled" || key === "mode" || key === "tiers")) return { valid: false };
   const { enabled = true, tiers: rules } = raw;
   if (typeof enabled !== "boolean") return { valid: false };
+  if (raw.mode !== undefined && raw.mode !== "observe") return { valid: false, field: "mode" };
+  const mode = raw.mode ?? policy.mode;
+  const modeSource = raw.mode === "observe" ? "explicit" : "inherited";
   if (!enabled && rules === undefined) {
-    return { valid: true, hasRules: false, policy: Object.freeze({ enabled, tiers: Object.freeze(Object.create(null)) }) };
+    return { valid: true, hasRules: false, policy: Object.freeze({ enabled, mode, modeSource, tiers: Object.freeze(Object.create(null)) }) };
   }
-  const normalized = normalizeRules(rules, scopes, tiers);
+  const normalized = normalizeRules(rules, policy.scopes, tiers);
   return typeof normalized === "string" ? { valid: false, field: normalized }
-    : { valid: true, hasRules: Object.keys(normalized).length > 0, policy: Object.freeze({ enabled, tiers: normalized }) };
+    : { valid: true, hasRules: Object.keys(normalized).length > 0, policy: Object.freeze({ enabled, mode, modeSource, tiers: normalized }) };
 }
 
 function normalizeRules(raw: unknown, scopes: EconomicEvidencePolicy["scopes"], tiers?: Readonly<Record<string, unknown>>) {
