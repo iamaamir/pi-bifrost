@@ -1581,6 +1581,7 @@ describe("auto virtual production path", { timeout: 240_000, concurrency: 1 }, (
           ],
           economics: {
             mode: "policy",
+            dimout: { mode: "observe", tiers: { quick: { scopeRef: "reserved", windowId: "day", alternatives: ["fake/healthy"] } } },
             scopes: { reserved: { kind: "model", model: "fake/reserved" } },
             sources: [{ id: "manual", scopeRef: "reserved", authority: "declared" }],
             admission: [{ id: "daily", scopeRef: "reserved", windowId: "day", reserveRatio: 0.2, unknown: "block" }],

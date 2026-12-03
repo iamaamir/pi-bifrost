@@ -511,3 +511,22 @@ it("fault control: ambiguous Dimout report turns the named assertion RED", { tim
   assert.notEqual(proof.red.code, 0);
   assert.equal(proof.restored.code, 0);
 });
+
+it("fault control: old host observation gate suppresses explicit child observe", { timeout: 240_000 }, async () => {
+  const testName = "exposes the actual hidden Dimout observation to the agent without extra model selection";
+  const proof = await runControlledFault({
+    root: ROOT,
+    testFile: "tests/integration/config-agent-acceptance.test.mjs",
+    targetFile: "index.ts",
+    testName,
+    expectedRed: testName,
+    mutation(source) {
+      const needle = 'state.dimoutPolicy?.mode === "observe" && !routingPolicyInvalid(state)';
+      assert.ok(source.includes(needle));
+      return source.replaceAll(needle, 'state.economicPolicy?.mode === "observe" && !routingPolicyInvalid(state)');
+    },
+  });
+  assert.equal(proof.baseline.code, 0);
+  assert.notEqual(proof.red.code, 0);
+  assert.equal(proof.restored.code, 0);
+});
