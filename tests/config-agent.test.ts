@@ -1864,7 +1864,7 @@ describe("preview is offline, deterministic, and non-mutating", () => {
     }
   });
 
-  for (const [mode, enabled, now, expectedStatus, expectedReason, expectedModel, expectedText] of [
+  for (const [mode, enabled, now, expectedStatus, expectedReason, expectedModel, expectedText, childMode] of [
     ["observe", true, 1500, "would_prefer", "pressure_reached", "p/premium",
       "Dimout: pressure reached; 1 eligible alternative; observe leaves selection unchanged"],
     ["policy", true, 1500, "preferred", "pressure_reached", "q/standard",
@@ -1873,9 +1873,11 @@ describe("preview is offline, deterministic, and non-mutating", () => {
       "Dimout: pressure reached; selection pool limited to 1 eligible alternative"],
     ["policy", true, 2000, "neutral", "stale_fact", "p/premium",
       "Dimout: not applied (stale fact)"],
+    ["policy", true, 1500, "would_prefer", "pressure_reached", "p/premium",
+      "Dimout: pressure reached; 1 eligible alternative; observe leaves selection unchanged", "observe"],
     ["policy", false, 1500, "neutral", "disabled", "p/premium",
       "Dimout: not applied (disabled)"],
-  ] as const) it(`explains ${mode}/${enabled} Dimout in agent preview at ${now}`, async () => {
+  ] as const) it(`explains ${mode}/${enabled}${childMode ? "/override" : ""} Dimout in agent preview at ${now}`, async () => {
     const example = JSON.parse(readFileSync(new URL("../examples/economic-dimout.json", import.meta.url), "utf-8")) as BifrostConfig;
     assert.ok(example.economics?.dimout);
     const harness = freshHarness({
@@ -1892,7 +1894,7 @@ describe("preview is offline, deterministic, and non-mutating", () => {
           economics: {
             ...example.economics,
             mode,
-            ...(enabled ? {} : { dimout: { ...example.economics.dimout, enabled: false } }),
+            dimout: { ...example.economics.dimout, enabled, ...(childMode ? { mode: childMode } : {}) },
           },
         },
         prompts: ["please handle this routine task", "routine please handle this task"],
@@ -1911,6 +1913,7 @@ describe("preview is offline, deterministic, and non-mutating", () => {
       assert.equal(forcedRoutine?.dimout?.status, "neutral");
       const rendered = reportText(details);
       assert.ok(rendered.includes(expectedText), rendered);
+      if (childMode) assert.match(rendered, /Economics: policy; reserves: not configured; billing: not configured; Dimout: observe \(explicit\)/);
       assert.doesNotMatch(rendered, /Dimout: (?:neutral|would_prefer|preferred)/);
       assert.match(rendered, /forced-tier inventory bypass/);
       assert.match(rendered, /authored facts only/);

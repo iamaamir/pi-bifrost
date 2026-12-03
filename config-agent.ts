@@ -37,7 +37,7 @@ import {
 } from "./config.ts";
 import type { ClassifierBackend } from "./classifier-backends.ts";
 import { validateConfigSourceStructure } from "./config-schema.ts";
-import { reconcileComposedEconomics } from "./economic-composition.ts";
+import { inspectEconomicComposition, reconcileComposedEconomics } from "./economic-composition.ts";
 import { compileRules } from "./modules/rules/rules.ts";
 import { findCandidates } from "./routing.ts";
 import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
@@ -195,6 +195,7 @@ export interface ConfigAgentIssueSummary {
 export interface ConfigAgentInspectResult {
   readonly operation: "inspect";
   readonly dimoutObservation?: DimoutObservationReport;
+  readonly loadedEconomics?: ConfigAgentRoutingSummary["economics"];
   readonly status: "ok" | "usage" | "blocked";
   readonly layers: readonly ConfigAgentLayer[];
   readonly effectiveConfig: Record<string, unknown>;
@@ -255,7 +256,14 @@ export interface ConfigAgentRoutingSummary {
   readonly rules: { readonly configRules: number; readonly routeFile: string | null };
   readonly routeFileOverridesRules: boolean;
   readonly reliability: { readonly stateVersion: number; readonly enabled: boolean };
-  readonly economics: { readonly configured: boolean; readonly spendCap: false };
+  readonly economics: {
+    readonly configured: boolean;
+    readonly spendCap: false;
+    readonly mode?: "observe" | "policy" | "invalid";
+    readonly reserveRules?: number;
+    readonly billingPreference?: "subscription" | "metered" | "free";
+    readonly dimout?: { readonly enabled: boolean; readonly mode: "observe" | "policy"; readonly modeSource: "inherited" | "explicit" };
+  };
 }
 
 /** One live-check outcome for a model the candidate routes to. */
@@ -1136,6 +1144,31 @@ function routeFileFor(cwd: string): string | null {
   return null;
 }
 
+/** Configuration summary, not proof that any particular request is admitted. */
+export function summarizeEconomicConfig(config: BifrostConfig): ConfigAgentRoutingSummary["economics"] {
+  const economics = config.economics;
+  if (economics === undefined) return { configured: false, spendCap: false };
+  const invalid = { configured: true, spendCap: false, mode: "invalid" } as const;
+  if (!economics || typeof economics !== "object" || Array.isArray(economics)) return invalid;
+  const inspection = inspectEconomicComposition(economics, config.models ?? {});
+  if (inspection.invalidDimout || inspection.diagnostics.length) return invalid;
+  const dimout = inspection.dimout;
+  return {
+    configured: true, spendCap: false, mode: economics.mode,
+    reserveRules: economics.admission.length, billingPreference: economics.preference?.billingClass,
+    ...(dimout ? { dimout: { enabled: dimout.enabled, mode: dimout.mode, modeSource: dimout.modeSource } } : {}),
+  };
+}
+
+export function economicModeLine(value: ConfigAgentRoutingSummary["economics"]): string {
+  if (!value.configured) return "Economics: off";
+  if (value.mode === "invalid") return "Economics: invalid";
+  const reserves = value.reserveRules ? `${value.mode === "policy" ? "enforce" : "observe"} (${value.reserveRules} rules)` : "not configured";
+  const billing = value.billingPreference ? `${value.mode === "policy" ? "apply" : "observe"} (${value.billingPreference})` : "not configured";
+  const dimout = value.dimout?.enabled ? `${value.dimout.mode} (${value.dimout.modeSource})` : "off";
+  return `Economics: ${value.mode}; reserves: ${reserves}; billing: ${billing}; Dimout: ${dimout}`;
+}
+
 function routingSummary(
   config: BifrostConfig,
   cwd: string,
@@ -1188,7 +1221,7 @@ function routingSummary(
     rules: { configRules: config.rules?.length ?? 0, routeFile },
     routeFileOverridesRules: routeFile !== null,
     reliability: { stateVersion: reliabilityVersion, enabled: config.reliability?.enabled !== false },
-    economics: { configured: config.economics !== undefined, spendCap: false },
+    economics: summarizeEconomicConfig(config),
   };
 }
 
@@ -1888,6 +1921,10 @@ function approvalDetails(checked: ConfigAgentCheckResult): string | null {
   if (runtime) {
     lines.push(`Classifier runtime: ${runtime.enabled ? "enabled" : "disabled"} (${runtime.source}); configured=${runtime.configuredEnabled ? "on" : "off"}; backend=${runtime.backend ?? "unresolved"}${runtime.legacyConflict ? `; legacy saved=${runtime.legacyConflict.saved} conflicts with configured=${runtime.legacyConflict.configured}` : ""}`);
   }
+  if (checked.routingAfter?.economics.configured || checked.routingBefore?.economics.configured) {
+    if (checked.routingBefore) lines.push(`Effective disk before: ${economicModeLine(checked.routingBefore.economics)}`);
+    if (checked.routingAfter) lines.push(`After apply and reload: ${economicModeLine(checked.routingAfter.economics)}`);
+  }
   const tiers = checked.routingAfter?.tiers ?? [];
   if (tiers.length > 0) {
     lines.push("Tiers after the change:");
@@ -2049,6 +2086,10 @@ function approvalSummary(checked: ConfigAgentCheckResult): string {
   const before = asRecord(checked.effectiveBefore);
   const after = asRecord(checked.effectiveAfter);
   summarizeClassifier(checked, before, after, lines);
+  if (checked.routingAfter?.economics.configured || checked.routingBefore?.economics.configured) {
+    if (checked.routingBefore) lines.push(`Effective disk before: ${economicModeLine(checked.routingBefore.economics)}`);
+    if (checked.routingAfter) lines.push(`After apply and reload: ${economicModeLine(checked.routingAfter.economics)}`);
+  }
   const runtimeBefore = checked.routingBefore?.classifier;
   const runtimeAfter = checked.routingAfter?.classifier;
   const projectedAfter = runtimeAfter?.projected;
@@ -2285,6 +2326,7 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
 
 export interface ConfigAgentInspectInput {
   readonly dimoutObservation?: DimoutObservationReport;
+  readonly loadedEconomics?: ConfigAgentRoutingSummary["economics"];
   readonly catalog: ConfigAgentCatalog;
   readonly cwd: string;
   readonly extensionDir: string;
@@ -2344,6 +2386,7 @@ export function inspectConfigAgent(input: ConfigAgentInspectInput): ConfigAgentI
     operation: "inspect",
     status: "ok",
     ...(input.dimoutObservation ? { dimoutObservation: input.dimoutObservation } : {}),
+    ...(input.loadedEconomics ? { loadedEconomics: input.loadedEconomics } : {}),
     layers,
     effectiveConfig: loaded.config as unknown as Record<string, unknown>,
     issues: issuesOf(loaded.config, loaded.diagnostics, loaded.warnings, input.classifierRuntime?.(loaded.config)),
@@ -2370,6 +2413,7 @@ export interface ConfigAgentToolDeps {
   /** Re-read the config layers and install them through Bifrost's existing reload path. */
   readonly reload: (ctx: ExtensionToolContext) => boolean;
   readonly dimoutObservation?: (ctx: ExtensionToolContext) => DimoutObservationReport;
+  readonly loadedEconomics?: () => ConfigAgentRoutingSummary["economics"];
   readonly cwd?: () => string;
   readonly now?: () => number;
   readonly write?: (path: string, text: string) => void;
@@ -2636,6 +2680,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
         case "inspect":
           result = inspectConfigAgent({
             dimoutObservation: deps.dimoutObservation?.(ctx),
+            loadedEconomics: deps.loadedEconomics?.(),
             catalog,
             cwd,
             extensionDir: deps.extensionDir,
