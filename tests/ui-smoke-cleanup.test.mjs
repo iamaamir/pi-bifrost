@@ -630,7 +630,6 @@ workspace = tempfile.mkdtemp(prefix="ui-smoke-test-")
 agent_dir = pathlib.Path(workspace) / ".pi" / "agent"
 log = pathlib.Path(workspace) / "pi.log"
 ui.PI = sys.executable
-ui.FAKE_PORT = 1
 seen = {}
 
 
@@ -652,11 +651,11 @@ try:
     before = open_fds()
     masters = []
     slaves_open = []
-    first = ui.spawn_pi(log, pathlib.Path(workspace), agent_dir)
+    first = ui.spawn_pi(log, pathlib.Path(workspace), agent_dir, fake_port=1)
     slave_closed = closed(seen["slave"])
     master_retained = first.master == seen["master"] and not closed(first.master)
     for _ in range(16):
-        masters.append(ui.spawn_pi(log, pathlib.Path(workspace), agent_dir).master)
+        masters.append(ui.spawn_pi(log, pathlib.Path(workspace), agent_dir, fake_port=1).master)
         slaves_open.append(not closed(seen["slave"]))
     growth = open_fds() - before
 
@@ -668,7 +667,7 @@ try:
     ui.spawn_anchor = launch_fails
     error = None
     try:
-        ui.spawn_pi(log, pathlib.Path(workspace), agent_dir)
+        ui.spawn_pi(log, pathlib.Path(workspace), agent_dir, fake_port=1)
     except RuntimeError as exc:
         error = str(exc)
     failure_closed = closed(seen["fail_slave"]) and closed(seen["fail_master"])
@@ -743,7 +742,7 @@ def recording_mkdtemp(*args, **kwargs):
 
 prepared = {}
 
-def fake_spawn(log_path, cwd, agent_dir, provider="fake", model="healthy", enable_tools=False, size=(80, 24)):
+def fake_spawn(log_path, cwd, agent_dir, provider="fake", model="healthy", enable_tools=False, size=(80, 24), *, fake_port):
     marker = os.path.join(str(cwd), "leader")
     capture = ui.spawn_anchor(
         [sys.executable, CHILD, marker],
@@ -765,13 +764,12 @@ class BrokenThread:
 ui.tempfile.mkdtemp = recording_mkdtemp
 ui.write_agent_fixture = lambda *args, **kwargs: None
 ui.fake_stats = lambda port: {"attempts": {}, "stats": []}
-ui.FAKE_PORT = 1
 ui.spawn_pi = fake_spawn
 ui.threading = types.SimpleNamespace(Event=real_threading.Event, Thread=BrokenThread)
 
 error = None
 try:
-    ui.capture("startup", True)
+    ui.capture("startup", True, fake_port=1)
 except RuntimeError as exc:
     error = str(exc)
 finally:
@@ -813,7 +811,7 @@ def unattributable(pid):
 
 prepared = {}
 
-def fake_spawn(log_path, cwd, agent_dir, provider="fake", model="healthy", enable_tools=False, size=(80, 24)):
+def fake_spawn(log_path, cwd, agent_dir, provider="fake", model="healthy", enable_tools=False, size=(80, 24), *, fake_port):
     marker = os.path.join(str(cwd), "leader")
     command = [sys.executable, CHILD, marker]
     if mode == "exec":
@@ -835,7 +833,6 @@ def fake_spawn(log_path, cwd, agent_dir, provider="fake", model="healthy", enabl
 ui.tempfile.mkdtemp = recording_mkdtemp
 ui.write_agent_fixture = lambda *args, **kwargs: None
 ui.fake_stats = lambda port: {"attempts": {}, "stats": []}
-ui.FAKE_PORT = 1
 ui.spawn_pi = fake_spawn
 if mode != "exec":
     ui.os.getpgid = unattributable
@@ -843,7 +840,7 @@ if mode != "exec":
 error = None
 try:
     try:
-        ui.capture("startup", True)
+        ui.capture("startup", True, fake_port=1)
     except (RuntimeError, KeyboardInterrupt) as exc:
         error = str(exc)
 finally:
