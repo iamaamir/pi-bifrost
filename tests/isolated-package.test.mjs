@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -18,11 +18,15 @@ test("isolated package staging preserves live inputs and refuses ignored package
     writeFileSync(join(root, "deleted.ts"), "deleted");
     mkdirSync(join(root, "replaced"));
     writeFileSync(join(root, "replaced", "old.ts"), "old");
+    writeFileSync(join(root, "expanded"), "old");
     git("add", ".");
     writeFileSync(join(root, "router.ts"), "modified");
     rmSync(join(root, "deleted.ts"));
     rmSync(join(root, "replaced"), { recursive: true });
     writeFileSync(join(root, "replaced"), "replacement");
+    rmSync(join(root, "expanded"));
+    mkdirSync(join(root, "expanded"));
+    writeFileSync(join(root, "expanded", "new.ts"), "new descendant");
     mkdirSync(join(root, "modules"));
     writeFileSync(join(root, "modules/new.ts"), "new");
     chmodSync(join(root, "modules/new.ts"), 0o755);
@@ -36,6 +40,7 @@ test("isolated package staging preserves live inputs and refuses ignored package
     if (process.platform !== "win32") assert.equal(statSync(join(a, "modules/new.ts")).mode & 0o111, 0o111);
     assert.equal(existsSync(join(a, "deleted.ts")), false);
     assert.equal(readFileSync(join(a, "replaced"), "utf8"), "replacement");
+    assert.equal(readFileSync(join(a, "expanded", "new.ts"), "utf8"), "new descendant");
     assert.equal(existsSync(join(a, "dist")), false);
     mkdirSync(join(a, "dist"));
     writeFileSync(join(a, "dist/marker"), "private");
@@ -53,6 +58,15 @@ test("isolated package staging preserves live inputs and refuses ignored package
       assert.equal(existsSync(b), false);
       rmSync(metadata);
     }
+    // A directory replacement must not turn a linked source or a Git
+    // submodule entry into an ordinary directory.
+    rmSync(join(root, "expanded"), { recursive: true });
+    symlinkSync(join(root, "modules"), join(root, "expanded"), "dir");
+    assert.throws(() => stagePackage(root, join(temp, "linked")), /ordinary source files/);
+    rmSync(join(root, "expanded"));
+    mkdirSync(join(root, "gitlink"));
+    git("update-index", "--add", "--cacheinfo", "160000,1111111111111111111111111111111111111111,gitlink");
+    assert.throws(() => stagePackage(root, join(temp, "gitlink")), /ordinary source files/);
   } finally { rmSync(temp, { recursive: true, force: true }); }
 });
 
