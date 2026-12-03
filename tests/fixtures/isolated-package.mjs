@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 function gitPaths(root, args) {
@@ -11,6 +11,7 @@ function gitPaths(root, args) {
 // layout without copying their contents. Generated/private directories are
 // outside the supported input contract.
 export function stagePackage(root, destination) {
+  root = realpathSync(root);
   const ignored = gitPaths(root, ["--others", "--ignored", "--exclude-standard", "--",
     ":(glob)*.ts", ":(glob)*.json", ":(glob)*.md", ".npmignore", ".npmrc",
     "modules/", "ui/", "examples/", "skills/", "scripts/", "docs/router-api.md"]);
@@ -23,7 +24,7 @@ export function stagePackage(root, destination) {
     let stat;
     try { stat = lstatSync(source); }
     catch (error) { if (error.code === "ENOENT") continue; throw error; }
-    if (!stat.isFile()) throw new Error("Package isolation requires ordinary source files; use a separate clean worktree.");
+    if (!stat.isFile() || realpathSync(source) !== source) throw new Error("Package isolation requires ordinary source files; use a separate clean worktree.");
     const target = join(destination, file);
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(source, target);
