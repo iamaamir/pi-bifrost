@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { after, before, describe, it } from "node:test";
-import { acquirePackLock } from "../fixtures/pack-lock.mjs";
+import { assertDependencyPackReadOnly, packIsolated, packageCommand, removePackageScope } from "../fixtures/isolated-package.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const PI = join(ROOT, "node_modules", ".bin", "pi");
@@ -387,18 +386,7 @@ function installPackedRouter() {
   temporary.push(temp);
   const cache = join(temp, "npm-cache");
   const consumer = join(temp, "consumer");
-  // The root npm pack runs prepack and rewrites the shared dist/router that
-  // the parallel lane's router-build gate and package tests also touch; the
-  // shared pack lock keeps build and pack from overlapping across lanes.
-  const releasePackLock = acquirePackLock(ROOT, { timeoutMs: 300_000 });
-  let packed;
-  try {
-    packed = JSON.parse(execFileSync("npm", ["pack", "--json", "--cache", cache, "--pack-destination", temp], {
-      cwd: ROOT, encoding: "utf8", timeout: 90_000,
-    }))[0];
-  } finally {
-    releasePackLock();
-  }
+  const packed = packIsolated(ROOT, temp, cache, temp, 90_000);
   // Pack the runtime dependency closure from the local install so the offline
   // consumer install never needs the registry.
   const dependencyTarballs = [];
@@ -409,14 +397,16 @@ function installPackedRouter() {
     if (seen.has(name)) continue;
     seen.add(name);
     const directory = join(ROOT, "node_modules", ...name.split("/"));
-    for (const dependency of Object.keys(JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).dependencies ?? {})) queue.push(dependency);
-    const dependencyPacked = JSON.parse(execFileSync("npm", ["pack", "--json", "--cache", cache, "--pack-destination", temp, directory], {
+    const manifest = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
+    assertDependencyPackReadOnly(manifest);
+    for (const dependency of Object.keys(manifest.dependencies ?? {})) queue.push(dependency);
+    const dependencyPacked = JSON.parse(packageCommand(temp, ["pack", "--json", "--offline", "--cache", cache, "--pack-destination", temp, directory], {
       encoding: "utf8", timeout: 90_000,
   }))[0];
     dependencyTarballs.push(join(temp, dependencyPacked.filename));
   }
   mkdirSync(consumer);
-  execFileSync("npm", ["install", "--prefix", consumer, "--cache", cache, "--offline", "--ignore-scripts",
+  packageCommand(temp, ["install", "--prefix", consumer, "--cache", cache, "--offline", "--ignore-scripts",
     "--legacy-peer-deps", "--no-audit", "--no-fund", ...dependencyTarballs, join(temp, packed.filename)], {
     cwd: consumer, encoding: "utf8", stdio: "pipe", timeout: 90_000,
   });
@@ -456,7 +446,7 @@ describe("runtime, preview, and installed router semantic parity", { concurrency
       server.kill("SIGTERM");
       await new Promise((resolve) => server.once("close", resolve));
     }
-    for (const path of temporary) rmSync(path, { recursive: true, force: true });
+    for (const path of temporary) removePackageScope(path);
   });
 
   it("keeps selected, excluded, fallback, and no-route decisions aligned across all three surfaces", async () => {
