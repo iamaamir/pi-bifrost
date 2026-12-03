@@ -1,8 +1,8 @@
 // Cleanup coverage for the PTY smoke harness. The capture's owned process
 // group must be stopped before its fixture is removed, and any group that
 // cannot be verified must keep the fixture. Each case drives the real helpers
-// in `scripts/ui-smoke.py` with real processes; nothing here needs Pillow, Pi,
-// or the fake provider.
+// in `scripts/ui-smoke.py` with real processes. The provider controls also
+// start the shipped fake server; none of these cases needs Pillow or Pi.
 //
 // Ownership rules this suite follows itself: teardown never signals a marker
 // PID. In-group children are stopped through the production anchor, and the
@@ -959,13 +959,30 @@ try:
     assert ui.retire_reader(thread, stop), "quiet retained slave must not prevent retirement"
     assert not thread.is_alive()
     assert not closed(master)
-    # Fill the input queue without a consumer; a cancelled write must not hang.
-    cancel.set()
+    # Fill a nonblocking descriptor with no consumer. The same bounded send
+    # helper used by the PTY must observe cancellation while waiting to write.
+    blocked_read, blocked_write = os.pipe()
+    os.set_blocking(blocked_write, False)
     try:
-        ui.send(master, "not admitted", cancel=cancel)
-        raise AssertionError("cancelled write succeeded")
-    except RuntimeError as error:
-        assert "cancelled" in str(error)
+        while True:
+            try:
+                os.write(blocked_write, b"x" * 4096)
+            except BlockingIOError:
+                break
+        timer = threading.Timer(0.1, cancel.set)
+        timer.start()
+        try:
+            try:
+                ui.send(blocked_write, "not admitted", cancel=cancel)
+                raise AssertionError("cancelled write succeeded")
+            except RuntimeError as error:
+                assert "cancelled" in str(error)
+        finally:
+            timer.cancel()
+            timer.join()
+    finally:
+        os.close(blocked_read)
+        os.close(blocked_write)
     os.close(master)
     master = None
     read_fd, write_fd = os.pipe()
@@ -989,6 +1006,7 @@ with tempfile.TemporaryDirectory(prefix="ui-provider-readiness-") as directory:
     server = root / "fake.mjs"
     original = ui.FAKE_SERVER
     real_popen = ui.subprocess.Popen
+    real_read = os.read
     children = []
     def record(*args, **kwargs):
         child = real_popen(*args, **kwargs)
@@ -1005,18 +1023,22 @@ with tempfile.TemporaryDirectory(prefix="ui-provider-readiness-") as directory:
             pass
         server.write_text('process.stdout.write("{");setInterval(()=>{},1000);')
         cancel = threading.Event()
-        timer = threading.Timer(0.5, cancel.set)
-        timer.start()
+        saw_partial = []
+        def read_then_cancel(fd, size):
+            data = real_read(fd, size)
+            if data == b"{" and fd == children[-1].stdout.fileno():
+                saw_partial.append(True)
+                cancel.set()
+            return data
+        os.read = read_then_cancel
         try:
-            try:
-                ui.start_fake_provider(root, cancel)
-                raise AssertionError("partial readiness accepted")
-            except RuntimeError as error:
-                assert "cancelled" in str(error)
-        finally:
-            timer.cancel()
-            timer.join()
+            ui.start_fake_provider(root, cancel)
+            raise AssertionError("partial readiness accepted")
+        except RuntimeError as error:
+            assert "cancelled" in str(error)
+        assert saw_partial == [True]
     finally:
+        os.read = real_read
         ui.FAKE_SERVER = original
         ui.subprocess.Popen = real_popen
         for child in children:
