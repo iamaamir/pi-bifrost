@@ -20,10 +20,12 @@ import {
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   CONFIG_DIR_NAME,
+  DynamicBorder,
   ModelSelectorComponent,
   getAgentDir,
   type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
+import { Container, SelectList, Text, type SelectItem, visibleWidth } from "@earendil-works/pi-tui";
 import { createHash } from "node:crypto";
 import { initClassifierSummary, initSavePreviewLines, initSaveSummary, initSummaryPanel } from "./ui/init-save-summary.ts";
 import { classifierStatusPanel, type ClassifierBackendFacts, type ClassifierStatusFacts } from "./ui/classifier-status.ts";
@@ -4376,6 +4378,52 @@ function persistBootstrapConfig(
   return true;
 }
 
+async function selectPiNativeClassifierModel(
+  ctx: ExtensionContext,
+  models: SelectItem[],
+): Promise<string | undefined> {
+  return ctx.ui.custom<string | undefined>((tui, theme, _keybindings, done) => {
+    const container = new Container();
+    container.addChild(new DynamicBorder((text) => theme.fg("border", text)));
+    container.addChild(new Text(theme.fg("accent", theme.bold("Select classifier model"))));
+    container.addChild(new Text(theme.fg(
+      "warning",
+      "Auto-pick sends prompts to first available classifier; availability/order can change which provider receives them.",
+    )));
+    const list = new SelectList(models, Math.min(models.length, 10), {
+      selectedPrefix: (text) => theme.fg("accent", text),
+      selectedText: (text) => theme.fg("accent", text),
+      description: (text) => theme.fg("muted", text),
+      scrollInfo: (text) => theme.fg("dim", text),
+      noMatch: (text) => theme.fg("warning", text),
+    });
+    const selectedDetail = new Text();
+    list.onSelectionChange = (item) => selectedDetail.setText(`Selected model: ${item.value}`);
+    list.onSelect = (item) => done(item.value);
+    list.onCancel = () => done(undefined);
+    container.addChild(list);
+    container.addChild(selectedDetail);
+    container.addChild(new Text(theme.fg("muted", "↑↓ navigate · enter select · esc cancel")));
+    container.addChild(new DynamicBorder((text) => theme.fg("border", text)));
+    return {
+      render: (width: number) => {
+        const selected = list.getSelectedItem();
+        selectedDetail.setText(
+          selected && selected.value && visibleWidth(selected.value) > width - 4
+            ? `Selected model: ${selected.value}`
+            : "",
+        );
+        return container.render(width);
+      },
+      invalidate: () => container.invalidate(),
+      handleInput(data: string) {
+        list.handleInput(data);
+        tui.requestRender();
+      },
+    };
+  });
+}
+
 async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState): Promise<void> {
   if (!ctx.hasUI) {
     log(ctx, "Choose classifier backend in Pi UI: prompt, typesafe, or pi-native", "warning");
@@ -4428,7 +4476,7 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
   }
   let selectedPiNativeModel: string | null | undefined;
   if (backend === CLASSIFIER_BACKEND_IDS.piNative) {
-    let catalogModels: string[] = [];
+    let catalogModels: string[] | undefined;
     try {
       catalogModels = (await ctx.modelRegistry.getAvailableOfType("classifier")).map(
         (model) => `${model.provider}/${model.id}`,
@@ -4436,24 +4484,24 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
     } catch {
       log(
         ctx,
-        "Pi classifier catalog unavailable; Auto-pick may fail. Check provider credentials before use.",
+        "Pi classifier catalog could not be loaded; Auto-pick availability is unknown. Restore catalog access and retry /bifrost classifier.",
         "warning",
       );
     }
-    if (catalogModels.length === 0) {
+    if (catalogModels?.length === 0) {
       log(
         ctx,
-        "No classifier available now; run /login or check provider credentials before use.",
+        "Pi classifier catalog loaded but has no available models; sign in or check provider access.",
         "warning",
       );
     }
-    log(ctx, "Auto-pick uses the first available classifier; its provider can change.");
-    const picked = await ctx.ui.select("Select classifier model", [
-      "Auto-pick",
-      ...catalogModels,
-    ]);
-    if (!picked) return;
-    selectedPiNativeModel = picked === "Auto-pick" ? null : picked;
+    const options: SelectItem[] = [
+      { value: "", label: "Auto-pick", description: "Use first available classifier" },
+      ...(catalogModels ?? []).map((model) => ({ value: model, label: model })),
+    ];
+    const picked = await selectPiNativeClassifierModel(ctx, options);
+    if (picked === undefined) return;
+    selectedPiNativeModel = picked || null;
   }
   const path = join(process.cwd(), CONFIG_DIR_NAME, "bifrost.json");
   let current: Record<string, unknown> = {};

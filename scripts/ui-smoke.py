@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import fcntl
+import http.client
 import json
 import os
 import pty
 import re
 import select
 import shutil
-import signal
 import struct
 import subprocess
 import sys
@@ -16,13 +16,12 @@ import tempfile
 import termios
 import threading
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Iterable, Sequence
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "screenshots" / "ui-smoke"
@@ -461,22 +460,37 @@ def stop_process(proc: subprocess.Popen[str]) -> None:
         proc.wait(timeout=2)
 
 
-def fake_stats(port: int) -> dict[str, object]:
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}/_stats", timeout=1) as response:
-        return json.loads(response.read())
+def fake_stats(port: int) -> dict[str, Any]:
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        connection.request("GET", "/_stats")
+        response = connection.getresponse()
+        if response.status != 200:
+            raise OSError(f"fake provider stats returned HTTP {response.status}")
+        payload = json.loads(response.read())
+    finally:
+        connection.close()
+    if not isinstance(payload, dict):
+        raise ValueError("fake provider stats returned a non-object")
+    return payload
 
 
 def set_generation_gate(port: int, action: str, model: str) -> None:
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/_generation-gate/{action}?model={model}", method="POST",
-    )
-    with urllib.request.urlopen(request, timeout=2) as response:
+    path = f"/_generation-gate/{action}?{urlencode({'model': model})}"
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        connection.request("POST", path)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise OSError(f"fake provider gate returned HTTP {response.status}")
         result = json.loads(response.read())
-    if result.get("held") != (action == "hold"):
+    finally:
+        connection.close()
+    if not isinstance(result, dict) or result.get("held") != (action == "hold"):
         raise AssertionError(f"generation gate did not {action} {model}: {result}")
 
 
-def wait_for_model_attempts(port: int, before: dict[str, int], models: tuple[str, ...], timeout: float = 25.0) -> None:
+def wait_for_model_attempts(port: int, before: dict[str, int], models: Sequence[str], timeout: float = 25.0) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
@@ -484,7 +498,7 @@ def wait_for_model_attempts(port: int, before: dict[str, int], models: tuple[str
             attempts = stats.get("attempts", {})
             if isinstance(attempts, dict) and all(int(attempts.get(model, 0)) > before.get(model, 0) for model in models):
                 return
-        except (OSError, urllib.error.URLError, ValueError):
+        except (OSError, http.client.HTTPException, ValueError):
             pass
         time.sleep(0.1)
     raise TimeoutError(f"expected bounded fake-provider requests were not observed for {', '.join(models)}")
@@ -512,7 +526,7 @@ def wait_for_provider_request(port: int, provider: str, model: str, timeout: flo
                 for request in requests
             ):
                 return
-        except (OSError, urllib.error.URLError, ValueError):
+        except (OSError, http.client.HTTPException, ValueError):
             pass
         time.sleep(0.1)
     raise TimeoutError(f"expected request to {provider}/{model} was not observed")
@@ -1312,7 +1326,7 @@ def capture(
             visible = " ".join(" ".join(screen.lines()).split())
             if not re.search(r"abort|cancel", visible, re.IGNORECASE):
                 raise AssertionError(f"cancelled native recovery did not show a stop: {visible}")
-            if "No further automatic retry was sent" in text:
+            if "No further automatic retry was sent" in visible:
                 raise AssertionError("cancelled alternate reported a contradictory stop or a reply")
 
         if name == "native-failover-success":
@@ -1423,6 +1437,8 @@ def capture(
             step_errors.append(error)
         try:
             if capture is not None and native_cancel:
+                if FAKE_PORT is None:
+                    raise RuntimeError("fake provider port unavailable during cancellation cleanup")
                 set_generation_gate(FAKE_PORT, "release", "healthy")
         except Exception as error:  # noqa: BLE001 - reported with the capture result
             step_errors.append(error)
@@ -1752,9 +1768,11 @@ def main() -> int:
                 # when no renderer line wrapped it. Renderer width is asserted
                 # in tests/classifier-status.test.ts, before terminal replay.
             if name == "classifier-auto-pick-empty":
-                picker_text = (OUT / "classifier-auto-pick-empty.txt").read_text(errors="ignore")
-                if "Select classifier model" not in picker_text or "Auto-pick" not in picker_text:
-                        raise AssertionError(f"native classifier picker did not show Auto-pick: {picker_text}")
+                picker_text = " ".join((OUT / "classifier-auto-pick-empty.txt").read_text(errors="ignore").split())
+                if any(required not in picker_text for required in (
+                    "Select classifier model", "Auto-pick", "availability/order can change which provider receives them",
+                )):
+                    raise AssertionError(f"native classifier picker did not show the Auto-pick provider warning: {picker_text}")
             if name == "classifier-picker":
                 picker_text = (OUT / "classifier-picker.txt").read_text(errors="ignore")
                 if "Classifier backend" not in picker_text or "prompt — choose a Pi model" not in picker_text:
