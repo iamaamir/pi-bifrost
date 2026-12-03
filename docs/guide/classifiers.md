@@ -2,9 +2,9 @@
 
 [Guide index](index.md) · [Getting started](getting-started.md) · [Troubleshooting](troubleshooting.md)
 
-A classifier is optional and enabled by default. `classifier.enabled` sets its durable default. `/bifrost classifier on|off` changes only the current Pi session. The command changes this session only. After restart, Bifrost uses the configured default. Regex rules and the configured default tier can route without an extra classification call. On a local-cache miss, an enabled classifier can receive the current prompt.
+A classifier is optional and enabled by default. `classifier.enabled` sets its durable default. `/bifrost classifier on|off` changes only the current Pi session. The command changes this session only. After restart, Bifrost uses the configured default. Regular expression rules and the configured default tier can route without an extra classification call. On a local-cache miss, an enabled classifier can receive the current prompt.
 
-`/bifrost init` detects a classifier backend. If the prompt backend needs a model, init selects a probe-verified available chat model when probe results are available. First-use setup can use a provisional chat model while its background probe runs. Run `/bifrost classifier` when you want to change the backend or model. Run `/bifrost classifier off` to disable the extra call for this session; the configured file stays unchanged. Set `classifier.enabled` to `false` for a durable rules/default-only policy.
+`/bifrost init` detects a classifier backend. If the prompt backend needs a model, init selects a probe-verified available chat model when probe results are available. First-use setup can use a provisional chat model while its background probe runs. Run `/bifrost classifier` when you want to change the backend or model. Run `/bifrost classifier off` to turn off the extra call for this session; the configured file stays unchanged. Set `classifier.enabled` to `false` for a durable rules/default-only policy.
 
 Classifiers resolve **tiers**. Model pools, reliability filtering, and strategies choose the exact provider model.
 
@@ -20,7 +20,7 @@ Old runtime state can contain `classifierEnabled`. If it conflicts with config, 
 
 If runtime state is malformed or unreadable, classification stays paused even after a session choice. Back up and repair `.pi/bifrost-state.json` as a JSON object, preserve unrelated fields, then run `/bifrost reload`.
 
-Bifrost validates criteria shape for every backend and requires complete criteria for an enabled direct backend. If an active direct backend has invalid settings, Bifrost reports the errors and makes no classifier request. An explicit or auto-detected backend fails closed instead of switching to prompt classification.
+Bifrost validates criteria shape for every backend and requires complete criteria for an enabled direct backend. If an active direct backend has invalid settings, Bifrost reports the errors and makes no classifier request. An explicitly configured or automatically detected backend fails closed instead of switching to prompt classification.
 
 ## Prompt classifier
 
@@ -38,9 +38,9 @@ The prompt backend asks a configured Pi model to return one tier name. In `.pi/b
 
 Prompt classification adds model tokens and latency on cache misses. Successful results may enter Bifrost's local classification cache.
 
-If prompt classification fails or returns an unknown tier, Bifrost continues through configured fallback, regex rules, and default tier behavior.
+If prompt classification fails or returns an unknown tier, Bifrost continues through configured fallback, regular expression rules, and default tier behavior.
 
-Set `classifier.totalTimeoutMs` to an integer from `1` to `60000` to cap all external classifier work for one classification, including direct backends, retries, and prompt fallback. When the budget expires, Bifrost stops further classifier calls and continues with local regex/default routing. Cancelling the caller stops classification and routing. If you omit this option, each backend keeps its existing timeout and retry budget.
+Set `classifier.totalTimeoutMs` to an integer from `1` to `60000` to cap all external classifier work for one classification, including direct backends, retries, and prompt fallback. When the budget expires, Bifrost stops further classifier calls and continues with local regular expression and default-tier routing. Cancelling the caller stops classification and routing. If you omit this option, each backend keeps its existing timeout and retry budget.
 
 ```json
 {
