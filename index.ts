@@ -63,7 +63,7 @@ import {
 } from "./routing.ts";
 import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
 import { reconcileComposedEconomics } from "./economic-composition.ts";
-import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence } from "./runtime-allowance-composition.ts";
+import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence, describeAllowanceScopes, recordAllowanceAttempt } from "./runtime-allowance-composition.ts";
 import { retireRuntimeEconomicEvidence } from "./modules/economics/publication.ts";
 import { isRuntimeEconomicSource, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
 import { emptyEconomicSnapshot, evaluateReserves, hasHardEconomicAdmission } from "./economic-signals.ts";
@@ -1143,11 +1143,18 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     if (!allowanceObserver) allowanceDiagnostic("allowance.observer_fault");
   }
   function assessAllowanceRules(ctx: ExtensionContext): void {
-    dimoutObservations.assess(ctx, state.configGeneration ?? 0, state.economicPolicy, state.economicSnapshot, state.dimoutPolicy);
+    try {
+      const policy = state.economicPolicy;
+      if (!policy || !state.dimoutPolicy?.enabled) return;
+      const diagnostics = describeAllowanceScopes(policy, state.dimoutPolicy, state.economicDiagnostics ?? [], allowanceObserver?.supportsProvider);
+      state.economicDiagnostics = diagnostics;
+      dimoutObservations.assess(ctx, state.configGeneration ?? 0, policy, state.economicSnapshot, state.dimoutPolicy, (scopeRef) =>
+        diagnostics.find((item) => item.scopeRef === scopeRef && item.code.startsWith("allowance.scope_"))?.code
+        ?? diagnostics.find((item) => item.scopeRef === scopeRef && item.code.startsWith("allowance."))?.code);
+    } catch { /* Optional acquisition diagnostics cannot interrupt routing. */ }
   }
-  function allowanceDiagnostic(code: string): void {
-    state.economicDiagnostics = [...(state.economicDiagnostics ?? []).filter((item) => !item.code.startsWith("allowance.")),
-      { code, severity: "warning", repair: "Check the supported allowance binding and foreground turn, or use valid manual allowance facts." }];
+  function allowanceDiagnostic(code: string | undefined, provider?: string): void {
+    state.economicDiagnostics = recordAllowanceAttempt(state.economicPolicy, state.dimoutPolicy, state.economicDiagnostics ?? [], code, provider);
   }
 
   pi.on("turn_start", (event, ctx) => {
@@ -1162,10 +1169,16 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     if (!observation || !state.dimoutPolicy?.enabled) return;
     try {
       if ("reason" in observation) {
-        allowanceDiagnostic(observation.reason);
+        allowanceDiagnostic(observation.reason, observation.provider);
+        assessAllowanceRules(ctx);
         return;
       }
-      if (!observation.windows.length || !state.economicSnapshot || !state.economicPolicy) return;
+      if (!observation.windows.length) {
+        allowanceDiagnostic("allowance.metadata_unavailable", observation.binding.provider);
+        assessAllowanceRules(ctx);
+        return;
+      }
+      if (!state.economicSnapshot || !state.economicPolicy) return;
       const policy = registerDimoutRuntimeSources(state.economicPolicy, state.dimoutPolicy, observation.binding);
       if (!policy) return;
       const result = publishDimoutRuntimeEvidence(state.economicSnapshot, policy,
@@ -1173,8 +1186,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       if (result.accepted) {
         state.economicPolicy = policy;
         state.economicSnapshot = result.snapshot;
-        state.economicDiagnostics = state.economicDiagnostics?.filter((item) => !item.code.startsWith("allowance."));
-      } else allowanceDiagnostic("allowance.publication_unavailable");
+        allowanceDiagnostic(undefined, observation.binding.provider);
+      } else allowanceDiagnostic("allowance.publication_unavailable", observation.binding.provider);
       assessAllowanceRules(ctx);
     } catch { allowanceDiagnostic("allowance.observer_fault"); }
   });

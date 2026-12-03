@@ -219,7 +219,7 @@ export function createDimoutObservations(now = Date.now) {
     } catch { /* Observations must not stop routing. */ }
   }
 
-  function assess(ctx: ObservationContext, generation: number, policy: ReservePolicy | undefined, snapshot: EconomicSnapshot | undefined, dimout: DimoutPolicy | undefined): void {
+  function assess(ctx: ObservationContext, generation: number, policy: ReservePolicy | undefined, snapshot: EconomicSnapshot | undefined, dimout: DimoutPolicy | undefined, acquisitionReason?: (scopeRef: string) => string | undefined): void {
     try {
       if (!policy || !snapshot || !dimout?.enabled) return;
       const state = session(ctx.sessionManager, ctx.sessionManager.getSessionId(), generation);
@@ -227,15 +227,16 @@ export function createDimoutObservations(now = Date.now) {
       for (const tier of state.rules.keys()) if (!configured.has(tier)) state.rules.delete(tier);
       for (const [tier, rule] of Object.entries(dimout.tiers).slice(0, MAX_DIMOUT_RULES)) {
         const fact = assessDimoutRule({ policy, snapshot, now: now() }, rule);
-        assessTier(ctx, state, tier, fact);
+        assessTier(ctx, state, tier, fact, acquisitionReason?.(rule.scopeRef));
       }
     } catch { /* Evidence presentation grants no routing authority. */ }
   }
 
-  function assessTier(ctx: ObservationContext, state: SessionState, tier: string, fact: DimoutFactAssessment): void {
+  function assessTier(ctx: ObservationContext, state: SessionState, tier: string, fact: DimoutFactAssessment, acquisitionReason?: string): void {
     const prior = state.rules.get(tier);
     const inactive = fact.state === "inactive";
-    const next = { tier, state: fact.state, reason: fact.reason, windowIds: fact.windowIds, notified: inactive && prior?.notified === true };
+    const reason = inactive && fact.reason === "missing_fact" ? acquisitionReason ?? fact.reason : fact.reason;
+    const next = { tier, state: fact.state, reason, windowIds: fact.windowIds, notified: inactive && prior?.notified === true };
     state.rules.set(tier, next);
     notifyInactiveRule(ctx, next);
     if (inactive || fact.state === "healthy") {

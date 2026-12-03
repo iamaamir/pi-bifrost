@@ -262,9 +262,13 @@ it("D451 current per-rule inactivity, manual fallback, expiry and notification f
   assert.ok(parsed.valid);
   const policy = registerDimoutRuntimeSources(base, parsed.policy, { provider: "openai-codex", expectedWindowIds: ["5h", "weekly"] })!;
   let snapshot = emptyEconomicSnapshot();
-  const assess = () => state.assess(ctx, 1, policy, snapshot, parsed.policy);
+  const assess = () => state.assess(ctx, 1, policy, snapshot, parsed.policy,
+    (scopeRef) => scopeRef === "unsupported" ? "allowance.scope_unsupported" : undefined);
   for (let i = 0; i < 100; i++) assess();
   assert.equal(notices.length, 4, "one per rule, not one global scope latch or one per attempt");
+  assert.match(notices.find((notice) => notice.includes("for custom:")) ?? "", /allowance\.scope_unsupported/);
+  assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "any")?.reason, "missing_fact");
+  assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "custom")?.reason, "allowance.scope_unsupported");
   const source = policy.sources.find((entry) => entry.id !== "manual")!;
   const fact = { id: "5h", period: { id: "synthetic", sequence: 1 }, unit: "ratio" as const, remaining: 0.2 };
   snapshot = publishSparseEconomicEvidence(snapshot, policy, { sourceId: source.id, scopeRef: "quota", billing: "unknown", observedAt: 1000, expiresAt: 2000, revision: 1, windows: [fact] }).snapshot;

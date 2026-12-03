@@ -278,7 +278,8 @@ async function assertUnsupported(f) {
     if (process.env.D451_DISTINCT_HOST || process.env.D451_HOST_MODULE) {
         assert.equal(f.requests.filter(x => x.kind === 'generation').length, 1, 'distinct host actually executes foreground generation');
         assert.equal(evidence(f, f.operations.at(-1)).success, true, 'distinct host foreground succeeds without automatic publication');
-        assert.equal(report.economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.attribution_unavailable');
+        assert.equal(report.economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.unsupported_host');
+        assert.equal(report.economics.diagnostics.find(x => x.code === 'allowance.unsupported_host')?.scope, 'quota');
     }
     console.log('R2_UNSUPPORTED', process.env.D451_SCOPE || (process.env.D451_UNSUPPORTED_ORIGIN ? 'origin' : 'version'));
 }

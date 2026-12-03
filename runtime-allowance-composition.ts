@@ -2,7 +2,7 @@ import { publishReportedAllowance, type ReportedAllowanceWindow } from "./module
 import { matchScope, type DispatchScope } from "./modules/economics/scope.ts";
 import type { DimoutPolicy } from "./modules/dimout/configuration.ts";
 import { runtimeEconomicSource, isRuntimeEconomicSource, runtimeAllowanceBinding } from "./modules/economics/immutability.ts";
-import type { PublishObservationResult, EconomicSnapshot, EconomicSource, ReservePolicy, RuntimeAllowanceBinding } from "./modules/economics/contracts.ts";
+import type { PublishObservationResult, EconomicSnapshot, EconomicSource, ReservePolicy, RuntimeAllowanceBinding, EconomicDiagnostic } from "./modules/economics/contracts.ts";
 import { validateEconomicEvidencePolicy } from "./modules/economics/policy-validation.ts";
 
 /** Runtime sources have no authored names or consumer authority. */
@@ -50,9 +50,26 @@ function isProviderScope(policy: ReservePolicy, scopeRef: string, provider: stri
   return scope?.kind === "provider" && scope.provider === provider;
 }
 
+function hasRuntimeSource(sources: readonly EconomicSource[], scopeRef: string): boolean {
+  return sources.some((source) => source.scopeRef === scopeRef && isRuntimeEconomicSource(source));
+}
+
+function registrationBlocker(policy: ReservePolicy, sources: readonly EconomicSource[], scopeRef: string): string | undefined {
+  if (hasOtherEconomicConsumers(policy)) return "allowance.scope_mixed_consumers";
+  if (Object.hasOwn(policy.sourceOrder ?? {}, scopeRef)) return "allowance.scope_explicit_source_order";
+  if (sources.length >= 16 && !hasRuntimeSource(sources, scopeRef)) return "allowance.scope_source_capacity";
+}
+
+/** Explain known configuration limits, not whether a future response contains allowance data. */
+export function runtimeAllowanceScopeBlocker(policy: ReservePolicy, scopeRef: string, supportsProvider: (provider: string) => boolean): string | undefined {
+  const scope = policy.scopes[scopeRef];
+  if (scope?.kind !== "provider" || !supportsProvider(scope.provider)) return "allowance.scope_unsupported";
+  return registrationBlocker(policy, policy.sources, scopeRef);
+}
+
 function canRegisterRuntimeSource(policy: ReservePolicy, sources: readonly EconomicSource[], scopeRef: string, provider: string): boolean {
-  if (!isProviderScope(policy, scopeRef, provider) || Object.hasOwn(policy.sourceOrder ?? {}, scopeRef) || sources.length >= 16) return false;
-  return !sources.some((source) => source.scopeRef === scopeRef && isRuntimeEconomicSource(source));
+  return isProviderScope(policy, scopeRef, provider) && !registrationBlocker(policy, sources, scopeRef)
+    && !hasRuntimeSource(sources, scopeRef);
 }
 
 function unusedRuntimeSourceId(sources: readonly EconomicSource[]): string {
@@ -65,4 +82,34 @@ function runtimeSourceMatchesDispatch(policy: ReservePolicy, source: EconomicSou
   const binding = runtimeAllowanceBinding(source);
   if (!binding || binding.provider !== dispatch.provider || !isProviderScope(policy, source.scopeRef, binding.provider)) return false;
   return matchScope(policy.scopes[source.scopeRef]!, dispatch, { accountDispatch: false }) === true;
+}
+
+function allowanceScopes(dimout: DimoutPolicy | undefined): string[] {
+  return [...new Set(Object.values(dimout?.tiers ?? {}).map((rule) => rule.scopeRef))];
+}
+
+function allowanceWarning(code: string, scopeRef?: string): EconomicDiagnostic {
+  return { code, severity: "warning", repair: "Check the supported allowance binding and foreground turn, or use valid manual allowance facts.", ...(scopeRef === undefined ? {} : { scopeRef }) };
+}
+
+/** Current configuration limits. Preserve the latest attempted acquisition diagnostic for each affected scope. */
+export function describeAllowanceScopes(policy: ReservePolicy, dimout: DimoutPolicy, diagnostics: readonly EconomicDiagnostic[], supportsProvider?: (provider: string) => boolean): readonly EconomicDiagnostic[] {
+  const existing = diagnostics.filter((item) => !item.code.startsWith("allowance.scope_"));
+  const blockers = allowanceScopes(dimout).flatMap((scopeRef) => {
+    const code = supportsProvider ? runtimeAllowanceScopeBlocker(policy, scopeRef, supportsProvider) : "allowance.scope_observer_fault";
+    return code ? [allowanceWarning(code, scopeRef)] : [];
+  });
+  return [...existing, ...blockers];
+}
+
+/** A terminal attempt may explain a scope but never establishes a quota fact. No separate diagnostic store. */
+export function recordAllowanceAttempt(policy: ReservePolicy | undefined, dimout: DimoutPolicy | undefined, diagnostics: readonly EconomicDiagnostic[], code: string | undefined, provider?: string): readonly EconomicDiagnostic[] {
+  const scopes = provider === undefined ? [undefined] : allowanceScopes(dimout).filter((scopeRef) => {
+    const scope = policy?.scopes[scopeRef];
+    return scope?.kind === "provider" && scope.provider === provider;
+  });
+  if (!scopes.length) return diagnostics;
+  const retained = diagnostics.filter((item) => !item.code.startsWith("allowance.") ||
+    (item.scopeRef !== undefined && !scopes.includes(item.scopeRef)));
+  return code ? [...scopes.map((scopeRef) => allowanceWarning(code, scopeRef)), ...retained] : retained;
 }

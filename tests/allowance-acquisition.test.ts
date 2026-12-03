@@ -3,7 +3,7 @@ import { it } from "node:test";
 import type { ExtensionAPI, ExtensionContext, AfterProviderResponseEvent, ProviderStreamEvent, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { codexAllowance } from "../modules/allowance-acquisition/pi/codex.ts";
 import { createAllowanceObserver, settledUniqueResponse, type AllowanceCapability } from "../modules/allowance-acquisition/pi/observer.ts";
-import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence } from "../runtime-allowance-composition.ts";
+import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence, runtimeAllowanceScopeBlocker, describeAllowanceScopes, recordAllowanceAttempt } from "../runtime-allowance-composition.ts";
 import { emptyEconomicSnapshot, retireRuntimeEconomicEvidence } from "../modules/economics/publication.ts";
 import { retireRuntimeEconomicSource } from "../modules/economics/immutability.ts";
 import type { ReservePolicy } from "../modules/economics/contracts.ts";
@@ -108,10 +108,36 @@ it("coverage comes from the capability, not a fixed window list or runtime prove
 it("second capability cannot use foreign headers, unsupported host, ambiguous response or retired operation", () => {
   for (const options of [{ unsupported: true }, { duplicate: true }, { status: 200 }]) {
     const result = collect(fixtureCapability, { "x-fixture-day": "0.1" }, options);
-    assert.deepEqual(result, { reason: "allowance.attribution_unavailable" });
+    assert.deepEqual(result, { reason: options.unsupported ? "allowance.unsupported_host" : "allowance.attribution_unavailable", provider: "fixture-beta" });
   }
   assert.equal(collect(fixtureCapability, { "x-fixture-day": "0.1" }, { retired: true }), undefined);
   const result = collect(fixtureCapability, { "x-codex-primary-used-percent": "99" });
   assert.ok(result && !("reason" in result));
   assert.deepEqual(result.windows, []);
+});
+
+it("acquisition configuration diagnostics distinguish unsupported scope, mixed consumers and authored order from unknown evidence", () => {
+  const supports = (provider: string) => provider === "fixture-beta";
+  assert.equal(runtimeAllowanceScopeBlocker(base, "beta", supports), undefined);
+  assert.equal(runtimeAllowanceScopeBlocker(base, "codex", supports), "allowance.scope_unsupported");
+  assert.equal(runtimeAllowanceScopeBlocker({ ...base, sourceOrder: { beta: [] } }, "beta", supports), "allowance.scope_explicit_source_order");
+  assert.equal(runtimeAllowanceScopeBlocker({ ...base, preference: { billingClass: "subscription" } }, "beta", supports), "allowance.scope_mixed_consumers");
+  const full = { ...base, sources: Array.from({ length: 16 }, (_, i) => ({ id: `manual-${i}`, scopeRef: "beta", authority: "declared" as const })) };
+  assert.equal(runtimeAllowanceScopeBlocker(full, "beta", supports), "allowance.scope_source_capacity");
+});
+
+it("acquisition attempts retain unrelated scope reasons, distinguish unknown metadata and never change facts", () => {
+  const dimout = policies();
+  const supports = (provider: string) => provider === "fixture-beta";
+  const initial = describeAllowanceScopes(base, dimout, [], supports);
+  assert.deepEqual(initial.map(({ code, scopeRef }) => ({ code, scopeRef })), [{ code: "allowance.scope_unsupported", scopeRef: "codex" }]);
+  const failed = recordAllowanceAttempt(base, dimout, initial, "allowance.metadata_unavailable", "fixture-beta");
+  assert.equal(failed.find((item) => item.scopeRef === "beta")?.code, "allowance.metadata_unavailable");
+  assert.equal(recordAllowanceAttempt(base, dimout, failed, "allowance.unsupported_provider", "foreign"), failed);
+  const unrelated = recordAllowanceAttempt(base, dimout, failed, "allowance.unsupported_provider", "openai-codex");
+  assert.equal(unrelated.find((item) => item.scopeRef === "beta")?.code, "allowance.metadata_unavailable");
+  const recovered = describeAllowanceScopes(base, dimout, recordAllowanceAttempt(base, dimout, unrelated, undefined, "fixture-beta"), supports);
+  assert.equal(recovered.some((item) => item.scopeRef === "beta"), false);
+  assert.equal(recovered.some((item) => item.scopeRef === "codex" && item.code === "allowance.scope_unsupported"), true);
+  assert.equal(base.sources.length, 0);
 });

@@ -29,7 +29,7 @@ type Observation = {
   binding: RuntimeAllowanceBinding; windows: readonly ReportedAllowanceWindow[];
   observedAt: number; dispatch: { provider: string; model: string };
 };
-type Result = Observation | { reason: string };
+type Result = Observation | { reason: string; provider?: string };
 
 function hostSupport(capability: AllowanceCapability, pi: ExtensionAPI, ctx: ExtensionContext): "supported" | "unsupported" | "fault" {
   try { return capability.supportsHost(pi, ctx) ? "supported" : "unsupported"; }
@@ -56,16 +56,17 @@ export function settledUniqueResponse(evidence: NativeAllowanceEvidence, event: 
 
 function finishOperation(operation: Operation, event: TurnEndEvent, ctx: ExtensionContext, capabilities: readonly AllowanceCapability[]): Result {
   const message = event.message;
-  if (operation.fault) return { reason: "allowance.observer_fault" };
   if (message.role !== "assistant") return { reason: "allowance.attribution_unavailable" };
-  const capability = capabilities.find((item) => item.binding.provider === message.provider);
-  if (!capability) return { reason: "allowance.attribution_unavailable" };
+  const provider = message.provider;
+  if (operation.fault) return { reason: "allowance.observer_fault", provider };
+  const capability = capabilities.find((item) => item.binding.provider === provider);
+  if (!capability) return { reason: "allowance.unsupported_provider", provider };
   const host = operation.host.get(capability);
-  if (host === "fault") return { reason: "allowance.observer_fault" };
-  if (host !== "supported") return { reason: "allowance.attribution_unavailable" };
+  if (host === "fault") return { reason: "allowance.observer_fault", provider };
+  if (host !== "supported") return { reason: "allowance.unsupported_host", provider };
   const headers = copyHeaders(operation.headers ?? {}, capability.headerNames);
   const reason = capability.qualify({ ...operation, headers }, event, ctx);
-  if (reason) return { reason };
+  if (reason) return { reason, provider };
   const observedAt = Date.now();
   return { binding: capability.binding, windows: capability.decode(headers, observedAt), observedAt,
     dispatch: { provider: message.provider, model: `${message.provider}/${message.model}` } };
@@ -78,6 +79,7 @@ export function createAllowanceObserver(pi: ExtensionAPI, capabilities: readonly
   const headerNames = [...new Set(capabilities.flatMap((item) => item.headerNames))];
   let operations = new WeakMap<ExtensionContext["sessionManager"], Operation>();
   return {
+    supportsProvider(provider: string): boolean { return providers.has(provider); },
     retire() { operations = new WeakMap(); },
     start(ctx: ExtensionContext, turnIndex: number, config: object, generation: number) {
       const operation: Operation = { config, generation, sessionId: "", turnIndex, host: new Map(), fault: false, responses: 0, streamMismatch: false };

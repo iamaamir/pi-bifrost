@@ -135,8 +135,9 @@ A pressure-only configuration can use `admission: []`.
 
 ### Dimout
 
-Use `economics.dimout.tiers[tier]` with `scopeRef`, `windowId` and exact
-`alternatives` from that tier. The defaults are enabled, threshold
+Use `economics.dimout.tiers[tier]` with `scopeRef` and exact `alternatives`
+from that tier. Omit `windowId` to consider all applicable verified windows.
+Set it only for an exact window selection. The defaults are enabled, threshold
 `remainingRatioAtOrBelow: 0.25` and `minimumAuthority: "declared"`; omit these
 unless the user needs different values. Optional `maxAgeMs` limits observation
 age. Preserve the existing `economics.mode` unless the user explicitly approves
@@ -160,11 +161,15 @@ suspends that window until a fresh sample after the prior reset. Local continuit
 markers are not provider billing-cycle identifiers. Mixed reserve or billing
 consumers do not receive automatic facts. Do not imply a live quota lookup.
 
-1. Inspect the real model inventory and the defining economics layer. Ask only
-   for missing actual allowance facts: the reading, when it was observed, and
-   its validity or reset details. Do not infer quota from catalog prices, model
-   names or subscription status.
-2. Use confirmed facts to derive timestamps and internal identifiers when
+1. Inspect the real model inventory and the defining economics layer. For
+   automatic Codex acquisition, use an explicit provider scope and the existing
+   Dimout rules without authored source order or mixed reserve/billing consumers.
+   For a new Dimout-only block, use empty `sources` and `admission` arrays.
+   Do not require authored observations or a manual reading. Until a qualified response supplies usable
+   evidence, preference stays inactive. For manual fallback, ask only for
+   missing confirmed readings, observation time and validity or reset details.
+   Do not infer quota from catalog prices, model names or subscription status.
+2. For manual observations, use confirmed facts to derive timestamps and internal identifiers when
    possible. The config tool can read authored observations, but not retained
    accepted period and revision state. Authored values may be older than accepted
    values. If a reading must supersede accepted facts and that state is unknown,
