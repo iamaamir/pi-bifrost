@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { ExtensionAPI, ExtensionContext, AfterProviderResponseEvent, ProviderStreamEvent, TurnEndEvent } from "@earendil-works/pi-coding-agent";
-import { codexAllowance } from "../modules/allowance-acquisition/codex.ts";
-import { createAllowanceObserver, settledUniqueResponse, type AllowanceCapability } from "../modules/allowance-acquisition/observer.ts";
+import { codexAllowance } from "../modules/allowance-acquisition/pi/codex.ts";
+import { createAllowanceObserver, settledUniqueResponse, type AllowanceCapability } from "../modules/allowance-acquisition/pi/observer.ts";
 import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence } from "../runtime-allowance-composition.ts";
 import { emptyEconomicSnapshot, retireRuntimeEconomicEvidence } from "../modules/economics/publication.ts";
 import { retireRuntimeEconomicSource } from "../modules/economics/immutability.ts";

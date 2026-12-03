@@ -6,7 +6,7 @@ Codex is the only production capability. The stock Pi 1.4.0 SSE proof requires t
 
 For example, a qualified response reports 75% used in the 300-minute default window. The decoder returns a remaining ratio of 0.25 and the reported deadline. Economics accepts the source only within authorized scope; Dimout independently decides pressure. A missing peer does not renew its age.
 
-The host owns cancellation, configuration and manual/session retirement. `observer.ts` contains the shared bounded lifecycle; `codex.ts` owns Codex-specific qualification and decoding. A new provider implements a capability and is wired explicitly in the existing host composition list in `index.ts`. Its producer and quota semantics require their own evidence; D01 is not transferable proof. Economics, Dimout and the resolve-only SDK do not import this module. No public adapter API or dynamic registry.
+The host owns cancellation, configuration and manual/session retirement. `pi/observer.ts` contains the bounded Pi lifecycle; `pi/codex.ts` owns Pi-specific qualification. `protocols/codex.ts` owns host-neutral decoding, header fields and window inventory. The protocol takes explicit observation time, performs no I/O and cannot publish facts. A construction fault disables automatic acquisition and retains normal routing and valid manual facts. A new provider implements a capability and is wired explicitly in the existing host composition list in `index.ts`. Its producer and quota semantics require their own evidence; D01 is not transferable proof. Economics, Dimout and the resolve-only SDK do not import this module. No public adapter API or dynamic registry.
 
 
 ## Tutorial: add a provider
@@ -56,9 +56,10 @@ unqualified provider.
 
 ### 3. Implement the capability
 
-Use [codex.ts](codex.ts) as the production example and
-[`AllowanceCapability`](observer.ts) as the private contract. Add a provider-specific
-file in this directory.
+Use [the Codex protocol](protocols/codex.ts) and [the Pi capability](pi/codex.ts) as the production examples.
+Add host-neutral protocol logic under `protocols/`. Use [`AllowanceCapability`](pi/observer.ts)
+for the private Pi contract and add host qualification under `pi/`. Keep host identity and
+settlement proof out of the protocol. Extract helpers only when actual callers share a contract.
 
 | Contract member | What to supply |
 | --- | --- |

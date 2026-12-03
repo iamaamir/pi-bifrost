@@ -77,7 +77,7 @@ async function fixture(t, settings = {}) {
     // Native auth lookup must see only fixture credentials, never developer environment.
     process.env = { PATH: oldEnv.PATH, HOME: join(scratch, 'home'), PI_CODING_AGENT_DIR: agentDir,
         PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1',
-        ...Object.fromEntries(['D451_UNSUPPORTED_ORIGIN', 'D451_DISTINCT_HOST', 'D451_HOST_MODULE', 'D451_SCOPE'].filter(key => oldEnv[key]).map(key => [key, oldEnv[key]])) };
+        ...Object.fromEntries(['D451_UNSUPPORTED_ORIGIN', 'D451_DISTINCT_HOST', 'D451_HOST_MODULE', 'D451_SCOPE', 'D451_DUPLICATE_CAPABILITY'].filter(key => oldEnv[key]).map(key => [key, oldEnv[key]])) };
     process.chdir(cwd);
     const requests = [], hooks = [], operations = [];
     const cliRunner = createOwnedRunner({ defaultTimeoutMs: 30_000 });
@@ -124,20 +124,30 @@ async function fixture(t, settings = {}) {
     const copiedHost = join(scratch, 'index.ts');
     symlinkSync(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(scratch, 'node_modules'), 'dir');
     const source = readFileSync(hostPath, 'utf8');
-    const acquisitionPath = fileURLToPath(new URL('../../modules/allowance-acquisition/codex.ts', import.meta.url));
+    const acquisitionPath = fileURLToPath(new URL('../../modules/allowance-acquisition/pi/codex.ts', import.meta.url));
     const copiedAcquisition = join(scratch, 'runtime-codex-allowance.ts');
     const binding = 'model.baseUrl !== "https://chatgpt.com/backend-api"';
     const acquisition = readFileSync(acquisitionPath, 'utf8');
     assert.equal(acquisition.split(binding).length, 2);
-    const copiedDecoder = (process.env.D451_UNSUPPORTED_ORIGIN ? acquisition : acquisition.replace(binding, `model.baseUrl !== ${JSON.stringify(origin)}`))
-        .replace('from "./observer.ts"', `from ${JSON.stringify(new URL('./observer.ts', pathToFileURL(acquisitionPath)).href)}`);
-    writeFileSync(copiedAcquisition, copiedDecoder);
+    let copiedCapability = process.env.D451_UNSUPPORTED_ORIGIN ? acquisition : acquisition.replace(binding, `model.baseUrl !== ${JSON.stringify(origin)}`);
+    for (const specifier of ['./observer.ts', '../protocols/codex.ts']) {
+        const anchor = `from "${specifier}"`;
+        assert.equal(copiedCapability.split(anchor).length, 2);
+        copiedCapability = copiedCapability.replace(anchor, `from ${JSON.stringify(new URL(specifier, pathToFileURL(acquisitionPath)).href)}`);
+    }
+    writeFileSync(copiedAcquisition, copiedCapability);
     let copiedSource = source;
+    if (process.env.D451_DUPLICATE_CAPABILITY) {
+        const anchor = 'createAllowanceObserver(pi, [codexAllowance])';
+        assert.equal(copiedSource.split(anchor).length, 2);
+        copiedSource = copiedSource.replace(anchor, 'createAllowanceObserver(pi, [codexAllowance, codexAllowance])');
+    }
     const commitAnchor = '        state.economicSnapshot = result.snapshot;';
     assert.equal(copiedSource.split(commitAnchor).length, 2);
     copiedSource = copiedSource.replace(commitAnchor, commitAnchor + '\n        d451Snapshot = result.snapshot;');
     copiedSource = copiedSource.replace(/(from\s+)["'](\.[^"']+)["']/g, (_match, prefix, specifier) => `${prefix}${JSON.stringify(new URL(specifier, pathToFileURL(hostPath)).href)}`)
         .replace('new URL(".", import.meta.url)', `new URL(${JSON.stringify(new URL('../../', import.meta.url).href)})`);
+    assert.equal(copiedSource.split(pathToFileURL(acquisitionPath).href).length, 2);
     copiedSource = copiedSource.replace(pathToFileURL(acquisitionPath).href, pathToFileURL(copiedAcquisition).href);
     copiedSource += '\nlet d451Snapshot;\nexport function d451Evidence() { return d451Snapshot; }\n';
     writeFileSync(copiedHost, copiedSource);
@@ -197,6 +207,14 @@ export default function(pi) { bifrost(pi); pi.on('agent_settled', () => console.
         settings: session.settingsManager, setPolicy(fn) { policy = fn; }, async select(m) { await session.setModel(m === 'bifrost/auto' ? runtime.getModel('bifrost', 'auto') : runtime.getModel('openai-codex', 'gpt-5.1-codex-mini')); }, async secondSession() { await session.abort(); session.dispose(); const loader2 = new DefaultResourceLoader({ cwd, agentDir, extensionFactories: [observer], noSkills: true, noPromptTemplates: true, noThemes: true }); await loader2.reload(); ({ session } = await createAgentSession({ cwd, agentDir, modelRuntime: runtime, model: runtime.getModel('openai-codex', 'gpt-5.1-codex-mini'), noTools: 'all', resourceLoader: loader2, sessionManager: SessionManager.inMemory(cwd), settingsManager: SettingsManager.create(cwd, agentDir) })); await session.bindExtensions({ mode: 'print' }); this.session = session; } };
 }
 if (!unsupportedCase()) {
+    it('contains duplicate capability registration at actual extension construction', () => {
+        const result = spawnSync(process.execPath, ['--test', '--experimental-strip-types', '--test-name-pattern=^D451 stock', fileURLToPath(import.meta.url)], {
+            env: { PATH: process.env.PATH, HOME: '/tmp/451-empty', PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', D451_DUPLICATE_CAPABILITY: '1' },
+            encoding: 'utf8', timeout: 60000, maxBuffer: 1024 * 1024,
+        });
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.match(result.stdout, /D451_CONSTRUCTION_FAULT physical Auto manual/);
+    });
     it('rejects a separately executing native host even while extension dependencies remain pinned', () => {
         const result = spawnSync(process.execPath, ['--test', '--experimental-strip-types', '--test-name-pattern=^D451 stock', fileURLToPath(import.meta.url)], {
             env: { PATH: process.env.PATH, HOME: '/tmp/451-empty', PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', D451_DISTINCT_HOST: '1' },
@@ -208,10 +226,45 @@ if (!unsupportedCase()) {
 }
 
 function unsupportedCase() {
-    return ['D451_UNSUPPORTED_ORIGIN', 'D451_DISTINCT_HOST', 'D451_HOST_MODULE', 'D451_SCOPE'].some(name => Boolean(process.env[name]));
+    return ['D451_UNSUPPORTED_ORIGIN', 'D451_DISTINCT_HOST', 'D451_HOST_MODULE', 'D451_SCOPE', 'D451_DUPLICATE_CAPABILITY'].some(name => Boolean(process.env[name]));
+}
+
+async function assertConstructionFault(f) {
+    for (const model of ['physical', 'bifrost/auto']) {
+        if (model !== 'physical') await f.select(model);
+        const before = f.requests.length;
+        await f.session.prompt('construction fault ' + model);
+        assert.deepEqual(f.requests.slice(before).map(x => x.body.model), ['classifier', 'gpt-5.1-codex-mini']);
+        assert.equal(evidence(f, f.operations.at(-1)).success, true);
+        const report = await f.inspect();
+        assert.equal(report.economics.sources.length, 0);
+        assert.equal(report.economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.observer_fault');
+        assert.equal(f.snapshot, undefined, 'no automatic publication');
+    }
+    const config = JSON.parse(readFileSync(f.configPath, 'utf8'));
+    const now = Date.now();
+    config.economics.sources = [{ id: 'manual', scopeRef: 'quota', authority: 'declared' }];
+    config.economics.observations = [{ sourceId: 'manual', scopeRef: 'quota', billing: 'subscription',
+        observedAt: now - 10, expiresAt: now + 60000, revision: 1,
+        windows: [{ id: '5h', period: { id: 'manual-period', sequence: 1 }, unit: 'ratio', remaining: 0.2 }] }];
+    writeFileSync(f.configPath, JSON.stringify(config));
+    await f.command('reload');
+    const before = f.requests.length;
+    await f.session.prompt('manual fallback after construction fault');
+    const report = await f.inspect();
+    assert.deepEqual(f.requests.slice(before).map(x => x.body.model), ['classifier', 'gpt-5.1-codex-mini']);
+    assert.equal(report.economics.sources.length, 1);
+    assert.deepEqual(report.economics.dimout.rules[0].triggeringWindowIds, ['5h']);
+    assert.equal(report.economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.observer_fault');
+    assert.equal(f.snapshot, undefined, 'manual fallback does not install automatic publication');
+    console.log('D451_CONSTRUCTION_FAULT physical Auto manual');
 }
 
 async function assertUnsupported(f) {
+    if (process.env.D451_DUPLICATE_CAPABILITY) {
+        await assertConstructionFault(f);
+        return;
+    }
     await f.session.prompt('unsupported automatic acquisition');
     if (process.env.D451_SCOPE === 'account') {
         assert.equal(f.requests.length, 0, 'unsupported account scope is rejected by Pi config');

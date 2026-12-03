@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, AfterProviderResponseEvent, ProviderStreamEvent, TurnEndEvent } from "@earendil-works/pi-coding-agent";
-import type { RuntimeAllowanceBinding } from "../economics/contracts.ts";
-import type { ReportedAllowanceWindow } from "../economics/publication.ts";
+import type { RuntimeAllowanceBinding } from "../../economics/contracts.ts";
+import type { ReportedAllowanceWindow } from "../../economics/publication.ts";
 
 export interface NativeAllowanceEvidence {
   readonly responses: number;

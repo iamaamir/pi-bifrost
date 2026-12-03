@@ -1,7 +1,7 @@
 import { registerBifrostNotices } from "./ui/notice.ts";
 import { createDimoutObservations } from "./runtime-dimout-observation.ts";
-import { createAllowanceObserver } from "./modules/allowance-acquisition/observer.ts";
-import { codexAllowance } from "./modules/allowance-acquisition/codex.ts";
+import { createAllowanceObserver } from "./modules/allowance-acquisition/pi/observer.ts";
+import { codexAllowance } from "./modules/allowance-acquisition/pi/codex.ts";
 import type { ExtensionAPI, ExtensionContext, TurnEndEvent, AgentBeforeSettleEvent, SessionMessageEntry, ModelRouteRequest, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
@@ -1129,15 +1129,18 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   };
 
   const dimoutObservations = createDimoutObservations();
-  const allowanceObserver = createAllowanceObserver(pi, [codexAllowance]);
+  let allowanceObserver: ReturnType<typeof createAllowanceObserver> | undefined;
+  try { allowanceObserver = createAllowanceObserver(pi, [codexAllowance]); }
+  catch { allowanceDiagnostic("allowance.observer_fault"); }
   function retireAllowanceBinding(): void {
-    allowanceObserver.retire();
+    allowanceObserver?.retire();
     const retired = new Set(state.economicPolicy?.sources.filter(isRuntimeEconomicSource) ?? []);
     for (const source of retired) retireRuntimeEconomicSource(source);
     state.economicDiagnostics = state.economicDiagnostics?.filter((item) => !item.code.startsWith("allowance."));
     if (state.economicSnapshot) state.economicSnapshot = retireRuntimeEconomicEvidence(state.economicSnapshot);
     if (state.economicPolicy && retired.size) state.economicPolicy = Object.freeze({ ...state.economicPolicy,
       sources: state.economicPolicy.sources.filter((source) => !retired.has(source)) });
+    if (!allowanceObserver) allowanceDiagnostic("allowance.observer_fault");
   }
   function assessAllowanceRules(ctx: ExtensionContext): void {
     dimoutObservations.assess(ctx, state.configGeneration ?? 0, state.economicPolicy, state.economicSnapshot, state.dimoutPolicy);
@@ -1149,13 +1152,13 @@ export default function bifrostExtension(pi: ExtensionAPI) {
 
   pi.on("turn_start", (event, ctx) => {
     if (!state.dimoutPolicy?.enabled || !state.enabled || state.pinned) return;
-    allowanceObserver.start(ctx, event.turnIndex, state.config, state.configGeneration ?? 0);
+    allowanceObserver?.start(ctx, event.turnIndex, state.config, state.configGeneration ?? 0);
     assessAllowanceRules(ctx);
   });
-  pi.on("after_provider_response", (event, ctx) => allowanceObserver.response(event, ctx));
-  pi.on("provider_stream_event", (event, ctx) => allowanceObserver.stream(event, ctx));
+  pi.on("after_provider_response", (event, ctx) => allowanceObserver?.response(event, ctx));
+  pi.on("provider_stream_event", (event, ctx) => allowanceObserver?.stream(event, ctx));
   pi.on("turn_end", (event, ctx) => {
-    const observation = allowanceObserver.finish(event, ctx, state.config, state.configGeneration ?? 0);
+    const observation = allowanceObserver?.finish(event, ctx, state.config, state.configGeneration ?? 0);
     if (!observation || !state.dimoutPolicy?.enabled) return;
     try {
       if ("reason" in observation) {
