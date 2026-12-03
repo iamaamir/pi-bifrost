@@ -1,4 +1,4 @@
-import type { AcceptedEconomicSignal, AcceptedEconomicWindowWatermark, AllowanceWindow, EconomicDiagnostic, EconomicSignal, EconomicSnapshot, PublishObservationResult, ReservePolicy } from "./contracts.ts";
+import type { AcceptedEconomicSignal, AcceptedEconomicWindowWatermark, AllowanceWindow, EconomicDiagnostic, EconomicSignal, EconomicSource, EconomicSnapshot, PublishObservationResult, ReservePolicy } from "./contracts.ts";
 import { acceptRuntimeEconomicSignal, isRuntimeEconomicSignal, isRuntimeEconomicSource, cloneEconomicSignal, deepFreeze } from "./immutability.ts";
 import { validateEconomicSignal, REPAIR_OBSERVATION } from "./observation-validation.ts";
 import { validateEconomicEvidencePolicy, validateEconomicPolicy, type EconomicEvidencePolicy } from "./policy-validation.ts";
@@ -9,6 +9,31 @@ import {
   watermarkKey,
 } from "./snapshot-validation.ts";
 import { diagnostic } from "./validation-primitives.ts";
+
+export type ReportedAllowanceWindow = Pick<AllowanceWindow, "id" | "remaining"> & { readonly resetsAt: number };
+
+/** Canonical local continuity and revisions, never provider billing-cycle identities. */
+export function publishReportedAllowance(
+  snapshot: EconomicSnapshot, policy: EconomicEvidencePolicy, source: EconomicSource,
+  windows: readonly ReportedAllowanceWindow[], observedAt: number,
+): PublishObservationResult {
+  const matches = (item: { sourceId: string; scopeRef: string }) => item.sourceId === source.id && item.scopeRef === source.scopeRef;
+  const marks = snapshot.watermarks.filter(matches);
+  if (marks.some((mark) => !/^[1-9]\d*$/.test(mark.periodId))) {
+    return publicationFailure(snapshot, "observation_invalid", diagnostic("observation.invalid_period"));
+  }
+  const revision = Math.max(0, ...snapshot.signals.filter(matches).map((signal) => signal.revision), ...marks.map((mark) => mark.revision)) + 1;
+  const observation: EconomicSignal = {
+    sourceId: source.id, scopeRef: source.scopeRef, billing: "unknown", observedAt, expiresAt: observedAt + 120_000, revision,
+    windows: windows.map((window) => localAllowanceWindow(window, marks.find((mark) => mark.windowId === window.id), observedAt)),
+  };
+  return publishSparseEconomicEvidence(snapshot, policy, observation);
+}
+
+function localAllowanceWindow(window: ReportedAllowanceWindow, mark: EconomicSnapshot["watermarks"][number] | undefined, observedAt: number): AllowanceWindow {
+  const advanced = mark && observedAt >= Number(mark.periodId) ? 1 : 0;
+  return { ...window, unit: "ratio", period: { id: String(window.resetsAt), sequence: mark ? mark.periodSequence + advanced : 1 } };
+}
 
 export function emptyEconomicSnapshot(): EconomicSnapshot {
   return { revision: 0, signals: [], watermarks: [] };

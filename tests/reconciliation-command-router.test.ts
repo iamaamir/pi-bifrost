@@ -547,7 +547,7 @@ it("D451 source composition preserves authored order/authority and skips mixed p
     const forgedPolicy = { ...registered, scopes: { premium: scope } };
     const fact = { id: "5h", period: { id: "local-1", sequence: 1 }, unit: "ratio" as const, remaining: 0.1, resetsAt: 200_000 };
     const published = publishDimoutRuntimeEvidence(result.snapshot, forgedPolicy,
-      { provider: "openai-codex", model: "openai-codex/m" }, [fact], 1000, 1);
+      { provider: "openai-codex", model: "openai-codex/m" }, [fact], 1000);
     assert.equal(published.accepted, false, `${scope.kind} cannot publish an automatic fact`);
     assert.equal(published.snapshot, result.snapshot);
   }
@@ -569,15 +569,16 @@ it("D451 automatic aliases commit atomically or retain exact original snapshot o
     sources: [], admission: [], dimout: { tiers: { general: { scopeRef: "a", alternatives: ["openai/alt"] }, other: { scopeRef: "b", alternatives: ["openai/alt"] } } } };
   const initial = reconcileComposedEconomics(undefined, undefined, economics, { general: [], other: [] });
   const policy = registerDimoutRuntimeSources(initial.policy, initial.dimout)!;
-  const fact = { id: "5h", period: { id: "synthetic-p1", sequence: 1 }, unit: "ratio" as const, remaining: 0.25, resetsAt: 200_000 };
-  const first = publishDimoutRuntimeEvidence(initial.snapshot, policy, { provider: "openai-codex", model: "openai-codex/m" }, [fact], 1000, 1);
+  const fact = { id: "5h", remaining: 0.25, resetsAt: 200_000 };
+  const first = publishDimoutRuntimeEvidence(initial.snapshot, policy, { provider: "openai-codex", model: "openai-codex/m" }, [fact], 1000);
   assert.equal(first.accepted, true);
   assert.equal(first.snapshot.signals.length, 2);
   assert.ok(first.snapshot.signals.every(isRuntimeEconomicSignal));
   const { publishSparseEconomicEvidence } = await import("../modules/economics/publication.ts");
   const b = policy.sources.find((source) => source.scopeRef === "b")!;
-  const newer = publishSparseEconomicEvidence(first.snapshot, policy, { sourceId: b.id, scopeRef: "b", billing: "unknown", observedAt: 1001, expiresAt: 10000, revision: 3, windows: [fact] }).snapshot;
-  const rejected = publishDimoutRuntimeEvidence(newer, policy, { provider: "openai-codex", model: "openai-codex/m" }, [fact], 1002, 2);
+  const newer = publishSparseEconomicEvidence(first.snapshot, policy, { sourceId: b.id, scopeRef: "b", billing: "unknown", observedAt: 1003, expiresAt: 10000, revision: 3,
+    windows: [{ ...fact, unit: "ratio", period: first.snapshot.signals[1]!.windows[0]!.period }] }).snapshot;
+  const rejected = publishDimoutRuntimeEvidence(newer, policy, { provider: "openai-codex", model: "openai-codex/m" }, [fact], 1002);
   assert.equal(rejected.accepted, false);
   assert.equal(rejected.snapshot, newer, "earlier alias must not partially commit");
   assert.equal(newer.signals.find((signal) => signal.scopeRef === "a")?.revision, 1);
@@ -596,7 +597,7 @@ it("D451 actual rejected reload preserves installed automatic and manual facts; 
   const initial = reconcileComposedEconomics(undefined, undefined, economics, h.state.config.models ?? {});
   const runtimePolicy = registerDimoutRuntimeSources(initial.policy, initial.dimout)!;
   const live = publishDimoutRuntimeEvidence(initial.snapshot, runtimePolicy, { provider: "openai-codex", model: "openai-codex/m" },
-    [{ id: "5h", period: { id: "synthetic-p1", sequence: 1 }, unit: "ratio", remaining: 0.1 }], now, 1).snapshot;
+    [{ id: "5h", remaining: 0.1, resetsAt: now + 60_000 }], now).snapshot;
   const quarantine = new Map([["unrelated-manual", 7]]);
   Object.assign(h.state, { economicSnapshot: live, economicPolicy: runtimePolicy, economicHistoryPolicy: initial.historyPolicy,
     economicQuarantinedSourceRevisions: quarantine, dimoutPolicy: initial.dimout, economicPolicyValid: true });
@@ -612,7 +613,7 @@ it("D451 actual rejected reload preserves installed automatic and manual facts; 
   assert.equal(installs, 0);
   assert.equal(invalidations, 0);
   const publishOld = () => publishDimoutRuntimeEvidence(live, runtimePolicy, { provider: "openai-codex", model: "openai-codex/m" },
-    [{ id: "5h", period: { id: "synthetic-p1", sequence: 1 }, unit: "ratio", remaining: 0.05 }], now + 1, 2);
+    [{ id: "5h", remaining: 0.05, resetsAt: now + 60_000 }], now + 1);
   assert.equal(publishOld().accepted, true, "rejected install preserves old source authority");
   const mixed = { ...economics, preference: { billingClass: "subscription" as const } };
   for (const next of [mixed, economics, mixed]) {
@@ -637,9 +638,9 @@ it("D451 current inspect reuses rule facts and never reports a sparse expired pe
   const initial = reconcileComposedEconomics(undefined, undefined, economics, { general: [] });
   const policy = registerDimoutRuntimeSources(initial.policy, initial.dimout)!;
   const first = publishDimoutRuntimeEvidence(initial.snapshot, policy, { model: "openai-codex/m", provider: "openai-codex" },
-    ["5h", "weekly"].map(id => ({ id, period: { id: "synthetic", sequence: 1 }, unit: "ratio", remaining: 0.18 })), 1000, 1).snapshot;
+    ["5h", "weekly"].map(id => ({ id, remaining: 0.18, resetsAt: 200_000 })), 1000).snapshot;
   const second = publishDimoutRuntimeEvidence(first, policy, { model: "openai-codex/m", provider: "openai-codex" },
-    [{ id: "5h", period: { id: "synthetic", sequence: 1 }, unit: "ratio", remaining: 0.8 }], 100_000, 2).snapshot;
+    [{ id: "5h", remaining: 0.8, resetsAt: 200_000 }], 100_000).snapshot;
   Object.assign(h.state, { config: { ...h.state.config, schemaVersion: 2, economics }, economicPolicy: policy, economicSnapshot: second,
     dimoutPolicy: initial.dimout, economicPolicyValid: true });
   const report = jsonReport(await captureStderr(() => createCommandRouter(h.state)("inspect --json", h.ctx)));

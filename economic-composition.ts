@@ -1,8 +1,8 @@
-import { publishSparseEconomicEvidence } from "./modules/economics/publication.ts";
+import { publishReportedAllowance, type ReportedAllowanceWindow } from "./modules/economics/publication.ts";
 import { matchScope, type DispatchScope } from "./modules/economics/scope.ts";
 import { inspectDimoutConfig, type DimoutConfig, type DimoutPolicy } from "./modules/dimout/configuration.ts";
 import { runtimeEconomicSource, isRuntimeEconomicSource } from "./modules/economics/immutability.ts";
-import type { AllowanceWindow, PublishObservationResult, EconomicConfig, EconomicDiagnostic, EconomicSnapshot, EconomicSource, ReservePolicy } from "./modules/economics/contracts.ts";
+import type { PublishObservationResult, EconomicConfig, EconomicDiagnostic, EconomicSnapshot, EconomicSource, ReservePolicy } from "./modules/economics/contracts.ts";
 import { normalizeEconomicPolicy } from "./modules/economics/normalize.ts";
 import { inspectEconomicPolicyStructure, validateEconomicEvidencePolicy, validateEconomicPolicy } from "./modules/economics/policy-validation.ts";
 import { reconcileEconomicEvidence, reconcileEconomicSnapshot, type EconomicSnapshotReconciliation } from "./modules/economics/reconciliation.ts";
@@ -53,10 +53,10 @@ function extendRuntimeSources(policy: ReservePolicy, dimout: DimoutPolicy): Rese
   return sources.length === policy.sources.length ? policy : Object.freeze({ ...policy, sources: Object.freeze(sources) });
 }
 
-/** Trusted normalized facts only; aliases commit together against the latest snapshot, without await. */
+/** Trusted reported facts only; Economics derives each alias's continuity at atomic commit. */
 export function publishDimoutRuntimeEvidence(
   snapshot: EconomicSnapshot, policy: ReservePolicy, dispatch: DispatchScope,
-  windows: readonly AllowanceWindow[], observedAt: number, revision: number,
+  windows: readonly ReportedAllowanceWindow[], observedAt: number,
 ): PublishObservationResult {
   let next = snapshot;
   if (hasOtherEconomicConsumers(policy)) {
@@ -64,10 +64,7 @@ export function publishDimoutRuntimeEvidence(
   }
   const sources = policy.sources.filter((source) => runtimeSourceMatchesDispatch(policy, source, dispatch));
   for (const source of sources) {
-    const result = publishSparseEconomicEvidence(next, policy, {
-      sourceId: source.id, scopeRef: source.scopeRef, billing: "unknown", observedAt,
-      expiresAt: observedAt + 120_000, revision, windows,
-    });
+    const result = publishReportedAllowance(next, policy, source, windows, observedAt);
     if (!result.accepted) return { ...result, snapshot };
     next = result.snapshot;
   }

@@ -149,7 +149,10 @@ models and stale fixture facts; do not use them as live data.
 
 Supported stock Pi 1.4.0 SSE foreground turns may passively report the default
 Codex allowance for an explicitly configured `openai-codex` provider scope.
-This protects the provider preference, not a verified model or account quota.
+The executing host must share the qualified native registry and dependency
+installation with the extension. Uncertain host identity or unavailable native
+package resolution leaves automatic acquisition inactive. Manual facts remain
+available. This protects the provider preference, not a verified model or account quota.
 Named buckets, model and account scopes, custom/proxy bindings, other transports
 and other host versions are not automatically acquired. Evidence expires within
 120 seconds or sooner at reset or the configured maximum age; a reset conflict

@@ -1,4 +1,4 @@
-import { publishEconomicEvidence, publishSparseEconomicEvidence, retireRuntimeEconomicEvidence } from "../publication.ts";
+import { publishReportedAllowance, publishEconomicEvidence, publishSparseEconomicEvidence, retireRuntimeEconomicEvidence } from "../publication.ts";
 import { runtimeEconomicSource, retireRuntimeEconomicSource, effectiveWindowStamp, cloneEconomicSignal } from "../immutability.ts";
 import { selectWindowFact, windowEvidenceDeadline } from "../allowance-window-selection.ts";
 import { validateEconomicEvidenceSnapshot } from "../snapshot-validation.ts";
@@ -223,6 +223,24 @@ function sparseFixture() {
   });
   return { source, current, sample, fact, publish: (snapshot: EconomicSnapshot, observation: EconomicSignal) => publishSparseEconomicEvidence(snapshot, current, observation) };
 }
+
+it("reported allowance derives local ordering and revisions at the canonical owner", () => {
+  const f = sparseFixture();
+  const report = { id: "5h", remaining: 0.2, resetsAt: 200_000, period: { id: "caller-cannot-order", sequence: 999 } };
+  const first = publishReportedAllowance(emptyEconomicSnapshot(), f.current, f.source, [report], 1000);
+  assert.equal(first.accepted, true);
+  assert.deepEqual(first.snapshot.signals[0]!.windows[0]!.period, { id: "200000", sequence: 1 });
+  const second = publishReportedAllowance(first.snapshot, f.current, f.source, [report], 2000);
+  assert.equal(second.accepted, true);
+  assert.equal(second.snapshot.signals[0]!.revision, 2);
+  assert.equal(second.snapshot.signals[0]!.windows[0]!.period.sequence, 1);
+  const sparse = publishReportedAllowance(second.snapshot, f.current, f.source, [{ id: "weekly", remaining: 0.8, resetsAt: 600_000 }], 3000);
+  assert.equal(effectiveWindowStamp(sparse.snapshot.signals[0]!, sparse.snapshot.signals[0]!.windows[0]!).observedAt, 2000);
+  const next = publishReportedAllowance(sparse.snapshot, f.current, f.source, [{ ...report, resetsAt: 300_000 }], 200_000);
+  assert.equal(next.accepted, true);
+  assert.equal(next.snapshot.signals[0]!.revision, 4);
+  assert.equal(next.snapshot.signals[0]!.windows.find((item) => item.id === "5h")!.period.sequence, 2);
+});
 
 it("D451 canonical sparse ingress preserves independent stamps, deadlines and watermarks without freezing inputs", () => {
   const f = sparseFixture();

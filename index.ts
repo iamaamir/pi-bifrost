@@ -1,5 +1,6 @@
 import { registerBifrostNotices } from "./ui/notice.ts";
 import { createDimoutObservations } from "./runtime-dimout-observation.ts";
+import { createCodexAllowanceObserver } from "./runtime-codex-allowance.ts";
 import type { ExtensionAPI, ExtensionContext, TurnEndEvent, AgentBeforeSettleEvent, SessionMessageEntry, ModelRouteRequest, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
@@ -658,30 +659,6 @@ function classifierRetryAt(value: string, now: number): number | undefined {
 }
 
 
-/** Decode only the provider-reported default Codex allowance family. */
-export function decodeCodexAllowanceHeaders(headers: Record<string, string>, observedAt: number): readonly { id: string; remaining: number; resetsAt: number }[] {
-  const windows: { id: string; remaining: number; resetsAt: number }[] = [];
-  for (const slot of ["primary", "secondary"]) {
-    const prefix = `x-codex-${slot}`;
-    const used = headers[`${prefix}-used-percent`];
-    const duration = headers[`${prefix}-window-minutes`];
-    const reset = headers[`${prefix}-reset-at`];
-    if (typeof used !== "string" || !/^(?:0|[1-9]\d?|100)(?:\.\d{1,6})?$/.test(used)
-      || typeof reset !== "string" || !/^[1-9]\d{0,12}$/.test(reset)) continue;
-    const [whole, fraction = ""] = used.split(".");
-    const scale = 10 ** fraction.length;
-    const scaled = Number(whole) * scale + Number(fraction);
-    const resetsAt = Number(reset) * 1000;
-    if (scaled > 100 * scale || !Number.isSafeInteger(resetsAt) || resetsAt > 8.64e15 || resetsAt <= observedAt) continue;
-    const id = duration === "300" ? "5h" : duration === "10080" ? "weekly" : undefined;
-    if (id) windows.push({ id, remaining: (100 * scale - scaled) / (100 * scale), resetsAt });
-  }
-  // A declared duplicate duration stays ambiguous even when its peer is malformed.
-  const primaryDuration = headers["x-codex-primary-window-minutes"];
-  const secondaryDuration = headers["x-codex-secondary-window-minutes"];
-  return primaryDuration === secondaryDuration && (primaryDuration === "300" || primaryDuration === "10080") ? [] : windows;
-}
-
 export default function bifrostExtension(pi: ExtensionAPI) {
   registerBifrostNotices(pi);
   const extensionDir = fileURLToPath(new URL(".", import.meta.url));
@@ -1150,27 +1127,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   };
 
   const dimoutObservations = createDimoutObservations();
-  type AllowanceOperation = {
-    epoch: number; config: BifrostConfig; generation: number; sessionId: string; turnIndex: number;
-    sse: boolean; fault: boolean; responses: number; status?: number; headers?: Record<string, string>;
-    physical?: string; streamMismatch: boolean;
-  };
-  let allowanceEpoch = 0;
-  let allowanceOperations = new WeakMap<object, AllowanceOperation>();
-  let passiveVersionQualified = false;
-  try {
-    passiveVersionQualified = ["pi-coding-agent", "pi-agent-core", "pi-ai"].every((name) => {
-      const entry = fileURLToPath(import.meta.resolve(`@earendil-works/${name}`));
-      const root = entry.slice(0, entry.lastIndexOf("/dist/"));
-      return JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version === "1.4.0";
-    });
-  } catch { /* Absent/unqualified capability remains manual-only. */ }
-
+  const allowanceObserver = createCodexAllowanceObserver(pi);
   function retireAllowanceBinding(): void {
-    allowanceEpoch++;
+    allowanceObserver.retire();
     const retired = new Set(state.economicPolicy?.sources.filter(isRuntimeEconomicSource) ?? []);
     for (const source of retired) retireRuntimeEconomicSource(source);
-    allowanceOperations = new WeakMap();
     state.economicDiagnostics = state.economicDiagnostics?.filter((item) => !item.code.startsWith("allowance."));
     if (state.economicSnapshot) state.economicSnapshot = retireRuntimeEconomicEvidence(state.economicSnapshot);
     if (state.economicPolicy && retired.size) state.economicPolicy = Object.freeze({ ...state.economicPolicy,
@@ -1186,88 +1147,24 @@ export default function bifrostExtension(pi: ExtensionAPI) {
 
   pi.on("turn_start", (event, ctx) => {
     if (!state.dimoutPolicy?.enabled || !state.enabled || state.pinned) return;
-    // Open before foreground dispatch; callbacks never receive arrival-time provenance.
-    const operation: AllowanceOperation = { epoch: allowanceEpoch, config: state.config, generation: state.configGeneration ?? 0,
-      sessionId: "", turnIndex: event.turnIndex, sse: false, fault: false, responses: 0, streamMismatch: false };
-    allowanceOperations.set(ctx.sessionManager, operation);
-    try {
-      operation.sessionId = ctx.sessionManager.getSessionId();
-      operation.sse = passiveVersionQualified && state.enabled && !state.pinned && typeof pi.getSettings === "function" && pi.getSettings().transport === "sse";
-      assessAllowanceRules(ctx);
-    } catch { operation.fault = true; }
+    allowanceObserver.start(ctx, event.turnIndex, state.config, state.configGeneration ?? 0);
+    assessAllowanceRules(ctx);
   });
-  pi.on("after_provider_response", (event, ctx) => {
-    const operation = allowanceOperations.get(ctx.sessionManager);
-    if (!operation) return;
-    operation.responses = Math.min(2, operation.responses + 1);
-    try {
-      operation.status = event.status;
-      // Copy only bounded quota metadata, never arbitrary headers or credentials.
-      const headers: Record<string, string> = {};
-      for (const slot of ["primary", "secondary"]) for (const field of ["used-percent", "window-minutes", "reset-at"]) {
-        const name = `x-codex-${slot}-${field}`, value = event.headers[name];
-        if (typeof value === "string" && value.length <= 32) headers[name] = value;
-      }
-      operation.headers = headers;
-    } catch { operation.fault = true; }
-  });
-  pi.on("provider_stream_event", (event, ctx) => {
-    const operation = allowanceOperations.get(ctx.sessionManager);
-    if (!operation) return;
-    try {
-      if (![event.provider, event.model, event.api].every((value) => typeof value === "string" && value.length <= 256)) {
-        operation.fault = true;
-        return;
-      }
-      const physical = JSON.stringify([event.provider, event.model, event.api]);
-      if (operation.physical && operation.physical !== physical) operation.streamMismatch = true;
-      operation.physical = physical;
-    } catch { operation.fault = true; }
-  });
-  function settledAllowanceIdentity(operation: AllowanceOperation, event: TurnEndEvent, ctx: ExtensionContext): boolean {
-    const message = event.message;
-    if (!operation.sse || operation.fault || message.role !== "assistant" || message.stopReason !== "stop"
-      || message.provider !== "openai-codex" || message.api !== "openai-codex-responses") return false;
-    return operation.responses === 1 && operation.status === 200 && !operation.streamMismatch
-      && operation.physical === JSON.stringify([message.provider, message.model, message.api])
-      && ctx.sessionManager.getBranch().some((entry) => entry.type === "message" && entry.id === event.messageEntryId && entry.message === message);
-  }
+  pi.on("after_provider_response", (event, ctx) => allowanceObserver.response(event, ctx));
+  pi.on("provider_stream_event", (event, ctx) => allowanceObserver.stream(event, ctx));
   pi.on("turn_end", (event, ctx) => {
-    const operation = allowanceOperations.get(ctx.sessionManager);
-    allowanceOperations.delete(ctx.sessionManager);
-    if (!operation || !state.dimoutPolicy?.enabled) return;
+    const observation = allowanceObserver.finish(event, ctx, state.config, state.configGeneration ?? 0);
+    if (!observation || !state.dimoutPolicy?.enabled) return;
     try {
-      const message = event.message;
-      const currentOperation = operation.epoch === allowanceEpoch && operation.config === state.config
-        && operation.generation === (state.configGeneration ?? 0) && operation.sessionId === ctx.sessionManager.getSessionId()
-        && event.turnIndex === operation.turnIndex && !ctx.signal?.aborted;
-      if (message.role !== "assistant" || !currentOperation || !settledAllowanceIdentity(operation, event, ctx)) {
-        allowanceDiagnostic(operation.fault ? "allowance.observer_fault" : "allowance.attribution_unavailable");
+      if ("reason" in observation) {
+        allowanceDiagnostic(observation.reason);
         return;
       }
-      const model = ctx.modelRegistry.find(message.provider, message.model);
-      if (!model || model.api !== "openai-codex-responses" || model.baseUrl !== "https://chatgpt.com/backend-api"
-        || ctx.modelRegistry.getRegisteredProviderConfig(message.provider) || ctx.modelRegistry.getRegisteredNativeProvider(message.provider)) {
-        allowanceDiagnostic("allowance.unsupported_binding");
-        return;
-      }
-      const now = Date.now();
-      const decoded = decodeCodexAllowanceHeaders(operation.headers ?? {}, now);
-      if (!decoded.length || !state.economicSnapshot || !state.economicPolicy) return;
+      if (!observation.windows.length || !state.economicSnapshot || !state.economicPolicy) return;
       state.economicPolicy = registerDimoutRuntimeSources(state.economicPolicy, state.dimoutPolicy);
-      const source = state.economicPolicy?.sources.find(isRuntimeEconomicSource);
-      if (!source || !state.economicPolicy) return;
-      const snapshot = state.economicSnapshot;
-      const windows = decoded.map((window) => {
-        const mark = snapshot.watermarks.find((item) => item.sourceId === source.id && item.scopeRef === source.scopeRef && item.windowId === window.id);
-        // The marker and sequence describe local continuity, not a provider billing cycle.
-        const previousReset = mark ? Number(mark.periodId) : undefined;
-        const sequence = mark ? mark.periodSequence + (previousReset !== undefined && now >= previousReset ? 1 : 0) : 1;
-        return { ...window, period: { id: String(window.resetsAt), sequence }, unit: "ratio" as const };
-      });
-      const revision = Math.max(0, ...snapshot.signals.filter((signal) => signal.sourceId === source.id).map((signal) => signal.revision)) + 1;
-      const result = publishDimoutRuntimeEvidence(snapshot, state.economicPolicy,
-        { provider: message.provider, model: `${message.provider}/${message.model}` }, windows, now, revision);
+      if (!state.economicPolicy) return;
+      const result = publishDimoutRuntimeEvidence(state.economicSnapshot, state.economicPolicy,
+        observation.dispatch, observation.windows, observation.observedAt);
       if (result.accepted) {
         state.economicSnapshot = result.snapshot;
         state.economicDiagnostics = state.economicDiagnostics?.filter((item) => !item.code.startsWith("allowance."));

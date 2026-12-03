@@ -8,7 +8,6 @@ import pty
 import re
 import select
 import shutil
-import signal
 import struct
 import subprocess
 import sys
@@ -16,13 +15,13 @@ import tempfile
 import termios
 import threading
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Iterable, Sequence
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, closing, suppress
 from dataclasses import dataclass
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from typing import Any, TypedDict
+from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "screenshots" / "ui-smoke"
@@ -467,15 +466,20 @@ class FakeStats(TypedDict):
 
 
 def fake_stats(port: int) -> FakeStats:
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}/_stats", timeout=1) as response:
+    with closing(HTTPConnection("127.0.0.1", port, timeout=1)) as connection:
+        connection.request("GET", "/_stats")
+        response = connection.getresponse()
+        if response.status != 200:
+            raise HTTPException(f"fake provider stats returned HTTP {response.status}")
         return json.loads(response.read())
 
 
 def set_generation_gate(port: int, action: str, model: str) -> None:
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/_generation-gate/{action}?model={model}", method="POST",
-    )
-    with urllib.request.urlopen(request, timeout=2) as response:
+    with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as connection:
+        connection.request("POST", f"/_generation-gate/{action}?{urlencode({'model': model})}")
+        response = connection.getresponse()
+        if response.status != 200:
+            raise HTTPException(f"fake provider gate returned HTTP {response.status}")
         result = json.loads(response.read())
     if result.get("held") != (action == "hold"):
         raise AssertionError(f"generation gate did not {action} {model}: {result}")
@@ -489,7 +493,7 @@ def wait_for_model_attempts(port: int, before: dict[str, int], models: Sequence[
             attempts = stats.get("attempts", {})
             if isinstance(attempts, dict) and all(int(attempts.get(model, 0)) > before.get(model, 0) for model in models):
                 return
-        except (OSError, urllib.error.URLError, ValueError):
+        except (OSError, HTTPException, ValueError):
             pass
         time.sleep(0.1)
     raise TimeoutError(f"expected bounded fake-provider requests were not observed for {', '.join(models)}")
@@ -517,7 +521,7 @@ def wait_for_provider_request(port: int, provider: str, model: str, timeout: flo
                 for request in requests
             ):
                 return
-        except (OSError, urllib.error.URLError, ValueError):
+        except (OSError, HTTPException, ValueError):
             pass
         time.sleep(0.1)
     raise TimeoutError(f"expected request to {provider}/{model} was not observed")

@@ -136,7 +136,7 @@ for (const [used, threshold, pressured] of [
     ["69.9", 0.301, true], ["0", 1, true], ["100", 0, true],
   ] as const) {
   it(`D451 decoder preserves strict decimal ${used}`, async () => {
-    const { decodeCodexAllowanceHeaders: decode } = await import("../index.ts");
+    const { decodeCodexAllowanceHeaders: decode } = await import("../runtime-codex-allowance.ts");
     const facts = decode(headers(used), 1000);
     assert.equal(facts.length, 1);
     assert.equal(facts[0]!.remaining <= threshold, pressured, `strict decimal ${used}`);
@@ -144,18 +144,18 @@ for (const [used, threshold, pressured] of [
 }
 for (const used of [" 70", "+70", "070", "7e1", "70.0000001", "NaN", "Infinity", "100.000001", "-1", ".5"]) {
   it(`D451 decoder rejects used percent ${JSON.stringify(used)}`, async () => {
-    const { decodeCodexAllowanceHeaders: decode } = await import("../index.ts");
+    const { decodeCodexAllowanceHeaders: decode } = await import("../runtime-codex-allowance.ts");
     assert.deepEqual(decode(headers(used), 1000), []);
   });
 }
 for (const reset of ["", "1.1", "1e6", "-1", "NaN", "9999999999999999", "1"]) {
   it(`D451 decoder rejects reset ${JSON.stringify(reset)}`, async () => {
-    const { decodeCodexAllowanceHeaders: decode } = await import("../index.ts");
+    const { decodeCodexAllowanceHeaders: decode } = await import("../runtime-codex-allowance.ts");
     assert.deepEqual(decode(headers("70", "300", reset), 1000), []);
   });
 }
 it("D451 decoder keeps duration identity and rejects ambiguous or foreign families", async () => {
-  const { decodeCodexAllowanceHeaders: decode } = await import("../index.ts");
+  const { decodeCodexAllowanceHeaders: decode } = await import("../runtime-codex-allowance.ts");
   assert.deepEqual(decode({ ...headers("70", "10080"), "x-codex-secondary-used-percent": "80", "x-codex-secondary-window-minutes": "300", "x-codex-secondary-reset-at": "2000" }, 1000).map(x => x.id), ["weekly", "5h"]);
   assert.deepEqual(decode({ ...headers("70"), "x-codex-secondary-used-percent": "80", "x-codex-secondary-window-minutes": "300", "x-codex-secondary-reset-at": "2000" }, 1000), [], "duplicate duration stays ambiguous");
   assert.deepEqual(decode({ ...headers("70"), "x-codex-secondary-used-percent": "bad", "x-codex-secondary-window-minutes": "300" }, 1000), [], "malformed duplicate cannot re-age an ambiguous window");

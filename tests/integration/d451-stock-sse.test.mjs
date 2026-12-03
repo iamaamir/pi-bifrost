@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
-import { createAgentSession, ModelRuntime, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+import * as pinnedHost from '@earendil-works/pi-coding-agent';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createOwnedRunner } from '../fixtures/owned-process.mjs';
 const token = `e30.${Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture-account' } })).toString('base64url')}.fixture`;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const until = async (predicate) => { for (let i = 0; i < 500; i++) {
@@ -47,6 +49,25 @@ async function respond(res, behavior, kind, index, resetAt) {
     if (!res.destroyed)
         sse(res, kind === 'classifier' ? 'quick' : 'fixture answer', `resp_${index}`);
 }
+async function executingHost(scratch) {
+    if (!process.env.D451_DISTINCT_HOST && !process.env.D451_HOST_MODULE) return pinnedHost;
+    let entry = process.env.D451_HOST_MODULE;
+    if (!entry) {
+        const packageRoot = fileURLToPath(new URL('../', import.meta.resolve('@earendil-works/pi-coding-agent')));
+        const copy = join(scratch, 'executing-host');
+        mkdirSync(copy);
+        cpSync(join(packageRoot, 'dist'), join(copy, 'dist'), { recursive: true });
+        cpSync(join(packageRoot, 'package.json'), join(copy, 'package.json'));
+        entry = pathToFileURL(join(copy, 'dist', 'index.js')).href;
+    }
+    const host = await import(entry);
+    assert.notEqual(host.ModelRegistry, pinnedHost.ModelRegistry, 'fixture must execute a distinct native host, not alter a version string');
+    const executingVersion = JSON.parse(readFileSync(new URL('../package.json', entry), 'utf8')).version;
+    const extensionVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.resolve('@earendil-works/pi-coding-agent')), 'utf8')).version;
+    console.log('EXECUTING_HOST', JSON.stringify({ executingVersion, extensionVersion, sameRegistryClass: false }));
+    return host;
+}
+
 async function fixture(t, settings = {}) {
     const scratch = mkdtempSync(join(tmpdir(), 'd451-sse-'));
     const cwd = join(scratch, 'work'), agentDir = join(scratch, 'agent');
@@ -56,9 +77,10 @@ async function fixture(t, settings = {}) {
     // Native auth lookup must see only fixture credentials, never developer environment.
     process.env = { PATH: oldEnv.PATH, HOME: join(scratch, 'home'), PI_CODING_AGENT_DIR: agentDir,
         PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1',
-        ...Object.fromEntries(['D451_UNSUPPORTED_ORIGIN', 'D451_UNSUPPORTED_VERSION', 'D451_SCOPE'].filter(key => oldEnv[key]).map(key => [key, oldEnv[key]])) };
+        ...Object.fromEntries(['D451_UNSUPPORTED_ORIGIN', 'D451_DISTINCT_HOST', 'D451_HOST_MODULE', 'D451_SCOPE'].filter(key => oldEnv[key]).map(key => [key, oldEnv[key]])) };
     process.chdir(cwd);
     const requests = [], hooks = [], operations = [];
+    const cliRunner = createOwnedRunner({ defaultTimeoutMs: 30_000 });
     let policy = () => ({}), session, runtime, command, context, responseFault = false;
     const resetAt = String(Math.floor(Date.now() / 1000) + 300);
     const server = createServer(async (req, res) => {
@@ -89,8 +111,9 @@ async function fixture(t, settings = {}) {
             await new Promise(resolve => server.close(resolve));
             process.chdir(oldCwd);
             process.env = oldEnv;
-            rmSync(scratch, { recursive: true, force: true });
+            if (cliRunner.state.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
         }
+        assert.equal(cliRunner.state.cleanupSafeForCaller, true, 'CLI child must be reclaimed before scratch deletion');
         assert.equal(violations, '', 'native SSE fixture made no external requests');
     });
     await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -101,22 +124,20 @@ async function fixture(t, settings = {}) {
     const copiedHost = join(scratch, 'index.ts');
     symlinkSync(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(scratch, 'node_modules'), 'dir');
     const source = readFileSync(hostPath, 'utf8');
+    const acquisitionPath = fileURLToPath(new URL('../../runtime-codex-allowance.ts', import.meta.url));
+    const copiedAcquisition = join(scratch, 'runtime-codex-allowance.ts');
     const binding = 'model.baseUrl !== "https://chatgpt.com/backend-api"';
-    assert.equal(source.split(binding).length, 2);
-    let copiedSource = process.env.D451_UNSUPPORTED_ORIGIN ? source : source.replace(binding, `model.baseUrl !== ${JSON.stringify(origin)}`);
-    if (process.env.D451_UNSUPPORTED_VERSION) {
-        assert.equal(copiedSource.split('version === "1.4.0"').length, 2);
-        copiedSource = copiedSource.replace('version === "1.4.0"', 'version === "0.0.0"');
-    }
-    const revisionAnchor = '      const revision = Math.max(0, ...snapshot.signals';
-    assert.equal(copiedSource.split(revisionAnchor).length, 2);
-    copiedSource = copiedSource.replace(revisionAnchor, '      d451Windows = windows;\n' + revisionAnchor);
+    const acquisition = readFileSync(acquisitionPath, 'utf8');
+    assert.equal(acquisition.split(binding).length, 2);
+    writeFileSync(copiedAcquisition, process.env.D451_UNSUPPORTED_ORIGIN ? acquisition : acquisition.replace(binding, `model.baseUrl !== ${JSON.stringify(origin)}`));
+    let copiedSource = source;
     const commitAnchor = '        state.economicSnapshot = result.snapshot;';
     assert.equal(copiedSource.split(commitAnchor).length, 2);
     copiedSource = copiedSource.replace(commitAnchor, commitAnchor + '\n        d451Snapshot = result.snapshot;');
     copiedSource = copiedSource.replace(/(from\s+)["'](\.[^"']+)["']/g, (_match, prefix, specifier) => `${prefix}${JSON.stringify(new URL(specifier, pathToFileURL(hostPath)).href)}`)
         .replace('new URL(".", import.meta.url)', `new URL(${JSON.stringify(new URL('../../', import.meta.url).href)})`);
-    copiedSource += '\nlet d451Windows, d451Snapshot;\nexport function d451Evidence() { return { windows: d451Windows, snapshot: d451Snapshot }; }\n';
+    copiedSource = copiedSource.replace(pathToFileURL(acquisitionPath).href, pathToFileURL(copiedAcquisition).href);
+    copiedSource += '\nlet d451Snapshot;\nexport function d451Evidence() { return d451Snapshot; }\n';
     writeFileSync(copiedHost, copiedSource);
     // Existing socket/fetch fence; model calls use real native fetch, not fake responses.
     await import('../../scripts/test-outbound-guard.cjs');
@@ -138,6 +159,8 @@ async function fixture(t, settings = {}) {
         pi.on('turn_start', () => { operations.push({ start: hooks.length, transport: pi.getSettings().transport }); });
         pi.on('turn_end', (e, ctx) => { const op = operations.at(-1); op.end = hooks.length; op.message = e.message; op.persisted = ctx.sessionManager.getBranch().some(x => x.id === e.messageEntryId && x.message === e.message); });
     };
+    const host = await executingHost(scratch);
+    const { createAgentSession, ModelRuntime, DefaultResourceLoader, SessionManager, SettingsManager } = host;
     runtime = await ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: join(agentDir, 'models.json'), refreshOnCreate: false });
     await runtime.refresh({ allowNetwork: false });
     const loader = new DefaultResourceLoader({ cwd, agentDir, extensionFactories: [observer], noSkills: true, noPromptTemplates: true, noThemes: true });
@@ -145,7 +168,22 @@ async function fixture(t, settings = {}) {
     const manager = SessionManager.inMemory(cwd);
     ({ session } = await createAgentSession({ cwd, agentDir, modelRuntime: runtime, model: runtime.getModel('openai-codex', 'gpt-5.1-codex-mini'), noTools: 'all', resourceLoader: loader, sessionManager: manager, settingsManager: SettingsManager.create(cwd, agentDir) }));
     await session.bindExtensions({ mode: 'print' });
-    return { requests, hooks, operations, runtime, session, manager, get windows() { return d451Evidence().windows; }, get snapshot() { return d451Evidence().snapshot; }, configPath: join(cwd, ".pi", "bifrost.json"),
+    return { requests, hooks, operations, runtime, session, manager, get windows() { return d451Evidence().signals.flatMap(signal => signal.windows); }, get snapshot() { return d451Evidence(); }, configPath: join(cwd, ".pi", "bifrost.json"),
+        async cliPublication() {
+            const observerPath = join(scratch, 'cli-observer.mjs');
+            writeFileSync(observerPath, `import bifrost, { d451Evidence } from ${JSON.stringify(pathToFileURL(copiedHost).href)};
+export default function(pi) { bifrost(pi); pi.on('agent_settled', () => console.log('D451_CLI_FACTS', d451Evidence()?.signals.length ?? 0)); }`);
+            const cli = fileURLToPath(new URL('./cli.js', import.meta.resolve('@earendil-works/pi-coding-agent')));
+            const guard = fileURLToPath(new URL('../../scripts/test-outbound-guard.cjs', import.meta.url));
+            const result = await cliRunner.runNode([cli, '--offline', '--no-extensions', '--no-mcp', '--no-skills', '--no-context-files',
+                '--no-prompt-templates', '--no-tools', '--no-session', '--approve', '-e', observerPath,
+                '--model', 'openai-codex/gpt-5.1-codex-mini', '-p', 'installed CLI publication fixture'], {
+                cwd, env: { ...process.env, NODE_OPTIONS: `--require=${guard}` },
+            });
+            assert.equal(result.status, 0, result.stdout + result.stderr);
+            assert.match(result.stdout + result.stderr, /D451_CLI_FACTS 1/, 'actual CLI extension loader publishes qualified evidence: ' + result.stderr);
+            console.log('INSTALLED_CLI qualified native publication');
+        },
         setResponseFault(value) { responseFault = value; },
         async command(args) { assert.ok(command && context); return command.handler(args, context); },
         async inspect() { const lines = []; const old = console.error; console.error = (...args) => lines.push(args.join(' ')); try {
@@ -156,26 +194,49 @@ async function fixture(t, settings = {}) {
         } const line = lines.find(x => x.startsWith('[bifrost-json] ')); assert.ok(line, lines.join('\n')); return JSON.parse(line.slice('[bifrost-json] '.length)); },
         settings: session.settingsManager, setPolicy(fn) { policy = fn; }, async select(m) { await session.setModel(m === 'bifrost/auto' ? runtime.getModel('bifrost', 'auto') : runtime.getModel('openai-codex', 'gpt-5.1-codex-mini')); }, async secondSession() { await session.abort(); session.dispose(); const loader2 = new DefaultResourceLoader({ cwd, agentDir, extensionFactories: [observer], noSkills: true, noPromptTemplates: true, noThemes: true }); await loader2.reload(); ({ session } = await createAgentSession({ cwd, agentDir, modelRuntime: runtime, model: runtime.getModel('openai-codex', 'gpt-5.1-codex-mini'), noTools: 'all', resourceLoader: loader2, sessionManager: SessionManager.inMemory(cwd), settingsManager: SettingsManager.create(cwd, agentDir) })); await session.bindExtensions({ mode: 'print' }); this.session = session; } };
 }
+if (!unsupportedCase()) {
+    it('rejects a separately executing native host even while extension dependencies remain pinned', () => {
+        const result = spawnSync(process.execPath, ['--test', '--experimental-strip-types', '--test-name-pattern=^D451 stock', fileURLToPath(import.meta.url)], {
+            env: { PATH: process.env.PATH, HOME: '/tmp/451-empty', PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', D451_DISTINCT_HOST: '1' },
+            encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024,
+        });
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.match(result.stdout, /"sameRegistryClass":false/);
+    });
+}
+
+function unsupportedCase() {
+    return ['D451_UNSUPPORTED_ORIGIN', 'D451_DISTINCT_HOST', 'D451_HOST_MODULE', 'D451_SCOPE'].some(name => Boolean(process.env[name]));
+}
+
+async function assertUnsupported(f) {
+    await f.session.prompt('unsupported automatic acquisition');
+    if (process.env.D451_SCOPE === 'account') {
+        assert.equal(f.requests.length, 0, 'unsupported account scope is rejected by Pi config');
+        console.log('R2_UNSUPPORTED account');
+        return;
+    }
+    const report = await f.inspect();
+    assert.equal(report.economics.sources.length, 0, 'unsupported binding or scope cannot acquire');
+    if (process.env.D451_UNSUPPORTED_ORIGIN)
+        assert.equal(report.economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.unsupported_binding');
+    if (process.env.D451_DISTINCT_HOST || process.env.D451_HOST_MODULE) {
+        assert.equal(f.requests.filter(x => x.kind === 'generation').length, 1, 'distinct host actually executes foreground generation');
+        assert.equal(evidence(f, f.operations.at(-1)).success, true, 'distinct host foreground succeeds without automatic publication');
+        assert.equal(report.economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.attribution_unavailable');
+    }
+    console.log('R2_UNSUPPORTED', process.env.D451_SCOPE || (process.env.D451_UNSUPPORTED_ORIGIN ? 'origin' : 'version'));
+}
+
 function evidence(f, op) { const hooks = f.hooks.slice(op.start, op.end); return { responses: hooks.filter(e => e.type === 'after_provider_response'), streams: hooks.filter(e => e.type === 'provider_stream_event'), sse: op.transport === 'sse', success: op.message.stopReason === 'stop' && op.persisted && op.message.api === 'openai-codex-responses' && op.message.provider === 'openai-codex' && op.message.model === 'gpt-5.1-codex-mini' }; }
 function accepts(e) { return e.sse && e.success && e.responses.length === 1 && e.responses[0].status === 200 && e.streams.length > 0 && e.streams.every(x => x.api === 'openai-codex-responses' && x.provider === 'openai-codex' && x.model === 'gpt-5.1-codex-mini'); }
 it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and late operation', { timeout: 90000 }, async (t) => {
     const f = await fixture(t);
-    if (process.env.D451_UNSUPPORTED_ORIGIN || process.env.D451_UNSUPPORTED_VERSION || process.env.D451_SCOPE) {
-        await f.session.prompt('unsupported automatic acquisition');
-        if (process.env.D451_SCOPE === 'account') {
-            assert.equal(f.requests.length, 0, 'unsupported account scope is rejected by Pi config');
-            console.log('R2_UNSUPPORTED account');
-            return;
-        }
-        const report = await f.inspect();
-        assert.equal(report.economics.sources.length, 0, 'unsupported binding or scope cannot acquire');
-        if (process.env.D451_UNSUPPORTED_ORIGIN)
-            assert.equal(report.economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.unsupported_binding');
-        if (process.env.D451_UNSUPPORTED_VERSION)
-            assert.equal(report.economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.attribution_unavailable');
-        console.log('R2_UNSUPPORTED', process.env.D451_SCOPE || (process.env.D451_UNSUPPORTED_ORIGIN ? 'origin' : 'version'));
+    if (unsupportedCase()) {
+        await assertUnsupported(f);
         return;
     }
+    await f.cliPublication();
     for (const model of ['physical', 'bifrost/auto']) {
         if (model !== 'physical')
             await f.select(model);
@@ -258,7 +319,7 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
     assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['5h', 'weekly']);
     f.setPolicy(() => ({ headers: { ...weekly, 'x-codex-primary-used-percent': '80', 'x-codex-primary-reset-at': String(oldReset + 200) } }));
     await f.session.prompt('reset conflict');
-    assert.equal(f.windows.find(x => x.id === '5h').period.sequence, 1, 'conflict does not advance local sequence');
+    assert.equal(f.snapshot.watermarks.find(x => x.windowId === '5h').periodSequence, 1, 'conflict does not advance local sequence');
     assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['weekly'], 'conflict withdraws only 5h');
     f.setPolicy(() => ({ headers: { ...weekly, 'x-codex-primary-used-percent': '80', 'x-codex-primary-reset-at': String(oldReset) } }));
     await f.session.prompt('reset no early recovery');
