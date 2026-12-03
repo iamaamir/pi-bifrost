@@ -425,39 +425,81 @@ def set_winsize(fd: int, rows: int, cols: int) -> None:
     fcntl.ioctl(fd, termios.TIOCSWINSZ, winsz)
 
 
-def start_fake_provider() -> tuple[subprocess.Popen[str], int]:
-    proc = subprocess.Popen(
-        ["node", str(FAKE_SERVER)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        cwd=str(ROOT),
-    )
-    assert proc.stdout is not None
-    ready, _, _ = select.select([proc.stdout], [], [], 10)
-    if not ready:
-        stop_process(proc)
-        raise TimeoutError("local fake provider did not start within 10 seconds")
+def check_cancel(cancel: threading.Event) -> None:
+    if cancel.is_set():
+        raise RuntimeError("ui-smoke cancelled")
+
+
+def pause(cancel: threading.Event, seconds: float) -> None:
+    if cancel.wait(seconds):
+        check_cancel(cancel)
+
+
+def start_fake_provider(workspace: Path, cancel: threading.Event) -> tuple[subprocess.Popen[bytes], int]:
+    check_cancel(cancel)
+    with (workspace / "fake-provider.stderr.log").open("wb") as diagnostics:
+        proc = subprocess.Popen(
+            ["node", str(FAKE_SERVER)],
+            stdout=subprocess.PIPE,
+            stderr=diagnostics,
+            cwd=str(ROOT),
+            env={**os.environ, "PORT": "0"},
+        )
     try:
-        payload = json.loads(proc.stdout.readline())
-        port = payload.get("port")
-        if not isinstance(port, int):
-            raise ValueError("fake provider did not report a local port")
+        assert proc.stdout is not None
+        fd = proc.stdout.fileno()
+        os.set_blocking(fd, False)
+        deadline = time.monotonic() + 10
+        data = bytearray()
+        while b"\n" not in data:
+            check_cancel(cancel)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("local fake provider did not start within 10 seconds")
+            if not select.select([fd], [], [], min(remaining, 0.1))[0]:
+                continue
+            try:
+                chunk = os.read(fd, 1024)
+            except BlockingIOError:
+                continue
+            if not chunk or len(data) + len(chunk) > 1024:
+                raise ValueError("fake provider readiness missing or oversized")
+            data.extend(chunk)
+        line, _, rest = data.partition(b"\n")
+        payload = json.loads(line)
+        port = payload.get("port") if isinstance(payload, dict) else None
+        if rest or type(port) is not int or not 1 <= port <= 65535 or proc.poll() is not None:
+            raise ValueError("fake provider did not report a live local port")
+        stats = fake_stats(port)
+        if stats.get("attempts") != {} or stats.get("stats") != []:
+            raise ValueError("fake provider did not report fresh state")
+        check_cancel(cancel)
+        if proc.poll() is not None:
+            raise RuntimeError("fake provider exited during readiness")
+        proc.stdout.close()
         return proc, port
-    except Exception:
-        stop_process(proc)
+    except BaseException as error:
+        try:
+            stop_process(proc)
+        except BaseException as cleanup_error:
+            error.add_note(f"provider startup cleanup failed: {cleanup_error}")
         raise
 
 
-def stop_process(proc: subprocess.Popen[str]) -> None:
-    if proc.poll() is not None:
-        return
-    proc.terminate()
+def stop_process(proc: subprocess.Popen[bytes]) -> None:
     try:
-        proc.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(timeout=2)
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+        if proc.poll() is None:
+            raise RuntimeError("fake provider termination could not be verified")
+    finally:
+        if proc.stdout is not None:
+            proc.stdout.close()
 
 
 def fake_stats(port: int) -> dict[str, object]:
@@ -475,9 +517,10 @@ def set_generation_gate(port: int, action: str, model: str) -> None:
         raise AssertionError(f"generation gate did not {action} {model}: {result}")
 
 
-def wait_for_model_attempts(port: int, before: dict[str, int], models: tuple[str, ...], timeout: float = 25.0) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+def wait_for_model_attempts(port: int, before: dict[str, int], models: tuple[str, ...], timeout: float = 25.0, *, cancel: threading.Event) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        check_cancel(cancel)
         try:
             stats = fake_stats(port)
             attempts = stats.get("attempts", {})
@@ -485,25 +528,27 @@ def wait_for_model_attempts(port: int, before: dict[str, int], models: tuple[str
                 return
         except (OSError, urllib.error.URLError, ValueError):
             pass
-        time.sleep(0.1)
+        pause(cancel, 0.1)
     raise TimeoutError(f"expected bounded fake-provider requests were not observed for {', '.join(models)}")
 
 
-def wait_for_closed_alternate(port: int, start: int, timeout: float = 25.0) -> None:
+def wait_for_closed_alternate(port: int, start: int, timeout: float = 25.0, *, cancel: threading.Event) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        check_cancel(cancel)
         requests = fake_stats(port)["stats"][start:]
         held = [entry for entry in requests if entry["kind"] == "generation"
                 and entry["provider"] == "fake-backup" and entry["model"] == "healthy"]
         if len(held) == 1 and held[0].get("clientClosed") and not held[0].get("completed"):
             return
-        time.sleep(0.1)
+        pause(cancel, 0.1)
     raise AssertionError("Escape did not close the held alternate without completing")
 
 
-def wait_for_provider_request(port: int, provider: str, model: str, timeout: float = 25.0) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+def wait_for_provider_request(port: int, provider: str, model: str, timeout: float = 25.0, *, cancel: threading.Event) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        check_cancel(cancel)
         try:
             requests = fake_stats(port).get("stats", [])
             if isinstance(requests, list) and any(
@@ -513,7 +558,7 @@ def wait_for_provider_request(port: int, provider: str, model: str, timeout: flo
                 return
         except (OSError, urllib.error.URLError, ValueError):
             pass
-        time.sleep(0.1)
+        pause(cancel, 0.1)
     raise TimeoutError(f"expected request to {provider}/{model} was not observed")
 
 
@@ -973,7 +1018,7 @@ def stop_capture(capture: CaptureProcess) -> CleanupResult:
     return CleanupResult(True, escalated, detail)
 
 
-def cleanup_capture(workspace: Path, capture: CaptureProcess | None) -> CleanupResult:
+def cleanup_capture(workspace: Path, capture: CaptureProcess | None, *, remove_fixture: bool = True, close_master: bool = True) -> CleanupResult:
     """Stop the capture's processes, then remove its fixture.
 
     The fixture is deleted only after the owned group has verifiably settled and
@@ -992,13 +1037,15 @@ def cleanup_capture(workspace: Path, capture: CaptureProcess | None) -> CleanupR
             # runs even when stopping raised and must not be skipped.
             with suppress(OSError):
                 os.close(capture.control)
-            if capture.master is not None:
+            if close_master and capture.master is not None:
                 with suppress(OSError):
                     os.close(capture.master)
     if not result.ok:
         raise RuntimeError(
             f"ui-smoke cleanup failed: {result.detail}; fixture preserved at {workspace}"
         )
+    if not remove_fixture:
+        return result
     try:
         shutil.rmtree(workspace)
     except OSError as error:
@@ -1011,29 +1058,57 @@ def cleanup_capture(workspace: Path, capture: CaptureProcess | None) -> CleanupR
 def reader(master: int, stop: threading.Event) -> None:
     while not stop.is_set():
         try:
-            data = os.read(master, 4096)
-            if not data:
+            if not select.select([master], [], [], 0.1)[0] or stop.is_set():
+                continue
+            if not os.read(master, 4096):
                 break
+        except BlockingIOError:
+            continue
         except OSError:
             break
 
 
-def send(master: int, text: str) -> None:
-    os.write(master, text.encode())
+def retire_reader(thread: threading.Thread | None, stop: threading.Event) -> bool:
+    stop.set()
+    if thread is None or thread.ident is None:
+        return True
+    thread.join(timeout=2)
+    return not thread.is_alive()
 
 
-def wait_stable(path: Path, timeout: float = 8.0, stable_for: float = 0.6) -> None:
+def send(master: int, text: str, *, cancel: threading.Event) -> None:
+    remaining = memoryview(text.encode())
+    deadline = time.monotonic() + 5
+    while remaining:
+        check_cancel(cancel)
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError("Pi PTY write timed out")
+        if not select.select([], [master], [], min(seconds, 0.1))[1]:
+            continue
+        check_cancel(cancel)
+        try:
+            written = os.write(master, remaining)
+        except BlockingIOError:
+            continue
+        if written <= 0:
+            raise RuntimeError("Pi PTY write made no progress")
+        remaining = remaining[written:]
+
+
+def wait_stable(path: Path, timeout: float = 8.0, stable_for: float = 0.6, *, cancel: threading.Event) -> None:
     last_size = -1
-    last_change = time.time()
-    start = time.time()
-    while time.time() - start < timeout:
+    last_change = time.monotonic()
+    start = time.monotonic()
+    while time.monotonic() - start < timeout:
+        check_cancel(cancel)
         size = path.stat().st_size if path.exists() else 0
         if size != last_size:
             last_size = size
-            last_change = time.time()
-        elif time.time() - last_change >= stable_for:
+            last_change = time.monotonic()
+        elif time.monotonic() - last_change >= stable_for:
             return
-        time.sleep(0.1)
+        pause(cancel, 0.1)
     raise TimeoutError(f"log not stable: {path}")
 
 
@@ -1051,24 +1126,35 @@ def capture(
     enable_tools: bool = False,
     size: tuple[int, int] = (WIDTH, HEIGHT),
     *,
-    fake_port: int,
+    cancel: threading.Event | None = None,
 ) -> Path:
+    cancel = cancel if cancel is not None else threading.Event()
+    check_cancel(cancel)
     OUT.mkdir(parents=True, exist_ok=True)
     log_path = OUT / f"{name}.ansi.log"
     png_path = OUT / f"{name}.png"
     txt_path = OUT / f"{name}.txt"
-    if log_path.exists():
-        log_path.unlink()
+    expected = capture_outputs(name)
+    for path in expected:
+        path.unlink(missing_ok=True)
 
     workspace = Path(tempfile.mkdtemp(prefix="ui-smoke-"))
+    home = workspace / "isolated-home"
     stop = threading.Event()
+    reader_thread: threading.Thread | None = None
     capture: CaptureProcess | None = None
+    fake_process: subprocess.Popen[bytes] | None = None
     native_cancel = False
     launch_pending = False
+    provider_pending = False
     # One cleanup-protected scope: once spawn_pi returns, `capture` owns the
     # group and every later failure, including the reader thread start, runs
     # through the same verified cleanup before the fixture is removed.
     try:
+        provider_pending = True
+        fake_process, fake_port = start_fake_provider(workspace, cancel)
+        provider_pending = False
+        check_cancel(cancel)
         if runtime_state_override is not None:
             state_path = workspace / ".pi" / "bifrost-state.json"
             state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1084,7 +1170,6 @@ def capture(
             config_path = workspace / ".pi" / "bifrost.json" if name == "init-refresh" else workspace / "bifrost.json"
             config_path.parent.mkdir(parents=True, exist_ok=True)
             config_path.write_text(json.dumps(config, indent=2) + "\n")
-        home = workspace / "isolated-home"
         agent_dir = home / ".pi" / "agent"
         native_retry = name in ("native-failover-success", "native-failover-exhausted", "native-failover-cancelled")
         native_cancel = name == "native-failover-cancelled"
@@ -1103,6 +1188,7 @@ def capture(
         provider, model = ("bifrost", "auto") if launch_auto or native_retry or name in ("allowance-recovery", "auto-large-pool") else ("fake", "healthy")
         if name == "probe-consent-narrow":
             provider, model = "fake", "config-consent"
+        check_cancel(cancel)
         launch_pending = True
         capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size, fake_port=fake_port)
         launch_pending = False
@@ -1112,10 +1198,11 @@ def capture(
             raise RuntimeError(capture.launch_error)
         master = capture.master
         assert master is not None  # spawn_pi always returns its PTY master
-        t = threading.Thread(target=reader, args=(master, stop), daemon=True)
-        t.start()
+        os.set_blocking(master, False)
+        reader_thread = threading.Thread(target=reader, args=(master, stop), daemon=True)
+        reader_thread.start()
 
-        time.sleep(2.5)
+        pause(cancel, 2.5)
         if reload_invalid_economics:
             fixture_config_path = workspace / "bifrost.json"
             fixture_config = json.loads(fixture_config_path.read_text())
@@ -1130,24 +1217,24 @@ def capture(
         if native_cancel:
             set_generation_gate(fake_port, "hold", "healthy")
         for delay, payload in actions:
-            time.sleep(delay)
-            send(master, payload)
-            time.sleep(1.5)
+            pause(cancel, delay)
+            send(master, payload, cancel=cancel)
+            pause(cancel, 1.5)
 
         if name == "classify":
             wait_for_model_attempts(
                 fake_port,
                 {key: int(value) for key, value in attempts_before.items() if isinstance(value, int)},
-                ("classifier", "healthy"),
+                ("classifier", "healthy"), cancel=cancel,
             )
         if name == "classifier-degradation":
             wait_for_model_attempts(
                 fake_port,
                 {key: int(value) for key, value in attempts_before.items() if isinstance(value, int)},
-                ("classifier", "healthy"),
+                ("classifier", "healthy"), cancel=cancel,
             )
         if name == "classifier-runtime-invalid":
-            wait_for_model_attempts(fake_port, attempts_before, ("healthy",))
+            wait_for_model_attempts(fake_port, attempts_before, ("healthy",), cancel=cancel)
             attempts_after = fake_stats(fake_port).get("attempts", {})
             if not isinstance(attempts_after, dict):
                 raise AssertionError("fake provider returned malformed attempt counts")
@@ -1160,21 +1247,21 @@ def capture(
             wait_for_model_attempts(
                 fake_port,
                 {key: int(value) for key, value in attempts_before.items() if isinstance(value, int)},
-                ("usage-exhausted",),
+                ("usage-exhausted",), cancel=cancel,
             )
-            wait_for_provider_request(fake_port, "fake-backup", "healthy")
+            wait_for_provider_request(fake_port, "fake-backup", "healthy", cancel=cancel)
         if native_retry:
             expected = ["fail"] if name == "native-failover-exhausted" else ["fail", "healthy"]
-            wait_for_model_attempts(fake_port, attempts_before, expected)
+            wait_for_model_attempts(fake_port, attempts_before, expected, cancel=cancel)
             if native_cancel:
                 # Cancel only after the alternate has reached the held provider.
-                send(master, "\x1b")
-                wait_for_closed_alternate(fake_port, len(before["stats"]))
-                wait_stable(log_path)
+                send(master, "\x1b", cancel=cancel)
+                wait_for_closed_alternate(fake_port, len(before["stats"]), cancel=cancel)
+                wait_stable(log_path, cancel=cancel)
             elif name == "native-failover-success":
-                wait_stable(log_path)
+                wait_stable(log_path, cancel=cancel)
         if name == "auto-large-pool":
-            wait_for_model_attempts(fake_port, attempts_before, ("pool-000",))
+            wait_for_model_attempts(fake_port, attempts_before, ("pool-000",), cancel=cancel)
             stats = fake_stats(fake_port)
             attempts = stats.get("attempts", {})
             if not isinstance(attempts, dict) or int(attempts.get("pool-000", 0)) <= int(attempts_before.get("pool-000", 0)):
@@ -1182,9 +1269,9 @@ def capture(
             if any(int(attempts.get(f"pool-{index:03d}", 0)) > int(attempts_before.get(f"pool-{index:03d}", 0)) for index in range(1, 513)):
                 raise AssertionError("large-pool Auto routing generated with a model other than the configured first model")
         if name == "reload-invalid-economics":
-            wait_for_model_attempts(fake_port, attempts_before, ("healthy",))
+            wait_for_model_attempts(fake_port, attempts_before, ("healthy",), cancel=cancel)
         if name in ("fresh-physical", "fresh-auto"):
-            wait_for_model_attempts(fake_port, attempts_before, ("healthy",))
+            wait_for_model_attempts(fake_port, attempts_before, ("healthy",), cancel=cancel)
             if (workspace / "bifrost.json").exists():
                 raise AssertionError("fresh background setup wrote workspace config instead of project config")
             config_path = workspace / ".pi" / "bifrost.json"
@@ -1293,7 +1380,7 @@ def capture(
             if sum(int(n) for n in re.findall(r"\+(\d+)", init_screen[init_screen.index("model tiers"):init_screen.index("classifier", init_screen.index("model tiers"))])) != 2:
                 raise AssertionError("manual init did not preview two added model assignments")
 
-        time.sleep(2.0)
+        pause(cancel, 2.0)
         raw = log_path.read_text(errors="ignore") if log_path.exists() else ""
         screen = Screen(*size)
         screen.parse(raw)
@@ -1362,7 +1449,7 @@ def capture(
         if name == "dimout-observe":
             # No input after the visible capture: the native timer must clear
             # the widget while the editor remains idle.
-            time.sleep(31)
+            pause(cancel, 31)
             idle = Screen(*size)
             idle.parse(log_path.read_text(errors="ignore"))
             if "Bifrost · Allowance pressure" in " ".join(idle.lines()):
@@ -1372,18 +1459,18 @@ def capture(
         if name == "dimout-observe-narrow":
             # Reload while the first widget is live. The new configuration
             # generation owns neither its presentation nor its episode latch.
-            send(master, "/bifrost reload\r")
-            time.sleep(1.5)
-            wait_stable(log_path)
+            send(master, "/bifrost reload\r", cancel=cancel)
+            pause(cancel, 1.5)
+            wait_stable(log_path, cancel=cancel)
             reloaded = Screen(*size)
             reloaded.parse(log_path.read_text(errors="ignore"))
             if "Bifrost · Allowance pressure" in " ".join(reloaded.lines()):
                 raise AssertionError("config replacement retained the old Dimout widget")
             reloaded.draw(OUT / "dimout-observe-reloaded.png")
             next_before = fake_stats(fake_port)
-            send(master, "dimout pressure witness\r")
-            wait_for_model_attempts(fake_port, next_before["attempts"], ("healthy",))
-            wait_stable(log_path)
+            send(master, "dimout pressure witness\r", cancel=cancel)
+            wait_for_model_attempts(fake_port, next_before["attempts"], ("healthy",), cancel=cancel)
+            wait_stable(log_path, cancel=cancel)
             next_screen = Screen(*size)
             next_screen.parse(log_path.read_text(errors="ignore"))
             if "Bifrost · Allowance pressure" not in " ".join(next_screen.lines()):
@@ -1398,43 +1485,83 @@ def capture(
             # fresh turn and the cancelled alternate did not become an anchor.
             set_generation_gate(fake_port, "release", "healthy")
             next_before = fake_stats(fake_port)
-            send(master, "native retry after cancellation\r")
-            wait_for_model_attempts(fake_port, next_before["attempts"], ("fail", "healthy"))
-            wait_stable(log_path)
+            send(master, "native retry after cancellation\r", cancel=cancel)
+            wait_for_model_attempts(fake_port, next_before["attempts"], ("fail", "healthy"), cancel=cancel)
+            wait_stable(log_path, cancel=cancel)
             next_routes = [f'{entry["provider"]}/{entry["model"]}'
                            for entry in fake_stats(fake_port)["stats"][len(next_before["stats"]):]
                            if entry["kind"] == "generation"]
             if next_routes != ["fake/fail", "fake-backup/healthy"]:
                 raise AssertionError(f"cancelled alternate changed next-turn affinity: {next_routes}")
             assert_no_network_violations(home)
+        check_cancel(cancel)
+        validate_capture_output(name)
         return png_path
     finally:
-        stop.set()
         capture_error = sys.exc_info()[1]
-        step_errors: list[Exception] = []
+        step_errors: list[BaseException] = []
+        retired = False
+        try:
+            retired = retire_reader(reader_thread, stop)
+            if not retired:
+                raise RuntimeError("PTY reader did not retire; master retained")
+        except BaseException as error:
+            step_errors.append(error)
         try:
             if launch_pending and capture is None:
-                # A launch attempt raised before returning ownership. The EOF
-                # sweep is not proof that the group stopped.
-                print(f"ui-smoke launch ownership not returned; fixture preserved at {workspace}",
-                      file=sys.stderr)
-            else:
-                cleanup_capture(workspace, capture)
-        except Exception as error:  # noqa: BLE001 - reported with the capture result
+                raise RuntimeError("ui-smoke launch ownership not returned")
+            cleanup_capture(workspace, capture, remove_fixture=False, close_master=retired)
+        except BaseException as error:
             step_errors.append(error)
         try:
-            if capture is not None and native_cancel:
+            if fake_process is not None and native_cancel:
                 set_generation_gate(fake_port, "release", "healthy")
-        except Exception as error:  # noqa: BLE001 - reported with the capture result
+        except BaseException as error:
             step_errors.append(error)
-        for error in step_errors:
+        try:
+            if fake_process is not None:
+                stop_process(fake_process)
+            elif provider_pending:
+                raise RuntimeError("provider startup failed; diagnostics retained")
+        except BaseException as error:
+            step_errors.append(error)
+        try:
+            assert_no_network_violations(home)
+        except BaseException as error:
+            step_errors.append(error)
+        if not step_errors:
+            try:
+                shutil.rmtree(workspace)
+            except OSError as error:
+                step_errors.append(error)
+        if step_errors:
+            for error in step_errors:
+                print(f"ui-smoke cleanup step failed: {error}; fixture preserved at {workspace}", file=sys.stderr)
             if capture_error is None:
-                raise error
-            print(f"ui-smoke cleanup step failed: {error}", file=sys.stderr)
+                raise step_errors[0]
+
+
+def capture_outputs(name: str) -> list[Path]:
+    paths = [OUT / f"{name}{suffix}" for suffix in (".ansi.log", ".txt", ".png")]
+    if name == "dimout-observe":
+        paths.append(OUT / "dimout-observe-expired.png")
+    if name == "dimout-observe-narrow":
+        paths.append(OUT / "dimout-observe-reloaded.png")
+    return paths
+
+
+def validate_capture_output(name: str) -> None:
+    for path in capture_outputs(name):
+        if not path.is_file() or path.stat().st_size == 0:
+            raise AssertionError(f"missing or empty capture output: {path}")
 
 
 def main() -> int:
-    provider, fake_port = start_fake_provider()
+    cancel = threading.Event()
+    def request_stop(_signum, _frame):
+        cancel.set()
+
+    previous = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         version = subprocess.run([PI, "--version"], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
         print(f"[ui-smoke] using pinned Pi {version}")
@@ -1678,10 +1805,19 @@ def main() -> int:
             (60, 24),
         ),
     ]
+        names = [spec[0] for spec in captures]
+        if len(names) != len(set(names)):
+            raise AssertionError("duplicate capture names")
         results = []
         for capture_spec in captures:
+            check_cancel(cancel)
             name, enabled, actions = capture_spec[:3]
             config_override = capture_spec[3] if len(capture_spec) > 3 else None
+            if name in ("dimout-observe", "dimout-observe-narrow"):
+                config_override = json.loads(json.dumps(config_override))
+                observation = config_override["economics"]["observations"][0]
+                now = int(time.time() * 1000)
+                observation.update(observedAt=now - 1000, expiresAt=now + 600000)
             model_inventory = capture_spec[4] if len(capture_spec) > 4 else []
             reload_invalid_economics = capture_spec[5] if len(capture_spec) > 5 else False
             fresh_install = capture_spec[6] if len(capture_spec) > 6 else False
@@ -1705,7 +1841,7 @@ def main() -> int:
                 runtime_state_override,
                 enable_tools,
                 size,
-                fake_port=fake_port,
+                cancel=cancel,
             ))
             print(f"[ui-smoke] captured {name} in {time.monotonic() - started:.3f}s")
             if name == "startup":
@@ -1851,12 +1987,16 @@ def main() -> int:
                     raise AssertionError("invalid economics reload should report the rejection once in the current UI")
                 if "hello after rejected reload" not in reload_text or "healthy" not in reload_text:
                     raise AssertionError("last-good routing config did not remain active after the rejected reload")
+        check_cancel(cancel)
+        if results != [OUT / f"{name}.png" for name in names]:
+            raise AssertionError("capture result inventory mismatch")
         print("[ui-smoke] done")
         for p in results:
             print(p)
         return 0
     finally:
-        stop_process(provider)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 if __name__ == "__main__":
