@@ -50,7 +50,7 @@ Set `classifier.totalTimeoutMs` to an integer from `1` to `60000` to cap all ext
 }
 ```
 
-## TypeSafe/Jev
+## TypeSafe classifier
 
 TypeSafe/Jev is an optional hosted tier-classification backend and requires a TypeSafe credential. Set `"backend": "typesafe"` to select Bifrost's direct TypeSafe transport.
 
@@ -62,7 +62,7 @@ Jev receives the current prompt and configured tier criteria, then returns:
 
 Jev judges the prompt against those criteria. Bifrost's provider model pool stays with Bifrost; the tier strategy selects the exact model.
 
-Confidence measures how concentrated Jev's returned distribution is. It is not a correctness guarantee. Exploratory Pi-Bifrost evaluation found stable judgments for clear, bounded prompts, but current criteria also produced high-confidence under-routing for some mechanically small, high-consequence tasks. Treat tier criteria as versioned policy: keep fallback enabled, pin the evaluated Jev version, and test criteria against representative locked cases before relying on thresholds.
+Confidence measures how concentrated Jev's returned distribution is. It is not a correctness guarantee. Exploratory Pi-Bifrost evaluation found stable judgments for clear, bounded prompts, but current criteria also produced high-confidence under-routing for some tasks that required small changes but had high consequences. Treat tier criteria as versioned policy: keep fallback enabled, pin the evaluated Jev version, and test criteria against representative locked cases before relying on thresholds.
 
 TypeSafe/Jev uses a fixed hosted endpoint. For a local, self-hosted, or OpenRouter-compatible OpenAI endpoint, use the prompt backend with `classifier.endpoint` and set `classifier.model` to that endpoint's model ID.
 
@@ -179,4 +179,4 @@ Direct-classifier metrics are content-free and local. With global debug enabled,
 
 Detailed traces contain bounded operational metadata. Raw prompts, request/response bodies, provider payloads, credentials, authorization headers, and external error text stay out of the log.
 
-Bifrost's separate classification cache may store normalized prompt words and selected tiers. Treat those terms as potentially sensitive. Set `cache.enabled` to `false` to stop cache use. Saved entries remain until `/bifrost cache clear`; see [the local cache](reliability-and-cache.md#local-classification-cache). The selected generation provider receives the prompt.
+Bifrost's separate classification cache may store normalized prompt words and selected tiers. Treat those terms as sensitive. Set `cache.enabled` to `false` to stop cache use. Saved entries remain until `/bifrost cache clear`; see [the local cache](reliability-and-cache.md#local-classification-cache). The selected generation provider receives the prompt.
