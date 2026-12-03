@@ -1,5 +1,5 @@
-import type { EconomicDiagnostic, EconomicSignal, EconomicSnapshot, PublishObservationResult, ReservePolicy } from "./contracts.ts";
-import { cloneEconomicSignal, deepFreeze } from "./immutability.ts";
+import type { AcceptedEconomicSignal, AcceptedEconomicWindowWatermark, AllowanceWindow, EconomicDiagnostic, EconomicSignal, EconomicSnapshot, PublishObservationResult, ReservePolicy } from "./contracts.ts";
+import { acceptRuntimeEconomicSignal, isRuntimeEconomicSignal, isRuntimeEconomicSource, cloneEconomicSignal, deepFreeze } from "./immutability.ts";
 import { validateEconomicSignal, REPAIR_OBSERVATION } from "./observation-validation.ts";
 import { validateEconomicEvidencePolicy, validateEconomicPolicy, type EconomicEvidencePolicy } from "./policy-validation.ts";
 import {
@@ -112,13 +112,16 @@ function publishValidatedObservation(
   snapshot: EconomicSnapshot,
   policy: EconomicEvidencePolicy,
   observation: EconomicSignal,
+  sparse = false,
+  withdraw: readonly string[] = [],
+  conflicts: readonly string[] = [],
 ): PublishObservationResult {
-  const shapeDiagnostics = validateEconomicSnapshotShape(snapshot, policy);
-  const observationDiagnostics = validateEconomicSignal(observation, policy);
-  const initialDiagnostics = [...shapeDiagnostics, ...observationDiagnostics];
+  const initialDiagnostics = publicationDiagnostics(snapshot, policy, observation, sparse);
   if (initialDiagnostics.length > 0) return { accepted: false, code: "observation_invalid", snapshot, diagnostics: initialDiagnostics };
 
   const prior = snapshot.signals.find((signal) => signal.sourceId === observation.sourceId && signal.scopeRef === observation.scopeRef);
+  const provenanceFailure = priorProvenanceFailure(snapshot, prior, sparse);
+  if (provenanceFailure) return provenanceFailure;
   const priorFailure = priorSignalFailure(snapshot, prior, observation);
   if (priorFailure) return priorFailure;
 
@@ -131,7 +134,43 @@ function publishValidatedObservation(
   if (signals.length >= MAX_ECONOMIC_SIGNALS) {
     return publicationFailure(snapshot, "snapshot_full", diagnostic("snapshot.signal_limit", "warning", { sourceId: observation.sourceId, scopeRef: observation.scopeRef }));
   }
-  const watermarks = snapshot.watermarks.filter((watermark) => !(watermark.sourceId === observation.sourceId
+  const watermarks = publicationWatermarks(snapshot, prior, observation, conflicts);
+  if (watermarks.length > MAX_ECONOMIC_WATERMARKS) {
+    return publicationFailure(snapshot, "snapshot_full", diagnostic("snapshot.watermark_limit", "warning", { sourceId: observation.sourceId, scopeRef: observation.scopeRef }));
+  }
+  const committed = sparse ? sparseSignal(prior, observation, withdraw) : observation;
+  if (committed.windows.length > 16) return publicationFailure(snapshot, "snapshot_full", diagnostic("snapshot.window_limit"));
+  return { accepted: true, code: "observation_accepted", snapshot: nextSnapshot(snapshot, committed, signals, watermarks), diagnostics: [] };
+}
+
+function publicationDiagnostics(snapshot: EconomicSnapshot, policy: EconomicEvidencePolicy, observation: EconomicSignal, sparse: boolean): EconomicDiagnostic[] {
+  const shapeDiagnostics = validateEconomicSnapshotShape(snapshot, policy);
+  const observationDiagnostics = validateEconomicSignal(observation, policy);
+  const initialDiagnostics = [...shapeDiagnostics, ...observationDiagnostics];
+  if (!sparse && usesRuntimeSource(policy, observation)) {
+    initialDiagnostics.push(diagnostic("observation.runtime_source"));
+  }
+  return initialDiagnostics;
+}
+
+function usesRuntimeSource(policy: EconomicEvidencePolicy, observation: EconomicSignal): boolean {
+  return policy.sources.some((source) => source.id === observation.sourceId && isRuntimeEconomicSource(source));
+}
+
+function priorProvenanceFailure(snapshot: EconomicSnapshot, prior: EconomicSignal | undefined, sparse: boolean): PublishObservationResult | undefined {
+  if (prior && isRuntimeEconomicSignal(prior) !== sparse) {
+    return publicationFailure(snapshot, "observation_invalid", diagnostic("observation.provenance_conflict"));
+  }
+  return undefined;
+}
+
+function publicationWatermarks(snapshot: EconomicSnapshot, prior: EconomicSignal | undefined, observation: EconomicSignal, conflicts: readonly string[]): AcceptedEconomicWindowWatermark[] {
+  const watermarks: AcceptedEconomicWindowWatermark[] = snapshot.watermarks.map((watermark) => {
+    const previous = prior?.windows.find((window) => window.id === watermark.windowId);
+    return watermark.sourceId === observation.sourceId && watermark.scopeRef === observation.scopeRef
+      && conflicts.includes(watermark.windowId) && previous?.resetsAt !== undefined
+      ? { ...watermark, conflictedUntil: previous.resetsAt } : watermark;
+  }).filter((watermark) => !(watermark.sourceId === observation.sourceId
     && watermark.scopeRef === observation.scopeRef
     && observation.windows.some((window) => window.id === watermark.windowId)));
   for (const window of observation.windows) {
@@ -144,8 +183,68 @@ function publishValidatedObservation(
       revision: observation.revision,
     });
   }
-  if (watermarks.length > MAX_ECONOMIC_WATERMARKS) {
-    return publicationFailure(snapshot, "snapshot_full", diagnostic("snapshot.watermark_limit", "warning", { sourceId: observation.sourceId, scopeRef: observation.scopeRef }));
+  return watermarks;
+}
+
+function sparseSignal(prior: EconomicSignal | undefined, observation: EconomicSignal, withdraw: readonly string[]): AcceptedEconomicSignal {
+  return acceptRuntimeEconomicSignal({ ...observation, runtime: true,
+    windows: [
+      ...retainedWindows(prior, observation, withdraw),
+      ...observation.windows.map((window) => ({ ...window,
+        stamp: { observedAt: observation.observedAt, expiresAt: Math.min(observation.expiresAt, window.resetsAt ?? observation.expiresAt), revision: observation.revision } })),
+    ],
+  } as AcceptedEconomicSignal);
+}
+
+function retainedWindows(prior: EconomicSignal | undefined, observation: EconomicSignal, withdraw: readonly string[]) {
+  if (!prior || !isRuntimeEconomicSignal(prior)) return [];
+  return prior.windows.filter((window) => !withdraw.includes(window.id)
+    && !observation.windows.some((update) => update.id === window.id));
+}
+
+/** Host-only sparse ingress; never used by authored replay or Router normalization. */
+export function publishSparseEconomicEvidence(
+  snapshot: EconomicSnapshot, policy: EconomicEvidencePolicy, observation: EconomicSignal, withdraw: readonly string[] = [],
+): PublishObservationResult {
+  const validation = validateEconomicEvidencePolicy(policy, { accountDispatch: true });
+  if (!validation.valid) return { accepted: false, code: "observation_invalid", snapshot, diagnostics: validation.diagnostics };
+  const initialDiagnostics = [...validateEconomicSnapshotShape(snapshot, policy), ...validateEconomicSignal(observation, policy)];
+  if (initialDiagnostics.length) return { accepted: false, code: "observation_invalid", snapshot, diagnostics: initialDiagnostics };
+  const source = policy.sources.find((item) => item.id === observation.sourceId && item.scopeRef === observation.scopeRef);
+  if (!source || !isRuntimeEconomicSource(source) || observation.billing !== "unknown"
+    || withdraw.length > 16 || withdraw.some((id) => typeof id !== "string")) {
+    return { accepted: false, code: "observation_invalid", snapshot, diagnostics: validation.diagnostics };
   }
-  return { accepted: true, code: "observation_accepted", snapshot: nextSnapshot(snapshot, observation, signals, watermarks), diagnostics: [] };
+  const prior = snapshot.signals.find((signal) => signal.sourceId === observation.sourceId && signal.scopeRef === observation.scopeRef);
+  const conflicts: string[] = [];
+  const windows = observation.windows.filter((window) => {
+    if (window.resetsAt !== undefined && window.resetsAt <= observation.observedAt) return false;
+    const previous = prior?.windows.find((item) => item.id === window.id);
+    const watermark = snapshot.watermarks.find((item) => item.sourceId === observation.sourceId
+      && item.scopeRef === observation.scopeRef && item.windowId === window.id) as AcceptedEconomicWindowWatermark | undefined;
+    if (conflictStillLatched(watermark, window, observation.observedAt)) return false;
+    if (previous?.resetsAt !== undefined && observation.observedAt < previous.resetsAt
+      && window.resetsAt !== undefined && window.resetsAt !== previous.resetsAt) {
+      conflicts.push(window.id);
+      return false;
+    }
+    return true;
+  });
+  return publishValidatedObservation(snapshot, policy, { ...observation, windows }, true, [...withdraw, ...conflicts], conflicts);
+}
+
+/** Canonical retirement also drops ordering state; manual/quarantine state is untouched. */
+export function retireRuntimeEconomicEvidence(snapshot: EconomicSnapshot): EconomicSnapshot {
+  const ids = new Set(snapshot.signals.filter(isRuntimeEconomicSignal).map((signal) => signal.sourceId));
+  if (!ids.size) return snapshot;
+  return deepFreeze({ revision: snapshot.revision + 1,
+    signals: snapshot.signals.filter((signal) => !ids.has(signal.sourceId)).map(cloneEconomicSignal),
+    watermarks: snapshot.watermarks.filter((item) => !ids.has(item.sourceId)).map((item) => ({ ...item })),
+  });
+}
+
+function conflictStillLatched(watermark: AcceptedEconomicWindowWatermark | undefined, window: AllowanceWindow, observedAt: number): boolean {
+  if (watermark?.conflictedUntil === undefined) return false;
+  return observedAt < watermark.conflictedUntil || window.resetsAt === undefined
+    || window.resetsAt <= watermark.conflictedUntil || window.period.sequence <= watermark.periodSequence;
 }

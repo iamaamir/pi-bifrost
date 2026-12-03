@@ -50,9 +50,11 @@ function validateWindowCurrency(window: AllowanceWindow, detail: { sourceId: str
   return window?.currency !== undefined ? [observationDiagnostic("observation.incompatible_currency", detail)] : [];
 }
 
-function validateWindow(window: AllowanceWindow, sourceId: string, scopeRef: string): EconomicDiagnostic[] {
+function validateWindow(window: AllowanceWindow, sourceId: string, scopeRef: string, accepted: boolean): EconomicDiagnostic[] {
   const detail = { sourceId, scopeRef, windowId: window?.id };
   return [
+    ...(window && Object.hasOwn(window, "stamp") && (!accepted || !validStamp((window as unknown as Record<string, unknown>).stamp))
+      ? [observationDiagnostic("observation.invalid_stamp", detail)] : []),
     ...validateWindowIdentity(window, detail),
     ...validateWindowQuantity(window, detail),
     ...validateWindowCurrency(window, detail),
@@ -83,14 +85,14 @@ function validateSignalFacts(signal: EconomicSignal, detail: { sourceId: string;
   return diagnostics;
 }
 
-function validateSignalWindows(signal: EconomicSignal, detail: { sourceId: string; scopeRef: string }): EconomicDiagnostic[] {
+function validateSignalWindows(signal: EconomicSignal, detail: { sourceId: string; scopeRef: string }, accepted: boolean): EconomicDiagnostic[] {
   if (!Array.isArray(signal?.windows) || signal.windows.length > MAX_WINDOWS_PER_ECONOMIC_SIGNAL) {
     return [observationDiagnostic("observation.window_limit", detail)];
   }
   const diagnostics: EconomicDiagnostic[] = [];
   const seen = new Set<string>();
   for (const window of signal.windows) {
-    diagnostics.push(...validateWindow(window, signal.sourceId, signal.scopeRef));
+    diagnostics.push(...validateWindow(window, signal.sourceId, signal.scopeRef, accepted));
     if (window && typeof window === "object" && boundedId(window.id)) {
       if (seen.has(window.id)) diagnostics.push(observationDiagnostic("observation.duplicate_window", { ...detail, windowId: window.id }));
       seen.add(window.id);
@@ -99,11 +101,19 @@ function validateSignalWindows(signal: EconomicSignal, detail: { sourceId: strin
   return diagnostics;
 }
 
-export function validateEconomicSignal(signal: EconomicSignal, policy: EconomicEvidencePolicy): EconomicDiagnostic[] {
+function validStamp(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const stamp = value as Record<string, unknown>;
+  return Object.keys(stamp).length === 3 && safeEpoch(stamp.observedAt) && safeEpoch(stamp.expiresAt)
+    && (stamp.expiresAt as number) > (stamp.observedAt as number) && safeRevision(stamp.revision);
+}
+
+export function validateEconomicSignal(signal: EconomicSignal, policy: EconomicEvidencePolicy, accepted = false): EconomicDiagnostic[] {
   const detail = { sourceId: signal?.sourceId, scopeRef: signal?.scopeRef };
   return [
+    ...(signal && Object.hasOwn(signal, "runtime") && !accepted ? [observationDiagnostic("observation.internal_field", detail)] : []),
     ...validateSignalBinding(signal, policy, detail),
     ...validateSignalFacts(signal, detail),
-    ...validateSignalWindows(signal, detail),
+    ...validateSignalWindows(signal, detail, accepted),
   ];
 }

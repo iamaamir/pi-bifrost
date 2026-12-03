@@ -85,7 +85,10 @@ function writeFixture({ home, work, port, bifrost }) {
   writeFileSync(join(work, ".pi", "bifrost.json"), JSON.stringify(bifrost));
 }
 
-function runPi({ home, work, report, model, negative = false, generateExtensionTurn = false, prompt }) {
+function runPi({ home, work, report, model, negative = false, generateExtensionTurn = false, prompt, absentCapability = false }) {
+  const inherited = { ...process.env };
+  delete inherited.PI_PACKAGE_DIR;
+  delete inherited.PI_SUBAGENT_CHILD;
   const args = ["-e", OBSERVER];
   if (negative || generateExtensionTurn) args.push("-e", LATER_HANDLER);
   args.push("--approve", "--no-session", "--no-tools", "--model", model, "-p", prompt);
@@ -94,7 +97,8 @@ function runPi({ home, work, report, model, negative = false, generateExtensionT
       stdio: ["ignore", "pipe", "pipe"],
       cwd: work,
       env: {
-        ...process.env,
+        ...inherited,
+        D451_ABSENT_CAPABILITY: absentCapability ? "1" : "0",
         HOME: home,
         PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
         PI_SKIP_VERSION_CHECK: "1",
@@ -222,6 +226,39 @@ describe("pinned Pi dispatch identity evidence", { timeout: 180_000, concurrency
   });
   after(async () => {
     if (server) await stopChild(server.child);
+  });
+
+  [false, true].forEach((absentCapability) => {
+    [["manual", "healthy-alt"], ["absent", "healthy"], ["expired", "healthy"]].forEach(([kind, expected]) => {
+      it(`D451 ${kind} fallback with absent capability=${absentCapability}`, async () => {
+        assert.equal(await readPinnedPiVersion(), process.env.D451_PI_VERSION ?? "1.4.0");
+        const home = mkdtempSync(join(tmpdir(), "d451-home-"));
+        const work = mkdtempSync(join(tmpdir(), "d451-work-"));
+        const report = join(work, "identity.jsonl");
+        try {
+          const config = dimoutIdentityConfig();
+          if (kind === "absent") config.economics.observations = [];
+          if (kind === "expired") {
+            config.economics.observations[0].observedAt = Date.now() - 120000;
+            config.economics.observations[0].expiresAt = Date.now() - 60000;
+          }
+          // Omission evaluates the existing manual window without requiring an automatic adapter.
+          delete config.economics.dimout.tiers.quick.windowId;
+          writeFixture({ home, work, port: server.port, bifrost: config });
+          const bytes = readFileSync(join(work, ".pi", "bifrost.json"), "utf8");
+          const before = await providerAttempts(server.port);
+          const result = await runPi({ home, work, report, model: "bifrost/auto", prompt: "identity fixture prompt", absentCapability });
+          assert.equal(result.code, 0, result.stderr);
+          assert.deepEqual((await providerAttempts(server.port)).slice(before.length), [expected], `${kind} absent=${absentCapability}`);
+          assert.ok(readEvents(report).some(event => event.type === "auto_route"));
+          assert.equal(readFileSync(join(work, ".pi", "bifrost.json"), "utf8"), bytes);
+          console.log(`D451 Q3 ${kind} absent=${absentCapability}: ${expected}`);
+        } finally {
+          rmSync(home, { recursive: true, force: true });
+          rmSync(work, { recursive: true, force: true });
+        }
+      });
+    });
   });
 
   it("binds physical and Auto turn_end IDs to the exact persisted assistant entry", async () => {

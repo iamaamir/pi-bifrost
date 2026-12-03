@@ -156,6 +156,8 @@ import {
   type ValidateDiagnosticsReport,
 } from "./diagnostics.ts";
 import type { EconomicDiagnostic, EconomicSnapshot, ReservePolicy } from "./economic-signals.ts";
+import { assessDimoutRule } from "./modules/dimout/projection.ts";
+import { effectiveWindowStamp, isRuntimeEconomicSource, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
 import { reconcileComposedEconomics } from "./economic-composition.ts";
 import type { DimoutPolicy } from "./modules/dimout/configuration.ts";
 import type { DimoutIntent } from "./modules/dimout/projection.ts";
@@ -321,6 +323,9 @@ function installConfigIfTierPoliciesValid(
     config.models ?? {},
     state.economicQuarantinedSourceRevisions,
   );
+  for (const source of state.economicPolicy?.sources ?? []) {
+    if (isRuntimeEconomicSource(source)) retireRuntimeEconomicSource(source);
+  }
   state.config = config;
   state.tierPolicyValid = true;
   state.affinityConfigValid = true;
@@ -3752,8 +3757,15 @@ function dimoutInspectLines(value?: EconomicInspectEvidence["dimout"]): string[]
   return [`Dimout: ${state} (${value.tierCount} configured tier${value.tierCount === 1 ? "" : "s"}) · ${value.mode} (${value.modeSource})`];
 }
 
-function dimoutInspectFields(policy?: DimoutPolicy): Pick<EconomicInspectEvidence, "dimout"> {
-  return policy ? { dimout: { enabled: policy.enabled, tierCount: Object.keys(policy.tiers).length, mode: policy.mode, modeSource: policy.modeSource } } : {};
+function dimoutInspectFields(dimout: DimoutPolicy | undefined, state: BifrostState, now: number): Pick<EconomicInspectEvidence, "dimout"> {
+  if (!dimout) return {};
+  const policy = state.economicPolicy, snapshot = state.economicSnapshot;
+  const rules = policy && snapshot ? Object.entries(dimout.tiers).map(([tier, rule]) => {
+    const fact = assessDimoutRule({ policy, snapshot, now }, rule);
+    return { tier, state: fact.state, reason: fact.reason, windowIds: fact.windowIds,
+      triggeringWindowIds: fact.pressured.map(({ fact }) => fact.window.id) };
+  }) : undefined;
+  return { dimout: { enabled: dimout.enabled, tierCount: Object.keys(dimout.tiers).length, mode: dimout.mode, modeSource: dimout.modeSource, ...(rules ? { rules } : {}) } };
 }
 
 function inspectEconomicEvidence(state: BifrostState, now = Date.now()): EconomicInspectEvidence {
@@ -3779,9 +3791,9 @@ function inspectEconomicEvidence(state: BifrostState, now = Date.now()): Economi
           period: window.period.id,
           unit: window.unit,
           applicability:
-            now < signal.observedAt
+            now < effectiveWindowStamp(signal, window).observedAt
               ? ("future" as const)
-              : signal.expiresAt <= now
+              : effectiveWindowStamp(signal, window).expiresAt <= now
                 ? ("expired" as const)
                 : window.resetsAt !== undefined && window.resetsAt <= now
                   ? ("reset" as const)
@@ -3799,7 +3811,7 @@ function inspectEconomicEvidence(state: BifrostState, now = Date.now()): Economi
   });
   return {
     mode: policy.mode,
-    ...dimoutInspectFields(state.dimoutPolicy),
+    ...dimoutInspectFields(state.dimoutPolicy, state, now),
     sources,
     diagnostics: (state.economicDiagnostics ?? []).map((item) => ({
       code: item.code,

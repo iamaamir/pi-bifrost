@@ -155,3 +155,16 @@ export interface EconomicConfig extends ReservePolicy {
   /** User-entered static/manual observations. No source adapter is inferred. */
   observations?: readonly EconomicSignal[];
 }
+
+/** Accepted runtime evidence only; not authored or detached SDK ingress. */
+interface AcceptedAllowanceWindow extends AllowanceWindow {
+  readonly stamp: Pick<EconomicSignal, "observedAt" | "expiresAt" | "revision">;
+}
+export interface AcceptedEconomicSignal extends EconomicSignal {
+  readonly runtime: true;
+  readonly windows: readonly AcceptedAllowanceWindow[];
+}
+
+export interface AcceptedEconomicWindowWatermark extends EconomicWindowWatermark {
+  readonly conflictedUntil?: number;
+}

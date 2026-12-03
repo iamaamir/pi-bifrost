@@ -1,11 +1,34 @@
-import type { EconomicSignal } from "./contracts.ts";
+import type { AcceptedEconomicSignal, EconomicSignal, AllowanceWindow, EconomicSource } from "./contracts.ts";
+
+const runtimeSources = new WeakSet<object>();
+const runtimeSignals = new WeakSet<object>();
+
+/** Internal composition owns registration; names or copied fields grant no trust. */
+export function runtimeEconomicSource(source: EconomicSource): EconomicSource {
+  const accepted = Object.freeze({ ...source });
+  runtimeSources.add(accepted);
+  return accepted;
+}
+export function isRuntimeEconomicSource(source: EconomicSource): boolean { return runtimeSources.has(source); }
+export function retireRuntimeEconomicSource(source: EconomicSource): void { runtimeSources.delete(source); }
+export function isRuntimeEconomicSignal(signal: EconomicSignal): signal is AcceptedEconomicSignal { return runtimeSignals.has(signal); }
+export function acceptRuntimeEconomicSignal(signal: AcceptedEconomicSignal): AcceptedEconomicSignal {
+  runtimeSignals.add(signal);
+  return signal;
+}
+export function effectiveWindowStamp(signal: EconomicSignal, window: AllowanceWindow): Pick<EconomicSignal, "observedAt" | "expiresAt" | "revision"> {
+  return isRuntimeEconomicSignal(signal) ? (window as AcceptedEconomicSignal["windows"][number]).stamp : signal;
+}
 
 /** Copy a signal and its mutable nested window records. */
 export function cloneEconomicSignal(signal: EconomicSignal): EconomicSignal {
-  return {
+  const copy = {
     ...signal,
-    windows: signal.windows.map((window) => ({ ...window, period: { ...window.period } })),
+    windows: signal.windows.map((window) => ({ ...window, period: { ...window.period },
+      ...(isRuntimeEconomicSignal(signal) ? { stamp: { ...effectiveWindowStamp(signal, window) } } : {}),
+    })),
   };
+  return isRuntimeEconomicSignal(signal) ? acceptRuntimeEconomicSignal({ ...copy, runtime: true } as AcceptedEconomicSignal) : copy;
 }
 
 /**

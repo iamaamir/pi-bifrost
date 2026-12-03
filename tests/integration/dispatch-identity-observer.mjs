@@ -38,6 +38,7 @@ function inspectAutoRoute(request, ctx) {
 export default function observeDispatchIdentity(pi) {
   const facade = new Proxy(pi, {
     get(target, property) {
+      if (property === "getSettings" && process.env.D451_ABSENT_CAPABILITY === "1") return undefined;
       if (property === "registerVirtualModel") {
         return (definition) => {
           if (definition.provider !== "bifrost" || definition.id !== "auto") {

@@ -1,10 +1,12 @@
 import { AUTHORITY_RANK, type EconomicAuthority } from "./authority.ts";
 import type { AllowanceWindow, EconomicSignal, EconomicSnapshot, ReserveRuleReason } from "./contracts.ts";
 import type { EconomicEvidencePolicy } from "./policy-validation.ts";
+import { effectiveWindowStamp } from "./immutability.ts";
 import { safeEpoch } from "./validation-primitives.ts";
 
 function windowFresh(signal: EconomicSignal, window: AllowanceWindow, now: number): boolean {
-  if (!safeEpoch(now) || now < signal.observedAt || now >= signal.expiresAt) return false;
+  const stamp = effectiveWindowStamp(signal, window);
+  if (!safeEpoch(now) || now < stamp.observedAt || now >= stamp.expiresAt) return false;
   return window.resetsAt === undefined || now < window.resetsAt;
 }
 
@@ -34,8 +36,9 @@ export function windowEvidenceDeadline(snapshot: EconomicSnapshot, scopeRef: str
     if (signal.scopeRef !== scopeRef) continue;
     const window = signal.windows.find((item) => item.id === windowId);
     if (!window) continue;
-    if (signal.observedAt > now) deadline = Math.min(deadline, signal.observedAt);
-    else if (windowFresh(signal, window, now)) deadline = Math.min(deadline, signal.expiresAt, window.resetsAt ?? deadline);
+    const stamp = effectiveWindowStamp(signal, window);
+    if (stamp.observedAt > now) deadline = Math.min(deadline, stamp.observedAt);
+    else if (windowFresh(signal, window, now)) deadline = Math.min(deadline, stamp.expiresAt, window.resetsAt ?? deadline);
   }
   return deadline;
 }
@@ -72,7 +75,7 @@ export function selectWindowFact(
   if (configuredOrder) {
     for (const sourceId of configuredOrder) {
       const chosen = usable.find((entry) => entry.signal.sourceId === sourceId);
-      if (chosen) return { ...chosen, oldestObservedAt: chosen.signal.observedAt };
+      if (chosen) return { ...chosen, oldestObservedAt: effectiveWindowStamp(chosen.signal, chosen.window).observedAt };
     }
     return "missing_fact";
   }
@@ -88,5 +91,5 @@ function selectHighestAuthority(usable: readonly RankedWindow[]): WinningWindow 
       ? "period_conflict"
       : "source_conflict";
   }
-  return { ...chosen, oldestObservedAt: Math.min(...top.map(({ signal }) => signal.observedAt)) };
+  return { ...chosen, oldestObservedAt: Math.min(...top.map(({ signal, window }) => effectiveWindowStamp(signal, window).observedAt)) };
 }

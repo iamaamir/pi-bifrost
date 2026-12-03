@@ -147,6 +147,16 @@ only to automatically classified named tiers after hard eligibility and billing.
 The [complete example](../../../examples/economic-dimout.json) contains fictional
 models and stale fixture facts; do not use them as live data.
 
+Supported stock Pi 1.4.0 SSE foreground turns may passively report the default
+Codex allowance for an explicitly configured `openai-codex` provider scope.
+This protects the provider preference, not a verified model or account quota.
+Named buckets, model and account scopes, custom/proxy bindings, other transports
+and other host versions are not automatically acquired. Evidence expires within
+120 seconds or sooner at reset or the configured maximum age; a reset conflict
+suspends that window until a fresh sample after the prior reset. Local continuity
+markers are not provider billing-cycle identifiers. Mixed reserve or billing
+consumers do not receive automatic facts. Do not imply a live quota lookup.
+
 1. Inspect the real model inventory and the defining economics layer. Ask only
    for missing actual allowance facts: the reading, when it was observed, and
    its validity or reset details. Do not infer quota from catalog prices, model

@@ -1,0 +1,463 @@
+import assert from 'node:assert/strict';
+import { it } from 'node:test';
+import { createServer } from 'node:http';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { zstdDecompressSync } from 'node:zlib';
+import { createAgentSession, ModelRuntime, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+const token = `e30.${Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture-account' } })).toString('base64url')}.fixture`;
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const until = async (predicate) => { for (let i = 0; i < 500; i++) {
+    if (predicate())
+        return;
+    await delay(10);
+} throw Error('fixture condition timed out'); };
+function sse(res, text, id) {
+    const item = { id: `msg_${id}`, type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] };
+    const events = [
+        { type: 'response.created', response: { id, status: 'in_progress' } },
+        { type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } },
+        { type: 'response.content_part.added', item_id: item.id, output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } },
+        { type: 'response.output_text.delta', item_id: item.id, output_index: 0, content_index: 0, delta: text },
+        { type: 'response.output_item.done', output_index: 0, item },
+        { type: 'response.completed', response: { id, status: 'completed', output: [item], usage: { input_tokens: 100, output_tokens: 5, total_tokens: 105, input_tokens_details: { cached_tokens: 0 } } } },
+    ];
+    res.end(events.map(e => `data: ${JSON.stringify(e)}\n\n`).join(''));
+}
+async function respond(res, behavior, kind, index, resetAt) {
+    if (behavior.status) {
+        res.writeHead(behavior.status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'temporary failure' } }));
+        return;
+    }
+    if (behavior.noHeaders) {
+        await new Promise(r => res.once('close', r));
+        return;
+    }
+    if (behavior.headerGate)
+        await behavior.headerGate;
+    if (res.destroyed)
+        return;
+    res.writeHead(200, { 'content-type': 'text/event-stream', ...(behavior.omitDefault ? {} : { 'x-codex-primary-used-percent': behavior.foreign ? '91' : '70', 'x-codex-primary-window-minutes': '300', 'x-codex-primary-reset-at': resetAt }), 'x-fixture-origin': behavior.foreign ? 'foreign' : 'target', ...behavior.headers });
+    res.flushHeaders();
+    if (behavior.bodyGate)
+        await behavior.bodyGate;
+    if (!res.destroyed)
+        sse(res, kind === 'classifier' ? 'quick' : 'fixture answer', `resp_${index}`);
+}
+async function fixture(t, settings = {}) {
+    const scratch = mkdtempSync(join(tmpdir(), 'd451-sse-'));
+    const cwd = join(scratch, 'work'), agentDir = join(scratch, 'agent');
+    mkdirSync(join(cwd, '.pi'), { recursive: true });
+    mkdirSync(agentDir, { recursive: true });
+    const oldCwd = process.cwd(), oldEnv = process.env;
+    // Native auth lookup must see only fixture credentials, never developer environment.
+    process.env = { PATH: oldEnv.PATH, HOME: join(scratch, 'home'), PI_CODING_AGENT_DIR: agentDir,
+        PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1',
+        ...Object.fromEntries(['D451_UNSUPPORTED_ORIGIN', 'D451_UNSUPPORTED_VERSION', 'D451_SCOPE'].filter(key => oldEnv[key]).map(key => [key, oldEnv[key]])) };
+    process.chdir(cwd);
+    const requests = [], hooks = [], operations = [];
+    let policy = () => ({}), session, runtime, command, context, responseFault = false;
+    const resetAt = String(Math.floor(Date.now() / 1000) + 300);
+    const server = createServer(async (req, res) => {
+        if (req.method !== 'POST') {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ data: [] }));
+            return;
+        }
+        const chunks = [];
+        for await (const chunk of req)
+            chunks.push(chunk);
+        const raw = Buffer.concat(chunks);
+        const body = JSON.parse((req.headers['content-encoding'] === 'zstd' ? zstdDecompressSync(raw) : raw).toString());
+        const kind = body.model === 'classifier' ? 'classifier' : body.input.some(x => JSON.stringify(x).includes('Summarize')) ? 'summary' : 'generation';
+        const entry = { kind, body, index: requests.length + 1, closed: false };
+        requests.push(entry);
+        res.on('close', () => entry.closed = true);
+        const behavior = policy(entry) || {};
+        await respond(res, behavior, kind, entry.index, resetAt);
+    });
+    t.after(async () => {
+        const violations = existsSync(join(scratch, 'violations')) ? readFileSync(join(scratch, 'violations'), 'utf8') : '';
+        try {
+            await session?.abort();
+            session?.dispose();
+        } finally {
+            server.closeAllConnections();
+            await new Promise(resolve => server.close(resolve));
+            process.chdir(oldCwd);
+            process.env = oldEnv;
+            rmSync(scratch, { recursive: true, force: true });
+        }
+        assert.equal(violations, '', 'native SSE fixture made no external requests');
+    });
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    process.env.BIFROST_TEST_ALLOWED_ORIGIN = origin;
+    process.env.BIFROST_TEST_NETWORK_VIOLATIONS = join(scratch, 'violations');
+    const hostPath = fileURLToPath(new URL('../../index.ts', import.meta.url));
+    const copiedHost = join(scratch, 'index.ts');
+    symlinkSync(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(scratch, 'node_modules'), 'dir');
+    const source = readFileSync(hostPath, 'utf8');
+    const binding = 'model.baseUrl !== "https://chatgpt.com/backend-api"';
+    assert.equal(source.split(binding).length, 2);
+    let copiedSource = process.env.D451_UNSUPPORTED_ORIGIN ? source : source.replace(binding, `model.baseUrl !== ${JSON.stringify(origin)}`);
+    if (process.env.D451_UNSUPPORTED_VERSION) {
+        assert.equal(copiedSource.split('version === "1.4.0"').length, 2);
+        copiedSource = copiedSource.replace('version === "1.4.0"', 'version === "0.0.0"');
+    }
+    const revisionAnchor = '      const revision = Math.max(0, ...snapshot.signals';
+    assert.equal(copiedSource.split(revisionAnchor).length, 2);
+    copiedSource = copiedSource.replace(revisionAnchor, '      d451Windows = windows;\n' + revisionAnchor);
+    const commitAnchor = '        state.economicSnapshot = result.snapshot;';
+    assert.equal(copiedSource.split(commitAnchor).length, 2);
+    copiedSource = copiedSource.replace(commitAnchor, commitAnchor + '\n        d451Snapshot = result.snapshot;');
+    copiedSource = copiedSource.replace(/(from\s+)["'](\.[^"']+)["']/g, (_match, prefix, specifier) => `${prefix}${JSON.stringify(new URL(specifier, pathToFileURL(hostPath)).href)}`)
+        .replace('new URL(".", import.meta.url)', `new URL(${JSON.stringify(new URL('../../', import.meta.url).href)})`);
+    copiedSource += '\nlet d451Windows, d451Snapshot;\nexport function d451Evidence() { return { windows: d451Windows, snapshot: d451Snapshot }; }\n';
+    writeFileSync(copiedHost, copiedSource);
+    // Existing socket/fetch fence; model calls use real native fetch, not fake responses.
+    await import('../../scripts/test-outbound-guard.cjs');
+    const { default: bifrost, d451Evidence } = await import(pathToFileURL(copiedHost).href);
+    // One fixture per process: existing fence retains this exact loopback origin.
+    writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { 'openai-codex': { baseUrl: origin, api: 'openai-codex-responses', apiKey: token, models: [{ id: 'gpt-5.1-codex-mini', reasoning: false, promptCache: { short: 11 }, cost: { input: 10000, output: 0, cacheRead: 0, cacheWrite: 0 } }, { id: 'classifier', reasoning: false }] }, other: { baseUrl: origin, api: 'openai-codex-responses', apiKey: token, models: [{ id: 'alternative', reasoning: false }] } } }));
+    writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ transport: 'sse', retry: { enabled: false, provider: { maxRetries: 1 } }, cacheWarming: 'off', compaction: { enabled: false, keepRecentTokens: 1, reserveTokens: 100 }, ...settings }));
+    const scope = process.env.D451_SCOPE === 'model' ? { kind: 'model', model: 'openai-codex/gpt-5.1-codex-mini' } : process.env.D451_SCOPE === 'account' ? { kind: 'account', provider: 'openai-codex', accountRef: 'fixture', epoch: 'fixture' } : { kind: 'provider', provider: 'openai-codex' };
+    writeFileSync(join(cwd, '.pi', 'bifrost.json'), JSON.stringify({ schemaVersion: 2, enabled: true, default: 'quick', models: { quick: ['openai-codex/gpt-5.1-codex-mini', 'other/alternative'] }, classifier: { enabled: true, backend: 'prompt', model: 'openai-codex/classifier', fallback: 'regex' }, cache: { enabled: false }, affinity: { mode: 'off' }, economics: { mode: 'observe', admission: [], scopes: { quota: scope }, sources: [], dimout: { tiers: { quick: { scopeRef: 'quota', alternatives: ['other/alternative'] } } } } }));
+    writeFileSync(join(agentDir, 'auth.json'), '{}');
+    const observer = pi => {
+        pi.on('after_provider_response', e => { if (responseFault)
+            Object.defineProperty(e.headers, 'x-codex-primary-used-percent', { get() { throw Error('injected observer metadata fault'); } }); });
+        bifrost({ ...pi, registerCommand(name, definition) { if (name === 'bifrost')
+                command = definition; return pi.registerCommand(name, definition); } });
+        pi.on('turn_start', (_e, ctx) => { context = ctx; });
+        pi.on('after_provider_response', e => hooks.push({ type: e.type, status: e.status, headers: e.headers }));
+        pi.on('provider_stream_event', e => hooks.push({ type: e.type, provider: e.provider, model: e.model, api: e.api, dataType: e.data.type }));
+        pi.on('turn_start', () => { operations.push({ start: hooks.length, transport: pi.getSettings().transport }); });
+        pi.on('turn_end', (e, ctx) => { const op = operations.at(-1); op.end = hooks.length; op.message = e.message; op.persisted = ctx.sessionManager.getBranch().some(x => x.id === e.messageEntryId && x.message === e.message); });
+    };
+    runtime = await ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: join(agentDir, 'models.json'), refreshOnCreate: false });
+    await runtime.refresh({ allowNetwork: false });
+    const loader = new DefaultResourceLoader({ cwd, agentDir, extensionFactories: [observer], noSkills: true, noPromptTemplates: true, noThemes: true });
+    await loader.reload();
+    const manager = SessionManager.inMemory(cwd);
+    ({ session } = await createAgentSession({ cwd, agentDir, modelRuntime: runtime, model: runtime.getModel('openai-codex', 'gpt-5.1-codex-mini'), noTools: 'all', resourceLoader: loader, sessionManager: manager, settingsManager: SettingsManager.create(cwd, agentDir) }));
+    await session.bindExtensions({ mode: 'print' });
+    return { requests, hooks, operations, runtime, session, manager, get windows() { return d451Evidence().windows; }, get snapshot() { return d451Evidence().snapshot; }, configPath: join(cwd, ".pi", "bifrost.json"),
+        setResponseFault(value) { responseFault = value; },
+        async command(args) { assert.ok(command && context); return command.handler(args, context); },
+        async inspect() { const lines = []; const old = console.error; console.error = (...args) => lines.push(args.join(' ')); try {
+            await command.handler('inspect --json', context);
+        }
+        finally {
+            console.error = old;
+        } const line = lines.find(x => x.startsWith('[bifrost-json] ')); assert.ok(line, lines.join('\n')); return JSON.parse(line.slice('[bifrost-json] '.length)); },
+        settings: session.settingsManager, setPolicy(fn) { policy = fn; }, async select(m) { await session.setModel(m === 'bifrost/auto' ? runtime.getModel('bifrost', 'auto') : runtime.getModel('openai-codex', 'gpt-5.1-codex-mini')); }, async secondSession() { await session.abort(); session.dispose(); const loader2 = new DefaultResourceLoader({ cwd, agentDir, extensionFactories: [observer], noSkills: true, noPromptTemplates: true, noThemes: true }); await loader2.reload(); ({ session } = await createAgentSession({ cwd, agentDir, modelRuntime: runtime, model: runtime.getModel('openai-codex', 'gpt-5.1-codex-mini'), noTools: 'all', resourceLoader: loader2, sessionManager: SessionManager.inMemory(cwd), settingsManager: SettingsManager.create(cwd, agentDir) })); await session.bindExtensions({ mode: 'print' }); this.session = session; } };
+}
+function evidence(f, op) { const hooks = f.hooks.slice(op.start, op.end); return { responses: hooks.filter(e => e.type === 'after_provider_response'), streams: hooks.filter(e => e.type === 'provider_stream_event'), sse: op.transport === 'sse', success: op.message.stopReason === 'stop' && op.persisted && op.message.api === 'openai-codex-responses' && op.message.provider === 'openai-codex' && op.message.model === 'gpt-5.1-codex-mini' }; }
+function accepts(e) { return e.sse && e.success && e.responses.length === 1 && e.responses[0].status === 200 && e.streams.length > 0 && e.streams.every(x => x.api === 'openai-codex-responses' && x.provider === 'openai-codex' && x.model === 'gpt-5.1-codex-mini'); }
+it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and late operation', { timeout: 90000 }, async (t) => {
+    const f = await fixture(t);
+    if (process.env.D451_UNSUPPORTED_ORIGIN || process.env.D451_UNSUPPORTED_VERSION || process.env.D451_SCOPE) {
+        await f.session.prompt('unsupported automatic acquisition');
+        if (process.env.D451_SCOPE === 'account') {
+            assert.equal(f.requests.length, 0, 'unsupported account scope is rejected by Pi config');
+            console.log('R2_UNSUPPORTED account');
+            return;
+        }
+        const report = await f.inspect();
+        assert.equal(report.economics.sources.length, 0, 'unsupported binding or scope cannot acquire');
+        if (process.env.D451_UNSUPPORTED_ORIGIN)
+            assert.equal(report.economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.unsupported_binding');
+        if (process.env.D451_UNSUPPORTED_VERSION)
+            assert.equal(report.economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.attribution_unavailable');
+        console.log('R2_UNSUPPORTED', process.env.D451_SCOPE || (process.env.D451_UNSUPPORTED_ORIGIN ? 'origin' : 'version'));
+        return;
+    }
+    for (const model of ['physical', 'bifrost/auto']) {
+        if (model !== 'physical')
+            await f.select(model);
+        const before = f.requests.length;
+        await f.session.prompt('fixture prompt ' + model);
+        const e = evidence(f, f.operations.at(-1));
+        console.log('POSITIVE', model, JSON.stringify({ requests: f.requests.slice(before).map(x => ({ model: x.body.model, kind: x.kind })), responses: e.responses.length, streams: e.streams.length, success: e.success, accepted: accepts(e) }));
+        assert.equal(accepts(e), true);
+        const report = await f.inspect();
+        assert.equal(report.economics.sources.length, 1, 'qualified default family publishes through real host');
+        assert.equal(report.economics.sources[0].periods[0].window, '5h', 'canonical Economics contains default family evidence');
+        assert.equal(report.economics.dimout.rules[0].triggeringWindowIds.length, 0, 'observe remains neutral above threshold');
+        assert.equal(f.requests.slice(before).filter(x => x.body.model === 'classifier').length, 1, 'normal classifier succeeds once');
+    }
+    const unchangedConfig = readFileSync(f.configPath, 'utf8');
+    f.setPolicy(() => ({ headers: { 'x-codex-primary-used-percent': '80' } }));
+    await f.session.prompt('observe pressure seed');
+    assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['5h']);
+    const beforeObserve = f.requests.length;
+    await f.session.prompt('observe pressure leaves routing unchanged');
+    assert.equal(f.requests.slice(beforeObserve).at(-1).body.model, 'gpt-5.1-codex-mini', 'observe mode preserves selection under pressure');
+    const policyConfig = JSON.parse(unchangedConfig);
+    policyConfig.economics.mode = 'policy';
+    writeFileSync(f.configPath, JSON.stringify(policyConfig));
+    await f.command('reload');
+    f.setPolicy(() => ({ headers: { 'x-codex-primary-used-percent': '80' } }));
+    await f.session.prompt('seed pressure on default allowance');
+    const pressure = await f.inspect();
+    assert.deepEqual(pressure.economics.dimout.rules[0].triggeringWindowIds, ['5h'], 'native default allowance reaches Dimout');
+    const beforePreference = f.requests.length;
+    await f.session.prompt('next decision prefers alternative');
+    assert.equal(f.requests.slice(beforePreference).at(-1).body.model, 'alternative', 'Auto policy prefers outside provider on next decision');
+    await f.select('physical');
+    await f.command('unpin');
+    await f.command('reload');
+    await f.session.prompt('physical seed pressure');
+    const beforePhysicalPreference = f.requests.length;
+    await f.session.prompt('physical next decision prefers alternative');
+    assert.equal(f.requests.slice(beforePhysicalPreference).at(-1).body.model, 'alternative', 'physical policy prefers outside provider on next decision');
+    writeFileSync(f.configPath, unchangedConfig);
+    await f.command('reload');
+    f.setPolicy(() => ({}));
+    await f.select('bifrost/auto');
+    const reset = String(Math.floor(Date.now() / 1000) + 600);
+    const foreign = { 'x-codex-other-primary-window-minutes': '300', 'x-codex-other-primary-reset-at': reset };
+    for (const [name, behavior, expected] of [
+        ['named-only', { omitDefault: true, headers: { ...foreign, 'x-codex-other-primary-used-percent': '90' } }, []],
+        ['named-pressure-default-healthy', { headers: { ...foreign, 'x-codex-other-primary-used-percent': '90', 'x-codex-primary-used-percent': '10', 'x-codex-active-limit': 'codex_other' } }, []],
+        ['default-pressure-named-healthy', { headers: { ...foreign, 'x-codex-other-primary-used-percent': '10', 'x-codex-primary-used-percent': '90', 'x-codex-active-limit': 'codex_other' } }, ['5h']],
+        ['exact-threshold', { headers: { 'x-codex-primary-used-percent': '75' } }, ['5h']],
+        ['weekly-pressure', { headers: { 'x-codex-secondary-used-percent': '80', 'x-codex-secondary-window-minutes': '10080', 'x-codex-secondary-reset-at': reset } }, ['weekly']],
+        ['swapped-pressure', { headers: { 'x-codex-primary-window-minutes': '10080', 'x-codex-secondary-used-percent': '80', 'x-codex-secondary-window-minutes': '300', 'x-codex-secondary-reset-at': reset } }, ['5h']],
+        ['duplicate-duration', { headers: { 'x-codex-secondary-used-percent': '80', 'x-codex-secondary-window-minutes': '300', 'x-codex-secondary-reset-at': reset } }, []],
+    ]) {
+        await f.command('reload');
+        f.setPolicy(() => behavior);
+        await f.session.prompt('default family ' + name);
+        const report = await f.inspect();
+        assert.deepEqual(report.economics.dimout.rules[0].triggeringWindowIds, expected, name);
+        assert.equal(report.economics.sources.length, name === 'named-only' || name === 'duplicate-duration' ? 0 : 1, name);
+        console.log('R2_CASE', name, JSON.stringify(expected));
+    }
+    await f.command('reload');
+    const sparseHeaders = { 'x-codex-secondary-used-percent': '80', 'x-codex-secondary-window-minutes': '10080', 'x-codex-secondary-reset-at': reset };
+    f.setPolicy(() => ({ headers: sparseHeaders }));
+    await f.session.prompt('sparse initial');
+    const weeklyStamp = f.snapshot.signals[0].windows.find(x => x.id === 'weekly').stamp;
+    await delay(20);
+    f.setPolicy(() => ({ headers: { 'x-codex-secondary-used-percent': 'bad', 'x-codex-secondary-window-minutes': '10080' } }));
+    await f.session.prompt('sparse malformed peer');
+    const sparseWindows = f.snapshot.signals[0].windows;
+    assert.deepEqual(sparseWindows.find(x => x.id === 'weekly').stamp, weeklyStamp, 'malformed peer must not re-age retained weekly evidence');
+    assert.ok(sparseWindows.find(x => x.id === '5h').stamp.observedAt > weeklyStamp.observedAt, 'valid peer refreshes independently');
+    await f.command('reload');
+    const oldReset = Math.floor(Date.now() / 1000) + 5;
+    const weekly = { 'x-codex-secondary-used-percent': '80', 'x-codex-secondary-window-minutes': '10080', 'x-codex-secondary-reset-at': reset };
+    f.setPolicy(() => ({ headers: { ...weekly, 'x-codex-primary-used-percent': '80', 'x-codex-primary-reset-at': String(oldReset) } }));
+    await f.session.prompt('reset initial');
+    assert.equal(f.windows.find(x => x.id === '5h').period.sequence, 1, 'local first sequence');
+    assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['5h', 'weekly']);
+    f.setPolicy(() => ({ headers: { ...weekly, 'x-codex-primary-used-percent': '80', 'x-codex-primary-reset-at': String(oldReset + 200) } }));
+    await f.session.prompt('reset conflict');
+    assert.equal(f.windows.find(x => x.id === '5h').period.sequence, 1, 'conflict does not advance local sequence');
+    assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['weekly'], 'conflict withdraws only 5h');
+    f.setPolicy(() => ({ headers: { ...weekly, 'x-codex-primary-used-percent': '80', 'x-codex-primary-reset-at': String(oldReset) } }));
+    await f.session.prompt('reset no early recovery');
+    assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['weekly'], 'original marker cannot clear conflict');
+    await delay(Math.max(0, oldReset * 1000 - Date.now() + 20));
+    assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['weekly'], 'clock alone cannot recover');
+    f.setPolicy(() => ({ headers: { ...weekly, 'x-codex-primary-used-percent': '80', 'x-codex-primary-reset-at': String(oldReset + 60) } }));
+    await f.session.prompt('fresh after reset');
+    assert.equal(f.windows.find(x => x.id === '5h').period.sequence, 2, 'fresh sample advances local sequence exactly once');
+    assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['5h', 'weekly'], 'fresh future marker recovers despite earlier than conflicting marker');
+    console.log('R2_RESET continuity conflict and fresh recovery');
+    await f.command('reload');
+    for (const [name, headers] of [
+        ['explicit-default-active', { 'x-codex-active-limit': 'codex' }],
+        ['same-duration-foreign-bucket', { 'x-codex-active-limit': 'codex_other', 'x-codex-other-primary-used-percent': '99', 'x-codex-other-primary-window-minutes': '300', 'x-codex-other-primary-reset-at': String(Math.floor(Date.now() / 1000) + 400) }],
+        ['unknown-active', { 'x-codex-active-limit': 'unknown-limit' }],
+        ['swapped-slots', { 'x-codex-primary-window-minutes': '10080', 'x-codex-secondary-used-percent': '80', 'x-codex-secondary-window-minutes': '300', 'x-codex-secondary-reset-at': String(Math.floor(Date.now() / 1000) + 400) }],
+        ['malformed-reset-valid-peer', { 'x-codex-primary-reset-at': 'invalid', 'x-codex-secondary-used-percent': '80', 'x-codex-secondary-window-minutes': '10080', 'x-codex-secondary-reset-at': String(Math.floor(Date.now() / 1000) + 500) }],
+    ]) {
+        const before = f.requests.length;
+        f.setPolicy(() => ({ headers }));
+        await f.session.prompt('metadata case ' + name);
+        const report = await f.inspect();
+        assert.equal(report.economics.sources.length, 1, 'valid default family registers source: ' + name);
+        assert.deepEqual(f.requests.slice(before).map(x => x.body.model), ['classifier', 'gpt-5.1-codex-mini'], 'metadata adds no inference or routing effect');
+        assert.equal(readFileSync(f.configPath, 'utf8'), unchangedConfig, 'observation never rewrites configuration');
+        console.log('DEFAULT_FAMILY', name);
+    }
+    f.setPolicy(() => ({}));
+    const beforeHooks = f.hooks.length, beforeRequests = f.requests.length;
+    await f.session.compact();
+    assert.ok(f.requests.length > beforeRequests, 'native summary inference reached server');
+    assert.equal(f.hooks.length, beforeHooks, 'summary supplies no session hooks');
+    console.log('SUMMARY', f.requests.length - beforeRequests, 'requests; 0 session callbacks');
+    // Real provider retry, not a replay scheduled by this observer.
+    let failed = false;
+    f.setPolicy(entry => { if (entry.body.model !== 'classifier' && !failed) {
+        failed = true;
+        return { status: 503 };
+    } return {}; });
+    await f.session.prompt('provider retry fixture');
+    const retry = evidence(f, f.operations.at(-1));
+    assert.equal((await f.inspect()).economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.attribution_unavailable', 'actual owner rejects native retry multiplicity');
+    assert.equal(retry.success, true);
+    assert.equal(retry.responses.length, 2);
+    assert.equal(accepts(retry), false);
+    console.log('RETRY', JSON.stringify({ responses: retry.responses.map(x => x.status), success: retry.success, accepted: accepts(retry) }));
+    // Supported native cache warming supplies foreign response while target never receives headers.
+    await f.select('physical');
+    await f.session.prompt('/bifrost unpin');
+    f.session.setCacheWarmingMode('streaming');
+    let target;
+    f.setPolicy(entry => { if (entry.body.model === 'classifier')
+        return {}; if (!target) {
+        target = entry;
+        return { noHeaders: true };
+    } return { foreign: true }; });
+    const missing = f.session.prompt('missing target response with cache warming');
+    await until(() => target && f.hooks.slice(f.operations.at(-1).start).some(x => x.type === 'provider_stream_event'));
+    await f.session.abort();
+    await missing;
+    const substitute = evidence(f, f.operations.at(-1));
+    assert.equal(substitute.responses.length, 1);
+    assert.equal(substitute.responses[0].headers['x-fixture-origin'], 'foreign');
+    assert.equal(substitute.streams.length, 6);
+    assert.equal(f.operations.at(-1).persisted, true);
+    assert.equal(f.operations.at(-1).message.provider, 'openai-codex');
+    assert.equal(f.operations.at(-1).message.model, 'gpt-5.1-codex-mini');
+    assert.equal((await f.inspect()).economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.attribution_unavailable', 'actual owner rejects aborted foreign substitute');
+    assert.equal(substitute.success, false);
+    assert.equal(accepts(substitute), false, 'aborted target must not borrow warmer success');
+    console.log('SAME_COUNT_FOREIGN', JSON.stringify({ responses: 1, streams: substitute.streams.length, settledIdentityMatches: true, stopReason: f.operations.at(-1).message.stopReason, accepted: accepts(substitute) }));
+    // A native warming request pending headers is retired by next generation, not stamped as B.
+    f.session.setCacheWarmingMode('off');
+    f.setPolicy(() => ({}));
+    await f.session.prompt('healthy seed before late callback control');
+    f.session.setCacheWarmingMode('streaming');
+    let warm, seed, releaseOld, releaseSeed;
+    const oldHeaders = new Promise(r => releaseOld = r), seedBody = new Promise(r => releaseSeed = r);
+    f.setPolicy(entry => { if (entry.body.model === 'classifier')
+        return {}; if (!seed) {
+        seed = entry;
+        return { bodyGate: seedBody };
+    } warm = entry; return { headerGate: oldHeaders, foreign: true }; });
+    const operationA = f.session.prompt('operation A has pending native warm response');
+    await until(() => warm);
+    await f.session.abort();
+    await operationA;
+    releaseSeed();
+    let releaseB;
+    const bodyB = new Promise(r => releaseB = r);
+    let next;
+    f.setPolicy(entry => entry.body.model === 'classifier' ? {} : (next = entry, { bodyGate: bodyB }));
+    const operationB = f.session.prompt('new operation B retires old warm A');
+    await until(() => next);
+    await until(() => warm.closed);
+    releaseOld();
+    await delay(30);
+    releaseB();
+    await operationB;
+    const late = evidence(f, f.operations.at(-1));
+    assert.equal(warm.closed, true);
+    assert.equal(late.responses.length, 1);
+    assert.equal(late.responses[0].headers['x-fixture-origin'], 'target');
+    assert.equal(accepts(late), true);
+    console.log('LATE_A_DURING_B', JSON.stringify({ oldRequestClosed: warm.closed, responses: late.responses.length, foreignCallbacks: late.responses.filter(x => x.headers['x-fixture-origin'] === 'foreign').length, accepted: accepts(late) }));
+    // Real late callback: in-flight idle warmer survives A settlement, arrives during Auto B classification.
+    f.session.setCacheWarmingMode('off');
+    f.setPolicy(() => ({}));
+    await f.session.prompt('healthy seed before idle overlap');
+    f.session.setCacheWarmingMode('idle');
+    let aRequest, lateWarm, finishA, finishWarm;
+    const bodyA = new Promise(r => finishA = r), headerWarm = new Promise(r => finishWarm = r);
+    f.setPolicy(entry => { if (entry.body.model === 'classifier')
+        return {}; if (!aRequest) {
+        aRequest = entry;
+        return { bodyGate: bodyA };
+    } lateWarm = entry; return { headerGate: headerWarm, foreign: true }; });
+    const a = f.session.prompt('A permits already running native warm at settlement');
+    await until(() => lateWarm);
+    finishA();
+    await a;
+    assert.equal(lateWarm.closed, false, 'idle warmer remains pending after A settles');
+    await f.select('bifrost/auto');
+    let classifierB, finishClassifier;
+    const classifierBody = new Promise(r => finishClassifier = r);
+    f.setPolicy(entry => entry.body.model === 'classifier' ? (classifierB = entry, { bodyGate: classifierBody }) : {});
+    const b = f.session.prompt('B has late native A callback during classifier');
+    await until(() => classifierB);
+    finishWarm();
+    await until(() => f.hooks.slice(f.operations.at(-1).start).filter(x => x.type === 'provider_stream_event').length === 6);
+    const pending = f.hooks.slice(f.operations.at(-1).start).filter(x => x.type === 'after_provider_response');
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].headers['x-fixture-origin'], 'foreign');
+    finishClassifier();
+    await b;
+    const overlap = evidence(f, f.operations.at(-1));
+    assert.equal((await f.inspect()).economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.attribution_unavailable', 'actual owner rejects late foreign callback overlap');
+    assert.equal(overlap.success, true);
+    assert.equal(overlap.responses.length, 2);
+    assert.equal(accepts(overlap), false, 'late foreign response makes successful SSE operation ambiguous');
+    console.log('ACTUAL_LATE_CALLBACK', JSON.stringify({ duringBClassifier: pending.length, finalResponses: overlap.responses.map(x => x.headers['x-fixture-origin']), success: overlap.success, accepted: accepts(overlap) }));
+    f.session.setCacheWarmingMode('off');
+    f.setPolicy(() => ({}));
+    // The actual registered collector catches a metadata read fault; Pi can still persist success.
+    f.setResponseFault(true);
+    await f.session.prompt('successful native turn with collector fault');
+    assert.equal(f.operations.at(-1).message.stopReason, 'stop');
+    assert.equal((await f.inspect()).economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.observer_fault', 'actual observer fault must fail neutral');
+    f.setResponseFault(false);
+    f.setPolicy(() => ({}));
+    await f.session.prompt('fresh seed after observer fault');
+    assert.equal((await f.inspect()).economics.sources.length, 1, 'fresh successful turn reestablishes source after observer fault');
+    // Rejected installation preserves the old binding and does not manufacture a new epoch.
+    const configBytes = readFileSync(f.configPath, 'utf8');
+    let failedReloadRequest, releaseFailedReload;
+    const failedReloadBody = new Promise(r => releaseFailedReload = r);
+    f.setPolicy(entry => entry.body.model === 'classifier' ? {} : (failedReloadRequest = entry, { bodyGate: failedReloadBody }));
+    const oldBinding = f.session.prompt('native operation survives rejected config installation');
+    await until(() => failedReloadRequest);
+    const beforeRejectedReload = (await f.inspect()).economics.sources.length;
+    assert.equal(beforeRejectedReload, 1, 'retained source exists before rejected reload');
+    writeFileSync(f.configPath, '{invalid json');
+    await f.command('reload');
+    assert.equal((await f.inspect()).economics.sources.length, beforeRejectedReload, 'failed install preserves automatic source state');
+    writeFileSync(f.configPath, configBytes);
+    releaseFailedReload();
+    await oldBinding;
+    assert.equal((await f.inspect()).economics.sources.length, 1, 'old operation survives rejected installation');
+    // Explicit manual authority retires outstanding collector before successful native settlement.
+    let manualRequest, releaseManual;
+    const manualBody = new Promise(r => releaseManual = r);
+    f.setPolicy(entry => entry.body.model === 'classifier' ? {} : (manualRequest = entry, { bodyGate: manualBody }));
+    const manuallyRetired = f.session.prompt('native operation loses authority to manual pin');
+    await until(() => manualRequest);
+    await f.command('pin');
+    releaseManual();
+    await manuallyRetired;
+    assert.equal((await f.inspect()).economics.sources.length, 0, 'manual control cannot create an unqualified source');
+    assert.equal((await f.inspect()).economics.diagnostics.some(x => x.code.startsWith('allowance.')), false, 'stale manual completion cannot commit');
+    await f.command('unpin');
+    // Config installation retires the in-flight operation before its terminal callback.
+    let releaseRetired, retiring;
+    const retiredBody = new Promise(r => releaseRetired = r);
+    f.setPolicy(entry => entry.body.model === 'classifier' ? {} : (retiring = entry, { bodyGate: retiredBody }));
+    const retired = f.session.prompt('native operation retired by successful reload');
+    await until(() => retiring);
+    await f.command('reload');
+    releaseRetired();
+    await retired;
+    const afterRetirement = await f.inspect();
+    assert.equal(afterRetirement.economics.sources.length, 0, 'unqualified bucket must never register runtime source');
+    assert.equal(afterRetirement.economics.diagnostics.some(x => x.code.startsWith('allowance.')), false, 'retired completion cannot repopulate diagnostic or facts');
+    f.setPolicy(() => ({}));
+    await f.session.prompt('next authorized turn remains usable after retirement');
+    assert.equal((await f.inspect()).economics.sources.length, 1, 'next authorized turn publishes');
+    await f.secondSession();
+    await f.session.prompt('replacement session stays independent');
+    const replacement = evidence(f, f.operations.at(-1));
+    assert.equal(accepts(replacement), true);
+    console.log('SECOND_SDK_SESSION', JSON.stringify({ responses: replacement.responses.length, accepted: accepts(replacement) }));
+});

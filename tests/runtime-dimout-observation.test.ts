@@ -1,3 +1,7 @@
+import { registerDimoutRuntimeSources } from "../economic-composition.ts";
+import { emptyEconomicSnapshot, publishEconomicEvidence, publishSparseEconomicEvidence } from "../modules/economics/publication.ts";
+import { inspectDimoutConfig } from "../modules/dimout/configuration.ts";
+import type { ReservePolicy } from "../modules/economics/contracts.ts";
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { Text, visibleWidth } from "@earendil-works/pi-tui";
@@ -236,5 +240,82 @@ it("isolates context failures and rejects unauthorized or obsolete observations"
   assert.equal(state.capture(broken, 1, "observe", true)(), false);
   state.update(broken, 1, "routine", pressure(), authorized);
   assert.equal(state.inspect(broken, 1).state, "not_evaluated");
+  state.resetAll();
+});
+
+
+it("D451 current per-rule inactivity, manual fallback, expiry and notification faults stay bounded and independent", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const state = createDimoutObservations(), manager = {}, baseUI = fakeUI();
+  const notices: string[] = [];
+  let throws = false;
+  const ui = Object.assign(baseUI.ui, { notify(text: string) { notices.push(text); if (throws) throw Error("optional notification fault"); } });
+  const ctx = context(manager, "session", ui);
+  const base: ReservePolicy = { mode: "observe", admission: [], scopes: { quota: { kind: "provider", provider: "openai-codex" }, unsupported: { kind: "provider", provider: "custom" } },
+    sources: [{ id: "manual", scopeRef: "quota", authority: "declared" }] };
+  const parsed = inspectDimoutConfig({ tiers: {
+    any: { scopeRef: "quota", alternatives: ["q/a"] },
+    exact: { scopeRef: "quota", windowId: "weekly", alternatives: ["q/a"] },
+    high: { scopeRef: "quota", alternatives: ["q/a"], minimumAuthority: "authoritative" },
+    custom: { scopeRef: "unsupported", alternatives: ["q/a"] },
+  } }, base);
+  assert.ok(parsed.valid);
+  const policy = registerDimoutRuntimeSources(base, parsed.policy)!;
+  let snapshot = emptyEconomicSnapshot();
+  const assess = () => state.assess(ctx, 1, policy, snapshot, parsed.policy);
+  for (let i = 0; i < 100; i++) assess();
+  assert.equal(notices.length, 4, "one per rule, not one global scope latch or one per attempt");
+  const source = policy.sources.find((entry) => entry.id !== "manual")!;
+  const fact = { id: "5h", period: { id: "synthetic", sequence: 1 }, unit: "ratio" as const, remaining: 0.2 };
+  snapshot = publishSparseEconomicEvidence(snapshot, policy, { sourceId: source.id, scopeRef: "quota", billing: "unknown", observedAt: 1000, expiresAt: 2000, revision: 1, windows: [fact] }).snapshot;
+  assess();
+  assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "any")?.state, "pressure");
+  assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "exact")?.state, "inactive");
+  assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "high")?.state, "inactive");
+  assert.equal(notices.length, 4);
+  // Failed sample cannot withdraw still-valid facts or cause notification churn.
+  const rejected = publishSparseEconomicEvidence(snapshot, policy, { sourceId: source.id, scopeRef: "quota", billing: "unknown", observedAt: 1001, expiresAt: 2001, revision: 0, windows: [fact] });
+  assert.equal(rejected.accepted, false);
+  snapshot = rejected.snapshot;
+  assess();
+  t.mock.timers.tick(1000);
+  assess();
+  assert.equal(notices.length, 5, "only recovered rule begins a new unavailable episode");
+  assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "any")?.state, "inactive");
+  snapshot = publishEconomicEvidence(snapshot, policy, { sourceId: "manual", scopeRef: "quota", billing: "subscription", observedAt: 2000, expiresAt: 4000, revision: 1,
+    windows: [{ ...fact, id: "weekly" }] }).snapshot;
+  assess();
+  assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "exact")?.state, "pressure");
+  const bytes = JSON.stringify({ policy, snapshot, dimout: parsed.policy });
+  state.assess(ctx, 1, policy, snapshot, { ...parsed.policy, enabled: false });
+  assert.equal(notices.length, 5, "explicit disable never notifies or enables policy");
+  assert.equal(JSON.stringify({ policy, snapshot, dimout: parsed.policy }), bytes);
+  t.mock.timers.tick(2000);
+  throws = true;
+  assess();
+  assess();
+  assert.equal(notices.length, 7, "throwing notices consumed per rule without losing later rule transitions");
+  assert.equal(state.inspect(ctx, 1).rules?.length, 4);
+  state.resetAll();
+  assert.equal(state.inspect(ctx, 1).state, "not_evaluated");
+});
+
+it("D451 any-window pressure episode survives trigger/revision changes until healthy or unavailable", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const state = createDimoutObservations(), manager = {}, { ui, calls } = fakeUI();
+  const ctx = context(manager, "session", ui);
+  const anyPressure = (windowId: string, revision: number) => {
+    const result = pressure(revision);
+    assert.ok(result.status === "would_prefer" && result.evidence);
+    return { ...result, evidence: { ...result.evidence, windowId, revision, triggeringWindowIds: [windowId] } };
+  };
+  state.update(ctx, 1, "routine", anyPressure("5h", 1), authorized);
+  const shown = calls.filter(Boolean).length;
+  state.update(ctx, 1, "routine", anyPressure("weekly", 2), authorized);
+  state.update(ctx, 1, "routine", anyPressure("weekly", 3), authorized);
+  assert.equal(calls.filter(Boolean).length, shown, "ongoing pressure never rearms because another window remains pressured");
+  state.update(ctx, 1, "routine", { status: "neutral", reason: "above_threshold" }, authorized);
+  state.update(ctx, 1, "routine", anyPressure("5h", 4), authorized);
+  assert.equal(calls.filter(Boolean).length, shown + 1);
   state.resetAll();
 });

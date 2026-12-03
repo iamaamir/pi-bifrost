@@ -22,7 +22,7 @@ from collections.abc import Iterable, Sequence
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "screenshots" / "ui-smoke"
@@ -461,7 +461,12 @@ def stop_process(proc: subprocess.Popen[str]) -> None:
         proc.wait(timeout=2)
 
 
-def fake_stats(port: int) -> dict[str, object]:
+class FakeStats(TypedDict):
+    attempts: dict[str, int]
+    stats: list[dict[str, Any]]
+
+
+def fake_stats(port: int) -> FakeStats:
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/_stats", timeout=1) as response:
         return json.loads(response.read())
 
@@ -476,7 +481,7 @@ def set_generation_gate(port: int, action: str, model: str) -> None:
         raise AssertionError(f"generation gate did not {action} {model}: {result}")
 
 
-def wait_for_model_attempts(port: int, before: dict[str, int], models: tuple[str, ...], timeout: float = 25.0) -> None:
+def wait_for_model_attempts(port: int, before: dict[str, int], models: Sequence[str], timeout: float = 25.0) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
@@ -1296,13 +1301,13 @@ def capture(
         raw = log_path.read_text(errors="ignore") if log_path.exists() else ""
         screen = Screen(*size)
         screen.parse(raw)
+        text = " ".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", raw).split())
         if native_retry:
             generation_models = [f'{entry["provider"]}/{entry["model"]}' for entry in fake_stats(FAKE_PORT)["stats"][len(before["stats"]):]
                                  if entry["kind"] == "generation"]
             expected_routes = ["fake/fail"] if name == "native-failover-exhausted" else ["fake/fail", "fake-backup/healthy"]
             if generation_models != expected_routes:
                 raise AssertionError(f"native retry generation sequence: {generation_models}, expected {expected_routes}")
-            text = " ".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", raw).split())
             notice = ("Pi retry selected fake-backup/healthy after fake/fail failed"
                       if name != "native-failover-exhausted" else "No other eligible model for this turn. No alternate was sent for this retry. Review /bifrost reliability")
             if notice not in text:
@@ -1321,9 +1326,10 @@ def capture(
                 if required not in visible:
                     raise AssertionError(f"narrow native recovery lost {required!r}: {visible}")
 
-        if name in ("dimout-observe", "dimout-observe-narrow"):
+        if name in ("dimout-observe", "dimout-observe-narrow", "dimout-any-window", "dimout-any-window-narrow"):
             visible = " ".join(" ".join(screen.lines()).split())
-            for required in ("Bifrost · Allowance pressure", "20% left · day", "Alternatives (1): fake/classifier", "Dimout did not change selection.", "preview protection for approval."):
+            allowance_label = "18% left · weekly" if name.startswith("dimout-any-window") else "20% left · day"
+            for required in ("Bifrost · Allowance pressure", allowance_label, "Alternatives (1): fake/classifier", "Dimout did not change selection.", "preview protection for approval."):
                 if required not in visible:
                     raise AssertionError(f"Dimout observe widget lost {required!r}: {visible}")
             generated = [entry["model"] for entry in fake_stats(FAKE_PORT)["stats"][len(before["stats"]):]
@@ -1392,6 +1398,54 @@ def capture(
             if next_routes != ["healthy"]:
                 raise AssertionError(f"Dimout reload changed dispatch: {next_routes}")
             assert_no_network_violations(home)
+        if name == "dimout-any-window-narrow":
+            # Missing facts disable protection, not routing. Reloaded fresh facts
+            # must restore presentation without restarting Pi or changing dispatch.
+            config_path = workspace / "bifrost.json"
+            original = config_path.read_text()
+            missing = json.loads(original)
+            missing["economics"]["observations"] = []
+            missing["economics"]["sources"] = []
+            config_path.write_text(json.dumps(missing) + "\n")
+            send(master, "/bifrost reload\r")
+            time.sleep(1.5)
+            inactive_before = fake_stats(FAKE_PORT)
+            send(master, "dimout pressure witness\r")
+            wait_for_model_attempts(FAKE_PORT, inactive_before["attempts"], ("healthy",))
+            wait_stable(log_path)
+            inactive = Screen(*size)
+            inactive.parse(log_path.read_text(errors="ignore"))
+            text = " ".join(" ".join(inactive.lines()).split())
+            for required in ("Dimout protection inactive for general", "Normal routing continues."):
+                if required not in text:
+                    raise AssertionError(f"inactive Dimout lost {required!r}: {text}")
+            if "Bifrost · Allowance pressure" in text:
+                raise AssertionError("missing facts retained pressure widget")
+            inactive.draw(OUT / "dimout-any-window-inactive.png")
+            fresh = json.loads(original)
+            fresh["economics"]["observations"][0].update({
+                "revision": 2, "observedAt": int(time.time() * 1000) - 1,
+                "expiresAt": int(time.time() * 1000) + 600000,
+            })
+            config_path.write_text(json.dumps(fresh) + "\n")
+            send(master, "/bifrost reload\r")
+            time.sleep(1.5)
+            recovered_before = fake_stats(FAKE_PORT)
+            send(master, "dimout pressure witness\r")
+            wait_for_model_attempts(FAKE_PORT, recovered_before["attempts"], ("healthy",))
+            wait_stable(log_path)
+            recovered = Screen(*size)
+            recovered.parse(log_path.read_text(errors="ignore"))
+            text = " ".join(" ".join(recovered.lines()).split())
+            for required in ("Bifrost · Allowance pressure", "18% left · weekly", "Dimout did not change selection."):
+                if required not in text:
+                    raise AssertionError(f"recovered Dimout lost {required!r}: {text}")
+            generated = [entry["model"] for entry in fake_stats(FAKE_PORT)["stats"][len(inactive_before["stats"]):]
+                         if entry["kind"] == "generation"]
+            if generated != ["healthy", "healthy"]:
+                raise AssertionError(f"Dimout inactive/recovery changed dispatch: {generated}")
+            recovered.draw(OUT / "dimout-any-window-recovered.png")
+            assert_no_network_violations(home)
         if native_cancel:
             # Keep the cancellation screenshot, then prove the editor accepts a
             # fresh turn and the cancelled alternate did not become an anchor.
@@ -1423,6 +1477,7 @@ def capture(
             step_errors.append(error)
         try:
             if capture is not None and native_cancel:
+                assert FAKE_PORT is not None
                 set_generation_gate(FAKE_PORT, "release", "healthy")
         except Exception as error:  # noqa: BLE001 - reported with the capture result
             step_errors.append(error)
@@ -1456,10 +1511,19 @@ def main() -> int:
                 "dimout": {"mode": "observe", "tiers": {"general": {"scopeRef": "quota", "windowId": "day", "alternatives": ["fake/classifier"]}}},
             },
         }
+        dimout_any_config = json.loads(json.dumps(dimout_observe_config))
+        del dimout_any_config["economics"]["dimout"]["tiers"]["general"]["windowId"]
+        dimout_any_config["economics"]["observations"][0]["windows"] = [
+            {"id": "day", "period": {"id": "p1", "sequence": 1}, "unit": "ratio", "remaining": 0.8},
+            {"id": "weekly", "period": {"id": "p1", "sequence": 1}, "unit": "ratio", "remaining": 0.18},
+        ]
         captures = [
         ("startup", True, []),
         ("dimout-observe", True, [(0.5, "dimout pressure witness\r")], dimout_observe_config),
         ("dimout-observe-narrow", True, [(0.5, "dimout pressure witness\r")], dimout_observe_config,
+         [], False, False, True, None, None, False, (60, 24)),
+        ("dimout-any-window", True, [(0.5, "dimout pressure witness\r")], dimout_any_config),
+        ("dimout-any-window-narrow", True, [(0.5, "dimout pressure witness\r")], dimout_any_config,
          [], False, False, True, None, None, False, (60, 24)),
         ("fresh-physical", True, [(1.0, "quick show fresh setup works\r"), (1.0, "/bifrost inspect\r")], None, [], False, True, False, ["healthy"]),
         ("fresh-auto", True, [(1.0, "quick show fresh setup works\r")], None, [], False, True, True, ["healthy"]),

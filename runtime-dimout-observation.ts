@@ -1,5 +1,6 @@
 import type { ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import type { DimoutObservationEvidence, DimoutProjection } from "./modules/dimout/projection.ts";
+import { assessDimoutRule, type DimoutFactAssessment, type DimoutObservationEvidence, type DimoutProjection } from "./modules/dimout/projection.ts";
+import type { EconomicSnapshot, ReservePolicy } from "./modules/economics/contracts.ts";
 import { dimoutWidgetLines } from "./ui/dimout-observation.ts";
 import { MAX_DIMOUT_RULES, type DimoutPolicy } from "./modules/dimout/configuration.ts";
 
@@ -22,6 +23,7 @@ type Latest = {
 export interface DimoutObservationReport {
   readonly state: "not_evaluated" | "evaluated";
   readonly total: number;
+  readonly rules?: readonly { tier: string; state: DimoutFactAssessment["state"]; reason: string; windowIds: readonly string[] }[];
   readonly observations: readonly (Latest & { readonly validity: "within_evidence_deadline" | "expired_or_unverified" })[];
 }
 
@@ -31,7 +33,8 @@ type ObservationContext = Pick<ExtensionContext, "sessionManager" | "mode" | "ha
 const EMPTY_REPORT: DimoutObservationReport = { state: "not_evaluated", total: 0, observations: [] };
 
 type TierState = { latest: Latest; episode?: string };
-type SessionState = { id: string; generation: number; tiers: Map<string, TierState> };
+type RuleAvailability = { tier: string; state: DimoutFactAssessment["state"]; reason: string; windowIds: readonly string[]; notified: boolean };
+type SessionState = { id: string; generation: number; tiers: Map<string, TierState>; rules: Map<string, RuleAvailability> };
 type Slot = {
   ui: ExtensionUIContext;
   tier: string;
@@ -61,6 +64,10 @@ function presentationKey(record: Latest): string {
   return JSON.stringify([record.alternativeCount, record.alternativeIds, evidence?.ratio,
     evidence?.threshold, evidence?.scopeRef, evidence?.windowId, evidence?.sourceId,
     evidence?.authority, evidence?.revision]);
+}
+
+function pressureEpisode(evidence: DimoutObservationEvidence): string {
+  return evidence.triggeringWindowIds ? "any-window-pressure" : JSON.stringify([evidence.periodId, evidence.periodSequence]);
 }
 
 // Escape identifiers at the read boundary; retain canonical identities in state.
@@ -119,7 +126,7 @@ export function createDimoutObservations(now = Date.now) {
     const previous = sessions.get(manager);
     if (previous?.id === id && previous.generation === generation) return previous;
     reset(manager);
-    const next = { id, generation, tiers: new Map<string, TierState>() };
+    const next = { id, generation, tiers: new Map<string, TierState>(), rules: new Map<string, RuleAvailability>() };
     sessions.set(manager, next);
     return next;
   }
@@ -179,7 +186,7 @@ export function createDimoutObservations(now = Date.now) {
       return;
     }
 
-    const episode = JSON.stringify([evidence.periodId, evidence.periodSequence]);
+    const episode = pressureEpisode(evidence);
     if (previous?.episode === episode) {
       // Changed evidence may close the widget, but never renew its lifetime.
       const slot = active.get(manager);
@@ -212,6 +219,39 @@ export function createDimoutObservations(now = Date.now) {
     } catch { /* Observations must not stop routing. */ }
   }
 
+  function assess(ctx: ObservationContext, generation: number, policy: ReservePolicy | undefined, snapshot: EconomicSnapshot | undefined, dimout: DimoutPolicy | undefined): void {
+    try {
+      if (!policy || !snapshot || !dimout?.enabled) return;
+      const state = session(ctx.sessionManager, ctx.sessionManager.getSessionId(), generation);
+      const configured = new Set(Object.keys(dimout.tiers));
+      for (const tier of state.rules.keys()) if (!configured.has(tier)) state.rules.delete(tier);
+      for (const [tier, rule] of Object.entries(dimout.tiers).slice(0, MAX_DIMOUT_RULES)) {
+        const fact = assessDimoutRule({ policy, snapshot, now: now() }, rule);
+        assessTier(ctx, state, tier, fact);
+      }
+    } catch { /* Evidence presentation grants no routing authority. */ }
+  }
+
+  function assessTier(ctx: ObservationContext, state: SessionState, tier: string, fact: DimoutFactAssessment): void {
+    const prior = state.rules.get(tier);
+    const inactive = fact.state === "inactive";
+    const next = { tier, state: fact.state, reason: fact.reason, windowIds: fact.windowIds, notified: inactive && prior?.notified === true };
+    state.rules.set(tier, next);
+    notifyInactiveRule(ctx, next);
+    if (inactive || fact.state === "healthy") {
+      const record = state.tiers.get(tier);
+      if (record) record.episode = undefined;
+      hideTier(ctx.sessionManager, tier);
+    }
+  }
+
+  function notifyInactiveRule(ctx: ObservationContext, rule: RuleAvailability): void {
+    if (rule.state !== "inactive" || rule.notified || !ctx.hasUI) return;
+    // Consume before optional UI: a throwing notification must not repeat each turn.
+    rule.notified = true;
+    try { ctx.ui.notify(`Dimout protection inactive for ${escapeId(rule.tier)}: ${rule.reason}. Normal routing continues.`, "warning"); } catch { /* optional UI */ }
+  }
+
   function inspect(ctx: SessionContext, generation: number): DimoutObservationReport {
     try {
       expire();
@@ -223,10 +263,13 @@ export function createDimoutObservations(now = Date.now) {
       return {
         state: records.length ? "evaluated" : "not_evaluated",
         total: records.length,
+        ...(state.rules.size ? { rules: [...state.rules.values()].slice(0, MAX_DIMOUT_RULES).map(({ notified: _notified, ...rule }) => ({
+          ...rule, tier: escapeId(rule.tier), windowIds: rule.windowIds.map((id) => escapeId(id)),
+        })) } : {}),
         observations: records.slice(0, MAX_INSPECT_RECORDS).map((latest) => reportObservation(latest, time)),
       };
     } catch { return EMPTY_REPORT; }
   }
 
-  return { capture, update, inspect, hideAll, reset, resetAll };
+  return { capture, update, assess, inspect, hideAll, reset, resetAll };
 }
