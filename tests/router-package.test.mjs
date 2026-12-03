@@ -404,6 +404,11 @@ describe("packed experimental router consumer", () => {
         };
         assert.equal((await createRouter(pressureInput).resolve({ prompt: "simple request" })).status, "completed",
           "the packed SDK must accept a complete pressure-only policy with caller facts");
+        const observeOverride = structuredClone(pressureInput);
+        observeOverride.economic.policy.dimout.mode = "observe";
+        assert.equal((await createRouter(observeOverride).resolve({ prompt: "simple request" })).status, "completed");
+        observeOverride.economic.policy.dimout.mode = "policy";
+        assert.throws(() => createRouter(observeOverride), /Invalid router economic snapshot/);
         const malformed = structuredClone(pressureInput);
         malformed.economic.policy.admission = [{ id: "bad", scopeRef: "selected", windowId: "weekly", reserveRatio: -1, unknown: "block" }];
         assert.throws(() => createRouter(malformed), /Invalid router economic snapshot/,

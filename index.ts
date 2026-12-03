@@ -83,7 +83,7 @@ import {
 } from "./runtime-reliability-v2.ts";
 import { loadRuntimeState, resolveClassifierEnablement, runtimeStatePath, saveRuntimeState, isPassiveModelSelection, createSelfSelectTracker } from "./runtime-state.ts";
 import { createCommandRouter, getBifrostCommandCompletions, reloadBifrostConfig, runBifrostCommand, log, uiBusy, uiDone, syncBifrostModeStatus, clearBifrostWidgets, type BifrostState } from "./commands.ts";
-import { configAgentConfigDigest, createBifrostConfigTool, resolveProviderAuth } from "./config-agent.ts";
+import { configAgentConfigDigest, createBifrostConfigTool, resolveProviderAuth, summarizeEconomicConfig } from "./config-agent.ts";
 import { reportText } from "./config-agent-report.ts";
 import { setupDebug, debug, debugMeasure, isDebugEnabled, flushDebug } from "./debug.ts";
 import { parseInlineOverride } from "./inline-override.ts";
@@ -3837,6 +3837,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       extensionDir,
       reload: (ctx) => reloadBifrostConfig(state, ctx),
       dimoutObservation: (ctx) => dimoutObservations.inspect(ctx, state.configGeneration ?? 0),
+      loadedEconomics: () => state.economicPolicyValid === false
+        ? { configured: true, spendCap: false, mode: "invalid" }
+        : summarizeEconomicConfig(state.config),
       // Opt-in live check for the configuration tool. `probe.ts` owns the
       // transport; this adapter only maps catalog keys to models and back, so
       // core policy never sends a provider request on its own.

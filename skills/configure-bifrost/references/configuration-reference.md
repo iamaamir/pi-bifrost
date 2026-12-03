@@ -142,7 +142,7 @@ unless the user needs different values. Optional `maxAgeMs` limits observation
 age. Preserve the existing `economics.mode` unless the user explicitly approves
 a change. For new economics configuration, suggest observe unless the user
 requests policy. Switching to observe stops enforcement of configured reserves
-and billing preferences; switching to policy applies them. Policy applies Dimout
+and billing preferences; switching to policy applies them. To observe only Dimout while keeping other policies active, set `economics.dimout.mode: "observe"`. Omit to inherit; explicit child policy is invalid. Remove an override only with approval; on downgrade disable Dimout first if its preference must stay inactive. Policy applies Dimout
 only to automatically classified named tiers after hard eligibility and billing.
 The [complete example](../../../examples/economic-dimout.json) contains fictional
 models and stale fixture facts; do not use them as live data.
