@@ -825,10 +825,18 @@ def spawn_pi(
     *,
     fake_port: int,
     extension: Path = ROOT,
+    unbundled: bool = False,
 ) -> CaptureProcess:
     if not PI or not Path(PI).exists():
         raise SystemExit(f"pinned Pi binary not found: {PI}")
 
+    command = [PI]
+    if unbundled:
+        node = shutil.which("node")
+        cli = ROOT / "node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
+        if not node or not cli.is_file():
+            raise SystemExit("pinned unbundled Pi CLI not found")
+        command = [node, str(cli)]
     columns, rows = size
     master, slave = pty.openpty()
     try:
@@ -841,7 +849,7 @@ def spawn_pi(
         })
         capture = spawn_anchor(
             [
-                PI,
+                *command,
                 "-e",
                 str(extension),
                 *([] if extension == ROOT else ["--no-extensions"]),
@@ -1258,6 +1266,36 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, po
             raise AssertionError(f"narrow inspection lost {value!r}: {combined}")
 
 
+def qualify_unsupported_allowance(master: int, log_path: Path, workspace: Path, port: int, size: tuple[int, int], cancel: threading.Event) -> None:
+    # The npm bin launches the bundled host, which is outside the current
+    # positive identity contract. Even a valid sample must not publish facts.
+    config_bytes = (workspace / "bifrost.json").read_bytes()
+    model = "gpt-5.1-codex-mini"
+    for attempt in range(1, 4):
+        before = fake_stats(port)["attempts"]
+        send(master, f"allowance fixture turn {attempt}\r", cancel=cancel)
+        wait_for_model_attempts(port, before, (model,), cancel=cancel)
+        pause(cancel, 1.5)
+        if attempt == 1:
+            text = allowance_capture_frame(log_path, size, "dimout-bundled-unsupported-notice",
+                ("Automatic acquisition is unsupported on this host", "Normal routing continues."), cancel)
+            if "Bifrost · Allowance pressure" in text:
+                raise AssertionError("unsupported bundled host presented pressure")
+    send(master, "/fixture-inspect\r", cancel=cancel)
+    json_path = workspace / "fixture-inspect.json"
+    wait_for_output(json_path, cancel=cancel)
+    report = json.loads(json_path.read_text())
+    rules = {rule["tier"]: rule for rule in report["economics"]["dimout"]["rules"]}
+    if rules["general"]["state"] != "inactive" or rules["general"]["acquisitionReason"] != "allowance.unsupported_host":
+        raise AssertionError(f"bundled host accepted a sample: {rules}")
+    if rules["quick"]["state"] != "healthy":
+        raise AssertionError("bundled host lost manual peer")
+    routes = [entry["model"] for entry in fake_stats(port)["stats"] if entry["kind"] == "generation"]
+    if routes != [model] * 3 or (workspace / "bifrost.json").read_bytes() != config_bytes:
+        raise AssertionError("unsupported acquisition changed routing or configuration")
+    shutil.copyfile(json_path, OUT / "dimout-bundled-unsupported.json")
+
+
 def capture(
     name: str,
     enabled: bool,
@@ -1320,7 +1358,7 @@ def capture(
         native_retry = name in ("native-failover-success", "native-failover-exhausted", "native-failover-cancelled")
         native_cancel = name == "native-failover-cancelled"
         write_agent_fixture(agent_dir, fake_port, model_inventory, only_models, name in ("allowance-recovery", "native-failover-success", "native-failover-cancelled"))
-        automatic_allowance = name == "dimout-automatic-recovery"
+        automatic_allowance = name in ("dimout-automatic-recovery", "dimout-bundled-unsupported")
         extension = configure_codex_capture(workspace, agent_dir, fake_port) if automatic_allowance else ROOT
         if native_retry:
             (agent_dir / "settings.json").write_text(json.dumps({
@@ -1338,7 +1376,7 @@ def capture(
             provider, model = "fake", "config-consent"
         check_cancel(cancel)
         launch_pending = True
-        launch_options = {"extension": extension} if automatic_allowance else {}
+        launch_options = {"extension": extension, "unbundled": name == "dimout-automatic-recovery"} if automatic_allowance else {}
         capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size, fake_port=fake_port, **launch_options)
         launch_pending = False
         if not capture.owned:
@@ -1353,8 +1391,10 @@ def capture(
 
         pause(cancel, 2.5)
         wait_for_output(log_path, cancel=cancel)
-        if automatic_allowance:
+        if name == "dimout-automatic-recovery":
             qualify_automatic_allowance(master, log_path, workspace, fake_port, size, cancel)
+        if name == "dimout-bundled-unsupported":
+            qualify_unsupported_allowance(master, log_path, workspace, fake_port, size, cancel)
         if reload_invalid_economics:
             fixture_config_path = workspace / "bifrost.json"
             fixture_config = json.loads(fixture_config_path.read_text())
@@ -1763,6 +1803,9 @@ def capture_outputs(name: str) -> list[Path]:
         for stage in ("inactive", "recovered", "inspect", "inspect-scrolled"):
             paths.extend(OUT / f"dimout-automatic-{stage}{suffix}" for suffix in (".png", ".txt"))
         paths.extend([OUT / "dimout-automatic-inspect.json", OUT / "dimout-automatic-inspect-plain.txt"])
+    if name == "dimout-bundled-unsupported":
+        paths.extend(OUT / f"dimout-bundled-unsupported-notice{suffix}" for suffix in (".png", ".txt"))
+        paths.append(OUT / "dimout-bundled-unsupported.json")
     return paths
 
 
@@ -1927,7 +1970,7 @@ def run_capture(capture_spec, cancel: threading.Event) -> Path:
         observation = config_override["economics"]["observations"][0]
         now = int(time.time() * 1000)
         observation.update(observedAt=now - 1000, expiresAt=now + 600000)
-    if name == "dimout-automatic-recovery":
+    if name in ("dimout-automatic-recovery", "dimout-bundled-unsupported"):
         config_override = json.loads(json.dumps(config_override))
         now = int(time.time() * 1000)
         config_override["economics"]["observations"][0].update(observedAt=now - 1000, expiresAt=now + 600000)
@@ -2060,6 +2103,7 @@ def main() -> int:
         captures = [
         ("startup", True, []),
         ("dimout-automatic-recovery", True, [], automatic_config, [], False, False, True, None, None, False, (60, 24)),
+        ("dimout-bundled-unsupported", True, [], automatic_config, [], False, False, True, None, None, False, (60, 24)),
         ("dimout-observe", True, [(0.5, "dimout pressure witness\r")], dimout_observe_config),
         ("dimout-observe-narrow", True, [(0.5, "dimout pressure witness\r")], dimout_observe_config,
          [], False, False, True, None, None, False, (60, 24)),

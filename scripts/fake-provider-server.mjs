@@ -212,7 +212,7 @@ function codexAllowanceFixture(request, response) {
   });
 }
 
-const server = http.createServer((request, response) => {
+function handleFixtureRequest(request, response) {
   response.on("error", () => {});
   request.on("error", () => {});
   if (request.method === "POST" && request.url?.startsWith("/_probe-gate/")) {
@@ -247,7 +247,6 @@ const server = http.createServer((request, response) => {
       data: ["new", "probe-slow"].map((id) => ({ id, object: "model" })),
     });
   }
-  if (request.method === "POST" && ["/codex/responses", "/responses"].includes(request.url)) return codexAllowanceFixture(request, response);
   if (request.method !== "POST" || request.url !== "/v1/chat/completions") return json(response, 404, { error: "not found" });
   let body = "";
   request.on("data", (chunk) => { body += chunk; });
@@ -360,6 +359,11 @@ const server = http.createServer((request, response) => {
     if (simpleFixture(response, model, payload, generationAttempt)) return;
     return sse(response, defaultGenerationReply(provider, userMessages.at(-1)));
   });
+}
+
+const server = http.createServer((request, response) => {
+  if (request.method === "POST" && ["/codex/responses", "/responses"].includes(request.url)) return codexAllowanceFixture(request, response);
+  return handleFixtureRequest(request, response);
 });
 
 server.listen(port, "127.0.0.1", () => {
