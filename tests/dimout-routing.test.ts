@@ -20,9 +20,9 @@ const evidence: ReservePolicy = {
   sources: [{ id: "manual", scopeRef: "premium", authority: "declared" }],
 };
 
-function fixture(policy = evidence, remaining = 0.25) {
+function fixture(policy = evidence, remaining = 0.25, mode?: "observe", enabled = true) {
   const rule = { scopeRef: "premium", windowId: "week", alternatives: ["q/second", "q/first"] };
-  const inspection = inspectDimoutConfig({ tiers: { routine: rule } }, policy.scopes);
+  const inspection = inspectDimoutConfig({ enabled, mode, tiers: { routine: rule } }, policy);
   assert.equal(inspection.valid, true);
   const facts = publishEconomicEvidence(emptyEconomicSnapshot(), policy, {
     sourceId: "manual", scopeRef: "premium", billing: "subscription", observedAt: 100, expiresAt: 200, revision: 1,
@@ -104,4 +104,25 @@ it("proves Dimout can change or preserve the selected model with no extra draw",
   assert.equal(observed.resolution.selected, observedBypass.resolution.selected);
   assert.equal(observed.draws, 1);
   assert.equal(observedBypass.draws, 1);
+});
+
+it("observes Dimout without weakening policy reserves, billing, order, draws or affinity", () => {
+  const policy: ReservePolicy = {
+    ...evidence,
+    admission: [{ id: "reserve", scopeRef: "blocked", windowId: "week", reserveRatio: 0, unknown: "block" }],
+  };
+  const baseline = resolve(fixture(policy, 0.25, undefined, false));
+  const observed = resolve(fixture(policy, 0.25, "observe"));
+  const applied = resolve(fixture(policy));
+  assert.deepEqual(baseline.resolution.primary.selectionCandidates, [premium, secondRelief]);
+  assert.deepEqual(observed.resolution.primary.selectionCandidates, baseline.resolution.primary.selectionCandidates);
+  assert.equal(observed.resolution.selected, baseline.resolution.selected);
+  assert.equal(observed.resolution.selected, premium);
+  assert.equal(observed.draws, baseline.draws);
+  assert.equal(observed.draws, 1);
+  assert.equal(observed.resolution.primary.dimout?.status, "would_prefer");
+  assert.equal(applied.resolution.selected, secondRelief);
+  const billing = resolve(fixture({ ...policy, preference: { billingClass: "subscription" } }, 0.25, "observe"));
+  assert.deepEqual(billing.resolution.primary.selectionCandidates, [premium]);
+  assert.equal(billing.resolution.primary.dimout?.reason, "no_eligible_alternative");
 });

@@ -9,6 +9,7 @@ import { reconcileEconomicSnapshot as reconcileEconomicSnapshotOwner } from "../
 import type { EconomicSnapshotReconciliation as ModuleReconciliation } from "../modules/economics/reconciliation.ts";
 import type { EconomicConfig } from "../config.ts";
 import type { EconomicSignal } from "../economic-signals.ts";
+import { inspectEconomicComposition } from "../economic-composition.ts";
 import { hasHardEconomicAdmission } from "../economic-signals.ts";
 
 function observation(overrides: Partial<EconomicSignal> = {}): EconomicSignal {
@@ -31,6 +32,32 @@ function config(overrides: Partial<EconomicConfig> = {}): EconomicConfig {
 }
 
 describe("economic config integration", () => {
+  it("accepts only an explicit Dimout observe override and preserves the parent", () => {
+    const tiers = { quick: { scopeRef: "selected", windowId: "day", alternatives: ["fixture/b"] } };
+    for (const parent of ["observe", "policy"] as const) {
+      for (const enabled of [true, false]) {
+        for (const mode of [undefined, "observe"] as const) {
+          const policy = { ...config({ mode: parent }), dimout: { tiers, enabled, mode } };
+          const result = inspectEconomicComposition(policy, { quick: [] });
+          assert.deepEqual(result.diagnostics, []);
+          assert.equal(result.invalidDimout, undefined);
+          assert.equal(result.dimout?.mode, mode ?? parent);
+          assert.equal(result.dimout?.modeSource, mode ? "explicit" : "inherited");
+          assert.equal(result.dimout?.enabled, enabled);
+          assert.equal(policy.mode, parent);
+          assert.equal(Object.isFrozen(result.dimout), true);
+        }
+      }
+    }
+    for (const mode of ["policy", "off", null, false]) {
+      for (const enabled of [true, false]) {
+        const economics = { ...config({ mode: "policy" }), dimout: { enabled, tiers, mode } } as unknown as NonNullable<BifrostConfig["economics"]>;
+        assert.ok(validateEconomicConfig({ schemaVersion: 2, models: { quick: ["fixture/a", "fixture/b"] }, economics })
+          .some((issue) => issue.code === "config.dimout_invalid" && issue.severity === "error"));
+      }
+    }
+  });
+
   it("retains root compatibility exports as the canonical Economics owners", () => {
     assert.equal(normalizeEconomicPolicy, normalizeEconomicPolicyOwner);
     assert.equal(reconcileEconomicSnapshot, reconcileEconomicSnapshotOwner);

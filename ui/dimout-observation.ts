@@ -29,6 +29,6 @@ export function dimoutWidgetLines(
     theme.fg("warning", theme.bold("! Bifrost · Allowance pressure")),
     ...warningBar.render(60).map((line) => line.trimEnd()),
     theme.fg("muted", `Alternatives (${alternativeCount}): ${alternatives.join(" · ") || "see agent"}${omitted > 0 ? ` (${omitted} not listed; ask agent)` : ""}`),
-    "Routing unchanged. Ask your agent to preview protection for approval.",
+    "Dimout did not change selection. Ask your agent to preview protection for approval.",
   ];
 }

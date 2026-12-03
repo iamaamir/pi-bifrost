@@ -181,8 +181,8 @@ test("diagnostic tree retains formatter facts and filters unsafe paths", async (
 test("dimout row reports configuration with correct tier plural", async () => {
   const { diagnosticsRow } = await import("../ui/inspect-diagnostics.ts");
   const flatten = (rows: readonly any[]): string => rows.map((row) => `${row.label}\n${flatten(row.children ?? [])}`).join("\n");
-  const economics = { mode: "policy", dimout: { enabled: true, tierCount: 1 }, sources: [], diagnostics: [] };
+  const economics = { mode: "policy", dimout: { enabled: true, tierCount: 1, mode: "observe", modeSource: "explicit" }, sources: [], diagnostics: [] };
   assert.match(flatten([diagnosticsRow({ ...report, economics } as never)]), /Dimout: enabled \(1 configured tier\)/);
-  const many = { ...economics, dimout: { enabled: false, tierCount: 2 } };
+  const many = { ...economics, dimout: { enabled: false, tierCount: 2, mode: "policy", modeSource: "inherited" } };
   assert.match(flatten([diagnosticsRow({ ...report, economics: many } as never)]), /Dimout: disabled \(2 configured tiers\)/);
 });

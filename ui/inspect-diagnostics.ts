@@ -183,7 +183,7 @@ function reliabilityRow(report: InspectReport): ExpandableRow {
 function dimoutRows(dimout: NonNullable<InspectReport["economics"]>["dimout"]): ExpandableRow[] {
   if (!dimout) return [];
   const state = dimout.enabled ? "enabled" : "disabled";
-  return [{ id: "dimout", label: `Dimout: ${state} (${dimout.tierCount} configured tier${dimout.tierCount === 1 ? "" : "s"})` }];
+  return [{ id: "dimout", label: `Dimout: ${state} (${dimout.tierCount} configured tier${dimout.tierCount === 1 ? "" : "s"}) · ${dimout.mode} (${dimout.modeSource})` }];
 }
 
 function economicPolicyLabel(economics: NonNullable<InspectReport["economics"]>): string {

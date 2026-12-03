@@ -1323,7 +1323,7 @@ def capture(
 
         if name in ("dimout-observe", "dimout-observe-narrow"):
             visible = " ".join(" ".join(screen.lines()).split())
-            for required in ("Bifrost · Allowance pressure", "20% left · day", "Alternatives (1): fake/classifier", "Routing unchanged.", "preview protection for approval."):
+            for required in ("Bifrost · Allowance pressure", "20% left · day", "Alternatives (1): fake/classifier", "Dimout did not change selection.", "preview protection for approval."):
                 if required not in visible:
                     raise AssertionError(f"Dimout observe widget lost {required!r}: {visible}")
             generated = [entry["model"] for entry in fake_stats(FAKE_PORT)["stats"][len(before["stats"]):]
@@ -1445,7 +1445,7 @@ def main() -> int:
             "models": {"general": ["fake/healthy", "fake/classifier"]},
             "rules": [{"pattern": "dimout pressure witness", "model": "general"}],
             "economics": {
-                "mode": "observe", "admission": [],
+                "mode": "policy", "admission": [],
                 "scopes": {"quota": {"kind": "model", "model": "fake/healthy"}},
                 "sources": [{"id": "manual", "scopeRef": "quota", "authority": "declared"}],
                 "observations": [{
@@ -1453,7 +1453,7 @@ def main() -> int:
                     "observedAt": int(time.time() * 1000) - 1000, "expiresAt": int(time.time() * 1000) + 600000, "revision": 1,
                     "windows": [{"id": "day", "period": {"id": "p1", "sequence": 1}, "unit": "ratio", "remaining": 0.2}],
                 }],
-                "dimout": {"tiers": {"general": {"scopeRef": "quota", "windowId": "day", "alternatives": ["fake/classifier"]}}},
+                "dimout": {"mode": "observe", "tiers": {"general": {"scopeRef": "quota", "windowId": "day", "alternatives": ["fake/classifier"]}}},
             },
         }
         captures = [

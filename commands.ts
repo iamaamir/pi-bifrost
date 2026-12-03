@@ -3749,11 +3749,11 @@ function inspectReliabilityV2(state: BifrostState): ReliabilityV2InspectEvidence
 function dimoutInspectLines(value?: EconomicInspectEvidence["dimout"]): string[] {
   if (!value) return [];
   const state = value.enabled ? "enabled" : "disabled";
-  return [`Dimout: ${state} (${value.tierCount} configured tier${value.tierCount === 1 ? "" : "s"})`];
+  return [`Dimout: ${state} (${value.tierCount} configured tier${value.tierCount === 1 ? "" : "s"}) · ${value.mode} (${value.modeSource})`];
 }
 
 function dimoutInspectFields(policy?: DimoutPolicy): Pick<EconomicInspectEvidence, "dimout"> {
-  return policy ? { dimout: { enabled: policy.enabled, tierCount: Object.keys(policy.tiers).length } } : {};
+  return policy ? { dimout: { enabled: policy.enabled, tierCount: Object.keys(policy.tiers).length, mode: policy.mode, modeSource: policy.modeSource } } : {};
 }
 
 function inspectEconomicEvidence(state: BifrostState, now = Date.now()): EconomicInspectEvidence {
