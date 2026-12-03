@@ -15,10 +15,10 @@ export const REQUIRED_GATES = [
   ["pinned-pi-ui", "test:ui"],
   ["pinned-pi-reliability-ui", "test:ui:reliability"],
 ];
-// Two lanes: the long integration gate runs beside the fast lane instead of
-// after it. Lane membership must partition REQUIRED_GATES by id exactly once.
+// Run typecheck first for early failure feedback. Keep the two existing lanes
+// and their exact partition of REQUIRED_GATES; manifest order is independent.
 const GATE_LANES = [
-  ["unit", "typecheck", "router-build", "pinned-pi-ui", "pinned-pi-reliability-ui"],
+  ["typecheck", "unit", "router-build", "pinned-pi-ui", "pinned-pi-reliability-ui"],
   ["pinned-pi-integration"],
 ];
 const MAX_LOG_BYTES = 256 * 1024;
@@ -271,13 +271,13 @@ export async function runVerification({
     if (missingGates.length) throw new Error(`Required verification scripts are missing: ${missingGates.join(", ")}`);
     validateGateLanes();
     if (!(await record("preflight", null, -1))) throw new Error("Verification preflight failed; see its log.");
-    const laneOf = new Map(GATE_LANES.flatMap((lane, laneIndex) => lane.map((id) => [id, laneIndex])));
-    await Promise.all(GATE_LANES.map((_, laneIndex) => (async () => {
-      for (const [index, [id, script]] of REQUIRED_GATES.entries()) {
-        if (laneOf.get(id) !== laneIndex) continue;
+    const gates = new Map(REQUIRED_GATES.map(([id, script], index) => [id, { script, index }]));
+    await Promise.all(GATE_LANES.map(async (lane) => {
+      for (const id of lane) {
+        const { script, index } = gates.get(id);
         if (!(await record(id, script, index))) error = `${id} failed; see its log.`;
       }
-    })()));
+    }));
   } catch (cause) {
     error = cause instanceof Error ? cause.message : String(cause);
   }
