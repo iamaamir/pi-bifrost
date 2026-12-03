@@ -5,9 +5,9 @@ import { createRequire } from "node:module";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
-import { after, before, describe, it, test } from "node:test";
+import { describe, it, test } from "node:test";
 import ts from "typescript";
-import { acquirePackLock } from "./fixtures/pack-lock.mjs";
+import { assertDependencyPackReadOnly, packIsolated, packageCommand, removePackageScope } from "./fixtures/isolated-package.mjs";
 
 const require = createRequire(import.meta.url);
 const typescriptCompiler = require.resolve("typescript/bin/tsc");
@@ -34,6 +34,7 @@ function linkInstalledDependencies(source, destination) {
 /** Pack the project's runtime dependency closure from the local install so a
  * consumer's `--offline` install never needs the registry. */
 function packRuntimeDependencies(cache) {
+  const scope = dirname(cache);
   const rootPackage = packageJsonOf(process.cwd());
   const tarballs = [];
   const seen = new Set();
@@ -45,8 +46,9 @@ function packRuntimeDependencies(cache) {
     const directory = join(process.cwd(), "node_modules", ...name.split("/"));
     const manifest = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
     for (const dependency of Object.keys(manifest.dependencies ?? {})) queue.push(dependency);
-    const packed = JSON.parse(execFileSync("npm", [
-      "pack", "--json", "--cache", cache, "--pack-destination", cache, directory,
+    assertDependencyPackReadOnly(manifest);
+    const packed = JSON.parse(packageCommand(scope, [
+      "pack", "--json", "--offline", "--cache", cache, "--pack-destination", cache, directory,
     ], { encoding: "utf8", timeout: 60_000 }))[0];
     tarballs.push(join(cache, packed.filename));
   }
@@ -55,10 +57,9 @@ function packRuntimeDependencies(cache) {
 
 /** Install the packed API into a temporary consumer that installs nothing else. */
 function installPackedPackage(cache, consumer) {
-  const packed = JSON.parse(execFileSync("npm", [
-    "pack", "--json", "--cache", cache, "--pack-destination", cache,
-  ], { cwd: process.cwd(), encoding: "utf8", timeout: 60_000 }))[0];
-  execFileSync("npm", [
+  const scope = dirname(cache);
+  const packed = packIsolated(process.cwd(), scope, cache, cache, 60_000);
+  packageCommand(scope, [
     "install", "--prefix", consumer, "--cache", cache, "--offline", "--ignore-scripts",
     "--no-audit", "--no-fund", ...packRuntimeDependencies(cache), join(cache, packed.filename),
   ], { cwd: consumer, encoding: "utf8", stdio: "pipe", timeout: 60_000 });
@@ -262,15 +263,6 @@ function compileTypeConsumer(consumer, source, { fileName = "types-consumer.ts",
 }
 
 describe("packed experimental router consumer", () => {
-  // `npm pack` runs the `prepack` build, which replaces this checkout's shared
-  // `dist/router` in place. The unit suite runs this file while the acceptance
-  // runner's full unit gate runs the same file in a child process, so
-  // without a cross-process lock one pack archives a tree the other is
-  // rebuilding (CI saw ENOENT dist/router and TS2307 on ./routing.ts).
-  let releasePackLock;
-  before(() => { releasePackLock = acquirePackLock(process.cwd()); });
-  after(() => { releasePackLock?.(); });
-
   it("installs the packed JS API and resolves without loader flags on Node 22.19+", () => {
     const [major, minor] = process.versions.node.split(".").map(Number);
     assert.ok(major > 22 || major === 22 && minor >= 19, "the API package test requires Node 22.19 or newer");
@@ -525,7 +517,7 @@ describe("packed experimental router consumer", () => {
         env: { ...process.env, JITI_ALIAS: JSON.stringify({ "@earendil-works/pi-ai": join(temporary, "wrong-pi-ai.js") }) },
       });
     } finally {
-      rmSync(temporary, { recursive: true, force: true });
+      removePackageScope(temporary);
     }
   });
 
@@ -575,7 +567,7 @@ describe("packed experimental router consumer", () => {
       assert.ok(!existsSync(join(consumer, ".pi")), "no Bifrost state directory is created");
       assert.ok(!existsSync(join(consumerModules, "@earendil-works")), "the standalone consumer still has no Pi packages");
     } finally {
-      rmSync(temporary, { recursive: true, force: true });
+      removePackageScope(temporary);
     }
   });
 
@@ -602,7 +594,7 @@ describe("packed experimental router consumer", () => {
       assert.equal(readFileSync(target, "utf8"), source, "the installed package graph must restore exactly");
       assertNoPackageReferences(packageRoot, routerFiles);
       t.diagnostic(JSON.stringify({ target: "dist/router/router.js", sourceSha256: hash(source), faultSha256: hash(mutant), restoredSha256: hash(readFileSync(target, "utf8")), phases: ["GREEN", "named dependency AssertionError RED", "restored GREEN"] }));
-    } finally { rmSync(temporary, { recursive: true, force: true }); }
+    } finally { removePackageScope(temporary); }
   });
 });
 
