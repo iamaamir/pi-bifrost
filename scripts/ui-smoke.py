@@ -828,6 +828,7 @@ def spawn_pi(
     size: tuple[int, int] = (WIDTH, HEIGHT),
     *,
     fake_port: int,
+    classifier_fixture: bool = False,
 ) -> CaptureProcess:
     if not PI or not Path(PI).exists():
         raise SystemExit(f"pinned Pi binary not found: {PI}")
@@ -847,6 +848,7 @@ def spawn_pi(
                 PI,
                 "-e",
                 str(ROOT),
+                *(["-e", str(ROOT / "tests/fixtures/ui-classifier-provider.mjs")] if classifier_fixture else []),
                 "--approve",
                 "--no-session",
                 # The consent-dialog capture needs the shipped bifrost_config tool, so
@@ -1225,7 +1227,9 @@ def capture(
             config["classifier"] = {"enabled": False, "backend": "prompt"}
             if config_override:
                 config.update(config_override)
-            config_path = workspace / ".pi" / "bifrost.json" if name == "init-refresh" else workspace / "bifrost.json"
+            config_path = (workspace / ".pi" / "bifrost.json"
+                           if name in ("init-refresh", "classifier-select-provider", "classifier-clear-pin")
+                           else workspace / "bifrost.json")
             config_path.parent.mkdir(parents=True, exist_ok=True)
             config_path.write_text(json.dumps(config, indent=2) + "\n")
         agent_dir = home / ".pi" / "agent"
@@ -1248,7 +1252,8 @@ def capture(
             provider, model = "fake", "config-consent"
         check_cancel(cancel)
         launch_pending = True
-        capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size, fake_port=fake_port)
+        capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size, fake_port=fake_port,
+                           **({"classifier_fixture": True} if name in ("classifier-select-provider", "classifier-clear-pin") else {}))
         launch_pending = False
         if not capture.owned:
             raise RuntimeError("capture session anchor did not own its process group")
@@ -1279,6 +1284,20 @@ def capture(
             pause(cancel, delay)
             send(master, payload, cancel=cancel)
             pause(cancel, 1.5)
+
+        if name in ("classifier-select-provider", "classifier-clear-pin"):
+            saved = json.loads((workspace / ".pi" / "bifrost.json").read_text())
+            classifier = saved["classifier"]
+            if classifier.get("backend") != "pi-native":
+                raise AssertionError(f"classifier backend not saved: {classifier}")
+            pin = classifier.get("piNative", {}).get("model")
+            expected_pin = "fixture-class-b/fixture-model" if name == "classifier-select-provider" else None
+            if pin != expected_pin:
+                raise AssertionError(f"saved classifier model {pin!r}, expected {expected_pin!r}")
+            expected_model = expected_pin or "fixture-class-a/fixture-model"
+            calls = (workspace / "classifier-calls.txt").read_text().splitlines()
+            if calls != [expected_model]:
+                raise AssertionError(f"classifier calls {calls!r}, expected {[expected_model]!r}")
 
         if name == "classify":
             wait_for_model_attempts(
@@ -1950,6 +1969,12 @@ def main() -> int:
             ["fail"],
         ),
         ("dashboard", True, [(1.0, "/bifrost\r")]),
+        ("classifier-select-provider", True,
+         [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r"), (0.5, "\x1b[B\x1b[B\r"), (0.5, "route this request\r")],
+         {"classifier": {"enabled": True, "backend": "prompt", "criteria": {"general": "General work"}}}, (), False, False, True),
+        ("classifier-clear-pin", True,
+         [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r"), (0.5, "\r"), (0.5, "route this request\r")],
+         {"classifier": {"enabled": True, "backend": "pi-native", "piNative": {"model": "fixture-class-b/fixture-model"}, "criteria": {"general": "General work"}}}, (), False, False, True),
         ("classifier-picker", True, [(0.5, "/bifrost classifier\r")], {"classifier": {"enabled": False, "backend": "prompt"}}),
         ("classifier-auto-pick-empty", True, [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r")], {"classifier": {"enabled": False, "backend": "prompt"}}),
         (
