@@ -19,6 +19,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -1712,6 +1713,81 @@ def validate_capture_assertions(name: str) -> None:
             raise AssertionError("last-good routing config did not remain active after the rejected reload")
 
 
+def run_capture(capture_spec, cancel: threading.Event) -> Path:
+    check_cancel(cancel)
+    name, enabled, actions = capture_spec[:3]
+    config_override = capture_spec[3] if len(capture_spec) > 3 else None
+    if name in ("dimout-observe", "dimout-observe-narrow"):
+        config_override = json.loads(json.dumps(config_override))
+        observation = config_override["economics"]["observations"][0]
+        now = int(time.time() * 1000)
+        observation.update(observedAt=now - 1000, expiresAt=now + 600000)
+    model_inventory = capture_spec[4] if len(capture_spec) > 4 else []
+    reload_invalid_economics = capture_spec[5] if len(capture_spec) > 5 else False
+    fresh_install = capture_spec[6] if len(capture_spec) > 6 else False
+    launch_auto = capture_spec[7] if len(capture_spec) > 7 else False
+    only_models = capture_spec[8] if len(capture_spec) > 8 else None
+    runtime_state_override = capture_spec[9] if len(capture_spec) > 9 else None
+    enable_tools = capture_spec[10] if len(capture_spec) > 10 else False
+    size = capture_spec[11] if len(capture_spec) > 11 else (WIDTH, HEIGHT)
+    print(f"[ui-smoke] capturing {name}…", flush=True)
+    started = time.monotonic()
+    result = capture(
+        name,
+        enabled,
+        actions,
+        config_override,
+        model_inventory,
+        reload_invalid_economics,
+        fresh_install,
+        launch_auto,
+        only_models,
+        runtime_state_override,
+        enable_tools,
+        size,
+        cancel=cancel,
+    )
+    check_cancel(cancel)
+    validate_capture_assertions(name)
+    print(f"[ui-smoke] captured {name} in {time.monotonic() - started:.3f}s", flush=True)
+    return result
+
+
+def run_captures(captures, cancel: threading.Event, *, workers: int) -> list[Path]:
+    names = [spec[0] for spec in captures]
+    outputs = [path for name in names for path in capture_outputs(name)]
+    if len(outputs) != len(set(outputs)):
+        raise AssertionError("duplicate capture output names")
+    if workers not in (1, 2, 3):
+        raise ValueError("expected one to three capture workers")
+
+    def run(spec):
+        try:
+            check_cancel(cancel)
+            return run_capture(spec, cancel)
+        except BaseException as error:
+            cancel.set()
+            print(f"ui-smoke capture {spec[0]} failed: {error}", file=sys.stderr, flush=True)
+            raise
+
+    results = []
+    if workers == 1:
+        for spec in captures:
+            results.append(run(spec))
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            for offset in range(0, len(captures), workers):
+                check_cancel(cancel)
+                # Submit only this batch; wait for every admitted capture to
+                # settle before starting another. Workers check stop on entry.
+                batch = [executor.submit(run, spec) for spec in captures[offset:offset + workers]]
+                results.extend(future.result() for future in batch)
+    check_cancel(cancel)
+    if results != [OUT / f"{name}.png" for name in names]:
+        raise AssertionError("capture result inventory mismatch")
+    return results
+
+
 def main() -> int:
     cancel = threading.Event()
     def request_stop(_signum, _frame):
@@ -1961,51 +2037,7 @@ def main() -> int:
             (60, 24),
         ),
     ]
-        names = [spec[0] for spec in captures]
-        if len(names) != len(set(names)):
-            raise AssertionError("duplicate capture names")
-        results = []
-        for capture_spec in captures:
-            check_cancel(cancel)
-            name, enabled, actions = capture_spec[:3]
-            config_override = capture_spec[3] if len(capture_spec) > 3 else None
-            if name in ("dimout-observe", "dimout-observe-narrow"):
-                config_override = json.loads(json.dumps(config_override))
-                observation = config_override["economics"]["observations"][0]
-                now = int(time.time() * 1000)
-                observation.update(observedAt=now - 1000, expiresAt=now + 600000)
-            model_inventory = capture_spec[4] if len(capture_spec) > 4 else []
-            reload_invalid_economics = capture_spec[5] if len(capture_spec) > 5 else False
-            fresh_install = capture_spec[6] if len(capture_spec) > 6 else False
-            launch_auto = capture_spec[7] if len(capture_spec) > 7 else False
-            only_models = capture_spec[8] if len(capture_spec) > 8 else None
-            runtime_state_override = capture_spec[9] if len(capture_spec) > 9 else None
-            enable_tools = capture_spec[10] if len(capture_spec) > 10 else False
-            size = capture_spec[11] if len(capture_spec) > 11 else (WIDTH, HEIGHT)
-            print(f"[ui-smoke] capturing {name}…")
-            started = time.monotonic()
-            result = capture(
-                name,
-                enabled,
-                actions,
-                config_override,
-                model_inventory,
-                reload_invalid_economics,
-                fresh_install,
-                launch_auto,
-                only_models,
-                runtime_state_override,
-                enable_tools,
-                size,
-                cancel=cancel,
-            )
-            check_cancel(cancel)
-            validate_capture_assertions(name)
-            results.append(result)
-            print(f"[ui-smoke] captured {name} in {time.monotonic() - started:.3f}s")
-        check_cancel(cancel)
-        if results != [OUT / f"{name}.png" for name in names]:
-            raise AssertionError("capture result inventory mismatch")
+        results = run_captures(captures, cancel, workers=2)
         print("[ui-smoke] done")
         for p in results:
             print(p)

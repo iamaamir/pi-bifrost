@@ -1067,7 +1067,100 @@ with tempfile.TemporaryDirectory(prefix="ui-output-proof-") as directory:
     print(json.dumps({"missing_rejected": True, "count": len(paths)}))
 `;
 
+const BATCH_ADMISSION_DRIVER = String.raw`
+import threading
+from pathlib import Path
+from contextlib import suppress
+
+original_capture = ui.run_capture
+names = ["first", "second", "third", "fourth"]
+specs = [(name,) for name in names]
+started = []
+settled = []
+active = 0
+peak = 0
+lock = threading.Lock()
+barrier = threading.Barrier(2)
+stop = threading.Event()
+
+def successful(spec, cancel):
+    global active, peak
+    name = spec[0]
+    with lock:
+        started.append(name)
+        active += 1
+        peak = max(peak, active)
+        if name in ("third", "fourth"):
+            assert set(settled) >= {"first", "second"}
+    try:
+        barrier.wait(timeout=5)
+        return ui.OUT / (name + ".png")
+    finally:
+        with lock:
+            active -= 1
+            settled.append(name)
+
+ui.run_capture = successful
+assert ui.run_captures(specs, stop, workers=2) == [ui.OUT / (n + ".png") for n in names]
+assert peak == 2 and active == 0
+assert set(settled) == set(names)
+
+started.clear()
+settled.clear()
+stop.clear()
+peer_started = threading.Event()
+def failing(spec, cancel):
+    name = spec[0]
+    started.append(name)
+    try:
+        if name == "first":
+            assert peer_started.wait(5)
+            raise AssertionError("injected capture failure")
+        assert name == "second"
+        peer_started.set()
+        assert cancel.wait(5), "worker failure must signal stop before the join"
+        ui.check_cancel(cancel)
+    finally:
+        settled.append(name)
+
+ui.run_capture = failing
+try:
+    ui.run_captures(specs, stop, workers=2)
+except AssertionError as error:
+    assert str(error) == "injected capture failure"
+else:
+    raise AssertionError("failure did not propagate")
+assert stop.is_set()
+assert set(started) == set(settled) == {"first", "second"}
+
+# A pre-existing stop must prevent even the first allocation.
+started.clear()
+try:
+    ui.run_captures(specs, stop, workers=2)
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("pre-cancelled batch did not fail")
+assert started == []
+stop.clear()
+# Extra outputs must not collide with any other capture's canonical outputs.
+try:
+    ui.run_captures([("dimout-observe",), ("dimout-observe-expired",)], stop, workers=2)
+except AssertionError as error:
+    assert "duplicate capture output" in str(error)
+else:
+    raise AssertionError("overlapping output names were admitted")
+assert started == []
+ui.run_capture = original_capture
+print(json.dumps({"peak": peak, "stopped": True, "settled": sorted(settled)}))
+`;
+
 describe("ui-smoke capture cleanup", () => {
+  it("bounds fixed batches and settles admitted peers before stopping admissions", () => {
+    const result = runDriver(BATCH_ADMISSION_DRIVER, NORMAL_CHILD);
+    assert.deepEqual(result, { peak: 2, stopped: true, settled: ["first", "second"] });
+  });
+
   it("isolates held generation state, counters and exact network origin between providers", () => {
     const result = runDriver(ISOLATED_PROVIDER_DRIVER, NORMAL_CHILD);
     assert.equal(result.distinct, true);
