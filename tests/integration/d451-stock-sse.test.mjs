@@ -165,6 +165,7 @@ async function fixture(t, settings = {}) {
             Object.defineProperty(e.headers, 'x-codex-primary-used-percent', { get() { throw Error('injected observer metadata fault'); } }); });
         bifrost({ ...pi, registerCommand(name, definition) { if (name === 'bifrost')
                 command = definition; return pi.registerCommand(name, definition); } });
+        pi.on('session_start', (_e, ctx) => { context = ctx; });
         pi.on('turn_start', (_e, ctx) => { context = ctx; });
         pi.on('after_provider_response', e => hooks.push({ type: e.type, status: e.status, headers: e.headers, receivedAt: Date.now() }));
         pi.on('provider_stream_event', e => hooks.push({ type: e.type, provider: e.provider, model: e.model, api: e.api, dataType: e.data.type }));
@@ -198,8 +199,9 @@ export default function(pi) { bifrost(pi); pi.on('agent_settled', () => console.
         },
         setResponseFault(value) { responseFault = value; },
         async command(args) { assert.ok(command && context); return command.handler(args, context); },
-        async inspect() { const lines = []; const old = console.error; console.error = (...args) => lines.push(args.join(' ')); try {
-            await command.handler('inspect --json', context);
+        async inspect(ui) { const lines = []; const old = console.error; console.error = (...args) => lines.push(args.join(' ')); try {
+            assert.ok(command && context);
+            await command.handler('inspect --json', ui ? { ...context, mode: 'tui', hasUI: true, ui } : context);
         }
         finally {
             console.error = old;
@@ -293,6 +295,17 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
         return;
     }
     await f.cliPublication();
+    const inspectionEffects = [];
+    const inspectionUI = { setEditorText() {}, notify(...args) { inspectionEffects.push(['notify', ...args]); }, setWidget(...args) { inspectionEffects.push(['widget', ...args]); } };
+    const initialBytes = readFileSync(f.configPath, 'utf8');
+    const initialRequests = f.requests.length;
+    for (let i = 0; i < 2; i++) {
+        const report = await f.inspect(inspectionUI);
+        assert.equal(report.economics.dimout.rules[0].state, 'inactive');
+    }
+    assert.deepEqual(inspectionEffects, [], 'AX477-03 registered inspect must not notify or mutate widgets');
+    assert.equal(f.requests.length, initialRequests, 'inspection sends no request');
+    assert.equal(readFileSync(f.configPath, 'utf8'), initialBytes, 'inspection does not write config');
     for (const model of ['physical', 'bifrost/auto']) {
         if (model !== 'physical')
             await f.select(model);
@@ -324,7 +337,8 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
                 t.mock.timers.tick(age);
             } finally { release(); }
             await pending;
-            const report = await f.inspect();
+            const report = await f.inspect(inspectionUI);
+            assert.deepEqual(inspectionEffects, [], 'AX477-03 inspection after temporal boundary is read-only');
             assert.equal(report.economics.sources.length, age === 1000 ? 1 : 0, 'receipt age controls automatic publication');
             if (age === 120000) assert.equal(report.economics.dimout.rules[0].acquisitionReason, 'allowance.sample_expired');
         }

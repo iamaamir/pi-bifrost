@@ -3761,7 +3761,7 @@ function dimoutInspectLines(value?: EconomicInspectEvidence["dimout"]): string[]
     ...(value.enabled ? (value.rules ?? []).map((rule) => `  ${dimoutRuleLine(rule)}`) : [])];
 }
 
-function dimoutInspectFields(dimout: DimoutPolicy | undefined, state: BifrostState, now: number, diagnostics: readonly EconomicDiagnostic[]): Pick<EconomicInspectEvidence, "dimout"> {
+export function dimoutInspectFields(dimout: DimoutPolicy | undefined, state: BifrostState, now: number, diagnostics: readonly EconomicDiagnostic[]): Pick<EconomicInspectEvidence, "dimout"> {
   if (!dimout) return {};
   const policy = state.economicPolicy, snapshot = state.economicSnapshot;
   const rules = dimout.enabled && policy && snapshot ? Object.entries(dimout.tiers).map(([tier, rule]) => {

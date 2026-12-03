@@ -90,7 +90,7 @@ function assessWindows(input: Pick<PressureInput, "policy" | "snapshot" | "now">
   const validUntil = Math.min(8.64e15, ...facts.map((result) => result.validUntil));
   const incomplete = reasons.length > 0 || (rule.windowId === undefined && !known);
   const state = assessmentState(pressured.length, available, incomplete);
-  return { state, reason: pressured.length ? "pressure_reached" : reasons[0] ?? (available ? "above_threshold" : "missing_fact"),
+  return { state, reason: pressured.length ? "pressure_reached" : reasons[0] ?? (state === "healthy" ? "above_threshold" : "missing_fact"),
     pressured, available, windowIds, validUntil: available ? validUntil : input.now };
 }
 

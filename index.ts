@@ -87,7 +87,7 @@ import {
   type AutoDispatchReceipt,
 } from "./runtime-reliability-v2.ts";
 import { loadRuntimeState, resolveClassifierEnablement, runtimeStatePath, saveRuntimeState, isPassiveModelSelection, createSelfSelectTracker } from "./runtime-state.ts";
-import { createCommandRouter, getBifrostCommandCompletions, reloadBifrostConfig, runBifrostCommand, log, uiBusy, uiDone, syncBifrostModeStatus, clearBifrostWidgets, type BifrostState } from "./commands.ts";
+import { createCommandRouter, getBifrostCommandCompletions, reloadBifrostConfig, runBifrostCommand, dimoutInspectFields, log, uiBusy, uiDone, syncBifrostModeStatus, clearBifrostWidgets, type BifrostState } from "./commands.ts";
 import { configAgentConfigDigest, createBifrostConfigTool, resolveProviderAuth, summarizeEconomicConfig } from "./config-agent.ts";
 import { reportText } from "./config-agent-report.ts";
 import { setupDebug, debug, debugMeasure, isDebugEnabled, flushDebug } from "./debug.ts";
@@ -3909,8 +3909,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       extensionDir,
       reload: (ctx) => reloadBifrostConfig(state, ctx),
       dimoutObservation: (ctx) => {
-        assessAllowanceRules(ctx);
-        return dimoutObservations.inspect(ctx, state.configGeneration ?? 0);
+        const diagnostics = state.getAllowanceDiagnostics?.() ?? [];
+        const { dimout } = dimoutInspectFields(state.dimoutPolicy, state, Date.now(), diagnostics);
+        return { ...dimoutObservations.inspect(ctx, state.configGeneration ?? 0), rules: dimout?.rules };
       },
       loadedEconomics: () => state.economicPolicyValid === false
         ? { configured: true, spendCap: false, mode: "invalid" }
@@ -3988,10 +3989,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   pi.registerCommand("bifrost", {
     description: "Bifrost model router control",
     getArgumentCompletions: getBifrostCommandCompletions,
-    handler: async (args, ctx) => {
-      assessAllowanceRules(ctx);
-      await runBifrostCommand(args, ctx, handleCommand);
-    },
+    handler: (args, ctx) => runBifrostCommand(args, ctx, handleCommand),
   });
 
   pi.on("session_start", async (_event, ctx) => {

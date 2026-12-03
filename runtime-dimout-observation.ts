@@ -24,7 +24,7 @@ type Latest = {
 export interface DimoutObservationReport {
   readonly state: "not_evaluated" | "evaluated";
   readonly total: number;
-  readonly rules?: readonly { tier: string; state: DimoutFactAssessment["state"]; reason: string; windowIds: readonly string[] }[];
+  readonly rules?: readonly { tier: string; scopeRef?: string; state: DimoutFactAssessment["state"]; reason: string; acquisitionReason?: string; windowIds: readonly string[]; triggeringWindowIds?: readonly string[] }[];
   readonly observations: readonly (Latest & { readonly validity: "within_evidence_deadline" | "expired_or_unverified" })[];
 }
 
@@ -258,7 +258,6 @@ export function createDimoutObservations(now = Date.now) {
 
   function inspect(ctx: SessionContext, generation: number): DimoutObservationReport {
     try {
-      expire();
       const manager = ctx.sessionManager;
       const state = sessions.get(manager);
       if (state?.id !== manager.getSessionId() || state.generation !== generation) return EMPTY_REPORT;
