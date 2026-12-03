@@ -1,6 +1,6 @@
 import type { AcceptedEconomicSignal, EconomicSignal, AllowanceWindow, EconomicSource, RuntimeAllowanceBinding } from "./contracts.ts";
 import { boundedId } from "./validation-primitives.ts";
-import { MAX_WINDOWS_PER_ECONOMIC_SIGNAL } from "./observation-validation.ts";
+import { validExpectedWindowIds } from "./observation-validation.ts";
 
 const runtimeSources = new WeakMap<object, RuntimeAllowanceBinding>();
 const runtimeSignals = new WeakSet<object>();
@@ -14,8 +14,7 @@ export function runtimeEconomicSource(source: EconomicSource, binding: RuntimeAl
 
 function copyRuntimeBinding(binding: RuntimeAllowanceBinding): RuntimeAllowanceBinding {
   const ids = binding.expectedWindowIds;
-  if (!boundedId(binding.provider) || (ids !== undefined && (!Array.isArray(ids) || !ids.length
-    || ids.length > MAX_WINDOWS_PER_ECONOMIC_SIGNAL || !ids.every((id) => boundedId(id)) || new Set(ids).size !== ids.length))) {
+  if (!boundedId(binding.provider) || (ids !== undefined && !validExpectedWindowIds(ids))) {
     throw new Error("Invalid runtime allowance binding");
   }
   return Object.freeze({ provider: binding.provider, ...(ids === undefined ? {} : { expectedWindowIds: Object.freeze([...ids]) }) });

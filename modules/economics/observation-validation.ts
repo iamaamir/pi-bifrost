@@ -3,6 +3,12 @@ import type { EconomicEvidencePolicy } from "./policy-validation.ts";
 import { MAX_SCOPE_ALIASES, boundedId, diagnostic, safeEpoch, safeRevision } from "./validation-primitives.ts";
 
 export const MAX_WINDOWS_PER_ECONOMIC_SIGNAL = 16;
+
+/** A qualified source may declare a complete, bounded inventory of window identities. */
+export function validExpectedWindowIds(ids: unknown): ids is readonly string[] {
+  return Array.isArray(ids) && ids.length > 0 && ids.length <= MAX_WINDOWS_PER_ECONOMIC_SIGNAL
+    && Array.from(ids).every((id) => boundedId(id)) && new Set(ids).size === ids.length;
+}
 const MAX_CURRENCY_CODE = 3;
 export const REPAIR_OBSERVATION = "Discard this observation and request a fresh, correctly ordered source snapshot.";
 
