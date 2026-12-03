@@ -25,6 +25,11 @@ export function stagePackage(root, destination) {
     let stat;
     try { stat = lstatSync(source); }
     catch (error) { if (error.code === "ENOENT" || error.code === "ENOTDIR") continue; throw error; }
+    // A cached ordinary file may now be a directory. Its nonignored
+    // descendants are enumerated separately; do not admit gitlinks or symlinks.
+    if (stat.isDirectory() && realpathSync(source) === source &&
+        gitPaths(root, ["--stage", "--", ":(literal)" + file]).some(entry =>
+          /^100(?:644|755) [0-9a-f]+ 0\t/u.test(entry) && entry.slice(entry.indexOf("\t") + 1) === file)) continue;
     if (!stat.isFile() || realpathSync(source) !== source) throw new Error("Package isolation requires ordinary source files; use a separate clean worktree.");
     const target = join(destination, file);
     mkdirSync(dirname(target), { recursive: true });
