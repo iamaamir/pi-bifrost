@@ -131,7 +131,7 @@ export interface ConfigAgentGuards {
   readonly effectiveDigest: string;
   /** Digest of the model inventory. */
   readonly catalogDigest: string;
-  /** Effective classifier mode/backend snapshot; rechecked before and after approval. */
+  /** Runtime approval fingerprint (classifier and loaded Economics); rechecked before and after approval. */
   readonly classifierRuntimeDigest: string | null;
 }
 
@@ -274,6 +274,7 @@ export interface ConfigAgentProbeResult {
 }
 
 export interface ConfigAgentCheckResult {
+  readonly loadedEconomics?: ConfigAgentRoutingSummary["economics"];
   readonly operation: "check";
   readonly status: ConfigAgentStatus;
   readonly source: ConfigAgentSource;
@@ -347,6 +348,8 @@ export interface ConfigAgentPreviewTier {
 }
 
 export interface ConfigAgentPreviewResult {
+  readonly loadedEconomics?: ConfigAgentRoutingSummary["economics"];
+  readonly diskEconomics?: ConfigAgentRoutingSummary["economics"];
   readonly operation: "preview";
   readonly status: ConfigAgentStatus;
   readonly source: ConfigAgentSource;
@@ -1183,6 +1186,21 @@ export function economicModeLines(
   ];
 }
 
+/** Show the actual running mode and the full configuration that reload will activate. */
+export function economicTransitionLines(
+  loaded: ConfigAgentRoutingSummary["economics"] | undefined,
+  disk: ConfigAgentRoutingSummary["economics"] | undefined,
+  candidate: ConfigAgentRoutingSummary["economics"] | undefined,
+  candidateLabel: string,
+): string[] {
+  if (![loaded, disk, candidate].some((value) => value?.configured)) return [];
+  return [
+    ...(loaded ? [`Loaded now: ${economicModeLine(loaded)}`] : []),
+    ...(disk ? [`Effective disk before: ${economicModeLine(disk)}`] : []),
+    ...(candidate ? [`${candidateLabel}: ${economicModeLine(candidate)}`] : []),
+  ];
+}
+
 function routingSummary(
   config: BifrostConfig,
   cwd: string,
@@ -1239,8 +1257,10 @@ function routingSummary(
   };
 }
 
-function classifierRuntimeDigest(before: ConfigAgentClassifierRuntime | undefined, after: ConfigAgentClassifierRuntime | undefined): string | null {
-  return after ? sha256(canonicalJson({ before: before ?? null, after })) : null;
+// Keep the existing proposal wire field. Bind loaded Economics to the same
+// runtime guard as the classifier, rather than introduce a second approval path.
+function classifierRuntimeDigest(before: ConfigAgentClassifierRuntime | undefined, after: ConfigAgentClassifierRuntime | undefined, economics?: ConfigAgentRoutingSummary["economics"]): string | null {
+  return after || economics ? sha256(canonicalJson({ before: before ?? null, after: after ?? null, economics: economics ?? null })) : null;
 }
 
 function authoredStructureIssues(
@@ -1477,6 +1497,7 @@ function diffFields(before: Record<string, unknown>, after: Record<string, unkno
 // ── check ──────────────────────────────────────────────────────
 
 export interface ConfigAgentCheckInput {
+  readonly loadedEconomics?: () => ConfigAgentRoutingSummary["economics"];
   readonly request: ConfigAgentRequest;
   readonly catalog: ConfigAgentCatalog;
   readonly cwd: string;
@@ -1539,6 +1560,7 @@ export function checkConfigCandidate(input: ConfigAgentCheckInput): ConfigAgentC
   };
   const runtimeBefore = input.classifierRuntime?.(before.config);
   const runtimeAfter = input.classifierRuntime?.(after.config);
+  const loadedEconomics = input.loadedEconomics?.();
   const providerAuth = input.providerAuth ?? [];
   const combinedIssues = [
     ...issuesOf(after.config, after.diagnostics, after.warnings, runtimeAfter),
@@ -1591,7 +1613,7 @@ export function checkConfigCandidate(input: ConfigAgentCheckInput): ConfigAgentC
       sourceDigest: plan.current.digest,
       effectiveDigest: effectiveDigest(before.config),
       catalogDigest: catalogDigest(catalog),
-      classifierRuntimeDigest: classifierRuntimeDigest(runtimeBefore, runtimeAfter),
+      classifierRuntimeDigest: classifierRuntimeDigest(runtimeBefore, runtimeAfter, loadedEconomics),
     },
     changes: plan.changes,
     nestedChanges: plan.nestedChanges,
@@ -1602,6 +1624,7 @@ export function checkConfigCandidate(input: ConfigAgentCheckInput): ConfigAgentC
     diagnostics: after.diagnostics,
     references,
     providerAuth,
+    loadedEconomics,
     routingBefore: routingSummary(before.config, cwd, runtimeBefore),
     routingAfter: routingSummary(after.config, cwd, runtimeAfter),
     newlyEligibleModels: newlyEligible,
@@ -1762,6 +1785,8 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
   });
   const base = {
     operation: "preview" as const,
+    loadedEconomics: checked.loadedEconomics,
+    diskEconomics: checked.routingBefore?.economics,
     source: checked.source,
     sourcePath: checked.sourcePath,
     proposalDigest: checked.changes.length > 0 ? checked.proposalDigest : null,
@@ -1935,7 +1960,7 @@ function approvalDetails(checked: ConfigAgentCheckResult): string | null {
   if (runtime) {
     lines.push(`Classifier runtime: ${runtime.enabled ? "enabled" : "disabled"} (${runtime.source}); configured=${runtime.configuredEnabled ? "on" : "off"}; backend=${runtime.backend ?? "unresolved"}${runtime.legacyConflict ? `; legacy saved=${runtime.legacyConflict.saved} conflicts with configured=${runtime.legacyConflict.configured}` : ""}`);
   }
-  lines.push(...economicModeLines(checked.routingBefore?.economics, checked.routingAfter?.economics, "Effective disk before", "After apply and reload"));
+  lines.push(...economicTransitionLines(checked.loadedEconomics, checked.routingBefore?.economics, checked.routingAfter?.economics, "After apply and reload"));
   const tiers = checked.routingAfter?.tiers ?? [];
   if (tiers.length > 0) {
     lines.push("Tiers after the change:");
@@ -2097,7 +2122,7 @@ function approvalSummary(checked: ConfigAgentCheckResult): string {
   const before = asRecord(checked.effectiveBefore);
   const after = asRecord(checked.effectiveAfter);
   summarizeClassifier(checked, before, after, lines);
-  lines.push(...economicModeLines(checked.routingBefore?.economics, checked.routingAfter?.economics, "Effective disk before", "After apply and reload"));
+  lines.push(...economicTransitionLines(checked.loadedEconomics, checked.routingBefore?.economics, checked.routingAfter?.economics, "After apply and reload"));
   const runtimeBefore = checked.routingBefore?.classifier;
   const runtimeAfter = checked.routingAfter?.classifier;
   const projectedAfter = runtimeAfter?.projected;
@@ -2205,9 +2230,10 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
     const runtimeDigest = classifierRuntimeDigest(
       input.classifierRuntime?.(liveEffective.config),
       input.classifierRuntime?.(checked.effectiveAfter as unknown as BifrostConfig),
+      input.loadedEconomics?.(),
     );
     if (runtimeDigest !== request.classifierRuntimeDigest) {
-      return stale("classifier runtime digest does not match; the state may have changed or the digest may be incorrect", "Nothing was written. Run check again and use its proposal handle.");
+      return stale("classifier runtime digest does not match; loaded configuration or runtime state may have changed", "Nothing was written. Run check again and use its proposal handle.");
     }
   }
 
@@ -2256,9 +2282,10 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
     const runtimeDigest = classifierRuntimeDigest(
       input.classifierRuntime?.(confirmedEffective.config),
       input.classifierRuntime?.(checked.effectiveAfter as unknown as BifrostConfig),
+      input.loadedEconomics?.(),
     );
     if (runtimeDigest !== request.classifierRuntimeDigest) {
-      return stale("classifier runtime state changed while the change was awaiting approval", "Nothing was written. Run check again and review the current classifier mode.");
+      return stale("classifier runtime state changed while the change was awaiting approval (including loaded economic policy)", "Nothing was written. Run check again and review the current classifier mode.");
     }
   }
   // The digests above cover one source, the merged result, and the catalog. A
@@ -2487,7 +2514,7 @@ const ConfigAgentParameters = Type.Object({
   sourceDigest: Type.Optional(Type.String({ description: "sourceDigest returned by check or preview for this exact candidate. When the source file does not exist yet, check reports the literal \"absent\"; pass that string back unchanged." })),
   effectiveDigest: Type.Optional(Type.String({ description: "effectiveDigest returned by check or preview for this exact candidate." })),
   catalogDigest: Type.Optional(Type.String({ description: "catalogDigest returned by check or preview for this exact candidate." })),
-  classifierRuntimeDigest: Type.Optional(Type.String({ description: "classifierRuntimeDigest returned by check or preview; apply refuses if runtime classifier state changes." })),
+  classifierRuntimeDigest: Type.Optional(Type.String({ description: "classifierRuntimeDigest returned by check or preview; apply refuses if guarded classifier or loaded Economics state changes." })),
   probe: Type.Optional(Type.Boolean({ description: `Live-check the models this check would route to: one primary probe per target, no session fallback. ${PROBE_RESOURCE_DISCLOSURE} Plain check never sends; it reports the exact targets in probePlan, so show that plan and ask the user first. Targets are the effective pools and direct-model rules; a rule shadowed by an earlier match may still be listed, because the plan is a safe superset of what a prompt can reach. Models whose provider's stored sign-in does not resolve for this session are listed in probeSkipped and are not probed: a skipped model is not a probe failure. The TUI host confirms again before sending; where no dialog exists this flag is the authorization. Advisory: probe failures are one observed result, not proof a model always fails, and the candidate stays writable.` }))
 });
 
@@ -2681,6 +2708,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
         : undefined;
       const input: ConfigAgentCheckInput = {
         request, catalog, cwd, extensionDir: deps.extensionDir, providerAuth,
+        loadedEconomics: deps.loadedEconomics,
         ...(classifierRuntime ? { classifierRuntime } : {}),
       };
       let result: ConfigAgentToolResult;

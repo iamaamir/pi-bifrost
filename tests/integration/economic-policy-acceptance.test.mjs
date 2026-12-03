@@ -216,7 +216,7 @@ async function assertReserveEqualityInCopy(scratch) {
   const harness = makeHarness(
     baseConfig({
       ...reserveEconomics({ observations: [ratioObservation({ remaining: 0.2 })] }),
-      dimout: { enabled: false, tiers: { restricted: { scopeRef: "reserved", windowId: "day", alternatives: ["fixture/b"] } } },
+      dimout: { mode: "observe", tiers: { restricted: { scopeRef: "reserved", windowId: "day", alternatives: ["fixture/b"] } } },
     }),
     [makeModel("fixture", "a")],
     { extension },

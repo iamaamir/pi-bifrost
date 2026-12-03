@@ -396,10 +396,12 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
   after(async () => { await new Promise((resolve) => server?.close(resolve)); });
 
   it("exposes the actual hidden Dimout observation to the agent without extra model selection", async () => {
+    await assertDimoutInspect(port, "fake/agentconfig");
     await assertDimoutInspect(port, "fake/agentconfig", "policy");
   });
 
   it("exposes actual Auto Dimout observation without changing dispatch", async () => {
+    await assertDimoutInspect(port, "bifrost/auto");
     await assertDimoutInspect(port, "bifrost/auto", "policy");
   });
 
