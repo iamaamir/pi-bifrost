@@ -756,6 +756,7 @@ def fake_spawn(log_path, cwd, agent_dir, provider="fake", model="healthy", enabl
     return capture
 
 class BrokenThread:
+    ident = None
     def __init__(self, *args, **kwargs):
         pass
     def start(self):
@@ -764,12 +765,13 @@ class BrokenThread:
 ui.tempfile.mkdtemp = recording_mkdtemp
 ui.write_agent_fixture = lambda *args, **kwargs: None
 ui.fake_stats = lambda port: {"attempts": {}, "stats": []}
+ui.start_fake_provider = lambda workspace, cancel: (None, 1)
 ui.spawn_pi = fake_spawn
 ui.threading = types.SimpleNamespace(Event=real_threading.Event, Thread=BrokenThread)
 
 error = None
 try:
-    ui.capture("startup", True, fake_port=1)
+    ui.capture("startup", True)
 except RuntimeError as exc:
     error = str(exc)
 finally:
@@ -833,6 +835,7 @@ def fake_spawn(log_path, cwd, agent_dir, provider="fake", model="healthy", enabl
 ui.tempfile.mkdtemp = recording_mkdtemp
 ui.write_agent_fixture = lambda *args, **kwargs: None
 ui.fake_stats = lambda port: {"attempts": {}, "stats": []}
+ui.start_fake_provider = lambda workspace, cancel: (None, 1)
 ui.spawn_pi = fake_spawn
 if mode != "exec":
     ui.os.getpgid = unattributable
@@ -840,7 +843,7 @@ if mode != "exec":
 error = None
 try:
     try:
-        ui.capture("startup", True, fake_port=1)
+        ui.capture("startup", True)
     except (RuntimeError, KeyboardInterrupt) as exc:
         error = str(exc)
 finally:
