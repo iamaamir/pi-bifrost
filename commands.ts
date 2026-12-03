@@ -4448,7 +4448,7 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
       );
     }
     log(ctx, "Auto-pick uses the first available classifier; its provider can change.");
-    const picked = await ctx.ui.select("Pi native classifier model", [
+    const picked = await ctx.ui.select("Select classifier model", [
       "Auto-pick",
       ...catalogModels,
     ]);

@@ -2491,7 +2491,7 @@ describe("bifrost command ui", () => {
       const saved = JSON.parse(readFileSync(join(tempDir, ".pi", "bifrost.json"), "utf8"));
       assert.equal(saved.classifier.backend, "pi-native");
       assert.equal(saved.classifier.piNative.model, "openrouter/typesafe/jev-1.14");
-      assert(calls.some((call) => call.kind === "select" && call.title === "Pi native classifier model"
+      assert(calls.some((call) => call.kind === "select" && call.title === "Select classifier model"
         && call.options?.[0] === "Auto-pick"
         && call.options?.includes("typesafe/jev-latest")
         && call.options?.includes("openrouter/typesafe/jev-1.14")
@@ -2518,7 +2518,7 @@ describe("bifrost command ui", () => {
       await createCommandRouter(makeState() as never)("classifier", ctx as never);
       const saved = JSON.parse(readFileSync(join(tempDir, ".pi", "bifrost.json"), "utf8"));
       assert.deepEqual(saved.classifier.piNative, { maxAttempts: 2 });
-      assert(calls.some((call) => call.kind === "select" && call.title === "Pi native classifier model" && call.options?.[0] === "Auto-pick"));
+      assert(calls.some((call) => call.kind === "select" && call.title === "Select classifier model" && call.options?.[0] === "Auto-pick"));
     } finally {
       process.chdir(previousCwd);
       rmSync(tempDir, { recursive: true, force: true });

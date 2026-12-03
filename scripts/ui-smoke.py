@@ -1753,7 +1753,7 @@ def main() -> int:
                 # in tests/classifier-status.test.ts, before terminal replay.
             if name == "classifier-auto-pick-empty":
                 picker_text = (OUT / "classifier-auto-pick-empty.txt").read_text(errors="ignore")
-                if "Pi native classifier model" not in picker_text or "Auto-pick" not in picker_text:
+                if "Select classifier model" not in picker_text or "Auto-pick" not in picker_text:
                         raise AssertionError(f"native classifier picker did not show Auto-pick: {picker_text}")
             if name == "classifier-picker":
                 picker_text = (OUT / "classifier-picker.txt").read_text(errors="ignore")
