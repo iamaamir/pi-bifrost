@@ -5,7 +5,6 @@ import { lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from 
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveTestBinary } from "./resolve-test-binary.mjs";
-import { withPackLock } from "../tests/fixtures/pack-lock.mjs";
 
 export const REQUIRED_GATES = [
   ["unit", "test"],
@@ -103,10 +102,7 @@ function preflight(root) {
 function executeGate(root, script) {
   const stdout = captureStream();
   const stderr = captureStream();
-  // The router-build gate mutates the shared dist/router output that every
-  // npm pack/prepack reads; it must take the same pack lock as the packers
-  // running in the parallel lanes.
-  const run = () => new Promise((resolveResult) => {
+  return new Promise((resolveResult) => {
     const child = spawn("npm", ["run", script], { cwd: root, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
     let settled = false;
     let timedOut = false;
@@ -141,10 +137,6 @@ function executeGate(root, script) {
       stderr: timedOut ? "Verification gate timed out after 20 minutes." : signal ? `Process ended by ${signal}.` : "",
     }));
   });
-  // The lock is held until the gate promise settles; other gates are not
-  // build-mutating and skip the lock entirely.
-  if (script === "build:router") return withPackLock(root, run, { timeoutMs: 300_000 });
-  return run();
 }
 
 function workingTreeClean(root) {
