@@ -30,7 +30,24 @@ for path in subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode(
 source = stage / "scripts/ui-smoke.py"
 pristine = source.read_bytes()
 assert pristine == SOURCE.read_bytes()
-receipt = {"candidateBlob": EXPECTED, "signal": [], "lateReader": [], "faults": []}
+receipt = {"candidateBlob": EXPECTED, "signal": [], "lateReader": [], "faults": [], "errors": []}
+
+
+def save():
+    artifact = os.environ.get("BIFROST_ACCEPTANCE_ARTIFACT_DIR")
+    if artifact:
+        (Path(artifact) / "ax471-qualification.json").write_text(json.dumps(receipt, indent=2))
+
+
+def control(label, action):
+    try:
+        action()
+    except Exception as error:
+        receipt["errors"].append({"phase": label, "error": str(error)})
+        print(f"{label}: {type(error).__name__}: {error}", file=sys.stderr)
+    finally:
+        source.write_bytes(pristine)
+        save()
 
 
 def proc_snapshot():
@@ -69,6 +86,7 @@ def run_entry(signum, label, mutant=False):
     sent = False
     later = False
     before = []
+    signal_at = None
     with log.open("wb") as output:
         proc = subprocess.Popen([sys.executable, str(stage / "scripts/ui-tests/01-smoke.test.py")],
                                 cwd=stage, stdout=output, stderr=subprocess.STDOUT,
@@ -93,11 +111,18 @@ def run_entry(signum, label, mutant=False):
                     pass
                 text = log.read_text(errors="replace")
                 names = re.findall(r"\[ui-smoke\] capturing ([^\s…]+)", text)
-                if not sent and len(providers) == len(anchors) == len(pi) == 2:
+                if not sent and len(providers) == len(anchors) == len(pi) == 2 and "[ui-smoke] captured startup in " not in text:
                     before = names[:]
                     assert set(before) == {"startup", "dimout-observe"}, before
                     proc.send_signal(signum)
                     sent = True
+                    signal_at = time.monotonic()
+                # A bypass must remain observable, not wait for unrelated
+                # later UI scenarios or cancellation during provider startup.
+                if mutant and sent and ("[ui-smoke] captured startup in " in text):
+                    later = True
+                    proc.send_signal(signal.SIGINT)
+                    break
                 if sent and len(names) > 2:
                     later = True
                     # The TERM-only fault still honors SIGINT. Stop by owned Popen.
@@ -123,20 +148,33 @@ def run_entry(signum, label, mutant=False):
         if not survivors or time.monotonic() >= deadline:
             break
         time.sleep(.05)
-    assert sent, "actual two-capture entrypoint signal was not delivered"
-    assert proc.returncode != 0, "cancelled entrypoint reported success"
-    assert not survivors, f"sampled owned descendants survived: {survivors}"
-    assert not list(temp.glob("ui-smoke-*")), "owned capture scratch remained"
-    assert "[ui-smoke] done" not in text, "cancelled entrypoint printed success"
-    assert "ui-smoke cancelled" in text, "missing cooperative cancellation diagnostic"
-    assert peak["providers"] <= 2 and peak["anchors"] <= 2 and peak["pi"] <= 2, peak
     evidence = {"signal": signum.name, "phase": label, "admitted": names, "sampledOwned": len(seen),
-                "peak": peak, "exit": proc.returncode, "remainingSampled": len(survivors)}
+                "peak": peak, "exit": proc.returncode, "remainingSampled": len(survivors),
+                "scratchRemaining": len(list(temp.glob("ui-smoke-*"))),
+                "cooperativeDiagnostic": "ui-smoke cancelled" in text,
+                "startupCompleted": "[ui-smoke] captured startup in " in text,
+                "sent": sent, "settlementSeconds": None if signal_at is None else round(time.monotonic()-signal_at, 3)}
+    print(json.dumps(evidence), flush=True)
+    assert sent, "actual two-capture entrypoint signal was not delivered"
+    assert not survivors, f"sampled owned descendants survived: {survivors}"
+    # Identical behavioral assertion for intact and deliberately broken source.
+    # Mutant-specific teardown is not evidence that the intact candidate fails.
+    def no_success_after_signal():
+        assert not evidence["startupCompleted"] and len(names) == 2, "no capture success or later batch admission after early signal"
     if mutant:
-        assert later or len(names) > 2, "TERM bypass did not admit another batch"
-        receipt["faults"].append({"fault": "TERM bypass", "namedAssertion": "no later batch admission", "outcome": "RED", **evidence})
+        try:
+            no_success_after_signal()
+        except AssertionError as error:
+            receipt["faults"].append({"fault": "TERM bypass", "namedAssertion": str(error), "outcome": "RED", **evidence})
+        else:
+            raise AssertionError("TERM bypass did not demonstrate a cancellation violation")
     else:
-        assert len(names) == 2 and not later, "no later batch admission"
+        no_success_after_signal()
+        assert proc.returncode != 0, "cancelled entrypoint reported success"
+        assert evidence["scratchRemaining"] == 0, "owned capture scratch remained"
+        assert "[ui-smoke] done" not in text, "cancelled entrypoint printed success"
+        assert evidence["cooperativeDiagnostic"], "missing cooperative cancellation diagnostic"
+        assert peak["providers"] <= 2 and peak["anchors"] <= 2 and peak["pi"] <= 2, peak
         receipt["signal"].append(evidence)
 
 
@@ -196,11 +234,17 @@ def late_reader(label, release_on_cleanup, mutant=False):
             same = False
         if release_on_cleanup:
             assert not reader_threads[0].is_alive()
-            if mutant:
-                assert same, "late-close bypass did not retain descriptor"
-                receipt["faults"].append({"fault":"late close bypass","namedAssertion":"late retired master closed","outcome":"RED"})
-            else:
+            def closed_after_retirement():
                 assert not same, "late retired master closed"
+            if mutant:
+                try:
+                    closed_after_retirement()
+                except AssertionError as error:
+                    receipt["faults"].append({"fault":"late close bypass","namedAssertion":str(error),"outcome":"RED"})
+                else:
+                    raise AssertionError("late-close bypass was not detected")
+            else:
+                closed_after_retirement()
         else:
             assert reader_threads[0].is_alive() and same, "live reader must retain its master"
         receipt["lateReader"].append({"phase": label, "stillOwned": same, "readerAlive": reader_threads[0].is_alive(), "fixtureRetained": True})
@@ -223,32 +267,33 @@ def replace_once(old, new):
     source.write_bytes(pristine.replace(old, new))
 
 
-ok = False
-try:
-    run_entry(signal.SIGTERM, "term")
-    # Change only TERM registration. Real main, real captures, same assertion.
+def signal_fault():
     replace_once(b"signal.signal(sig, cancel.request_stop) for sig",
                  b"signal.signal(sig, (lambda *_: None) if sig == signal.SIGTERM else cancel.request_stop) for sig")
-    try:
-        run_entry(signal.SIGTERM, "term-bypass", mutant=True)
-    finally:
-        source.write_bytes(pristine)
-    run_entry(signal.SIGINT, "fresh-restored-int")
-    late_reader("late-retired", True)
-    late_reader("still-live", False)
+    run_entry(signal.SIGTERM, "term-bypass", mutant=True)
+
+
+def reader_fault():
     replace_once(b"if retire_reader(reader_thread, stop):\n                        os.close(capture.master)",
                  b"if retire_reader(reader_thread, stop):\n                        pass")
-    try:
-        late_reader("late-close-bypass", True, mutant=True)
-    finally:
-        source.write_bytes(pristine)
-    late_reader("late-restored", True)
+    late_reader("late-close-bypass", True, mutant=True)
+
+
+ok = False
+try:
+    control("term", lambda: run_entry(signal.SIGTERM, "term"))
+    control("term-bypass", signal_fault)
+    control("term-restored", lambda: run_entry(signal.SIGTERM, "term-restored"))
+    control("fresh-int", lambda: run_entry(signal.SIGINT, "fresh-int"))
+    control("late-retired", lambda: late_reader("late-retired", True))
+    control("still-live", lambda: late_reader("still-live", False))
+    control("late-close-bypass", reader_fault)
+    control("late-restored", lambda: late_reader("late-restored", True))
     assert source.read_bytes() == pristine
     receipt["restoredSha256"] = hashlib.sha256(pristine).hexdigest()
+    save()
     print(json.dumps(receipt), flush=True)
-    artifact = os.environ.get("BIFROST_ACCEPTANCE_ARTIFACT_DIR")
-    if artifact:
-        (Path(artifact) / "ax471-qualification.json").write_text(json.dumps(receipt, indent=2))
+    assert not receipt["errors"], json.dumps(receipt["errors"])
     ok = True
 finally:
     if ok:
