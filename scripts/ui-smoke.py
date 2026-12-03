@@ -1076,25 +1076,33 @@ def retire_reader(thread: threading.Thread | None, stop: threading.Event) -> boo
     return not thread.is_alive()
 
 
-def send(master: int, text: str, *, cancel: threading.Event) -> None:
+def send(master: int, text: str, *, cancel: threading.Event | None = None) -> None:
+    # Other UI drivers share this helper without a capture cancellation event.
+    cancel = cancel if cancel is not None else threading.Event()
     remaining = memoryview(text.encode())
     deadline = time.monotonic() + 5
-    while remaining:
-        check_cancel(cancel)
-        seconds = deadline - time.monotonic()
-        if seconds <= 0:
-            raise TimeoutError("Pi PTY write timed out")
-        if not select.select([], [master], [], min(seconds, 0.1))[1]:
-            continue
-        check_cancel(cancel)
-        try:
-            written = os.write(master, remaining)
-        except BlockingIOError:
-            continue
-        if written <= 0:
-            raise RuntimeError("Pi PTY write made no progress")
-        remaining = remaining[written:]
-
+    was_blocking = os.get_blocking(master)
+    if was_blocking:
+        os.set_blocking(master, False)
+    try:
+        while remaining:
+            check_cancel(cancel)
+            seconds = deadline - time.monotonic()
+            if seconds <= 0:
+                raise TimeoutError("Pi PTY write timed out")
+            if not select.select([], [master], [], min(seconds, 0.1))[1]:
+                continue
+            check_cancel(cancel)
+            try:
+                written = os.write(master, remaining)
+            except BlockingIOError:
+                continue
+            if written <= 0:
+                raise RuntimeError("Pi PTY write made no progress")
+            remaining = remaining[written:]
+    finally:
+        if was_blocking:
+            os.set_blocking(master, True)
 
 def wait_stable(path: Path, timeout: float = 8.0, stable_for: float = 0.6, *, cancel: threading.Event) -> None:
     last_size = -1
