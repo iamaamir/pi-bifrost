@@ -58,7 +58,7 @@ function neutralFactReason(reason: string): NeutralReason {
   return reason === "period_conflict" || reason === "source_conflict" ? "conflicting_fact" : "invalid_fact";
 }
 
-type PressureFact = { fact: Exclude<ReturnType<typeof selectWindowFact>, string>; ratio: number };
+type PressureFact = { fact: Exclude<ReturnType<typeof selectWindowFact>, string>; ratio: number; validUntil: number };
 
 export interface DimoutFactAssessment {
   readonly state: "pressure" | "healthy" | "incomplete" | "inactive";
@@ -95,7 +95,7 @@ function assessWindows(input: Pick<PressureInput, "policy" | "snapshot" | "now">
 }
 
 function assessedWindowFacts(input: Pick<PressureInput, "policy" | "snapshot" | "now">, rule: Rule, scope: EconomicScope | undefined, windowIds: readonly string[]) {
-  const facts: (PressureFact & { validUntil: number })[] = [];
+  const facts: PressureFact[] = [];
   const reasons: NeutralReason[] = [];
   for (const windowId of windowIds) {
     const result = assessWindow(input, rule, scope, windowId);
@@ -111,7 +111,7 @@ function factRejection(fact: PressureFact["fact"], rule: Rule, now: number): Neu
   return undefined;
 }
 
-function assessWindow(input: Pick<PressureInput, "policy" | "snapshot" | "now">, rule: Rule, scope: EconomicScope | undefined, windowId: string): (PressureFact & { validUntil: number }) | NeutralReason {
+function assessWindow(input: Pick<PressureInput, "policy" | "snapshot" | "now">, rule: Rule, scope: EconomicScope | undefined, windowId: string): PressureFact | NeutralReason {
   if (!scope || scope.kind === "account") return "unsupported_fact";
   const fact = selectWindowFact(input.snapshot, input.policy, rule.scopeRef, windowId, input.now);
   if (typeof fact === "string") return neutralFactReason(fact);
@@ -160,13 +160,12 @@ function projectSupportedScope(input: PressureInput, rule: Rule, scope: Economic
 
 function observationEvidence(input: PressureInput, rule: Rule, pressure: PressureFact): DimoutObservationEvidence {
   const { fact, ratio } = pressure;
-  const deadline = windowEvidenceDeadline(input.snapshot, rule.scopeRef, fact.window.id, input.now);
   const stamp = effectiveWindowStamp(fact.signal, fact.window);
   return {
     evaluatedAt: input.now, scopeRef: rule.scopeRef, windowId: fact.window.id,
     periodId: fact.window.period.id, periodSequence: fact.window.period.sequence,
     sourceId: fact.signal.sourceId, revision: stamp.revision, authority: fact.authority,
     observedAt: stamp.observedAt, oldestObservedAt: fact.oldestObservedAt, ratio, threshold: rule.remainingRatioAtOrBelow,
-    validUntil: Math.min(deadline, fact.oldestObservedAt + (rule.maxAgeMs ?? 8.64e15) + 1),
+    validUntil: pressure.validUntil,
   };
 }

@@ -25,11 +25,6 @@ export function dimoutReasonText(reason: string): string {
   return Object.hasOwn(REASON_TEXT, reason) ? REASON_TEXT[reason]! : "Check allowance evidence in inspect.";
 }
 
-export function isActionableAcquisitionLimit(reason: string): boolean {
-  return reason.startsWith("allowance.unsupported_") ||
-    ["allowance.scope_unsupported", "allowance.scope_mixed_consumers", "allowance.scope_explicit_source_order", "allowance.scope_source_capacity"].includes(reason);
-}
-
 export function escapeDimoutId(value: string, max = 256): string {
   const bounded = value.length > max ? value.slice(0, max - 1) + "…" : value;
   // Escape rather than replace unsafe characters; distinct canonical IDs

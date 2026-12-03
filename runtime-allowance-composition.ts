@@ -14,7 +14,7 @@ export function registerDimoutRuntimeSources(policy: ReservePolicy | undefined, 
 
 function extendRuntimeSources(policy: ReservePolicy, dimout: DimoutPolicy, binding: RuntimeAllowanceBinding): ReservePolicy {
   const sources = [...policy.sources];
-  for (const scopeRef of new Set(Object.values(dimout.tiers).map((rule) => rule.scopeRef))) {
+  for (const scopeRef of allowanceScopes(dimout)) {
     if (!canRegisterRuntimeSource(policy, sources, scopeRef, binding.provider)) continue;
     const id = unusedRuntimeSourceId(sources);
     sources.push(runtimeEconomicSource({ id, scopeRef, authority: "declared" }, binding));

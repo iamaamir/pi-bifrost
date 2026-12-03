@@ -2,7 +2,7 @@ import type { ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-co
 import { assessDimoutRule, type DimoutFactAssessment, type DimoutObservationEvidence, type DimoutProjection } from "./modules/dimout/projection.ts";
 import type { EconomicSnapshot, ReservePolicy } from "./modules/economics/contracts.ts";
 import { dimoutWidgetLines } from "./ui/dimout-observation.ts";
-import { dimoutReasonText, isActionableAcquisitionLimit, escapeDimoutId as escapeId } from "./ui/dimout-diagnostics.ts";
+import { dimoutReasonText, escapeDimoutId as escapeId } from "./ui/dimout-diagnostics.ts";
 import { MAX_DIMOUT_RULES, type DimoutPolicy } from "./modules/dimout/configuration.ts";
 
 const WIDGET = "bifrost-dimout";
@@ -30,6 +30,11 @@ export interface DimoutObservationReport {
 
 type SessionContext = Pick<ExtensionContext, "sessionManager">;
 type ObservationContext = Pick<ExtensionContext, "sessionManager" | "mode" | "hasUI" | "ui">;
+
+function isActionableAcquisitionLimit(reason: string): boolean {
+  return reason.startsWith("allowance.unsupported_") ||
+    ["allowance.scope_unsupported", "allowance.scope_mixed_consumers", "allowance.scope_explicit_source_order", "allowance.scope_source_capacity"].includes(reason);
+}
 
 const EMPTY_REPORT: DimoutObservationReport = { state: "not_evaluated", total: 0, observations: [] };
 
