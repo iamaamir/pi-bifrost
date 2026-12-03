@@ -926,7 +926,12 @@ with tempfile.TemporaryDirectory(prefix="ui-provider-proof-") as directory:
             home = a / "home"
             home.mkdir()
             guard = ui.pi_test_environment(home, home, port_a)
-            result = subprocess.run(["node", "-e", "fetch(process.argv[1]).then(()=>process.exitCode=0).catch(()=>process.exitCode=1)", f"http://127.0.0.1:{port_b}/v1/models"],
+            request = "fetch(process.argv[1]).then(response=>process.exitCode=response.ok?0:1).catch(()=>process.exitCode=1)"
+            own = subprocess.run(["node", "-e", request, f"http://127.0.0.1:{port_a}/v1/models"],
+                                 env=guard, capture_output=True, timeout=5)
+            assert own.returncode == 0
+            assert ui.fake_stats(port_a)["catalogRequests"] == 1
+            result = subprocess.run(["node", "-e", request, f"http://127.0.0.1:{port_b}/v1/models"],
                                     env=guard, capture_output=True, timeout=5)
             assert result.returncode != 0
             assert (home / "test-network-violations.log").read_text()
@@ -969,17 +974,25 @@ try:
                 os.write(blocked_write, b"x" * 4096)
             except BlockingIOError:
                 break
-        timer = threading.Timer(0.1, cancel.set)
-        timer.start()
+        original_select = ui.select.select
+        entered = []
+        def select_then_cancel(readers, writers, errors, timeout):
+            result = original_select(readers, writers, errors, timeout)
+            if writers == [blocked_write]:
+                assert not result[1], "full pipe unexpectedly writable"
+                entered.append(True)
+                cancel.set()
+            return result
+        ui.select.select = select_then_cancel
         try:
             try:
                 ui.send(blocked_write, "not admitted", cancel=cancel)
                 raise AssertionError("cancelled write succeeded")
-            except RuntimeError as error:
-                assert "cancelled" in str(error)
+            except ui.CaptureCancelled:
+                pass
+            assert entered == [True], "cancellation must happen in write readiness wait"
         finally:
-            timer.cancel()
-            timer.join()
+            ui.select.select = original_select
     finally:
         os.close(blocked_read)
         os.close(blocked_write)
@@ -1024,6 +1037,7 @@ with tempfile.TemporaryDirectory(prefix="ui-provider-readiness-") as directory:
             raise AssertionError("invalid readiness accepted")
         except ValueError:
             pass
+        assert children[-1].poll() is not None and children[-1].stdout.closed
         server.write_text('process.stdout.write("{");setInterval(()=>{},1000);')
         cancel = threading.Event()
         saw_partial = []
@@ -1040,6 +1054,7 @@ with tempfile.TemporaryDirectory(prefix="ui-provider-readiness-") as directory:
         except RuntimeError as error:
             assert "cancelled" in str(error)
         assert saw_partial == [True]
+        assert children[-1].poll() is not None and children[-1].stdout.closed
     finally:
         os.read = real_read
         ui.FAKE_SERVER = original
@@ -1108,30 +1123,35 @@ assert set(settled) == set(names)
 started.clear()
 settled.clear()
 stop.clear()
-peer_started = threading.Event()
-def failing(spec, cancel):
-    name = spec[0]
-    started.append(name)
-    try:
-        if name == "first":
-            assert peer_started.wait(5)
-            raise AssertionError("injected capture failure")
-        assert name == "second"
-        peer_started.set()
-        assert cancel.wait(5), "worker failure must signal stop before the join"
-        ui.check_cancel(cancel)
-    finally:
-        settled.append(name)
+for failing_name in ("first", "second"):
+    started.clear()
+    settled.clear()
+    stop.clear()
+    peer_started = threading.Event()
+    observed = []
+    def failing(spec, cancel):
+        name = spec[0]
+        started.append(name)
+        try:
+            if name == failing_name:
+                assert peer_started.wait(5)
+                raise AssertionError("injected capture failure")
+            peer_started.set()
+            observed.append(cancel.wait(5))
+            ui.check_cancel(cancel)
+        finally:
+            settled.append(name)
 
-ui.run_capture = failing
-try:
-    ui.run_captures(specs, stop, workers=2)
-except AssertionError as error:
-    assert str(error) == "injected capture failure"
-else:
-    raise AssertionError("failure did not propagate")
-assert stop.is_set()
-assert set(started) == set(settled) == {"first", "second"}
+    ui.run_capture = failing
+    try:
+        ui.run_captures(specs, stop, workers=2)
+    except AssertionError as error:
+        assert str(error) == "injected capture failure"
+    else:
+        raise AssertionError("failure did not propagate")
+    assert observed == [True], "peer must observe cancellation before timeout"
+    assert stop.is_set()
+    assert set(started) == set(settled) == {"first", "second"}
 
 # A pre-existing stop must prevent even the first allocation.
 started.clear()
@@ -1155,7 +1175,55 @@ ui.run_capture = original_capture
 print(json.dumps({"peak": peak, "stopped": True, "settled": sorted(settled)}))
 `;
 
+const SIGNAL_OUTPUT_DRIVER = String.raw`
+import signal, threading
+cancel = ui.CaptureStop()
+previous = signal.signal(signal.SIGTERM, cancel.request_stop)
+try:
+    # Deliver the actual handler while the main thread holds Event's condition.
+    # Calling Event.set from the handler would deadlock the bounded driver.
+    with cancel._cond:
+        os.kill(os.getpid(), signal.SIGTERM)
+    assert cancel.is_set()
+    try:
+        ui.pause(cancel, 1)
+    except ui.CaptureCancelled:
+        pass
+    else:
+        raise AssertionError("signal stop was ignored")
+finally:
+    signal.signal(signal.SIGTERM, previous)
+with tempfile.TemporaryDirectory(prefix="ui-first-output-") as directory:
+    path = pathlib.Path(directory) / "capture.ansi.log"
+    path.touch()
+    original_pause = ui.pause
+    called = []
+    def publish(cancel, seconds):
+        called.append(True)
+        path.write_text("first frame")
+    ui.pause = publish
+    try:
+        ui.wait_for_output(path, timeout=1, cancel=threading.Event())
+        assert called == [True]
+    finally:
+        ui.pause = original_pause
+    path.write_text("")
+    try:
+        ui.wait_for_output(path, timeout=0.02, cancel=threading.Event())
+    except AssertionError as error:
+        assert "missing or empty capture output" in str(error)
+    else:
+        raise AssertionError("empty startup accepted")
+print(json.dumps({"signal": True, "output": True}))
+`;
+
 describe("ui-smoke capture cleanup", () => {
+  it("records a signal without taking the event lock and waits for actual first output", () => {
+    const result = runDriver(SIGNAL_OUTPUT_DRIVER, NORMAL_CHILD);
+    assert.equal(result.signal, true);
+    assert.equal(result.output, true);
+  });
+
   it("bounds fixed batches and settles admitted peers before stopping admissions", () => {
     const result = runDriver(BATCH_ADMISSION_DRIVER, NORMAL_CHILD);
     assert.equal(result.peak, 2);
