@@ -166,7 +166,7 @@ async function fixture(t, settings = {}) {
         bifrost({ ...pi, registerCommand(name, definition) { if (name === 'bifrost')
                 command = definition; return pi.registerCommand(name, definition); } });
         pi.on('turn_start', (_e, ctx) => { context = ctx; });
-        pi.on('after_provider_response', e => hooks.push({ type: e.type, status: e.status, headers: e.headers }));
+        pi.on('after_provider_response', e => hooks.push({ type: e.type, status: e.status, headers: e.headers, receivedAt: Date.now() }));
         pi.on('provider_stream_event', e => hooks.push({ type: e.type, provider: e.provider, model: e.model, api: e.api, dataType: e.data.type }));
         pi.on('turn_start', () => { operations.push({ start: hooks.length, transport: pi.getSettings().transport }); });
         pi.on('turn_end', (e, ctx) => { const op = operations.at(-1); op.end = hooks.length; op.message = e.message; op.persisted = ctx.sessionManager.getBranch().some(x => x.id === e.messageEntryId && x.message === e.message); });
@@ -304,6 +304,7 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
         const report = await f.inspect();
         assert.equal(report.economics.sources.length, 1, 'qualified default family publishes through real host');
         assert.equal(report.economics.sources[0].periods[0].window, '5h', 'canonical Economics contains default family evidence');
+        assert.ok(f.snapshot.signals[0].observedAt <= e.responses[0].receivedAt, 'canonical freshness starts at response receipt, not settlement');
         assert.equal(report.economics.dimout.rules[0].triggeringWindowIds.length, 0, 'observe remains neutral above threshold');
         assert.equal(f.requests.slice(before).filter(x => x.body.model === 'classifier').length, 1, 'normal classifier succeeds once');
     }

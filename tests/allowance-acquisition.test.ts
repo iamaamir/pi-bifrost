@@ -36,7 +36,7 @@ function policies() {
   return parsed.policy;
 }
 
-function collect(capability: AllowanceCapability, headers: Record<string, string>, options: { unsupported?: boolean; duplicate?: boolean; retired?: boolean; status?: number } = {}) {
+function collect(capability: AllowanceCapability, headers: Record<string, string>, options: { unsupported?: boolean; duplicate?: boolean; retired?: boolean; status?: number; beforeFinish?: () => void } = {}) {
   const observer = createAllowanceObserver({} as ExtensionAPI, [codexAllowance, capability]);
   const config = {};
   const message = { role: "assistant", stopReason: "stop", provider: "fixture-beta", model: "main", api: "fixture-api" };
@@ -50,6 +50,7 @@ function collect(capability: AllowanceCapability, headers: Record<string, string
   if (options.duplicate) observer.response(response, ctx);
   observer.stream({ provider: message.provider, model: message.model, api: message.api } as unknown as ProviderStreamEvent, ctx);
   if (options.retired) observer.retire();
+  options.beforeFinish?.();
   return observer.finish({ message, messageEntryId: "entry", turnIndex: 1 } as unknown as TurnEndEvent, ctx, config, 1);
 }
 
@@ -140,4 +141,17 @@ it("acquisition attempts retain unrelated scope reasons, distinguish unknown met
   assert.equal(recovered.some((item) => item.scopeRef === "beta"), false);
   assert.equal(recovered.some((item) => item.scopeRef === "codex" && item.code === "allowance.scope_unsupported"), true);
   assert.equal(base.sources.length, 0);
+});
+
+it("AX477-01 preserves receipt time and rejects expired or future evidence at settlement", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const short = collect(fixtureCapability, { "x-fixture-day": "0.1" }, { beforeFinish: () => t.mock.timers.tick(1000) });
+  assert.ok(short && !("reason" in short));
+  assert.equal(short.observedAt, 1000);
+  const elapsed = collect(fixtureCapability, { "x-fixture-day": "0.1" }, { beforeFinish: () => t.mock.timers.tick(120_000) });
+  assert.deepEqual(elapsed, { reason: "allowance.sample_expired", provider: "fixture-beta" });
+  const reset = collect(fixtureCapability, { "x-fixture-day": "0.1" }, { beforeFinish: () => t.mock.timers.tick(60_000) });
+  assert.deepEqual(reset, { reason: "allowance.sample_expired", provider: "fixture-beta" });
+  const reversed = collect(fixtureCapability, { "x-fixture-day": "0.1" }, { beforeFinish: () => t.mock.timers.setTime(1) });
+  assert.deepEqual(reversed, { reason: "allowance.sample_expired", provider: "fixture-beta" });
 });

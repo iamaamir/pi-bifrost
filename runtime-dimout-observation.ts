@@ -1,7 +1,7 @@
 import type { ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { assessDimoutRule, type DimoutFactAssessment, type DimoutObservationEvidence, type DimoutProjection } from "./modules/dimout/projection.ts";
 import type { EconomicSnapshot, ReservePolicy } from "./modules/economics/contracts.ts";
-import { dimoutWidgetLines } from "./ui/dimout-observation.ts";
+import { dimoutWidgetLines, dimoutReasonText, isActionableAcquisitionLimit, escapeDimoutId as escapeId } from "./ui/dimout-observation.ts";
 import { MAX_DIMOUT_RULES, type DimoutPolicy } from "./modules/dimout/configuration.ts";
 
 const WIDGET = "bifrost-dimout";
@@ -33,7 +33,7 @@ type ObservationContext = Pick<ExtensionContext, "sessionManager" | "mode" | "ha
 const EMPTY_REPORT: DimoutObservationReport = { state: "not_evaluated", total: 0, observations: [] };
 
 type TierState = { latest: Latest; episode?: string };
-type RuleAvailability = { tier: string; state: DimoutFactAssessment["state"]; reason: string; windowIds: readonly string[]; notified: boolean };
+type RuleAvailability = { tier: string; state: DimoutFactAssessment["state"]; reason: string; windowIds: readonly string[]; notified: boolean; limitNotified: boolean };
 type SessionState = { id: string; generation: number; tiers: Map<string, TierState>; rules: Map<string, RuleAvailability> };
 type Slot = {
   ui: ExtensionUIContext;
@@ -42,12 +42,6 @@ type Slot = {
   timer?: ReturnType<typeof setTimeout>;
 };
 
-function escapeId(value: string, max = 256): string {
-  const bounded = value.length > max ? value.slice(0, max - 1) + "…" : value;
-  // Escape rather than replace unsafe characters; distinct canonical IDs
-  // must remain distinguishable in the bounded agent report.
-  return bounded.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
-}
 
 function escapeEvidence(evidence: DimoutObservationEvidence): DimoutObservationEvidence {
   return {
@@ -236,21 +230,25 @@ export function createDimoutObservations(now = Date.now) {
     const prior = state.rules.get(tier);
     const inactive = fact.state === "inactive";
     const reason = inactive && fact.reason === "missing_fact" ? acquisitionReason ?? fact.reason : fact.reason;
-    const next = { tier, state: fact.state, reason, windowIds: fact.windowIds, notified: inactive && prior?.notified === true };
+    const next = { tier, state: fact.state, reason, windowIds: fact.windowIds,
+      notified: inactive && prior?.notified === true, limitNotified: inactive && prior?.limitNotified === true };
     state.rules.set(tier, next);
     notifyInactiveRule(ctx, next);
     if (inactive || fact.state === "healthy") {
       const record = state.tiers.get(tier);
       if (record) record.episode = undefined;
-      hideTier(ctx.sessionManager, tier);
     }
+    if (fact.state !== "pressure") hideTier(ctx.sessionManager, tier);
   }
 
   function notifyInactiveRule(ctx: ObservationContext, rule: RuleAvailability): void {
-    if (rule.state !== "inactive" || rule.notified || !ctx.hasUI) return;
-    // Consume before optional UI: a throwing notification must not repeat each turn.
+    if (rule.state !== "inactive" || !ctx.hasUI) return;
+    const limit = isActionableAcquisitionLimit(rule.reason);
+    if (rule.notified && (!limit || rule.limitNotified)) return;
+    // Consume before optional UI, including the one actionable update.
     rule.notified = true;
-    try { ctx.ui.notify(`Dimout protection inactive for ${escapeId(rule.tier)}: ${rule.reason}. Normal routing continues.`, "warning"); } catch { /* optional UI */ }
+    if (limit) rule.limitNotified = true;
+    try { ctx.ui.notify(`Dimout protection inactive for ${escapeId(rule.tier)}: ${dimoutReasonText(rule.reason)} Normal routing continues.`, "warning"); } catch { /* optional UI */ }
   }
 
   function inspect(ctx: SessionContext, generation: number): DimoutObservationReport {
@@ -264,7 +262,7 @@ export function createDimoutObservations(now = Date.now) {
       return {
         state: records.length ? "evaluated" : "not_evaluated",
         total: records.length,
-        ...(state.rules.size ? { rules: [...state.rules.values()].slice(0, MAX_DIMOUT_RULES).map(({ notified: _notified, ...rule }) => ({
+        ...(state.rules.size ? { rules: [...state.rules.values()].slice(0, MAX_DIMOUT_RULES).map(({ notified: _notified, limitNotified: _limitNotified, ...rule }) => ({
           ...rule, tier: escapeId(rule.tier), windowIds: rule.windowIds.map((id) => escapeId(id)),
         })) } : {}),
         observations: records.slice(0, MAX_INSPECT_RECORDS).map((latest) => reportObservation(latest, time)),

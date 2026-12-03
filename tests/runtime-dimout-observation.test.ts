@@ -266,7 +266,7 @@ it("D451 current per-rule inactivity, manual fallback, expiry and notification f
     (scopeRef) => scopeRef === "unsupported" ? "allowance.scope_unsupported" : undefined);
   for (let i = 0; i < 100; i++) assess();
   assert.equal(notices.length, 4, "one per rule, not one global scope latch or one per attempt");
-  assert.match(notices.find((notice) => notice.includes("for custom:")) ?? "", /allowance\.scope_unsupported/);
+  assert.match(notices.find((notice) => notice.includes("for custom:")) ?? "", /Automatic acquisition is unsupported/);
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "any")?.reason, "missing_fact");
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "custom")?.reason, "allowance.scope_unsupported");
   const source = policy.sources.find((entry) => entry.id !== "manual")!;
@@ -321,5 +321,53 @@ it("D451 any-window pressure episode survives trigger/revision changes until hea
   state.update(ctx, 1, "routine", { status: "neutral", reason: "above_threshold" }, authorized);
   state.update(ctx, 1, "routine", anyPressure("5h", 4), authorized);
   assert.equal(calls.filter(Boolean).length, shown + 1);
+  state.resetAll();
+});
+
+it("PRISM477-01 reports one actionable update without repeated failure notices", () => {
+  const state = createDimoutObservations(() => 1000);
+  const notices: string[] = [];
+  const { ui } = fakeUI();
+  Object.assign(ui, { notify(text: string) { notices.push(text); } });
+  const ctx = context({}, "session", ui);
+  const policy: ReservePolicy = { mode: "observe", admission: [], sources: [], scopes: { quota: { kind: "provider", provider: "openai-codex" } } };
+  const parsed = inspectDimoutConfig({ tiers: { routine: { scopeRef: "quota", alternatives: ["q/a"] } } }, policy);
+  assert.ok(parsed.valid);
+  for (const reason of [undefined, "allowance.metadata_unavailable", "allowance.unsupported_host", "allowance.unsupported_host", "allowance.metadata_unavailable", "allowance.unsupported_binding"]) {
+    state.assess(ctx, 1, policy, emptyEconomicSnapshot(), parsed.policy, () => reason);
+  }
+  assert.equal(notices.length, 2);
+  assert.match(notices[0]!, /Waiting for usable allowance evidence/);
+  assert.match(notices[1]!, /unsupported on this host.*manual allowance facts/);
+  assert.equal(state.inspect(ctx, 1).rules?.[0]?.reason, "allowance.unsupported_binding");
+});
+
+it("AX477-02 hides obsolete pressure on incomplete evidence without rearming", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const state = createDimoutObservations(), { ui, calls } = fakeUI();
+  const ctx = context({}, "session", ui);
+  const base: ReservePolicy = { mode: "observe", admission: [], sources: [], scopes: { quota: { kind: "provider", provider: "openai-codex" } } };
+  const parsed = inspectDimoutConfig({ tiers: { routine: { scopeRef: "quota", alternatives: ["q/a"] } } }, base);
+  assert.ok(parsed.valid);
+  const policy = registerDimoutRuntimeSources(base, parsed.policy, { provider: "openai-codex", expectedWindowIds: ["5h", "weekly"] })!;
+  const source = policy.sources[0]!;
+  let snapshot = emptyEconomicSnapshot();
+  const sample = (remaining: number, revision: number) => {
+    snapshot = publishSparseEconomicEvidence(snapshot, policy, { sourceId: source.id, scopeRef: "quota", billing: "unknown", observedAt: 1000, expiresAt: 100_000, revision,
+      windows: [{ id: "5h", period: { id: "p", sequence: 1 }, unit: "ratio", remaining }] }).snapshot;
+    state.assess(ctx, 1, policy, snapshot, parsed.policy);
+  };
+  const projection = pressure();
+  assert.ok(projection.status === "would_prefer" && projection.evidence);
+  const any = { ...projection, evidence: { ...projection.evidence, windowId: "5h", triggeringWindowIds: ["5h"] } };
+  sample(0.2, 1);
+  state.update(ctx, 1, "routine", any, authorized);
+  assert.ok(calls.at(-1));
+  sample(0.8, 2);
+  assert.equal(state.inspect(ctx, 1).rules?.[0]?.state, "incomplete");
+  assert.equal(calls.at(-1), undefined);
+  sample(0.2, 3);
+  state.update(ctx, 1, "routine", any, authorized);
+  assert.equal(calls.filter(Boolean).length, 1);
   state.resetAll();
 });

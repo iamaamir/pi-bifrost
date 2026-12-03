@@ -187,6 +187,8 @@ import { hasExplicitExtensionRoutingFile, hasUserBootstrapFiles } from "./auto-s
 import { getCostReportData } from "./cost-report.ts";
 import { formatCostText, showCostView } from "./ui/cost-view.ts";
 import { showInspectView } from "./ui/inspect-view.ts";
+import { dimoutRuleLine } from "./ui/dimout-observation.ts";
+import { allowanceScopeReason } from "./runtime-allowance-composition.ts";
 
 // ── Mutable state shared across commands ────────────────────
 
@@ -203,6 +205,7 @@ export interface BifrostState {
   /** Invalid/unsupported affinity namespace must not silently become legacy routing. */
   affinityConfigValid?: boolean;
   economicDiagnostics?: readonly EconomicDiagnostic[];
+  getAllowanceDiagnostics?: () => readonly EconomicDiagnostic[];
   economicQuarantinedSourceRevisions?: ReadonlyMap<string, number>;
   enabled: boolean;
   legacyClassifierEnabled?: boolean;
@@ -3754,15 +3757,18 @@ function inspectReliabilityV2(state: BifrostState): ReliabilityV2InspectEvidence
 function dimoutInspectLines(value?: EconomicInspectEvidence["dimout"]): string[] {
   if (!value) return [];
   const state = value.enabled ? "enabled" : "disabled";
-  return [`Dimout: ${state} (${value.tierCount} configured tier${value.tierCount === 1 ? "" : "s"}) · ${value.mode} (${value.modeSource})`];
+  return [`Dimout: ${state} (${value.tierCount} configured tier${value.tierCount === 1 ? "" : "s"}) · ${value.mode} (${value.modeSource})`,
+    ...(value.enabled ? (value.rules ?? []).map((rule) => `  ${dimoutRuleLine(rule)}`) : [])];
 }
 
-function dimoutInspectFields(dimout: DimoutPolicy | undefined, state: BifrostState, now: number): Pick<EconomicInspectEvidence, "dimout"> {
+function dimoutInspectFields(dimout: DimoutPolicy | undefined, state: BifrostState, now: number, diagnostics: readonly EconomicDiagnostic[]): Pick<EconomicInspectEvidence, "dimout"> {
   if (!dimout) return {};
   const policy = state.economicPolicy, snapshot = state.economicSnapshot;
-  const rules = policy && snapshot ? Object.entries(dimout.tiers).map(([tier, rule]) => {
+  const rules = dimout.enabled && policy && snapshot ? Object.entries(dimout.tiers).map(([tier, rule]) => {
     const fact = assessDimoutRule({ policy, snapshot, now }, rule);
-    return { tier, state: fact.state, reason: fact.reason, windowIds: fact.windowIds,
+    const acquisitionReason = allowanceScopeReason(diagnostics, rule.scopeRef);
+    return { tier, scopeRef: rule.scopeRef, state: fact.state, reason: fact.reason,
+      ...(acquisitionReason ? { acquisitionReason } : {}), windowIds: fact.windowIds,
       triggeringWindowIds: fact.pressured.map(({ fact }) => fact.window.id) };
   }) : undefined;
   return { dimout: { enabled: dimout.enabled, tierCount: Object.keys(dimout.tiers).length, mode: dimout.mode, modeSource: dimout.modeSource, ...(rules ? { rules } : {}) } };
@@ -3773,6 +3779,7 @@ function inspectEconomicEvidence(state: BifrostState, now = Date.now()): Economi
   if (!state.config.economics) return { mode: "off", sources: [], diagnostics: [] };
   const policy = state.economicPolicy;
   if (!policy) return { mode: "off", sources: [], diagnostics: [] };
+  const diagnostics = state.getAllowanceDiagnostics?.() ?? state.economicDiagnostics ?? [];
   const signals = state.economicSnapshot?.signals ?? [];
   const sources = policy.sources.map((source) => {
     const signal = signals.find(
@@ -3811,9 +3818,9 @@ function inspectEconomicEvidence(state: BifrostState, now = Date.now()): Economi
   });
   return {
     mode: policy.mode,
-    ...dimoutInspectFields(state.dimoutPolicy, state, now),
+    ...dimoutInspectFields(state.dimoutPolicy, state, now, diagnostics),
     sources,
-    diagnostics: (state.economicDiagnostics ?? []).map((item) => ({
+    diagnostics: diagnostics.map((item) => ({
       code: item.code,
       severity: item.severity,
       ...(item.sourceId ? { source: item.sourceId } : {}),

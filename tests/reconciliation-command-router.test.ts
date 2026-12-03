@@ -644,10 +644,13 @@ it("D451 current inspect reuses rule facts and never reports a sparse expired pe
   const second = publishDimoutRuntimeEvidence(first, policy, { model: "openai-codex/m", provider: "openai-codex" },
     [{ id: "5h", remaining: 0.8, resetsAt: 200_000 }], 100_000).snapshot;
   Object.assign(h.state, { config: { ...h.state.config, schemaVersion: 2, economics }, economicPolicy: policy, economicSnapshot: second,
-    dimoutPolicy: initial.dimout, economicPolicyValid: true });
+    dimoutPolicy: initial.dimout, economicPolicyValid: true,
+    economicDiagnostics: [{ code: "allowance.metadata_unavailable", severity: "warning", repair: "Check response", scopeRef: "premium" }] });
   const report = jsonReport(await captureStderr(() => createCommandRouter(h.state)("inspect --json", h.ctx)));
-  const actual = report.economics as { dimout: { rules: { state: string; triggeringWindowIds: string[] }[] }; sources: { periods: { window: string; applicability: string }[] }[] };
+  const actual = report.economics as { dimout: { rules: { state: string; scopeRef: string; acquisitionReason?: string; triggeringWindowIds: string[] }[] }; sources: { periods: { window: string; applicability: string }[] }[] };
   assert.equal(actual.dimout.rules[0]?.state, "incomplete");
+  assert.equal(actual.dimout.rules[0]?.scopeRef, "premium");
+  assert.equal(actual.dimout.rules[0]?.acquisitionReason, "allowance.metadata_unavailable");
   assert.deepEqual(actual.dimout.rules[0]?.triggeringWindowIds, []);
   assert.equal(actual.sources[0]?.periods.find(window => window.window === "weekly")?.applicability, "expired");
   assert.equal(actual.sources[0]?.periods.find(window => window.window === "5h")?.applicability, "current");

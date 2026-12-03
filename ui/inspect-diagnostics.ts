@@ -7,6 +7,7 @@ import type {
 } from "../diagnostics.ts";
 import type { ExpandableRow } from "./expandable-rows.ts";
 import { jsonTreeRow } from "./json-tree.ts";
+import { dimoutRuleLine } from "./dimout-observation.ts";
 
 export type InspectReport = InspectDiagnosticsReport & {
   economics?: EconomicInspectEvidence;
@@ -183,7 +184,8 @@ function reliabilityRow(report: InspectReport): ExpandableRow {
 function dimoutRows(dimout: NonNullable<InspectReport["economics"]>["dimout"]): ExpandableRow[] {
   if (!dimout) return [];
   const state = dimout.enabled ? "enabled" : "disabled";
-  return [{ id: "dimout", label: `Dimout: ${state} (${dimout.tierCount} configured tier${dimout.tierCount === 1 ? "" : "s"}) · ${dimout.mode} (${dimout.modeSource})` }];
+  return [{ id: "dimout", label: `Dimout: ${state} (${dimout.tierCount} configured tier${dimout.tierCount === 1 ? "" : "s"}) · ${dimout.mode} (${dimout.modeSource})` },
+    ...(dimout.enabled ? (dimout.rules ?? []).map((rule, i) => ({ id: `dimout-rule-${i}`, label: dimoutRuleLine(rule) })) : [])];
 }
 
 function economicPolicyLabel(economics: NonNullable<InspectReport["economics"]>): string {

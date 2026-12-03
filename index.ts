@@ -63,7 +63,7 @@ import {
 } from "./routing.ts";
 import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
 import { reconcileComposedEconomics } from "./economic-composition.ts";
-import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence, describeAllowanceScopes, recordAllowanceAttempt } from "./runtime-allowance-composition.ts";
+import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence, describeAllowanceScopes, recordAllowanceAttempt, allowanceScopeReason } from "./runtime-allowance-composition.ts";
 import { retireRuntimeEconomicEvidence } from "./modules/economics/publication.ts";
 import { isRuntimeEconomicSource, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
 import { emptyEconomicSnapshot, evaluateReserves, hasHardEconomicAdmission } from "./economic-signals.ts";
@@ -1142,15 +1142,17 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       sources: state.economicPolicy.sources.filter((source) => !retired.has(source)) });
     if (!allowanceObserver) allowanceDiagnostic("allowance.observer_fault");
   }
+  state.getAllowanceDiagnostics = () => {
+    const diagnostics = state.economicDiagnostics ?? [];
+    if (!state.economicPolicy || !state.dimoutPolicy?.enabled) return diagnostics;
+    return describeAllowanceScopes(state.economicPolicy, state.dimoutPolicy, diagnostics, allowanceObserver?.supportsProvider);
+  };
   function assessAllowanceRules(ctx: ExtensionContext): void {
     try {
-      const policy = state.economicPolicy;
-      if (!policy || !state.dimoutPolicy?.enabled) return;
-      const diagnostics = describeAllowanceScopes(policy, state.dimoutPolicy, state.economicDiagnostics ?? [], allowanceObserver?.supportsProvider);
+      const diagnostics = state.getAllowanceDiagnostics?.() ?? [];
       state.economicDiagnostics = diagnostics;
-      dimoutObservations.assess(ctx, state.configGeneration ?? 0, policy, state.economicSnapshot, state.dimoutPolicy, (scopeRef) =>
-        diagnostics.find((item) => item.scopeRef === scopeRef && item.code.startsWith("allowance.scope_"))?.code
-        ?? diagnostics.find((item) => item.scopeRef === scopeRef && item.code.startsWith("allowance."))?.code);
+      dimoutObservations.assess(ctx, state.configGeneration ?? 0, state.economicPolicy, state.economicSnapshot, state.dimoutPolicy,
+        (scopeRef) => allowanceScopeReason(diagnostics, scopeRef));
     } catch { /* Optional acquisition diagnostics cannot interrupt routing. */ }
   }
   function allowanceDiagnostic(code: string | undefined, provider?: string): void {

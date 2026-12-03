@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, AfterProviderResponseEvent, ProviderStreamEvent, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import type { RuntimeAllowanceBinding } from "../../economics/contracts.ts";
-import type { ReportedAllowanceWindow } from "../../economics/publication.ts";
+import { REPORTED_ALLOWANCE_MAX_AGE_MS, type ReportedAllowanceWindow } from "../../economics/publication.ts";
 
 export interface NativeAllowanceEvidence {
   readonly responses: number;
@@ -22,7 +22,7 @@ export interface AllowanceCapability {
 type Operation = {
   config: object; generation: number; sessionId: string; turnIndex: number;
   host: Map<AllowanceCapability, "supported" | "unsupported" | "fault">;
-  fault: boolean; responses: number; status?: number;
+  fault: boolean; responses: number; status?: number; receivedAt?: number;
   headers?: Record<string, string>; physical?: string; streamMismatch: boolean;
 };
 type Observation = {
@@ -67,8 +67,15 @@ function finishOperation(operation: Operation, event: TurnEndEvent, ctx: Extensi
   const headers = copyHeaders(operation.headers ?? {}, capability.headerNames);
   const reason = capability.qualify({ ...operation, headers }, event, ctx);
   if (reason) return { reason, provider };
-  const observedAt = Date.now();
-  return { binding: capability.binding, windows: capability.decode(headers, observedAt), observedAt,
+  const observedAt = operation.receivedAt;
+  const settledAt = Date.now();
+  if (observedAt === undefined || settledAt < observedAt || settledAt - observedAt >= REPORTED_ALLOWANCE_MAX_AGE_MS) {
+    return { reason: "allowance.sample_expired", provider };
+  }
+  const decoded = capability.decode(headers, observedAt);
+  const windows = decoded.filter((window) => window.resetsAt > settledAt);
+  if (decoded.length && !windows.length) return { reason: "allowance.sample_expired", provider };
+  return { binding: capability.binding, windows, observedAt,
     dispatch: { provider: message.provider, model: `${message.provider}/${message.model}` } };
 }
 
@@ -94,6 +101,7 @@ export function createAllowanceObserver(pi: ExtensionAPI, capabilities: readonly
       if (!operation) return;
       operation.responses = Math.min(2, operation.responses + 1);
       try {
+        operation.receivedAt = Date.now();
         operation.status = event.status;
         operation.headers = copyHeaders(event.headers, headerNames);
       } catch { operation.fault = true; }

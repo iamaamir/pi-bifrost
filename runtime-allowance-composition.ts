@@ -114,3 +114,9 @@ export function recordAllowanceAttempt(policy: ReservePolicy | undefined, dimout
     (item.scopeRef !== undefined && !scopes.includes(item.scopeRef)));
   return code ? [...scopes.map((scopeRef) => allowanceWarning(code, scopeRef)), ...retained] : retained;
 }
+
+/** Configuration blockers take precedence over the last attempt for that scope. */
+export function allowanceScopeReason(diagnostics: readonly EconomicDiagnostic[], scopeRef: string): string | undefined {
+  return diagnostics.find((item) => item.scopeRef === scopeRef && item.code.startsWith("allowance.scope_"))?.code
+    ?? diagnostics.find((item) => item.scopeRef === scopeRef && item.code.startsWith("allowance."))?.code;
+}
