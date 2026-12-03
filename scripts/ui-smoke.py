@@ -478,11 +478,11 @@ def start_fake_provider(workspace: Path, cancel: threading.Event) -> tuple[subpr
             raise RuntimeError("fake provider exited during readiness")
         proc.stdout.close()
         return proc, port
-    except BaseException as error:
+    except BaseException:
         try:
             stop_process(proc)
         except BaseException as cleanup_error:
-            error.add_note(f"provider startup cleanup failed: {cleanup_error}")
+            print(f"provider startup cleanup failed: {cleanup_error}", file=sys.stderr)
         raise
 
 
@@ -1539,6 +1539,8 @@ def capture(
                 print(f"ui-smoke cleanup step failed: {error}; fixture preserved at {workspace}", file=sys.stderr)
             if capture_error is None:
                 raise step_errors[0]
+        if capture_error is None:
+            check_cancel(cancel)
 
 
 def capture_outputs(name: str) -> list[Path]:
@@ -1554,6 +1556,152 @@ def validate_capture_output(name: str) -> None:
     for path in capture_outputs(name):
         if not path.is_file() or path.stat().st_size == 0:
             raise AssertionError(f"missing or empty capture output: {path}")
+
+
+def validate_capture_assertions(name: str) -> None:
+    if name == "startup":
+        startup_text = (OUT / "startup.txt").read_text(errors="ignore")
+        # Footer stays Pi-owned: Pi renders the physical model label and
+        # Bifrost contributes only a separate status line.
+        if "(fake) healthy" not in startup_text:
+            raise AssertionError("startup footer lost Pi's physical model label (footer must stay Pi-owned)")
+        if "Bifrost ·" not in startup_text:
+            raise AssertionError("startup did not render the Bifrost status line")
+    if name == "dashboard":
+        dashboard_text = (OUT / "dashboard.txt").read_text(errors="ignore")
+        if "→ /bifrost off" not in dashboard_text or "Choose classifier backend" not in dashboard_text:
+            raise AssertionError("dashboard picker did not render the root command list")
+        if "(fake) healthy" not in dashboard_text or "Bifrost ·" not in dashboard_text:
+            raise AssertionError("dashboard footer is not Pi-owned with a separate Bifrost status")
+    if name == "classifier-runtime-invalid":
+        runtime_log = (OUT / "classifier-runtime-invalid.ansi.log").read_text(errors="ignore")
+        runtime_text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\\\)", "", runtime_log).lower()
+        if "off · blocked (runtime-state-invalid)" not in runtime_text or "classification is paused" not in runtime_text:
+            raise AssertionError("classifier status did not consistently report the fail-closed runtime state")
+        if "runtime state is invalid" not in runtime_text:
+            raise AssertionError("classifier on did not refuse while runtime state was invalid")
+    if name.startswith("classifier-status"):
+        status_text = (OUT / f"{name}.txt").read_text(errors="ignore")
+        for required in (
+            "Bifrost · classifier status",
+            "Status",
+            "Configured",
+            "Backend",
+            "typesafe",
+            "Endpoint",
+            "https://api.typesafe.ai/v1/systemone",
+            "Credential",
+            "missing",
+            "Fallback",
+            "fake/classifier",
+        ):
+            if required not in status_text:
+                raise AssertionError(f"classifier status lost {required!r}; captured screen:\n{status_text}")
+        if "On · ready (configuration)" not in status_text:
+            raise AssertionError(f"classifier status did not lead with the effective state; captured screen:\n{status_text}")
+        # Screen lines are already replayed at the screen width, so a
+        # width check here cannot fail. The required values above are
+        # the real signal: the 42-column endpoint only stays contiguous
+        # when no renderer line wrapped it. Renderer width is asserted
+        # in tests/classifier-status.test.ts, before terminal replay.
+    if name == "classifier-picker":
+        picker_text = (OUT / "classifier-picker.txt").read_text(errors="ignore")
+        if "Classifier backend" not in picker_text or "prompt — choose a Pi model" not in picker_text:
+            raise AssertionError("classifier picker did not render the backend choices")
+        if "(fake) healthy" not in picker_text or "Bifrost ·" not in picker_text:
+            raise AssertionError("classifier picker footer is not Pi-owned with a separate Bifrost status")
+    if name == "preview-trace":
+        trace_text = (OUT / "preview-trace.txt").read_text(errors="ignore")
+        if "route trace v1" not in trace_text:
+            raise AssertionError("preview trace UI did not render the versioned route trace")
+    if name == "validate":
+        validate_text = (OUT / "validate.txt").read_text(errors="ignore")
+        if "validation (loaded effective config)" not in validate_text:
+            raise AssertionError("validate UI did not render the loaded-config label")
+    if name == "inspect":
+        text = (OUT / "inspect.txt").read_text(errors="ignore")
+        if "Loaded configuration · local snapshot" not in text or "Tier: general" in text or "Full configuration" not in text or "Diagnostics" not in text:
+            raise AssertionError("inspect did not show the interactive local snapshot")
+    if name == "inspect-expanded":
+        text = (OUT / "inspect-expanded.txt").read_text(errors="ignore")
+        for required in ("Classification", "Setting source:", "Readiness:"):
+            if required not in text:
+                raise AssertionError(f"expanded inspect missing {required}")
+    if name == "inspect-config":
+        text = (OUT / "inspect-config.txt").read_text(errors="ignore")
+        if "Full configuration" not in text or '"strategy": "first"' not in text or '"backend": "prompt"' not in text or '"enabled": false' not in text:
+            raise AssertionError("inspect did not expand effective configuration")
+    if name == "inspect-escape":
+        text = (OUT / "inspect-escape.txt").read_text(errors="ignore")
+        if "escape-check" not in text or "Bifrost inspect" in text:
+            raise AssertionError("escape did not close inspect")
+    if name == "inspect-report":
+        text = (OUT / "inspect-report.txt").read_text(errors="ignore")
+        for required in ("Diagnostics · local snapshot", "Model catalog", "Models by tier", "Reliability ·"):
+            if required not in text:
+                raise AssertionError(f"inspect report missing {required}")
+    if name == "inspect-narrow":
+        text = (OUT / "inspect-narrow.txt").read_text(errors="ignore")
+        if "Bifrost inspect" not in text or "Setting source: configuration" not in text or "Enter expand" not in text:
+            raise AssertionError("narrow inspect did not expose expanded classification and controls")
+    if name == "inspect-short":
+        text = (OUT / "inspect-short.txt").read_text(errors="ignore")
+        if "▸ Classification" not in text or "Enter expand" not in text or "Esc close" not in text:
+            raise AssertionError("short inspect did not show the compact classification and controls")
+    if name == "inspect-short-expanded":
+        text = (OUT / "inspect-short-expanded.txt").read_text(errors="ignore")
+        if "Setting source: configuration" not in text or "Enter expand" not in text:
+            raise AssertionError("short inspect did not navigate to expanded classification")
+    if name == "inspect-narrow-scrolled":
+        text = (OUT / "inspect-narrow-scrolled.txt").read_text(errors="ignore")
+        if "Bifrost inspect" not in text or "Cooldown scope:" not in text:
+            raise AssertionError("narrow inspect did not reveal report content after scrolling")
+    if name == "inspect-reserve":
+        reserve_text = (OUT / "inspect-reserve.txt").read_text(errors="ignore")
+        if "Economics policy · observe" not in reserve_text or "Source: manual-estimate · scope: example-provider · authority: estimated" not in reserve_text:
+            raise AssertionError("inspect UI did not render sanitized reserve policy evidence")
+        if "Dimout: enabled (2 configured tiers)" not in reserve_text:
+            raise AssertionError("inspect UI did not render the Dimout configuration and plural tier count")
+        footers = [line for line in reserve_text.splitlines() if "● Bifrost" in line]
+        if not footers or any("Dimout" in line for line in footers):
+            raise AssertionError("persistent footer must not show Dimout state")
+        if not any("reserve observe" in line for line in footers):
+            raise AssertionError("persistent footer lost the reserve state")
+    if name == "classifier-degradation":
+        degradation_text = (OUT / "classifier-degradation.txt").read_text(errors="ignore").lower()
+        if "pi-native classifier" not in degradation_text or "prompt classifier" not in degradation_text:
+            raise AssertionError("classifier degradation UI did not show the primary failure and actual prompt fallback")
+    if name == "allowance-recovery":
+        recovery_text = (OUT / "allowance-recovery.txt").read_text(errors="ignore").lower()
+        if "retrying once with fake-backup/healthy" not in recovery_text:
+            raise AssertionError("allowance recovery UI did not show the alternate model action")
+        if "fake-backup/healthy" not in recovery_text or "healthy" not in recovery_text:
+            raise AssertionError("allowance recovery UI did not show the resulting model response or active model")
+        if "(bifrost) auto" not in recovery_text or "→ healthy" not in recovery_text:
+            raise AssertionError("allowance recovery UI did not restore the Auto footer to the successful alternate model")
+    if name == "strict-no-route":
+        strict_text = (OUT / "strict-no-route.txt").read_text(errors="ignore")
+        if "restricted keep this text" not in strict_text or "turn was not sent" not in strict_text:
+            raise AssertionError("strict no-route did not show the rejection and restore the typed prompt")
+    if name == "strict-no-route-pending-inspect":
+        pending_text = (OUT / "strict-no-route-pending-inspect.txt").read_text(errors="ignore")
+        pending_log = (OUT / "strict-no-route-pending-inspect.ansi.log").read_text(errors="ignore")
+        if "turn was not sent" not in pending_log:
+            raise AssertionError("pending-state scenario did not reject the no-route turn")
+        if "Warning: Model catalog refresh needed." not in pending_text:
+            raise AssertionError("inspect did not show the refresh-needed state after a no-route turn")
+    if name == "auto-large-pool":
+        large_pool_text = (OUT / "auto-large-pool.txt").read_text(errors="ignore").lower()
+        if "(bifrost) auto" not in large_pool_text:
+            raise AssertionError("large-pool Auto routing did not restore the Auto status in the footer")
+    if name == "reload-invalid-economics":
+        reload_text = " ".join((OUT / "reload-invalid-economics.txt").read_text(errors="ignore").split())
+        prefix = "Bifrost config reload rejected:"
+        body = "workspace config economics contains an invalid source-local policy."
+        if reload_text.count(prefix) != 1 or reload_text.count(body) != 1:
+            raise AssertionError("invalid economics reload should report the rejection once in the current UI")
+        if "hello after rejected reload" not in reload_text or "healthy" not in reload_text:
+            raise AssertionError("last-good routing config did not remain active after the rejected reload")
 
 
 def main() -> int:
@@ -1828,7 +1976,7 @@ def main() -> int:
             size = capture_spec[11] if len(capture_spec) > 11 else (WIDTH, HEIGHT)
             print(f"[ui-smoke] capturing {name}…")
             started = time.monotonic()
-            results.append(capture(
+            result = capture(
                 name,
                 enabled,
                 actions,
@@ -1842,151 +1990,11 @@ def main() -> int:
                 enable_tools,
                 size,
                 cancel=cancel,
-            ))
+            )
+            check_cancel(cancel)
+            validate_capture_assertions(name)
+            results.append(result)
             print(f"[ui-smoke] captured {name} in {time.monotonic() - started:.3f}s")
-            if name == "startup":
-                startup_text = (OUT / "startup.txt").read_text(errors="ignore")
-                # Footer stays Pi-owned: Pi renders the physical model label and
-                # Bifrost contributes only a separate status line.
-                if "(fake) healthy" not in startup_text:
-                    raise AssertionError("startup footer lost Pi's physical model label (footer must stay Pi-owned)")
-                if "Bifrost ·" not in startup_text:
-                    raise AssertionError("startup did not render the Bifrost status line")
-            if name == "dashboard":
-                dashboard_text = (OUT / "dashboard.txt").read_text(errors="ignore")
-                if "→ /bifrost off" not in dashboard_text or "Choose classifier backend" not in dashboard_text:
-                    raise AssertionError("dashboard picker did not render the root command list")
-                if "(fake) healthy" not in dashboard_text or "Bifrost ·" not in dashboard_text:
-                    raise AssertionError("dashboard footer is not Pi-owned with a separate Bifrost status")
-            if name == "classifier-runtime-invalid":
-                runtime_log = (OUT / "classifier-runtime-invalid.ansi.log").read_text(errors="ignore")
-                runtime_text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\\\)", "", runtime_log).lower()
-                if "off · blocked (runtime-state-invalid)" not in runtime_text or "classification is paused" not in runtime_text:
-                    raise AssertionError("classifier status did not consistently report the fail-closed runtime state")
-                if "runtime state is invalid" not in runtime_text:
-                    raise AssertionError("classifier on did not refuse while runtime state was invalid")
-            if name.startswith("classifier-status"):
-                status_text = (OUT / f"{name}.txt").read_text(errors="ignore")
-                for required in (
-                    "Bifrost · classifier status",
-                    "Status",
-                    "Configured",
-                    "Backend",
-                    "typesafe",
-                    "Endpoint",
-                    "https://api.typesafe.ai/v1/systemone",
-                    "Credential",
-                    "missing",
-                    "Fallback",
-                    "fake/classifier",
-                ):
-                    if required not in status_text:
-                        raise AssertionError(f"classifier status lost {required!r}; captured screen:\n{status_text}")
-                if "On · ready (configuration)" not in status_text:
-                    raise AssertionError(f"classifier status did not lead with the effective state; captured screen:\n{status_text}")
-                # Screen lines are already replayed at the screen width, so a
-                # width check here cannot fail. The required values above are
-                # the real signal: the 42-column endpoint only stays contiguous
-                # when no renderer line wrapped it. Renderer width is asserted
-                # in tests/classifier-status.test.ts, before terminal replay.
-            if name == "classifier-picker":
-                picker_text = (OUT / "classifier-picker.txt").read_text(errors="ignore")
-                if "Classifier backend" not in picker_text or "prompt — choose a Pi model" not in picker_text:
-                    raise AssertionError("classifier picker did not render the backend choices")
-                if "(fake) healthy" not in picker_text or "Bifrost ·" not in picker_text:
-                    raise AssertionError("classifier picker footer is not Pi-owned with a separate Bifrost status")
-            if name == "preview-trace":
-                trace_text = (OUT / "preview-trace.txt").read_text(errors="ignore")
-                if "route trace v1" not in trace_text:
-                    raise AssertionError("preview trace UI did not render the versioned route trace")
-            if name == "validate":
-                validate_text = (OUT / "validate.txt").read_text(errors="ignore")
-                if "validation (loaded effective config)" not in validate_text:
-                    raise AssertionError("validate UI did not render the loaded-config label")
-            if name == "inspect":
-                text = (OUT / "inspect.txt").read_text(errors="ignore")
-                if "Loaded configuration · local snapshot" not in text or "Tier: general" in text or "Full configuration" not in text or "Diagnostics" not in text:
-                    raise AssertionError("inspect did not show the interactive local snapshot")
-            if name == "inspect-expanded":
-                text = (OUT / "inspect-expanded.txt").read_text(errors="ignore")
-                for required in ("Classification", "Setting source:", "Readiness:"):
-                    if required not in text:
-                        raise AssertionError(f"expanded inspect missing {required}")
-            if name == "inspect-config":
-                text = (OUT / "inspect-config.txt").read_text(errors="ignore")
-                if "Full configuration" not in text or '"strategy": "first"' not in text or '"backend": "prompt"' not in text or '"enabled": false' not in text:
-                    raise AssertionError("inspect did not expand effective configuration")
-            if name == "inspect-escape":
-                text = (OUT / "inspect-escape.txt").read_text(errors="ignore")
-                if "escape-check" not in text or "Bifrost inspect" in text:
-                    raise AssertionError("escape did not close inspect")
-            if name == "inspect-report":
-                text = (OUT / "inspect-report.txt").read_text(errors="ignore")
-                for required in ("Diagnostics · local snapshot", "Model catalog", "Models by tier", "Reliability ·"):
-                    if required not in text:
-                        raise AssertionError(f"inspect report missing {required}")
-            if name == "inspect-narrow":
-                text = (OUT / "inspect-narrow.txt").read_text(errors="ignore")
-                if "Bifrost inspect" not in text or "Setting source: configuration" not in text or "Enter expand" not in text:
-                    raise AssertionError("narrow inspect did not expose expanded classification and controls")
-            if name == "inspect-short":
-                text = (OUT / "inspect-short.txt").read_text(errors="ignore")
-                if "▸ Classification" not in text or "Enter expand" not in text or "Esc close" not in text:
-                    raise AssertionError("short inspect did not show the compact classification and controls")
-            if name == "inspect-short-expanded":
-                text = (OUT / "inspect-short-expanded.txt").read_text(errors="ignore")
-                if "Setting source: configuration" not in text or "Enter expand" not in text:
-                    raise AssertionError("short inspect did not navigate to expanded classification")
-            if name == "inspect-narrow-scrolled":
-                text = (OUT / "inspect-narrow-scrolled.txt").read_text(errors="ignore")
-                if "Bifrost inspect" not in text or "Cooldown scope:" not in text:
-                    raise AssertionError("narrow inspect did not reveal report content after scrolling")
-            if name == "inspect-reserve":
-                reserve_text = (OUT / "inspect-reserve.txt").read_text(errors="ignore")
-                if "Economics policy · observe" not in reserve_text or "Source: manual-estimate · scope: example-provider · authority: estimated" not in reserve_text:
-                    raise AssertionError("inspect UI did not render sanitized reserve policy evidence")
-                if "Dimout: enabled (2 configured tiers)" not in reserve_text:
-                    raise AssertionError("inspect UI did not render the Dimout configuration and plural tier count")
-                footers = [line for line in reserve_text.splitlines() if "● Bifrost" in line]
-                if not footers or any("Dimout" in line for line in footers):
-                    raise AssertionError("persistent footer must not show Dimout state")
-                if not any("reserve observe" in line for line in footers):
-                    raise AssertionError("persistent footer lost the reserve state")
-            if name == "classifier-degradation":
-                degradation_text = (OUT / "classifier-degradation.txt").read_text(errors="ignore").lower()
-                if "pi-native classifier" not in degradation_text or "prompt classifier" not in degradation_text:
-                    raise AssertionError("classifier degradation UI did not show the primary failure and actual prompt fallback")
-            if name == "allowance-recovery":
-                recovery_text = (OUT / "allowance-recovery.txt").read_text(errors="ignore").lower()
-                if "retrying once with fake-backup/healthy" not in recovery_text:
-                    raise AssertionError("allowance recovery UI did not show the alternate model action")
-                if "fake-backup/healthy" not in recovery_text or "healthy" not in recovery_text:
-                    raise AssertionError("allowance recovery UI did not show the resulting model response or active model")
-                if "(bifrost) auto" not in recovery_text or "→ healthy" not in recovery_text:
-                    raise AssertionError("allowance recovery UI did not restore the Auto footer to the successful alternate model")
-            if name == "strict-no-route":
-                strict_text = (OUT / "strict-no-route.txt").read_text(errors="ignore")
-                if "restricted keep this text" not in strict_text or "turn was not sent" not in strict_text:
-                    raise AssertionError("strict no-route did not show the rejection and restore the typed prompt")
-            if name == "strict-no-route-pending-inspect":
-                pending_text = (OUT / "strict-no-route-pending-inspect.txt").read_text(errors="ignore")
-                pending_log = (OUT / "strict-no-route-pending-inspect.ansi.log").read_text(errors="ignore")
-                if "turn was not sent" not in pending_log:
-                    raise AssertionError("pending-state scenario did not reject the no-route turn")
-                if "Warning: Model catalog refresh needed." not in pending_text:
-                    raise AssertionError("inspect did not show the refresh-needed state after a no-route turn")
-            if name == "auto-large-pool":
-                large_pool_text = (OUT / "auto-large-pool.txt").read_text(errors="ignore").lower()
-                if "(bifrost) auto" not in large_pool_text:
-                    raise AssertionError("large-pool Auto routing did not restore the Auto status in the footer")
-            if name == "reload-invalid-economics":
-                reload_text = " ".join((OUT / "reload-invalid-economics.txt").read_text(errors="ignore").split())
-                prefix = "Bifrost config reload rejected:"
-                body = "workspace config economics contains an invalid source-local policy."
-                if reload_text.count(prefix) != 1 or reload_text.count(body) != 1:
-                    raise AssertionError("invalid economics reload should report the rejection once in the current UI")
-                if "hello after rejected reload" not in reload_text or "healthy" not in reload_text:
-                    raise AssertionError("last-good routing config did not remain active after the rejected reload")
         check_cancel(cancel)
         if results != [OUT / f"{name}.png" for name in names]:
             raise AssertionError("capture result inventory mismatch")
