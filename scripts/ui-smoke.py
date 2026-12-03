@@ -29,7 +29,6 @@ OUT = ROOT / "screenshots" / "ui-smoke"
 PI = os.environ.get("PI_BIN") or str(ROOT / "node_modules" / ".bin" / "pi")
 FAKE_SERVER = ROOT / "scripts" / "fake-provider-server.mjs"
 OUTBOUND_GUARD = ROOT / "scripts" / "test-outbound-guard.cjs"
-FAKE_PORT: int | None = None
 
 WIDTH = 120
 HEIGHT = 36
@@ -745,6 +744,8 @@ def spawn_pi(
     model: str = "healthy",
     enable_tools: bool = False,
     size: tuple[int, int] = (WIDTH, HEIGHT),
+    *,
+    fake_port: int,
 ) -> CaptureProcess:
     if not PI or not Path(PI).exists():
         raise SystemExit(f"pinned Pi binary not found: {PI}")
@@ -753,8 +754,7 @@ def spawn_pi(
     master, slave = pty.openpty()
     try:
         set_winsize(master, rows, columns)
-        assert FAKE_PORT is not None
-        env = pi_test_environment(agent_dir.parent.parent, agent_dir, FAKE_PORT)
+        env = pi_test_environment(agent_dir.parent.parent, agent_dir, fake_port)
         env.update({
             "PI_TUI_WRITE_LOG": str(log_path),
             "TERM": "xterm-256color",
@@ -1050,6 +1050,8 @@ def capture(
     runtime_state_override: str | None = None,
     enable_tools: bool = False,
     size: tuple[int, int] = (WIDTH, HEIGHT),
+    *,
+    fake_port: int,
 ) -> Path:
     OUT.mkdir(parents=True, exist_ok=True)
     log_path = OUT / f"{name}.ansi.log"
@@ -1084,26 +1086,25 @@ def capture(
             config_path.write_text(json.dumps(config, indent=2) + "\n")
         home = workspace / "isolated-home"
         agent_dir = home / ".pi" / "agent"
-        assert FAKE_PORT is not None
         native_retry = name in ("native-failover-success", "native-failover-exhausted", "native-failover-cancelled")
         native_cancel = name == "native-failover-cancelled"
-        write_agent_fixture(agent_dir, FAKE_PORT, model_inventory, only_models, name in ("allowance-recovery", "native-failover-success", "native-failover-cancelled"))
+        write_agent_fixture(agent_dir, fake_port, model_inventory, only_models, name in ("allowance-recovery", "native-failover-success", "native-failover-cancelled"))
         if native_retry:
             (agent_dir / "settings.json").write_text(json.dumps({
                 "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 1,
                           "provider": {"maxRetries": 0, "maxRetryDelayMs": 1000}},
             }) + "\n")
         if name in ("fresh-physical", "fresh-auto"):
-            assert_fake_only_inventory(home, workspace, agent_dir, FAKE_PORT)
+            assert_fake_only_inventory(home, workspace, agent_dir, fake_port)
 
-        before = fake_stats(FAKE_PORT)
+        before = fake_stats(fake_port)
         previous_attempts = before.get("attempts", {})
         attempts_before = previous_attempts if isinstance(previous_attempts, dict) else {}
         provider, model = ("bifrost", "auto") if launch_auto or native_retry or name in ("allowance-recovery", "auto-large-pool") else ("fake", "healthy")
         if name == "probe-consent-narrow":
             provider, model = "fake", "config-consent"
         launch_pending = True
-        capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size)
+        capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size, fake_port=fake_port)
         launch_pending = False
         if not capture.owned:
             raise RuntimeError("capture session anchor did not own its process group")
@@ -1127,7 +1128,7 @@ def capture(
             }
             fixture_config_path.write_text(json.dumps(fixture_config, indent=2) + "\n")
         if native_cancel:
-            set_generation_gate(FAKE_PORT, "hold", "healthy")
+            set_generation_gate(fake_port, "hold", "healthy")
         for delay, payload in actions:
             time.sleep(delay)
             send(master, payload)
@@ -1135,19 +1136,19 @@ def capture(
 
         if name == "classify":
             wait_for_model_attempts(
-                FAKE_PORT,
+                fake_port,
                 {key: int(value) for key, value in attempts_before.items() if isinstance(value, int)},
                 ("classifier", "healthy"),
             )
         if name == "classifier-degradation":
             wait_for_model_attempts(
-                FAKE_PORT,
+                fake_port,
                 {key: int(value) for key, value in attempts_before.items() if isinstance(value, int)},
                 ("classifier", "healthy"),
             )
         if name == "classifier-runtime-invalid":
-            wait_for_model_attempts(FAKE_PORT, attempts_before, ("healthy",))
-            attempts_after = fake_stats(FAKE_PORT).get("attempts", {})
+            wait_for_model_attempts(fake_port, attempts_before, ("healthy",))
+            attempts_after = fake_stats(fake_port).get("attempts", {})
             if not isinstance(attempts_after, dict):
                 raise AssertionError("fake provider returned malformed attempt counts")
             if int(attempts_after.get("classifier", 0)) != int(attempts_before.get("classifier", 0)):
@@ -1157,33 +1158,33 @@ def capture(
                 raise AssertionError("classifier commands rewrote invalid runtime-state bytes")
         if name == "allowance-recovery":
             wait_for_model_attempts(
-                FAKE_PORT,
+                fake_port,
                 {key: int(value) for key, value in attempts_before.items() if isinstance(value, int)},
                 ("usage-exhausted",),
             )
-            wait_for_provider_request(FAKE_PORT, "fake-backup", "healthy")
+            wait_for_provider_request(fake_port, "fake-backup", "healthy")
         if native_retry:
             expected = ["fail"] if name == "native-failover-exhausted" else ["fail", "healthy"]
-            wait_for_model_attempts(FAKE_PORT, attempts_before, expected)
+            wait_for_model_attempts(fake_port, attempts_before, expected)
             if native_cancel:
                 # Cancel only after the alternate has reached the held provider.
                 send(master, "\x1b")
-                wait_for_closed_alternate(FAKE_PORT, len(before["stats"]))
+                wait_for_closed_alternate(fake_port, len(before["stats"]))
                 wait_stable(log_path)
             elif name == "native-failover-success":
                 wait_stable(log_path)
         if name == "auto-large-pool":
-            wait_for_model_attempts(FAKE_PORT, attempts_before, ("pool-000",))
-            stats = fake_stats(FAKE_PORT)
+            wait_for_model_attempts(fake_port, attempts_before, ("pool-000",))
+            stats = fake_stats(fake_port)
             attempts = stats.get("attempts", {})
             if not isinstance(attempts, dict) or int(attempts.get("pool-000", 0)) <= int(attempts_before.get("pool-000", 0)):
                 raise AssertionError("large-pool Auto routing did not generate with the first configured model")
             if any(int(attempts.get(f"pool-{index:03d}", 0)) > int(attempts_before.get(f"pool-{index:03d}", 0)) for index in range(1, 513)):
                 raise AssertionError("large-pool Auto routing generated with a model other than the configured first model")
         if name == "reload-invalid-economics":
-            wait_for_model_attempts(FAKE_PORT, attempts_before, ("healthy",))
+            wait_for_model_attempts(fake_port, attempts_before, ("healthy",))
         if name in ("fresh-physical", "fresh-auto"):
-            wait_for_model_attempts(FAKE_PORT, attempts_before, ("healthy",))
+            wait_for_model_attempts(fake_port, attempts_before, ("healthy",))
             if (workspace / "bifrost.json").exists():
                 raise AssertionError("fresh background setup wrote workspace config instead of project config")
             config_path = workspace / ".pi" / "bifrost.json"
@@ -1297,7 +1298,7 @@ def capture(
         screen = Screen(*size)
         screen.parse(raw)
         if native_retry:
-            generation_models = [f'{entry["provider"]}/{entry["model"]}' for entry in fake_stats(FAKE_PORT)["stats"][len(before["stats"]):]
+            generation_models = [f'{entry["provider"]}/{entry["model"]}' for entry in fake_stats(fake_port)["stats"][len(before["stats"]):]
                                  if entry["kind"] == "generation"]
             expected_routes = ["fake/fail"] if name == "native-failover-exhausted" else ["fake/fail", "fake-backup/healthy"]
             if generation_models != expected_routes:
@@ -1326,7 +1327,7 @@ def capture(
             for required in ("Bifrost · Allowance pressure", "20% left · day", "Alternatives (1): fake/classifier", "Routing unchanged.", "preview protection for approval."):
                 if required not in visible:
                     raise AssertionError(f"Dimout observe widget lost {required!r}: {visible}")
-            generated = [entry["model"] for entry in fake_stats(FAKE_PORT)["stats"][len(before["stats"]):]
+            generated = [entry["model"] for entry in fake_stats(fake_port)["stats"][len(before["stats"]):]
                          if entry["kind"] == "generation"]
             if generated != ["healthy"]:
                 raise AssertionError(f"Dimout observe changed dispatch: {generated}")
@@ -1379,15 +1380,15 @@ def capture(
             if "Bifrost · Allowance pressure" in " ".join(reloaded.lines()):
                 raise AssertionError("config replacement retained the old Dimout widget")
             reloaded.draw(OUT / "dimout-observe-reloaded.png")
-            next_before = fake_stats(FAKE_PORT)
+            next_before = fake_stats(fake_port)
             send(master, "dimout pressure witness\r")
-            wait_for_model_attempts(FAKE_PORT, next_before["attempts"], ("healthy",))
+            wait_for_model_attempts(fake_port, next_before["attempts"], ("healthy",))
             wait_stable(log_path)
             next_screen = Screen(*size)
             next_screen.parse(log_path.read_text(errors="ignore"))
             if "Bifrost · Allowance pressure" not in " ".join(next_screen.lines()):
                 raise AssertionError("new config generation did not present a fresh Dimout observation")
-            next_routes = [entry["model"] for entry in fake_stats(FAKE_PORT)["stats"][len(next_before["stats"]):]
+            next_routes = [entry["model"] for entry in fake_stats(fake_port)["stats"][len(next_before["stats"]):]
                            if entry["kind"] == "generation"]
             if next_routes != ["healthy"]:
                 raise AssertionError(f"Dimout reload changed dispatch: {next_routes}")
@@ -1395,13 +1396,13 @@ def capture(
         if native_cancel:
             # Keep the cancellation screenshot, then prove the editor accepts a
             # fresh turn and the cancelled alternate did not become an anchor.
-            set_generation_gate(FAKE_PORT, "release", "healthy")
-            next_before = fake_stats(FAKE_PORT)
+            set_generation_gate(fake_port, "release", "healthy")
+            next_before = fake_stats(fake_port)
             send(master, "native retry after cancellation\r")
-            wait_for_model_attempts(FAKE_PORT, next_before["attempts"], ("fail", "healthy"))
+            wait_for_model_attempts(fake_port, next_before["attempts"], ("fail", "healthy"))
             wait_stable(log_path)
             next_routes = [f'{entry["provider"]}/{entry["model"]}'
-                           for entry in fake_stats(FAKE_PORT)["stats"][len(next_before["stats"]):]
+                           for entry in fake_stats(fake_port)["stats"][len(next_before["stats"]):]
                            if entry["kind"] == "generation"]
             if next_routes != ["fake/fail", "fake-backup/healthy"]:
                 raise AssertionError(f"cancelled alternate changed next-turn affinity: {next_routes}")
@@ -1423,7 +1424,7 @@ def capture(
             step_errors.append(error)
         try:
             if capture is not None and native_cancel:
-                set_generation_gate(FAKE_PORT, "release", "healthy")
+                set_generation_gate(fake_port, "release", "healthy")
         except Exception as error:  # noqa: BLE001 - reported with the capture result
             step_errors.append(error)
         for error in step_errors:
@@ -1433,8 +1434,7 @@ def capture(
 
 
 def main() -> int:
-    global FAKE_PORT
-    provider, FAKE_PORT = start_fake_provider()
+    provider, fake_port = start_fake_provider()
     try:
         version = subprocess.run([PI, "--version"], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
         print(f"[ui-smoke] using pinned Pi {version}")
@@ -1691,6 +1691,7 @@ def main() -> int:
             enable_tools = capture_spec[10] if len(capture_spec) > 10 else False
             size = capture_spec[11] if len(capture_spec) > 11 else (WIDTH, HEIGHT)
             print(f"[ui-smoke] capturing {name}…")
+            started = time.monotonic()
             results.append(capture(
                 name,
                 enabled,
@@ -1704,7 +1705,9 @@ def main() -> int:
                 runtime_state_override,
                 enable_tools,
                 size,
+                fake_port=fake_port,
             ))
+            print(f"[ui-smoke] captured {name} in {time.monotonic() - started:.3f}s")
             if name == "startup":
                 startup_text = (OUT / "startup.txt").read_text(errors="ignore")
                 # Footer stays Pi-owned: Pi renders the physical model label and
