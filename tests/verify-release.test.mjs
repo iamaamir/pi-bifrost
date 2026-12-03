@@ -55,6 +55,26 @@ test("a failed gate fails the result without source drift", async () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("typecheck runs before unit while a failure retains every gate in manifest order", async () => {
+  const root = repository();
+  const calls = [];
+  try {
+    const result = await verify(root, { execute: async ({ script }) => {
+      calls.push(script);
+      return { status: script === "typecheck" ? 3 : 0, stdout: "", stderr: "" };
+    } });
+    assert.equal(result.exitCode, 1);
+    assert.deepEqual(calls.filter((script) => script !== "test:integration"), [
+      "typecheck", "test", "build:router", "test:ui", "test:ui:reliability",
+    ]);
+    assert.equal(calls.filter((script) => script === "test:integration").length, 1);
+    assert.deepEqual(result.gates.map(({ id, exitCode }) => [id, exitCode]), [
+      ["preflight", 0], ["unit", 0], ["typecheck", 3], ["router-build", 0],
+      ["pinned-pi-integration", 0], ["pinned-pi-ui", 0], ["pinned-pi-reliability-ui", 0],
+    ]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("source drift alone fails an otherwise passing verification", async () => {
   const root = repository();
   try {
