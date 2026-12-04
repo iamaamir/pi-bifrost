@@ -185,6 +185,38 @@ export function configAgentResultSummary(details: unknown): string[] | undefined
 }
 
 type ResultRenderer = NonNullable<ToolDefinition["renderResult"]>;
+type ResultTheme = Parameters<ResultRenderer>[2];
+
+function outputLines(input: {
+  text: string;
+  summary: string[] | undefined;
+  expanded: boolean;
+  partial: boolean;
+  isError: boolean;
+}): string[] {
+  if (input.partial) return ["Bifrost config · working…"];
+  if (input.expanded || !input.summary) {
+    if (input.text) return input.text.split("\n");
+    return [input.isError ? "Tool failed" : "No report available"];
+  }
+  return input.summary;
+}
+
+function styleOutputLine(input: {
+  line: string;
+  index: number;
+  partial: boolean;
+  isError: boolean;
+  theme: ResultTheme;
+}): string {
+  const { line, index, partial, isError, theme } = input;
+  if (index === 0 && !partial) return theme.fg(isError ? "error" : "accent", theme.bold(line));
+  if (line.startsWith("✓")) return theme.fg("success", line);
+  if (line.startsWith("✗")) return theme.fg("error", line);
+  if (line.startsWith("!")) return theme.fg("warning", line);
+  if (line.startsWith("Expand for")) return theme.fg("muted", line);
+  return line;
+}
 
 export const renderConfigAgentResult: ResultRenderer = (result, options, theme) => {
   const text = result.content
@@ -192,19 +224,17 @@ export const renderConfigAgentResult: ResultRenderer = (result, options, theme) 
     .map((block) => block.text)
     .join("\n");
   const summary = configAgentResultSummary(result.details);
-  const lines = options.isPartial
-    ? ["Bifrost config · working…"]
-    : options.expanded || !summary
-      ? (text ? text.split("\n") : [result.isError ? "Tool failed" : "No report available"])
-      : summary;
+  const lines = outputLines({
+    text,
+    summary,
+    expanded: options.expanded,
+    partial: options.isPartial === true,
+    isError: result.isError === true,
+  });
   const container = new Container();
   container.addChild(new Spacer(1));
-  container.addChild(new Text(lines.map((line, index) => index === 0 && !options.isPartial
-    ? theme.fg(result.isError ? "error" : "accent", theme.bold(line))
-    : line.startsWith("✓") ? theme.fg("success", line)
-      : line.startsWith("✗") ? theme.fg("error", line)
-          : line.startsWith("!") ? theme.fg("warning", line)
-            : line.startsWith("Expand for") ? theme.fg("muted", line)
-              : line).join("\n"), 0, 0));
+  container.addChild(new Text(lines.map((line, index) => styleOutputLine({
+    line, index, partial: options.isPartial === true, isError: result.isError === true, theme,
+  })).join("\n"), 0, 0));
   return container;
 };
