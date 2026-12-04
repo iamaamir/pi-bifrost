@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
@@ -13,7 +13,7 @@ import { fixtureGitEnv, withFixtureEnv } from "./fixtures/git-env.mjs";
 const scripts = { test: "true", typecheck: "true", "build:router": "true", "test:integration": "true", "test:ui": "true", "test:ui:reliability": "true" };
 
 function repository(packageScripts = scripts) {
-  const root = mkdtempSync(join(tmpdir(), "bifrost-verify-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "bifrost-verify-")));
   mkdirSync(join(root, "scripts"));
   writeFileSync(join(root, ".gitignore"), "screenshots/\n");
   writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: packageScripts }));
@@ -355,7 +355,7 @@ for (const name of ["SIGINT", "SIGTERM"]) {
       pids = initial.map((file) => Number(readFileSync(file, "utf8")));
       assert.ok(pids.every((pid) => pid > 0 && processGroupExists(pid)), "both owned gate groups must be active");
       child.kill(name);
-      await waitForGateCondition(() => child.exitCode !== null || child.signalCode !== null, "verifier must stop after cancellation");
+      await waitForGateCondition(() => child.exitCode !== null, "verifier must stop after cancellation");
       const [code, childSignal] = await closed;
       assert.equal(childSignal, null, "default CLI must handle the signal");
       assert.equal(code, 1);
@@ -369,7 +369,7 @@ for (const name of ["SIGINT", "SIGTERM"]) {
       assert.deepEqual(manifest.gates.map((gate) => gate.id), ["preflight", ...REQUIRED_GATES.map(([id]) => id)]);
       assert.ok(manifest.gates.slice(1).every((gate) => gate.exitCode !== 0));
     } finally {
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      if (child.exitCode === null) child.kill("SIGKILL");
       await closed;
       // The stand-in's independent lifetime bound contains the old-code fault.
       // Never signal a numeric PID read from a file during fallback cleanup.
