@@ -182,3 +182,13 @@ export function allowancePauseNotice(model: string, providerScoped: boolean, ope
   const scope = providerScoped ? `provider ${model.slice(0, model.indexOf("/"))}` : model;
   return `Bifrost: ${model} returned a billing or usage limit.\n${scope} paused until ${cooldownDisplay(openUntil, now)}.\nBifrost cooldown; provider reset time not confirmed.`;
 }
+
+/** Only admission facts created by Bifrost may appear in a user notice. */
+export class ProviderAdmissionBlocked extends Error {}
+
+export function providerAdmissionNotice(provider: string, error: unknown): string {
+  const reason = error instanceof ProviderAdmissionBlocked
+    ? error.message
+    : `Bifrost: provider ${provider} admission could not be confirmed; the turn was not sent.`;
+  return `${reason} Run /bifrost inspect.`;
+}

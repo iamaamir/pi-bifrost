@@ -93,7 +93,7 @@ import { reportText } from "./config-agent-report.ts";
 import { setupDebug, debug, debugMeasure, isDebugEnabled, flushDebug } from "./debug.ts";
 import { parseInlineOverride } from "./inline-override.ts";
 import { BIFROST_AUTO_ID, BIFROST_AUTO_PROVIDER, isBifrostAuto, isVirtualModel } from "./virtual-model.ts";
-import { createDispatchOwnership, RuntimeReliabilityTracker, allowancePauseNotice } from "./runtime-reliability.ts";
+import { createDispatchOwnership, RuntimeReliabilityTracker, allowancePauseNotice, ProviderAdmissionBlocked, providerAdmissionNotice } from "./runtime-reliability.ts";
 import { VirtualOverride } from "./virtual-override.ts";
 import { createVirtualRoute, noModelError, poolProblem } from "./virtual-routing.ts";
 import { provesNativeRetryLineage, type RetryLineageFact } from "./failover.ts";
@@ -2114,7 +2114,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     const alternative = resolveAllowanceAlternative(ctx, requestedTier, failedModelKey, randomValue, explicitTier);
     if (!alternative) {
       const failureLabel = failureCategory === "billing_denied" ? "billing was denied for" : "usage limit reached for";
-      log(ctx, `Bifrost: ${failureLabel} ${failedModelKey}. No eligible configured alternative is available for ${requestedTier}; no retry was sent.`, "warning");
+      log(ctx, `Bifrost: ${failureLabel} ${failedModelKey}. No eligible configured alternative is available for ${requestedTier}; no retry was sent. Run /bifrost inspect before resubmitting.`, "warning");
       debugLifecycle("reliability", "allowance_retry_unavailable", ctx.sessionManager, boundary.message, {
         model: failedModelKey,
         tier: requestedTier,
@@ -2542,16 +2542,16 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     const includeUsagePause = state.config.reliability?.cooldownOnAllowanceExhausted !== false
       && state.config.reliability?.allowanceCooldownScope !== "model";
     const currentProvider = store.read(model.provider, includeUsagePause);
-    if (currentProvider.openUntil !== undefined) throw new Error(`Bifrost: provider ${model.provider} is paused; no request was sent.`);
+    if (currentProvider.openUntil !== undefined) throw new ProviderAdmissionBlocked(`Bifrost: provider ${model.provider} is paused; no request was sent.`);
     if (pending) return pending;
     const claim = await store.claimTrial(model.provider, includeUsagePause);
-    if (!claim.allowed) throw new Error(`Bifrost: provider ${model.provider} is paused or already has a recovery trial; no request was sent.`);
+    if (!claim.allowed) throw new ProviderAdmissionBlocked(`Bifrost: provider ${model.provider} recovery admission was denied; no request was sent.`);
     if (!stillOwned()) {
       if (claim.claim) {
         try { await claim.claim.ownerStore.releaseTrial(claim.claim); }
         catch { providerCooldownWriteFailed = true; }
       }
-      throw new Error("Bifrost provider admission became stale; the request was not sent.");
+      throw new ProviderAdmissionBlocked("Bifrost provider admission became stale; the request was not sent.");
     }
     if (claim.claim) {
       let pending = providerClaimsBySession.get(ctx.sessionManager);
@@ -3490,7 +3490,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           const candidate = resolved.selected;
           const selectedTier = resolved.selectedTier ?? proof.requestedTier;
           if (!candidate || excluded.has(modelKey(candidate)) || (proof.explicitTier && selectedTier !== proof.requestedTier)) {
-            throw new Error("Bifrost: No other eligible model for this turn. No alternate was sent for this retry. Review /bifrost reliability or select another eligible model before retrying.");
+            throw new Error("Bifrost: No other eligible model for this turn. No alternate was sent for this retry. Review the failed turn. Run /bifrost inspect before resubmitting.");
           }
           nativeTransition = { ...proof, modelKey: modelKey(candidate), selectedTier, attemptedModels: [...excluded, modelKey(candidate)], signInExclusions: turnSignInExclusions };
           activeRouteOrigin = proof.nativeFailoverOrigin!;
@@ -4394,10 +4394,6 @@ export default function bifrostExtension(pi: ExtensionAPI) {
               ? state.providerCooldownStore?.read(outcome.model.slice(0, outcome.model.indexOf("/")), true).openUntil
               : state.reliabilityStore.getCircuitState(outcome.model).openUntil;
           } catch { /* best-effort message, routing remains fail-closed */ }
-          if (openUntil === undefined || openUntil <= Date.now() || !Number.isSafeInteger(openUntil) || openUntil > 8.64e15) {
-            log(ctx, allowancePauseNotice(outcome.model, providerScoped, openUntil, Date.now()), "warning");
-            continue;
-          }
           const notice = allowancePauseNotice(outcome.model, providerScoped, openUntil, Date.now());
           const retryEnabled = state.config.reliability?.retryOnAllowanceExhausted === true;
           const action = takeAllowanceRetryStopReason(ctx)
@@ -4584,9 +4580,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       const pinnedModel = ctx.model;
       if (state.enabled && state.pinned && pinnedModel && !isVirtualModel(pinnedModel) && providerCooldownsEnabled()) {
         try { claimedProviderTrial = await claimProviderDispatch(ctx, pinnedModel); }
-        catch {
+        catch (error) {
           return strictInputHandled(ctx, state, originalText, editorTextAtInput,
-            `Bifrost: provider ${pinnedModel.provider} is paused, has a recovery trial in progress, or its cooldown state is unavailable; the pinned model was not dispatched.`);
+            providerAdmissionNotice(pinnedModel.provider, error));
         }
       }
       debug("input", "bypass", { enabled: state.enabled, pinned: state.pinned });
@@ -4748,9 +4744,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         endInput();
         if (ctx.model && !isVirtualModel(ctx.model) && providerCooldownsEnabled()) {
           try { claimedProviderTrial = await claimProviderDispatch(ctx, ctx.model); }
-          catch {
+          catch (error) {
             return strictInputHandled(ctx, state, originalText, editorTextAtInput,
-              `Bifrost: provider ${ctx.model.provider} is paused, has a recovery trial in progress, or its cooldown state is unavailable; the turn was not sent.`);
+              providerAdmissionNotice(ctx.model.provider, error));
           }
           if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
             return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
@@ -4803,9 +4799,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       // Claim the single half-open trial before using the selected model.
       if (model) {
         try { claimedProviderTrial = await claimProviderDispatch(ctx, model); }
-        catch {
-          const message = `Bifrost: provider ${model.provider} is paused, has a recovery trial in progress, or its cooldown state is unavailable; the turn was not sent.`;
-          log(ctx, message, "warning");
+        catch (error) {
+          const message = providerAdmissionNotice(model.provider, error);
           endInput({ model: modelKey(model), outcome: "provider_cooldown_blocked" });
           return strictInputHandled(ctx, state, originalText, editorTextAtInput, message);
         }
@@ -4834,9 +4829,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           }
           if (ctx.model && !isVirtualModel(ctx.model) && providerCooldownsEnabled()) {
             try { claimedProviderTrial = await claimProviderDispatch(ctx, ctx.model); }
-            catch {
+            catch (error) {
               return strictInputHandled(ctx, state, originalText, editorTextAtInput,
-                `Bifrost: provider ${ctx.model.provider} is paused, has a recovery trial in progress, or its cooldown state is unavailable; the turn was not sent.`);
+                providerAdmissionNotice(ctx.model.provider, error));
             }
             if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
               return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
@@ -4858,7 +4853,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
               && state.config.reliability?.allowanceCooldownScope !== "model");
             if (paused.openUntil !== undefined || paused.trialActive) {
               return strictInputHandled(ctx, state, originalText, editorTextAtInput,
-                `Bifrost: provider ${ctx.model.provider} is paused or has a recovery trial in progress; no configured route can handle this turn.`);
+                `Bifrost: provider ${ctx.model.provider} ${paused.openUntil !== undefined ? "is paused" : "has an active recovery trial"}; no configured route can handle this turn. Run /bifrost inspect.`);
             }
           } catch {
             return strictInputHandled(ctx, state, originalText, editorTextAtInput,
@@ -4886,9 +4881,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         endInput();
         if (!routeBoundary && ctx.model && !isVirtualModel(ctx.model) && providerCooldownsEnabled()) {
           try { claimedProviderTrial = await claimProviderDispatch(ctx, ctx.model); }
-          catch {
+          catch (error) {
             return strictInputHandled(ctx, state, originalText, editorTextAtInput,
-              `Bifrost: provider ${ctx.model.provider} is paused, has a recovery trial in progress, or its cooldown state is unavailable; the turn was not sent.`);
+              providerAdmissionNotice(ctx.model.provider, error));
           }
           if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
             return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
@@ -5121,9 +5116,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       }
       let finalClaim: ProviderTrialClaim | undefined;
       try { finalClaim = await claimProviderDispatch(ctx, activeModel); }
-      catch {
+      catch (error) {
         return strictInputHandled(ctx, state, event.text, readEditorText(ctx),
-          `Bifrost: provider ${activeModel.provider} is paused, has a recovery trial in progress, or its cooldown state is unavailable; the turn was not sent.`);
+          providerAdmissionNotice(activeModel.provider, error));
       }
       if (!admissionIsCurrent()) {
         const currentClaims = providerClaimsBySession.get(admissionSession);

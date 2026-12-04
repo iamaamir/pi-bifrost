@@ -1637,7 +1637,7 @@ def capture(
             if generation_models != expected_routes:
                 raise AssertionError(f"native retry generation sequence: {generation_models}, expected {expected_routes}")
             notice = ("Pi retry selected fake-backup/healthy after fake/fail failed"
-                      if name != "native-failover-exhausted" else "No other eligible model for this turn. No alternate was sent for this retry. Review /bifrost reliability")
+                      if name != "native-failover-exhausted" else "No other eligible model for this turn. No alternate was sent for this retry. Review the failed turn. Run /bifrost inspect")
             if notice not in text:
                 raise AssertionError(f"native retry notice missing: {notice}")
 
@@ -1645,7 +1645,7 @@ def capture(
             visible = " ".join(" ".join(screen.lines()).split())
             if not re.search(r"abort|cancel", visible, re.IGNORECASE):
                 raise AssertionError(f"cancelled native recovery did not show a stop: {visible}")
-            if "No further automatic retry was sent" in visible:
+            if any(notice in visible for notice in ("No further automatic retry was sent", "No terminal allowance retry was sent", "No terminal allowance retry was available")):
                 raise AssertionError("cancelled alternate reported a contradictory stop or a reply")
 
         if name == "native-failover-success":
