@@ -9,6 +9,8 @@ assert.ok(workspace && /^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
 const host = prepareCodexAllowanceHost(workspace, origin);
 const source = `
 import bifrost from ${JSON.stringify(pathToFileURL(host).href)};
+import { codexAllowance } from ${JSON.stringify(pathToFileURL(join(workspace, "runtime-codex-allowance.ts")).href)};
+import { ModelRegistry, VERSION } from "@earendil-works/pi-coding-agent";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const workspace = ${JSON.stringify(workspace)};
@@ -38,6 +40,23 @@ export default function(pi) {
       }));
     },
   });
+  let recorded = false;
+  pi.on("turn_start", (_event, ctx) => {
+    if (recorded) return;
+    recorded = true;
+    const proof = {
+      sameRegistryClass: ctx.modelRegistry instanceof ModelRegistry,
+      version: VERSION,
+      transport: pi.getSettings().transport,
+      qualified: false,
+    };
+    try {
+      proof.qualified = codexAllowance.supportsHost(pi, ctx);
+    } catch (error) {
+      proof.error = String(error);
+    }
+    writeFileSync(join(workspace, "fixture-host.json"), JSON.stringify(proof));
+  });
   pi.registerCommand("fixture-inspect", {
     description: "Fixture-only read of the current session's real command",
     handler: async (_args, ctx) => {
@@ -56,4 +75,8 @@ export default function(pi) {
   });
 }
 `;
-writeFileSync(join(workspace, "fixture-extension.mjs"), source);
+// Pi loads TypeScript through its virtual-module resolver. A native ESM
+// entrypoint is retained solely as a different-module negative control.
+for (const suffix of ["ts", "mjs"]) {
+  writeFileSync(join(workspace, "fixture-extension." + suffix), source);
+}
