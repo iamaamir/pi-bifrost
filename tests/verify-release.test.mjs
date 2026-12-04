@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
-import { runVerification, validateGateLanes } from "../scripts/verify-release.mjs";
+import { REQUIRED_GATES, runVerification, validateGateLanes } from "../scripts/verify-release.mjs";
+import { processGroupExists } from "../scripts/acceptance/core.mjs";
 import { fixtureGitEnv, withFixtureEnv } from "./fixtures/git-env.mjs";
 
 const scripts = { test: "true", typecheck: "true", "build:router": "true", "test:integration": "true", "test:ui": "true", "test:ui:reliability": "true" };
@@ -299,3 +302,79 @@ test("lane partition accepts the committed layout and a different valid two-lane
   assert.doesNotThrow(() => validateGateLanes());
   assert.doesNotThrow(() => validateGateLanes([["unit", "typecheck"], ["router-build", ...integrationLane, "pinned-pi-ui", "pinned-pi-reliability-ui"]]));
 });
+
+async function waitForGateCondition(predicate, message, boundMs = 8_000) {
+  const deadline = Date.now() + boundMs;
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, message);
+    await delay(25);
+  }
+}
+
+function installCancellationFixture(root) {
+  mkdirSync(join(root, "scripts", "acceptance"));
+  for (const file of ["verify-release.mjs", "resolve-test-binary.mjs", "acceptance/core.mjs"]) {
+    copyFileSync(new URL("../scripts/" + file, import.meta.url), join(root, "scripts", file));
+  }
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "pi"), "#!/bin/sh\nprintf '1.4.0\\n'\n", { mode: 0o700 });
+  writeFileSync(join(bin, "python3"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  // A bounded npm stand-in is its own gate leader. No nested child can escape
+  // the fixture; even a cancelled verifier without handlers cannot strand it.
+  writeFileSync(join(bin, "npm"), `#!/usr/bin/env node
+const fs = require("node:fs");
+const gate = process.argv[3];
+const deadline = setTimeout(() => process.exit(9), 20_000);
+process.on("SIGTERM", () => {
+  if (gate === "typecheck") return;
+  clearTimeout(deadline);
+  process.exit(0);
+});
+fs.writeFileSync("screenshots/" + gate.replaceAll(":", "-") + ".pid", String(process.pid));
+`, { mode: 0o700 });
+  execFileSync("git", ["add", "."], { cwd: root, env: fixtureGitEnv() });
+  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "cancellation fixture"], { cwd: root, env: fixtureGitEnv() });
+  return bin;
+}
+
+for (const name of ["SIGINT", "SIGTERM"]) {
+  test(`default CLI settles active gate groups and refuses late admissions after ${name}`, { skip: process.platform === "win32", timeout: 45_000 }, async () => {
+    const root = repository();
+    const bin = installCancellationFixture(root);
+    const shots = join(root, "screenshots");
+    const initial = ["typecheck", "test-integration"].map((gate) => join(shots, gate + ".pid"));
+    const child = spawn(process.execPath, [join(root, "scripts", "verify-release.mjs")], {
+      cwd: root, env: { ...fixtureGitEnv(), PATH: bin + delimiter + process.env.PATH, PI_BIN: join(bin, "pi"), AGENT_TUI_BIN: join(bin, "pi") },
+      stdio: "ignore",
+    });
+    const closed = once(child, "close");
+    let pids = [];
+    try {
+      await waitForGateCondition(() => initial.every(existsSync), "both gate leaders must be ready");
+      pids = initial.map((file) => Number(readFileSync(file, "utf8")));
+      assert.ok(pids.every((pid) => pid > 0 && processGroupExists(pid)), "both owned gate groups must be active");
+      child.kill(name);
+      await waitForGateCondition(() => child.exitCode !== null || child.signalCode !== null, "verifier must stop after cancellation");
+      const [code, childSignal] = await closed;
+      assert.equal(childSignal, null, "default CLI must handle the signal");
+      assert.equal(code, 1);
+      assert.ok(pids.every((pid) => !processGroupExists(pid)), "cancelled gate groups must settle before verifier exit");
+      const admitted = readdirSync(shots).filter((file) => file.endsWith(".pid")).sort();
+      assert.deepEqual(admitted, ["test-integration.pid", "typecheck.pid"], "no gate may start after cancellation");
+      const manifests = join(shots, "verification");
+      const manifest = JSON.parse(readFileSync(join(manifests, readdirSync(manifests)[0], "result.json"), "utf8"));
+      assert.equal(manifest.exitCode, 1);
+      assert.match(manifest.error, new RegExp(name));
+      assert.deepEqual(manifest.gates.map((gate) => gate.id), ["preflight", ...REQUIRED_GATES.map(([id]) => id)]);
+      assert.ok(manifest.gates.slice(1).every((gate) => gate.exitCode !== 0));
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await closed;
+      // The stand-in's independent lifetime bound contains the old-code fault.
+      // Never signal a numeric PID read from a file during fallback cleanup.
+      await waitForGateCondition(() => pids.every((pid) => !processGroupExists(pid)), "fixture gate groups did not expire", 23_000);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
