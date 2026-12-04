@@ -275,8 +275,10 @@ function matchesRuntimeBinding(source: EconomicSource, policy: EconomicEvidenceP
 }
 
 /** Canonical retirement also drops ordering state; manual/quarantine state is untouched. */
-export function retireRuntimeEconomicEvidence(snapshot: EconomicSnapshot): EconomicSnapshot {
-  const ids = new Set(snapshot.signals.filter(isRuntimeEconomicSignal).map((signal) => signal.sourceId));
+export function retireRuntimeEconomicEvidence(snapshot: EconomicSnapshot, source?: EconomicSource): EconomicSnapshot {
+  if (source && !isRuntimeEconomicSource(source)) return snapshot;
+  const ids = new Set(snapshot.signals.filter(isRuntimeEconomicSignal)
+    .filter((signal) => !source || signal.sourceId === source.id).map((signal) => signal.sourceId));
   if (!ids.size) return snapshot;
   return deepFreeze({ revision: snapshot.revision + 1,
     signals: snapshot.signals.filter((signal) => !ids.has(signal.sourceId)).map(cloneEconomicSignal),

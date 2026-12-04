@@ -381,3 +381,39 @@ it("runtime source binding is copied, bounded, and cannot be rebound by a policy
   assert.throws(() => runtimeEconomicSource(source, { provider: "fixture", expectedWindowIds: ["daily", "daily"] }), /Invalid runtime allowance binding/);
   assert.throws(() => runtimeEconomicSource(source, { provider: "fixture", expectedWindowIds: Array.from({ length: 17 }, (_, i) => String(i)) }), /Invalid runtime allowance binding/);
 });
+
+// D498 disposable qualification: targeted retirement at the existing publication owner.
+it("D498 retires only the registered source and its ordering state", () => {
+  const f = sparseFixture();
+  const peer = runtimeEconomicSource({ id: "peer", scopeRef: "other", authority: "declared" }, { provider: "other" });
+  const current: ReservePolicy = {
+    ...f.current,
+    scopes: { ...f.current.scopes, other: { kind: "provider", provider: "other" } },
+    sources: [...f.current.sources, peer],
+  };
+  const manual = publishEconomicObservation(emptyEconomicSnapshot(), current, signal()).snapshot;
+  const report = { id: "5h", remaining: 0.2, resetsAt: 200_000 };
+  const first = publishReportedAllowance(manual, current, f.source, [report], 1000);
+  assert.equal(first.accepted, true);
+  const second = publishReportedAllowance(first.snapshot, current, peer, [report], 2000);
+  assert.equal(second.accepted, true);
+  const live = second.snapshot;
+  assert.equal(retireRuntimeEconomicEvidence(live, { ...f.source }), live);
+  assert.equal(retireRuntimeEconomicEvidence(live, current.sources[0]), live);
+  const retired = retireRuntimeEconomicEvidence(live, f.source);
+  retireRuntimeEconomicSource(f.source);
+  assert.equal(retired.revision, live.revision + 1);
+  assert.deepEqual(retired.signals, live.signals.filter((item) => item.sourceId !== "runtime"));
+  assert.deepEqual(retired.watermarks, live.watermarks.filter((item) => item.sourceId !== "runtime"));
+  assert.equal(selectWindowFact(retired, current, "selected", "5h", 2001), "missing_fact");
+  assert.equal(typeof selectWindowFact(retired, current, "other", "5h", 2001), "object");
+  assert.equal(publishReportedAllowance(retired, current, f.source, [report], 2001).accepted, false);
+  const replacement = sparseFixture().source;
+  const nextPolicy = { ...current, sources: [current.sources[0]!, replacement, peer] };
+  const next = publishReportedAllowance(retired, nextPolicy, replacement, [{ ...report, resetsAt: 300_000 }], 2001);
+  assert.equal(next.accepted, true);
+  assert.equal(next.snapshot.signals.find((item) => item.sourceId === "runtime")?.revision, 1);
+  assert.equal(retireRuntimeEconomicEvidence(next.snapshot, f.source), next.snapshot);
+  assert.deepEqual(next.snapshot.signals.find((item) => item.sourceId === "peer"), live.signals.find((item) => item.sourceId === "peer"));
+  assert.deepEqual(next.snapshot.watermarks.filter((item) => item.sourceId === "api"), manual.watermarks);
+});
