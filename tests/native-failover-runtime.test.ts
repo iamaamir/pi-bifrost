@@ -434,7 +434,7 @@ test("native adapter does not dispatch B or release another owner's provider tri
       return claim.apply(this, args);
     });
     try {
-      await assert.rejects(retry, /paused or already has a recovery trial/);
+      await assert.rejects(retry, /provider fixture-b recovery admission was denied; no request was sent/);
       assert.equal(fault.mock.callCount(), 1);
       assert.ok(foreignClaim?.allowed && foreignClaim.claim);
       assert.equal(providerLease(provider, "fixture-b")?.ownerToken, foreignClaim.claim.ownerToken);
