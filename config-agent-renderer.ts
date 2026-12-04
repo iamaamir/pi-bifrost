@@ -59,6 +59,10 @@ function isConfigAgentResult(value: unknown): value is ConfigAgentToolResult {
   }
 }
 
+function singleLine(value: string): string {
+  return value.replace(/\r\n|\r|\n/g, "\\n");
+}
+
 function sourceLabel(source: string | null | undefined): string | undefined {
   switch (source) {
     case "project": return "Project config";
@@ -69,7 +73,7 @@ function sourceLabel(source: string | null | undefined): string | undefined {
 }
 
 function changeLabel(change: { field: string }): string {
-  return change.field.replace(/^\//u, "").replaceAll("/", " · ") || "Configuration";
+  return singleLine(change.field.replace(/^\//u, "").replaceAll("/", " · ")) || "Configuration";
 }
 
 function warningLines(result: ConfigAgentToolResult): string[] {
@@ -85,7 +89,7 @@ function warningLines(result: ConfigAgentToolResult): string[] {
     ...warningNotes.map((issue) => ({ marker: "!", message: issue.message, error: false })),
   ];
   const shown = rows.slice(0, MAX_COLLAPSED_WARNINGS);
-  const lines = shown.map(({ marker, message, error }) => `${marker} ${error ? "Error" : "Warning"}  ${message}`);
+  const lines = shown.map(({ marker, message, error }) => `${marker} ${error ? "Error" : "Warning"}  ${singleLine(message)}`);
   if (rows.length > shown.length) lines.push(`! ${rows.length - shown.length} more warning/error(s); expand for details`);
   return lines;
 }
@@ -99,7 +103,7 @@ function inspectSummary(result: ConfigInspectResult): string[] {
   const lines = [result.status === "ok" ? "✓ Configuration inspected" : "! Configuration needs attention"];
   if (result.status === "ok") {
     lines.push(`  Bifrost       ${result.routing.enabled ? "Enabled" : "Disabled"}`);
-    lines.push(`  Default tier  ${result.routing.defaultTier ?? "Not set"}`);
+    lines.push(`  Default tier  ${singleLine(result.routing.defaultTier ?? "Not set")}`);
     if (result.routing.strategy) lines.push(`  Strategy      ${result.routing.strategy}`);
     lines.push(`  Layers        ${result.layers.length} configuration sources`);
   }
@@ -125,8 +129,8 @@ function previewSummary(result: ConfigPreviewResult): string[] {
   lines.push(`  Scope         ${sourceLabel(result.source) ?? "Configuration"}`);
   lines.push("  Network       Disabled · no prompts sent");
   for (const tier of result.tiers.slice(0, MAX_COLLAPSED_TIERS)) {
-    const selected = tier.selected ? ` → ${tier.selectedTier ?? tier.tier}: ${tier.selected}` : " → no model selected";
-    lines.push(`  ${tier.requestedTier ?? tier.tier}${selected}`);
+    const selected = tier.selected ? ` → ${singleLine(tier.selectedTier ?? tier.tier)}: ${singleLine(tier.selected)}` : " → no model selected";
+    lines.push(`  ${singleLine(tier.requestedTier ?? tier.tier)}${selected}`);
   }
   if (result.tiers.length > MAX_COLLAPSED_TIERS) lines.push(`  ${result.tiers.length - MAX_COLLAPSED_TIERS} more tier results; expand for details`);
   return lines;
@@ -174,7 +178,7 @@ function operationSummary(result: ConfigAgentToolResult): string[] {
 function resultSummary(result: ConfigAgentToolResult): string[] {
   const lines = [...operationSummary(result), ...warningLines(result)];
   const visibleNotes = result.notes.filter((note) => !note.startsWith("Warning: "));
-  for (const note of visibleNotes.slice(0, 2)) lines.push(`  Note          ${note}`);
+  for (const note of visibleNotes.slice(0, 2)) lines.push(`  Note          ${singleLine(note)}`);
   if (visibleNotes.length > 2) lines.push(`  ${visibleNotes.length - 2} more notes; expand for details`);
   lines.push("", "Expand for full report");
   return lines;
