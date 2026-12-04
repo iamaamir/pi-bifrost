@@ -104,6 +104,17 @@ describe("pi-native classifier transport", () => {
     assert.equal(h.listCalls(), 1);
   });
 
+  it("auto-picks the first available classifier across providers", async () => {
+    const other = model("openrouter", "typesafe/jev-1.14");
+    const h = harness({ listed: [other, model()], results: [{ ...answer(), provider: "openrouter", model: other.id }] });
+    const registry: PiClassifierRegistry = {
+      ...h.registry,
+      getAvailableOfType: async (_type, provider) => provider ? [] : [other, model()],
+    };
+    const judgment = await createPiNativeClassifier({ registry })(request);
+    assert.equal(judgment?.model, "openrouter/typesafe/jev-1.14");
+  });
+
   it("keeps per-call outcomes isolated across overlapping Pi-native requests", async () => {
     let classifyCalls = 0;
     let discoveryCalls = 0;

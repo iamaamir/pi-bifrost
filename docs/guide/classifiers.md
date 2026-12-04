@@ -2,9 +2,9 @@
 
 [Guide index](index.md) · [Getting started](getting-started.md) · [Troubleshooting](troubleshooting.md)
 
-A classifier is optional and enabled by default. `classifier.enabled` sets its durable default. `/bifrost classifier on|off` changes only the current Pi session. The command changes this session only. After restart, Bifrost uses the configured default. Regex rules and the configured default tier can route without an extra classification call. On a local-cache miss, an enabled classifier can receive the current prompt.
+A classifier is optional and enabled by default. `classifier.enabled` sets its durable default. `/bifrost classifier on|off` changes only the current Pi session. The command changes this session only. After restart, Bifrost uses the configured default. Regular expression rules and the configured default tier can route without an extra classification call. On a local-cache miss, an enabled classifier can receive the current prompt.
 
-`/bifrost init` detects a classifier backend. If the prompt backend needs a model, init selects a probe-verified available chat model when probe results are available. First-use setup can use a provisional chat model while its background probe runs. Run `/bifrost classifier` when you want to change the backend or model. Run `/bifrost classifier off` to disable the extra call for this session; the configured file stays unchanged. Set `classifier.enabled` to `false` for a durable rules/default-only policy.
+`/bifrost init` detects a classifier backend. If the prompt backend needs a model, init selects a probe-verified available chat model when probe results are available. First-use setup can use a provisional chat model while its background probe runs. Run `/bifrost classifier` when you want to change the backend or model. Run `/bifrost classifier off` to turn off the extra call for this session; the configured file stays unchanged. Set `classifier.enabled` to `false` for a durable rules/default-only policy.
 
 Classifiers resolve **tiers**. Model pools, reliability filtering, and strategies choose the exact provider model.
 
@@ -20,7 +20,7 @@ Old runtime state can contain `classifierEnabled`. If it conflicts with config, 
 
 If runtime state is malformed or unreadable, classification stays paused even after a session choice. Back up and repair `.pi/bifrost-state.json` as a JSON object, preserve unrelated fields, then run `/bifrost reload`.
 
-Bifrost validates criteria shape for every backend and requires complete criteria for an enabled direct backend. If an active direct backend has invalid settings, Bifrost reports the errors and makes no classifier request. An explicit or auto-detected backend fails closed instead of switching to prompt classification.
+Bifrost validates criteria shape for every backend and requires complete criteria for an enabled direct backend. If an active direct backend has invalid settings, Bifrost reports the errors and makes no classifier request. An explicitly configured or automatically detected backend fails closed instead of switching to prompt classification.
 
 ## Prompt classifier
 
@@ -38,9 +38,9 @@ The prompt backend asks a configured Pi model to return one tier name. In `.pi/b
 
 Prompt classification adds model tokens and latency on cache misses. Successful results may enter Bifrost's local classification cache.
 
-If prompt classification fails or returns an unknown tier, Bifrost continues through configured fallback, regex rules, and default tier behavior.
+If prompt classification fails or returns an unknown tier, Bifrost continues through configured fallback, regular expression rules, and default tier behavior.
 
-Set `classifier.totalTimeoutMs` to an integer from `1` to `60000` to cap all external classifier work for one classification, including direct backends, retries, and prompt fallback. When the budget expires, Bifrost stops further classifier calls and continues with local regex/default routing. Cancelling the caller stops classification and routing. If you omit this option, each backend keeps its existing timeout and retry budget.
+Set `classifier.totalTimeoutMs` to an integer from `1` to `60000` to cap all external classifier work for one classification, including direct backends, retries, and prompt fallback. When the budget expires, Bifrost stops further classifier calls and continues with local regular expression and default-tier routing. Cancelling the caller stops classification and routing. If you omit this option, each backend keeps its existing timeout and retry budget.
 
 ```json
 {
@@ -50,7 +50,7 @@ Set `classifier.totalTimeoutMs` to an integer from `1` to `60000` to cap all ext
 }
 ```
 
-## TypeSafe/Jev
+## TypeSafe classifier
 
 TypeSafe/Jev is an optional hosted tier-classification backend and requires a TypeSafe credential. Set `"backend": "typesafe"` to select Bifrost's direct TypeSafe transport.
 
@@ -62,7 +62,7 @@ Jev receives the current prompt and configured tier criteria, then returns:
 
 Jev judges the prompt against those criteria. Bifrost's provider model pool stays with Bifrost; the tier strategy selects the exact model.
 
-Confidence measures how concentrated Jev's returned distribution is. It is not a correctness guarantee. Exploratory Pi-Bifrost evaluation found stable judgments for clear, bounded prompts, but current criteria also produced high-confidence under-routing for some mechanically small, high-consequence tasks. Treat tier criteria as versioned policy: keep fallback enabled, pin the evaluated Jev version, and test criteria against representative locked cases before relying on thresholds.
+Confidence measures how concentrated Jev's returned distribution is. It is not a correctness guarantee. Exploratory Pi-Bifrost evaluation found stable judgments for clear, bounded prompts, but current criteria also produced high-confidence under-routing for some tasks that required small changes but had high consequences. Treat tier criteria as versioned policy: keep fallback enabled, pin the evaluated Jev version, and test criteria against representative locked cases before relying on thresholds.
 
 TypeSafe/Jev uses a fixed hosted endpoint. For a local, self-hosted, or OpenRouter-compatible OpenAI endpoint, use the prompt backend with `classifier.endpoint` and set `classifier.model` to that endpoint's model ID.
 
@@ -96,7 +96,7 @@ Or configure it in `.pi/bifrost.json`:
 
 ## Pi-native classifier
 
-The `pi-native` backend calls Pi's native classification API. Pi resolves the TypeSafe credential and classifier model. Set up TypeSafe through Pi's `/login` command, or set `TYPESAFE_API_KEY` in your environment. Select `pi-native` in `/bifrost classifier` or set it in `.pi/bifrost.json`. The `pi-native` picker entry appears only when the host exposes classification support (`classify()`).
+The `pi-native` backend calls Pi's native classification API. Pi resolves the selected provider's credentials and classifier model. Set up the provider through Pi's `/login` command or its environment variable. Select `pi-native` in `/bifrost classifier` or set it in `.pi/bifrost.json`. The `pi-native` picker entry appears only when the host exposes classification support (`classify()`).
 
 ```json
 {
@@ -115,7 +115,7 @@ The `pi-native` backend calls Pi's native classification API. Pi resolves the Ty
 }
 ```
 
-You can omit `classifier.piNative.model`. Pi then uses the first available TypeSafe classifier model in its catalog. Bifrost skips its fuzzy classification cache in this mode because the catalog choice can change. Set a model id to enable that cache for Pi-native classification. If no model is available, Bifrost reports whether credentials or the catalog need attention. Set `fallback` to `prompt` and provide `classifier.model` to use a chat model after a direct-classifier miss. Set it to `regex` to skip that extra model call. The direct transport retries bounded errors within the classifier call and keeps the user turn intact.
+Select **Auto-pick** or omit `classifier.piNative.model` to use the first available classifier in Pi's catalog, across providers. The selected provider can change when availability or catalog order changes. Your prompt is sent to that provider. Existing configurations without a model can select a different provider after this update. Set a model id to keep a fixed provider and enable Bifrost's fuzzy classification cache. Bifrost skips that cache for Auto-pick because the catalog choice can change. If no model is available, check provider credentials and the catalog. Set `fallback` to `prompt` and provide `classifier.model` to use a chat model after a direct-classifier miss. Set it to `regex` to skip that extra model call. The direct transport retries bounded errors within the classifier call and keeps the user turn intact.
 
 See [the full example](../../examples/classifier-pi-native.json).
 
@@ -179,4 +179,4 @@ Direct-classifier metrics are content-free and local. With global debug enabled,
 
 Detailed traces contain bounded operational metadata. Raw prompts, request/response bodies, provider payloads, credentials, authorization headers, and external error text stay out of the log.
 
-Bifrost's separate classification cache may store normalized prompt words and selected tiers. Treat those terms as potentially sensitive. Set `cache.enabled` to `false` to stop cache use. Saved entries remain until `/bifrost cache clear`; see [the local cache](reliability-and-cache.md#local-classification-cache). The selected generation provider receives the prompt.
+Bifrost's separate classification cache may store normalized prompt words and selected tiers. Treat those terms as sensitive. Set `cache.enabled` to `false` to stop cache use. Saved entries remain until `/bifrost cache clear`; see [the local cache](reliability-and-cache.md#local-classification-cache). The selected generation provider receives the prompt.

@@ -24,6 +24,8 @@ import {
   getAgentDir,
   type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
+import { type SelectItem } from "@earendil-works/pi-tui";
+import { searchableSelect } from "./ui/searchable-select.ts";
 import { createHash } from "node:crypto";
 import { initClassifierSummary, initSavePreviewLines, initSaveSummary, initSummaryPanel } from "./ui/init-save-summary.ts";
 import { classifierStatusPanel, type ClassifierBackendFacts, type ClassifierStatusFacts } from "./ui/classifier-status.ts";
@@ -2758,7 +2760,7 @@ export function buildClassifierTestReport(input: {
         (backend === CLASSIFIER_BACKEND_IDS.typesafe
           ? (classifier?.typesafe?.model ?? TYPE_SAFE_MODEL)
           : backend === CLASSIFIER_BACKEND_IDS.piNative
-            ? (classifier?.piNative?.model ?? "catalog default")
+            ? (classifier?.piNative?.model ?? "auto-pick")
             : configuredModel));
   const finalResult = result.kind === "unclassified" ? "unclassified" : result.tier;
   const finalSource = result.kind === "classified" ? result.source : result.kind;
@@ -3890,7 +3892,7 @@ function classifierStatusFacts(state: BifrostState, ctx: ExtensionContext): Clas
         }
       : backend === CLASSIFIER_BACKEND_IDS.piNative
         ? {
-            model: classifier?.piNative?.model ?? "catalog default",
+            model: classifier?.piNative?.model ?? "auto-pick",
             minConfidence,
             fallback,
             fallbackModel,
@@ -4395,6 +4397,20 @@ function persistBootstrapConfig(
   return true;
 }
 
+async function selectPiNativeClassifierModel(
+  ctx: ExtensionContext,
+  models: SelectItem[],
+): Promise<string | undefined> {
+  return searchableSelect(ctx, {
+    title: "Select classifier model",
+    warning: "Auto-pick sends prompts to first available classifier; availability/order can change which provider receives them.",
+    placeholder: "Search classifier models",
+    noMatch: "No matching models",
+    selectedLabel: "Selected model",
+    items: models,
+  });
+}
+
 async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState): Promise<void> {
   if (!ctx.hasUI) {
     log(ctx, "Choose classifier backend in Pi UI: prompt, typesafe, or pi-native", "warning");
@@ -4416,7 +4432,7 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
   ];
   if (piClassificationSupported(ctx.modelRegistry)) {
     backendOptions.push(
-      `${CLASSIFIER_BACKEND_IDS.piNative} — use Pi native classify (requires Pi TypeSafe auth)`,
+      `${CLASSIFIER_BACKEND_IDS.piNative} — use Pi native classify (requires provider credentials)`,
     );
   }
   const selected = await ctx.ui.select("Classifier backend", backendOptions);
@@ -4447,31 +4463,32 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
   }
   let selectedPiNativeModel: string | null | undefined;
   if (backend === CLASSIFIER_BACKEND_IDS.piNative) {
-    let catalogModels: string[] = [];
+    let catalogModels: string[] | undefined;
     try {
-      catalogModels = (await ctx.modelRegistry.getAvailableOfType("classifier", "typesafe")).map(
+      catalogModels = (await ctx.modelRegistry.getAvailableOfType("classifier")).map(
         (model) => `${model.provider}/${model.id}`,
       );
     } catch {
       log(
         ctx,
-        "Pi classifier catalog unavailable; choose catalog default and check credentials before use.",
+        "Pi classifier catalog could not be loaded; Auto-pick availability is unknown. Restore catalog access and retry /bifrost classifier.",
         "warning",
       );
     }
-    if (catalogModels.length === 0) {
+    if (catalogModels?.length === 0) {
       log(
         ctx,
-        `No TypeSafe classifier available now; run /login or set ${TYPE_SAFE_API_KEY_ENV} before use.`,
+        "Pi classifier catalog loaded but has no available models; sign in or check provider access.",
         "warning",
       );
     }
-    const picked = await ctx.ui.select("Pi native classifier model", [
-      "Catalog default",
-      ...catalogModels,
-    ]);
-    if (!picked) return;
-    selectedPiNativeModel = picked === "Catalog default" ? null : picked;
+    const options: SelectItem[] = [
+      { value: "", label: "Auto-pick", description: "Use first available classifier" },
+      ...(catalogModels ?? []).map((model) => ({ value: model, label: model })),
+    ];
+    const picked = await selectPiNativeClassifierModel(ctx, options);
+    if (picked === undefined) return;
+    selectedPiNativeModel = picked || null;
   }
   const path = join(process.cwd(), CONFIG_DIR_NAME, "bifrost.json");
   let current: Record<string, unknown> = {};

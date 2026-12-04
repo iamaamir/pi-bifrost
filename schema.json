@@ -226,7 +226,7 @@
         "piNative": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Pi-native classifier settings. Omit model to use the first available TypeSafe classifier model in Pi's catalog.",
+          "description": "Pi-native classifier settings. Omit model to use the first available classifier across providers in Pi's catalog. The selected provider can change.",
           "properties": {
             "description": { "type": "string", "description": "Optional inline note. Metadata only." },
             "model": { "type": "string", "description": "Classifier model in provider/id form, for example typesafe/jev-latest." },

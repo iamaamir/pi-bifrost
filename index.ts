@@ -566,7 +566,7 @@ function buildPipeline(
         const model = { provider: providerModel.provider, id: providerModel.id } as Model<Api>;
         await recordProviderClassifierFailure(model, undefined, undefined, errorText);
       },
-      credentialMissing: () => piNativeCredentialMissing(
+      credentialMissing: () => config.classifier?.piNative?.model?.startsWith("typesafe/") === true && piNativeCredentialMissing(
         (providerId) => ctx.modelRegistry.getProviderAuthStatus(providerId),
         resolveTypeSafeApiKey().source !== "missing",
       ),
