@@ -160,7 +160,14 @@ it("escapes Unicode line separators without confusing literal escapes", () => {
   const state = createDimoutObservations(() => 1000);
   const ctx = context({}, "session");
   const keys = ["q/a\u2028b", "q/a\u2029b", "q/a\\u{2028}b", "q/a\\u{2029}b"];
-  state.update(ctx, 1, "routine", pressure(1, 100_000, keys), authorized);
+  const projection = pressure(1, 100_000, keys);
+  assert.ok(projection.status === "would_prefer" && projection.evidence);
+  state.update(ctx, 1, "routine", { ...projection, evidence: {
+    ...projection.evidence, triggeringWindowIds: ["day\u2028night", "week\u001b[31m", "day\\u{2028}night"],
+  } }, authorized);
+  assert.deepEqual(state.inspect(ctx, 1).observations[0]?.evidence?.triggeringWindowIds, [
+    "day\\u{2028}night", "week\\u{1b}[31m", "day\\u{5c}u{2028}night",
+  ]);
   assert.deepEqual(state.inspect(ctx, 1).observations[0]?.alternativeIds, [
     "q/a\\u{2028}b", "q/a\\u{2029}b", "q/a\\u{5c}u{2028}b", "q/a\\u{5c}u{2029}b",
   ]);

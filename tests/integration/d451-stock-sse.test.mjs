@@ -66,7 +66,7 @@ async function fixture(t, settings = {}) {
     // Native auth lookup must see only fixture credentials, never developer environment.
     process.env = { PATH: oldEnv.PATH, HOME: join(scratch, 'home'), PI_CODING_AGENT_DIR: agentDir,
         PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1',
-        ...Object.fromEntries(['D451_UNSUPPORTED_ORIGIN', 'D451_DISTINCT_HOST', 'D451_HOST_MODULE', 'D451_SCOPE', 'D451_DUPLICATE_CAPABILITY'].filter(key => oldEnv[key]).map(key => [key, oldEnv[key]])) };
+        ...Object.fromEntries(['D451_UNSUPPORTED_ORIGIN', 'D451_DISTINCT_HOST', 'D451_HOST_MODULE', 'D451_SCOPE', 'D451_DUPLICATE_CAPABILITY', 'D451_ABSENT_CAPABILITY'].filter(key => oldEnv[key]).map(key => [key, oldEnv[key]])) };
     process.chdir(cwd);
     const requests = [], hooks = [], operations = [];
     const cliRunner = createOwnedRunner({ defaultTimeoutMs: 30_000 });
