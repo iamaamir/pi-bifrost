@@ -13,7 +13,6 @@ const DESCENDANT_CLI = join(__dirname, "child-auto-descendant-cli.mjs");
 const PIPE_RACE_CLI = join(__dirname, "child-auto-pipe-race-descendant-cli.mjs");
 const NORMAL_CLOSE_CLI = join(__dirname, "child-auto-normal-close-cli.mjs");
 const RUNNER_WORKER = join(__dirname, "child-auto-runner-worker.mjs");
-const FAKE_SERVER = join(ROOT, "scripts", "fake-provider-server.mjs");
 const OUTBOUND_GUARD = join(ROOT, "scripts", "test-outbound-guard.cjs");
 const CREDENTIALS = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "HF_TOKEN", "HUGGINGFACE_HUB_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"];
 
@@ -251,11 +250,6 @@ function runGuardProbe({ command, args, cwd, env, windowMs = 30_000, graceMs = 1
   });
 }
 
-function startFakeServer() {
-  const child = spawnOwned("node", [FAKE_SERVER], { stdio: ["ignore", "pipe", "ignore"] });
-  return waitForFakeReady(child).then(({ port }) => ({ child, port }));
-}
-
 async function readStats(port) {
   const response = await fetch(`http://127.0.0.1:${port}/_stats`);
   return response.json();
@@ -436,10 +430,10 @@ function runPi({ home, work, model, prompt, child, command = PI, args, windowMs 
 // and the same callers. No behaviour lives here that the tests do not use.
 export {
   ROOT, PI, EXTENSION, DESCENDANT_CLI, PIPE_RACE_CLI, NORMAL_CLOSE_CLI, RUNNER_WORKER,
-  FAKE_SERVER, OUTBOUND_GUARD, CREDENTIALS,
+  OUTBOUND_GUARD, CREDENTIALS,
   CLOSE_WAIT_MS, DESCENDANT_GRACE_MS, DESCENDANT_CLEANUP_MS,
   spawnOwned, closeTracking, waitForObservedClose, terminateOwnedGroup, stopChild,
   cleanupFailure, detachOwnedHandles, forceCleanupFailure, setOwnedGroupSignalDenial,
   writeFixture, runPi, alternatePort, assertAlternatePortStaysLegalAndDistinct,
-  waitForFakeReady, startFakeServer, setFakePort, readStats, runGuardProbe, withBound,
+  waitForFakeReady, setFakePort, readStats, runGuardProbe, withBound,
 };
