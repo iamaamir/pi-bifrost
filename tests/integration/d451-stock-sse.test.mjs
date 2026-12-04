@@ -123,7 +123,7 @@ async function fixture(t, settings = {}) {
     await import('../../scripts/test-outbound-guard.cjs');
     const { default: bifrost, d451Evidence } = await import(pathToFileURL(copiedHost).href);
     // One fixture per process: existing fence retains this exact loopback origin.
-    writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { 'openai-codex': { baseUrl: origin, api: 'openai-codex-responses', apiKey: token, models: [{ id: 'gpt-5.1-codex-mini', reasoning: false, promptCache: { short: 11 }, cost: { input: 10000, output: 0, cacheRead: 0, cacheWrite: 0 } }, { id: 'classifier', reasoning: false }] }, other: { baseUrl: origin, api: 'openai-codex-responses', apiKey: token, models: [{ id: 'alternative', reasoning: false }] } } }));
+    writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: { 'openai-codex': { baseUrl: origin, api: 'openai-codex-responses', apiKey: token, models: [{ id: 'gpt-5.1-codex-mini', reasoning: false, promptCache: { short: 11 }, cost: { input: 10000, output: 0, cacheRead: 0, cacheWrite: 0 } }, { id: 'classifier', reasoning: false }, { id: 'same-scope-alternative', reasoning: false }] }, other: { baseUrl: origin, api: 'openai-codex-responses', apiKey: token, models: [{ id: 'alternative', reasoning: false }] } } }));
     writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ transport: 'sse', retry: { enabled: false, provider: { maxRetries: 1 } }, cacheWarming: 'off', compaction: { enabled: false, keepRecentTokens: 1, reserveTokens: 100 }, ...settings }));
     const scope = process.env.D451_SCOPE === 'model' ? { kind: 'model', model: 'openai-codex/gpt-5.1-codex-mini' } : process.env.D451_SCOPE === 'account' ? { kind: 'account', provider: 'openai-codex', accountRef: 'fixture', epoch: 'fixture' } : { kind: 'provider', provider: 'openai-codex' };
     writeFileSync(join(cwd, '.pi', 'bifrost.json'), JSON.stringify({ schemaVersion: 2, enabled: true, default: 'quick', models: { quick: ['openai-codex/gpt-5.1-codex-mini', 'other/alternative'] }, classifier: { enabled: true, backend: 'prompt', model: 'openai-codex/classifier', fallback: 'regex' }, cache: { enabled: false }, affinity: { mode: 'off' }, economics: { mode: 'observe', admission: [], scopes: { quota: scope }, sources: [], dimout: { tiers: { quick: { scopeRef: 'quota', alternatives: ['other/alternative'] } } } } }));
@@ -378,6 +378,17 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
     const beforePhysicalPreference = f.requests.length;
     await f.session.prompt('physical next decision prefers alternative');
     assert.equal(f.requests.slice(beforePhysicalPreference).at(-1).body.model, 'alternative', 'physical policy prefers outside provider on next decision');
+    await f.select('bifrost/auto');
+    policyConfig.models.quick = ['openai-codex/gpt-5.1-codex-mini', 'openai-codex/same-scope-alternative'];
+    policyConfig.economics.dimout.tiers.quick.alternatives = ['openai-codex/same-scope-alternative'];
+    policyConfig.economics.dimout.tiers.quick.allowSameScope = true;
+    writeFileSync(f.configPath, JSON.stringify(policyConfig));
+    await f.command('reload');
+    await f.session.prompt('seed same scope pressure');
+    assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['5h']);
+    const beforeSameScope = f.requests.length;
+    await f.session.prompt('prefer same scope alternative');
+    assert.equal(f.requests.slice(beforeSameScope).at(-1).body.model, 'same-scope-alternative');
     writeFileSync(f.configPath, unchangedConfig);
     await f.command('reload');
     f.setPolicy(() => ({}));

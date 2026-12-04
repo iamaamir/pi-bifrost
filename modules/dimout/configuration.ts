@@ -9,6 +9,7 @@ interface DimoutRule {
   readonly scopeRef: string;
   readonly windowId?: string;
   readonly alternatives: readonly string[];
+  readonly allowSameScope?: boolean;
   readonly remainingRatioAtOrBelow?: number;
   readonly minimumAuthority?: EconomicSource["authority"];
   readonly maxAgeMs?: number;
@@ -55,7 +56,7 @@ function validAuthority(value: unknown): value is EconomicSource["authority"] {
 
 function ruleRecord(raw: unknown): raw is Record<string, unknown> {
   return record(raw) && Object.keys(raw).every((key) => [
-    "scopeRef", "windowId", "alternatives", "remainingRatioAtOrBelow", "minimumAuthority", "maxAgeMs",
+    "scopeRef", "windowId", "alternatives", "allowSameScope", "remainingRatioAtOrBelow", "minimumAuthority", "maxAgeMs",
   ].includes(key));
 }
 
@@ -65,11 +66,12 @@ function validWindowId(value: unknown): value is string | undefined {
 
 function normalizeRule(raw: unknown, scopes: EconomicEvidencePolicy["scopes"]): NormalizedRule | undefined {
   if (!ruleRecord(raw)) return;
-  const { scopeRef, windowId, alternatives, remainingRatioAtOrBelow = 0.25, minimumAuthority = "declared", maxAgeMs } = raw;
+  const { scopeRef, windowId, alternatives, allowSameScope, remainingRatioAtOrBelow = 0.25, minimumAuthority = "declared", maxAgeMs } = raw;
   if (!boundedId(scopeRef, MAX_SCOPE_ALIASES) || !Object.hasOwn(scopes ?? {}, scopeRef) || !validWindowId(windowId)) return;
   const keys = normalizeAlternatives(alternatives);
+  if (allowSameScope !== undefined && typeof allowSameScope !== "boolean") return;
   if (!keys || !validThreshold(remainingRatioAtOrBelow) || !validAuthority(minimumAuthority) || !validMaxAge(maxAgeMs)) return;
-  return Object.freeze({ scopeRef, windowId, alternatives: keys, remainingRatioAtOrBelow, minimumAuthority, maxAgeMs });
+  return Object.freeze({ scopeRef, windowId, alternatives: keys, ...(allowSameScope === undefined ? {} : { allowSameScope }), remainingRatioAtOrBelow, minimumAuthority, maxAgeMs });
 }
 
 function normalizeActivation(raw: Record<string, unknown>, inherited: ReservePolicy["mode"]): Pick<DimoutPolicy, "enabled" | "mode" | "modeSource"> | undefined {
@@ -100,7 +102,7 @@ function normalizeRules(raw: unknown, scopes: EconomicEvidencePolicy["scopes"], 
   for (const name of names) {
     if (!boundedId(name) || (tiers && !Object.hasOwn(tiers, name))) return "tiers.*";
     const rule = normalizeRule(rules[name], scopes);
-    if (!rule) return "tiers.*.scopeRef/windowId/alternatives/remainingRatioAtOrBelow/minimumAuthority/maxAgeMs";
+    if (!rule) return "tiers.*.scopeRef/windowId/alternatives/allowSameScope/remainingRatioAtOrBelow/minimumAuthority/maxAgeMs";
     normalized[name] = rule;
   }
   return Object.freeze(normalized);

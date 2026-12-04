@@ -123,14 +123,14 @@ function assessWindow(input: Pick<PressureInput, "policy" | "snapshot" | "now">,
     fact.oldestObservedAt + (rule.maxAgeMs ?? 8.64e15) + 1) };
 }
 
-function scanPool(candidates: readonly DispatchScope[], alternatives: readonly string[], scope: EconomicScope) {
-  const allowed = new Set(alternatives);
+function scanPool(candidates: readonly DispatchScope[], rule: Rule, scope: EconomicScope) {
+  const allowed = new Set(rule.alternatives);
   const modelKeys: string[] = [];
   let pressured = false;
   for (const candidate of candidates) {
     const match = matchScope(scope, candidate, host);
     if (match === true) pressured = true;
-    if (match === false && allowed.delete(candidate.model)) modelKeys.push(candidate.model);
+    if ((match === false || (match === true && rule.allowSameScope === true)) && allowed.delete(candidate.model)) modelKeys.push(candidate.model);
   }
   return { pressured, modelKeys };
 }
@@ -147,7 +147,7 @@ export function projectDimout(input: PressureInput): DimoutProjection {
 }
 
 function projectSupportedScope(input: PressureInput, rule: Rule, scope: EconomicScope): DimoutProjection {
-  const { pressured, modelKeys } = scanPool(input.candidates, rule.alternatives, scope);
+  const { pressured, modelKeys } = scanPool(input.candidates, rule, scope);
   if (!pressured) return neutral("no_pressured_candidate");
   const assessment = assessDimoutRule(input, rule);
   if (!assessment.pressured.length) return neutral(assessment.reason as NeutralReason);

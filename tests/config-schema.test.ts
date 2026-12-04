@@ -575,7 +575,12 @@ it("D451 config schema accepts omitted or exact selector but rejects a new selec
     scopes: { quota: { kind: "provider" as const, provider: "p" } }, sources: [], dimout: { tiers: { general: rule } } } };
   assert.deepEqual(validateEffectiveConfigStructure(config), []);
   assert.equal(validateConfig(config).filter(issue => issue.severity === "error").length, 0);
-  for (const extra of [{ windowIds: ["weekly"] }, { windowId: ["weekly"] }, { windowId: "" }, { windowId: null }]) {
+  for (const allowSameScope of [true, false]) {
+    const candidate = { ...config, economics: { ...config.economics, dimout: { tiers: { general: { ...rule, allowSameScope } } } } };
+    assert.deepEqual(validateEffectiveConfigStructure(candidate), []);
+    assert.equal(validateConfig(candidate).filter(issue => issue.severity === "error").length, 0);
+  }
+  for (const extra of [{ allowSameScope: "true" }, { allowSameScope: null }, { windowIds: ["weekly"] }, { windowId: ["weekly"] }, { windowId: "" }, { windowId: null }]) {
     assert.ok(validateEffectiveConfigStructure({ ...config, economics: { ...config.economics, dimout: { tiers: { general: { ...rule, ...extra } } } } }).length);
   }
 });

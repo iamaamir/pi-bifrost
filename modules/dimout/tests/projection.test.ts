@@ -16,9 +16,9 @@ const candidates = [
   { model: "q/y", provider: "q" }, { model: "q/x", provider: "q" },
 ];
 
-function evaluate({ reverse, maxAgeMs, now, remaining = 0.25, mode = "policy" }: { reverse?: boolean; maxAgeMs?: number; now: number; remaining?: number; mode?: ReservePolicy["mode"] }) {
+function evaluate({ reverse, maxAgeMs, now, remaining = 0.25, mode = "policy", allowSameScope }: { reverse?: boolean; maxAgeMs?: number; now: number; remaining?: number; mode?: ReservePolicy["mode"]; allowSameScope?: boolean }) {
   const effectivePolicy = { ...policy, mode };
-  const rule = { scopeRef: "premium", windowId: "weekly", alternatives: ["q/x", "p/b", "q/y"], maxAgeMs };
+  const rule = { scopeRef: "premium", windowId: "weekly", alternatives: ["q/x", "p/b", "q/y"], maxAgeMs, allowSameScope };
   const parsed = inspectDimoutConfig({ tiers: { routine: rule } }, effectivePolicy);
   assert.equal(parsed.valid, true);
   let snapshot = emptyEconomicSnapshot();
@@ -44,6 +44,20 @@ it("requires every equivalent winning fact to pass age and includes threshold eq
   }
   assert.deepEqual(evaluate({ now: 120, remaining: 0.251 }), { status: "neutral", reason: "above_threshold" });
   assert.deepEqual(evaluate({ now: 180 }), { status: "neutral", reason: "stale_fact" });
+});
+
+it("permits explicitly listed same-scope alternatives only with opt-in", () => {
+  assert.deepEqual(evaluate({ now: 120, allowSameScope: true }), {
+    status: "preferred", reason: "pressure_reached", modelKeys: ["p/b", "q/y", "q/x"],
+  });
+  assert.deepEqual(evaluate({ now: 120, allowSameScope: false }), {
+    status: "preferred", reason: "pressure_reached", modelKeys: ["q/y", "q/x"],
+  });
+  const observed = evaluate({ now: 120, mode: "observe", allowSameScope: true });
+  assert.ok(observed.status === "would_prefer");
+  assert.deepEqual(observed.modelKeys, ["p/b", "q/y", "q/x"]);
+  assert.deepEqual(evaluate({ now: 120, remaining: 0.26, allowSameScope: true }), { status: "neutral", reason: "above_threshold" });
+  assert.deepEqual(evaluate({ now: 180, allowSameScope: true }), { status: "neutral", reason: "stale_fact" });
 });
 
 it("attaches exact observed pressure evidence with an exclusive age/reset deadline", () => {

@@ -136,7 +136,10 @@ A pressure-only configuration can use `admission: []`.
 ### Dimout
 
 Use `economics.dimout.tiers[tier]` with `scopeRef` and exact `alternatives`
-from that tier. Omit `windowId` to consider all applicable verified windows.
+from that tier. By default alternatives must be outside the monitored scope.
+For an explicit same-scope preference, such as switching between Codex models
+under provider allowance pressure, set `allowSameScope: true` on the tier rule.
+Do not add another provider or claim reduced consumption. Omit `windowId` to consider all applicable verified windows.
 Set it only for an exact window selection. The defaults are enabled, threshold
 `remainingRatioAtOrBelow: 0.25` and `minimumAuthority: "declared"`; omit these
 unless the user needs different values. Optional `maxAgeMs` limits observation
