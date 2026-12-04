@@ -104,6 +104,11 @@ function interruptedGate(signal) {
   return { status: signal.reason === "SIGINT" ? 130 : 143, stdout: "", stderr: `Gate skipped after ${signal.reason}.` };
 }
 
+function verificationError(signal, error) {
+  if (signal?.aborted) return `Verification stopped after ${signal.reason}.`;
+  return error;
+}
+
 function executeGate(root, script, signal) {
   if (signal?.aborted) return Promise.resolve(interruptedGate(signal));
   const stdout = captureStream();
@@ -302,7 +307,7 @@ export async function runVerification({
     error = cause instanceof Error ? cause.message : String(cause);
   }
 
-  if (signal?.aborted) error = `Verification stopped after ${signal.reason}.`;
+  error = verificationError(signal, error);
   const sourceHashAtEnd = sourceHash(root);
   const headShaAtEnd = git(root, ["rev-parse", "HEAD"]);
   const workingTreeCleanAtEnd = workingTreeClean(root);
