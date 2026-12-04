@@ -56,6 +56,7 @@ function escapeEvidence(evidence: DimoutObservationEvidence): DimoutObservationE
     windowId: escapeId(evidence.windowId),
     periodId: escapeId(evidence.periodId),
     sourceId: escapeId(evidence.sourceId),
+    ...(evidence.triggeringWindowIds ? { triggeringWindowIds: evidence.triggeringWindowIds.map((id) => escapeId(id)) } : {}),
   };
 }
 

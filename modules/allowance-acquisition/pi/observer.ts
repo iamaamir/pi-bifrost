@@ -64,10 +64,12 @@ function finishOperation(operation: Operation, event: TurnEndEvent, ctx: Extensi
   const host = operation.host.get(capability);
   if (host === "fault") return { reason: "allowance.observer_fault", provider };
   if (host !== "supported") return { reason: "allowance.unsupported_host", provider };
-  const headers = copyHeaders(operation.headers ?? {}, capability.headerNames);
-  const reason = capability.qualify({ ...operation, headers }, event, ctx);
-  if (reason) return { reason, provider };
-  return settledObservation(capability, headers, operation.receivedAt, { provider, model: `${provider}/${message.model}` });
+  try {
+    const headers = copyHeaders(operation.headers ?? {}, capability.headerNames);
+    const reason = capability.qualify({ ...operation, headers }, event, ctx);
+    if (reason) return { reason, provider };
+    return settledObservation(capability, headers, operation.receivedAt, { provider, model: `${provider}/${message.model}` });
+  } catch { return { reason: "allowance.observer_fault", provider }; }
 }
 
 /** Settlement proves ownership, not freshness. Decode at receipt; discard elapsed windows. */

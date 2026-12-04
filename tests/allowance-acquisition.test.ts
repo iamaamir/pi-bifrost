@@ -117,6 +117,19 @@ it("second capability cannot use foreign headers, unsupported host, ambiguous re
   assert.deepEqual(result.windows, []);
 });
 
+it("qualification faults replace only the settled provider diagnostic", () => {
+  const faulty = { ...fixtureCapability, qualify() { throw new Error("qualification fault"); } };
+  const result = collect(faulty, { "x-fixture-day": "0.1" });
+  assert.deepEqual(result, { reason: "allowance.observer_fault", provider: "fixture-beta" });
+  assert.ok(result && "reason" in result);
+  const dimout = policies();
+  const initial = describeAllowanceScopes(base, dimout, [], (provider) => provider === "fixture-beta");
+  const prior = recordAllowanceAttempt(base, dimout, initial, "allowance.metadata_unavailable", "fixture-beta");
+  const next = recordAllowanceAttempt(base, dimout, prior, result.reason, result.provider);
+  assert.equal(next.find((item) => item.scopeRef === "beta")?.code, "allowance.observer_fault");
+  assert.equal(next.find((item) => item.scopeRef === "codex")?.code, "allowance.scope_unsupported");
+});
+
 it("acquisition configuration diagnostics distinguish unsupported scope, mixed consumers and authored order from unknown evidence", () => {
   const supports = (provider: string) => provider === "fixture-beta";
   assert.equal(runtimeAllowanceScopeBlocker(base, "beta", supports), undefined);

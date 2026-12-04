@@ -126,7 +126,7 @@ async function fixture(t, settings = {}) {
     const observer = pi => {
         pi.on('after_provider_response', e => { if (responseFault)
             Object.defineProperty(e.headers, 'x-codex-primary-used-percent', { get() { throw Error('injected observer metadata fault'); } }); });
-        bifrost({ ...pi, registerCommand(name, definition) { if (name === 'bifrost')
+        bifrost({ ...pi, ...(process.env.D451_ABSENT_CAPABILITY ? { getSettings: undefined } : {}), registerCommand(name, definition) { if (name === 'bifrost')
                 command = definition; return pi.registerCommand(name, definition); } });
         pi.on('session_start', (_e, ctx) => { context = ctx; });
         pi.on('turn_start', (_e, ctx) => { context = ctx; });
@@ -180,6 +180,14 @@ if (!unsupportedCase()) {
         assert.equal(result.status, 0, result.stdout + result.stderr);
         assert.match(result.stdout, /D451_CONSTRUCTION_FAULT physical Auto manual/);
     });
+    it('rejects an otherwise qualified provider when the host capability is absent', () => {
+        const result = spawnSync(process.execPath, ['--test', '--experimental-strip-types', '--test-name-pattern=^D451 stock', fileURLToPath(import.meta.url)], {
+            env: { PATH: process.env.PATH, HOME: '/tmp/451-empty', PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', D451_ABSENT_CAPABILITY: '1' },
+            encoding: 'utf8', timeout: 60000, maxBuffer: 1024 * 1024,
+        });
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.match(result.stdout, /D451_ABSENT_CAPABILITY qualified scope/);
+    });
     it('rejects a separately executing native host even while extension dependencies remain pinned', () => {
         const result = spawnSync(process.execPath, ['--test', '--experimental-strip-types', '--test-name-pattern=^D451 stock', fileURLToPath(import.meta.url)], {
             env: { PATH: process.env.PATH, HOME: '/tmp/451-empty', PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1', D451_DISTINCT_HOST: '1' },
@@ -191,7 +199,7 @@ if (!unsupportedCase()) {
 }
 
 function unsupportedCase() {
-    return ['D451_UNSUPPORTED_ORIGIN', 'D451_DISTINCT_HOST', 'D451_HOST_MODULE', 'D451_SCOPE', 'D451_DUPLICATE_CAPABILITY'].some(name => Boolean(process.env[name]));
+    return ['D451_UNSUPPORTED_ORIGIN', 'D451_DISTINCT_HOST', 'D451_HOST_MODULE', 'D451_SCOPE', 'D451_DUPLICATE_CAPABILITY', 'D451_ABSENT_CAPABILITY'].some(name => Boolean(process.env[name]));
 }
 
 async function assertConstructionFault(f) {
@@ -245,6 +253,12 @@ async function assertUnsupported(f) {
         assert.equal(evidence(f, f.operations.at(-1)).success, true, 'distinct host foreground succeeds without automatic publication');
         assert.equal(report.economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.unsupported_host');
         assert.equal(report.economics.diagnostics.find(x => x.code === 'allowance.unsupported_host')?.scope, 'quota');
+    }
+    if (process.env.D451_ABSENT_CAPABILITY) {
+        assert.equal(f.requests.filter(x => x.kind === 'generation').length, 1);
+        assert.equal(accepts(evidence(f, f.operations.at(-1))), true, 'native foreground succeeds with valid allowance headers');
+        assert.equal(report.economics.diagnostics.find(x => x.code === 'allowance.unsupported_host')?.scope, 'quota');
+        console.log('D451_ABSENT_CAPABILITY qualified scope');
     }
     console.log('R2_UNSUPPORTED', process.env.D451_SCOPE || (process.env.D451_UNSUPPORTED_ORIGIN ? 'origin' : 'version'));
 }
@@ -582,6 +596,7 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
     assert.equal((await f.inspect()).economics.sources.length, 0, 'replacement session starts without prior automatic evidence');
     f.setPolicy(() => ({ headers: { 'x-codex-primary-used-percent': '87' } }));
     await f.session.prompt('replacement session stays independent');
+    assert.equal((await f.inspect()).economics.sources.length, 1, 'replacement session registers its own automatic source');
     assert.ok(Math.abs(f.windows.find(x => x.id === '5h').remaining - 0.13) < 1e-9, 'replacement session publishes its own balance');
     const replacement = evidence(f, f.operations.at(-1));
     assert.equal(accepts(replacement), true);

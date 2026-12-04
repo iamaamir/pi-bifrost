@@ -1193,10 +1193,15 @@ def configure_codex_capture(workspace: Path, agent_dir: Path, port: int, *, fore
 
 
 def allowance_capture_frame(log_path: Path, size: tuple[int, int], name: str, required: tuple[str, ...], cancel: threading.Event) -> str:
-    wait_stable(log_path, cancel=cancel)
-    screen = Screen(*size)
-    screen.parse(log_path.read_text(errors="ignore"))
-    text = " ".join(" ".join(screen.lines()).split())
+    deadline = time.monotonic() + 8.0
+    while True:
+        check_cancel(cancel)
+        screen = Screen(*size)
+        screen.parse(log_path.read_text(errors="ignore"))
+        text = " ".join(" ".join(screen.lines()).split())
+        if all(value in text for value in required) or time.monotonic() >= deadline:
+            break
+        pause(cancel, 0.1)
     for value in required:
         if value not in text:
             raise AssertionError(f"{name}: missing {value!r}: {text}")
