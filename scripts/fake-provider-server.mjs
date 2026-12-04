@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import http from "node:http";
 import { createHash } from "node:crypto";
+import { zstdDecompressSync } from "node:zlib";
+import { codexSse } from "../tests/fixtures/codex-allowance-host.mjs";
 
 const port = Number(process.env.PORT ?? 0);
 const attempts = new Map();
@@ -186,7 +188,38 @@ function simpleFixture(response, model, payload, generationAttempt) {
   return false;
 }
 
-const server = http.createServer((request, response) => {
+// A fresh provider per capture: two absent samples, one qualified pressure
+// sample, then absent metadata again. The last sample must not withdraw facts.
+function codexAllowanceFixture(request, response) {
+  const chunks = [];
+  request.on("data", chunk => chunks.push(chunk));
+  request.on("end", () => {
+    let payload;
+    try {
+      const raw = Buffer.concat(chunks);
+      payload = JSON.parse((request.headers["content-encoding"] === "zstd" ? zstdDecompressSync(raw) : raw).toString());
+      if (typeof payload?.model !== "string") throw new Error("Missing model");
+    } catch {
+      json(response, 400, { error: "Invalid Codex fixture request" });
+      return;
+    }
+    const model = payload.model;
+    const attempt = (attempts.get(model) ?? 0) + 1;
+    attempts.set(model, attempt);
+    const entry = { provider: "openai-codex", model, attempt, kind: "generation", completed: false };
+    stats.push(entry);
+    response.on("finish", () => { entry.completed = true; });
+    const headers = attempt === 3 ? {
+      "x-codex-primary-used-percent": "80",
+      "x-codex-primary-window-minutes": "300",
+      "x-codex-primary-reset-at": String(Math.floor(Date.now() / 1000) + 300),
+    } : {};
+    response.writeHead(200, { "content-type": "text/event-stream", ...headers });
+    codexSse(response, "fixture allowance answer " + attempt, "resp_" + attempt);
+  });
+}
+
+function handleFixtureRequest(request, response) {
   response.on("error", () => {});
   request.on("error", () => {});
   if (request.method === "POST" && request.url?.startsWith("/_probe-gate/")) {
@@ -333,6 +366,11 @@ const server = http.createServer((request, response) => {
     if (simpleFixture(response, model, payload, generationAttempt)) return;
     return sse(response, defaultGenerationReply(provider, userMessages.at(-1)));
   });
+}
+
+const server = http.createServer((request, response) => {
+  if (request.method === "POST" && ["/codex/responses", "/responses"].includes(request.url)) return codexAllowanceFixture(request, response);
+  return handleFixtureRequest(request, response);
 });
 
 server.listen(port, "127.0.0.1", () => {

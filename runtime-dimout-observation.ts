@@ -1,6 +1,8 @@
 import type { ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import type { DimoutObservationEvidence, DimoutProjection } from "./modules/dimout/projection.ts";
+import { assessDimoutRule, type DimoutFactAssessment, type DimoutObservationEvidence, type DimoutProjection } from "./modules/dimout/projection.ts";
+import type { EconomicSnapshot, ReservePolicy } from "./modules/economics/contracts.ts";
 import { dimoutWidgetLines } from "./ui/dimout-observation.ts";
+import { dimoutReasonText, escapeDimoutId as escapeId } from "./ui/dimout-diagnostics.ts";
 import { MAX_DIMOUT_RULES, type DimoutPolicy } from "./modules/dimout/configuration.ts";
 
 const WIDGET = "bifrost-dimout";
@@ -22,16 +24,23 @@ type Latest = {
 export interface DimoutObservationReport {
   readonly state: "not_evaluated" | "evaluated";
   readonly total: number;
+  readonly rules?: readonly { tier: string; scopeRef?: string; state: DimoutFactAssessment["state"]; reason: string; acquisitionReason?: string; windowIds: readonly string[]; triggeringWindowIds?: readonly string[] }[];
   readonly observations: readonly (Latest & { readonly validity: "within_evidence_deadline" | "expired_or_unverified" })[];
 }
 
 type SessionContext = Pick<ExtensionContext, "sessionManager">;
 type ObservationContext = Pick<ExtensionContext, "sessionManager" | "mode" | "hasUI" | "ui">;
 
+function isActionableAcquisitionLimit(reason: string): boolean {
+  return reason.startsWith("allowance.unsupported_") ||
+    ["allowance.scope_unsupported", "allowance.scope_mixed_consumers", "allowance.scope_explicit_source_order", "allowance.scope_source_capacity"].includes(reason);
+}
+
 const EMPTY_REPORT: DimoutObservationReport = { state: "not_evaluated", total: 0, observations: [] };
 
 type TierState = { latest: Latest; episode?: string };
-type SessionState = { id: string; generation: number; tiers: Map<string, TierState> };
+type RuleAvailability = { tier: string; state: DimoutFactAssessment["state"]; reason: string; windowIds: readonly string[]; noticeLevel: 0 | 1 | 2 };
+type SessionState = { id: string; generation: number; tiers: Map<string, TierState>; rules: Map<string, RuleAvailability> };
 type Slot = {
   ui: ExtensionUIContext;
   tier: string;
@@ -39,12 +48,6 @@ type Slot = {
   timer?: ReturnType<typeof setTimeout>;
 };
 
-function escapeId(value: string, max = 256): string {
-  const bounded = value.length > max ? value.slice(0, max - 1) + "…" : value;
-  // Escape rather than replace unsafe characters; distinct canonical IDs
-  // must remain distinguishable in the bounded agent report.
-  return bounded.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
-}
 
 function escapeEvidence(evidence: DimoutObservationEvidence): DimoutObservationEvidence {
   return {
@@ -53,6 +56,7 @@ function escapeEvidence(evidence: DimoutObservationEvidence): DimoutObservationE
     windowId: escapeId(evidence.windowId),
     periodId: escapeId(evidence.periodId),
     sourceId: escapeId(evidence.sourceId),
+    ...(evidence.triggeringWindowIds ? { triggeringWindowIds: evidence.triggeringWindowIds.map((id) => escapeId(id)) } : {}),
   };
 }
 
@@ -61,6 +65,10 @@ function presentationKey(record: Latest): string {
   return JSON.stringify([record.alternativeCount, record.alternativeIds, evidence?.ratio,
     evidence?.threshold, evidence?.scopeRef, evidence?.windowId, evidence?.sourceId,
     evidence?.authority, evidence?.revision]);
+}
+
+function pressureEpisode(evidence: DimoutObservationEvidence): string {
+  return evidence.triggeringWindowIds ? "any-window-pressure" : JSON.stringify([evidence.periodId, evidence.periodSequence]);
 }
 
 // Escape identifiers at the read boundary; retain canonical identities in state.
@@ -119,7 +127,7 @@ export function createDimoutObservations(now = Date.now) {
     const previous = sessions.get(manager);
     if (previous?.id === id && previous.generation === generation) return previous;
     reset(manager);
-    const next = { id, generation, tiers: new Map<string, TierState>() };
+    const next = { id, generation, tiers: new Map<string, TierState>(), rules: new Map<string, RuleAvailability>() };
     sessions.set(manager, next);
     return next;
   }
@@ -179,7 +187,7 @@ export function createDimoutObservations(now = Date.now) {
       return;
     }
 
-    const episode = JSON.stringify([evidence.periodId, evidence.periodSequence]);
+    const episode = pressureEpisode(evidence);
     if (previous?.episode === episode) {
       // Changed evidence may close the widget, but never renew its lifetime.
       const slot = active.get(manager);
@@ -212,9 +220,45 @@ export function createDimoutObservations(now = Date.now) {
     } catch { /* Observations must not stop routing. */ }
   }
 
+  function assess(ctx: ObservationContext, generation: number, policy: ReservePolicy | undefined, snapshot: EconomicSnapshot | undefined, dimout: DimoutPolicy | undefined, acquisitionReason?: (scopeRef: string) => string | undefined): void {
+    try {
+      if (!policy || !snapshot || !dimout?.enabled) return;
+      const state = session(ctx.sessionManager, ctx.sessionManager.getSessionId(), generation);
+      const configured = new Set(Object.keys(dimout.tiers));
+      for (const tier of state.rules.keys()) if (!configured.has(tier)) state.rules.delete(tier);
+      for (const [tier, rule] of Object.entries(dimout.tiers).slice(0, MAX_DIMOUT_RULES)) {
+        const fact = assessDimoutRule({ policy, snapshot, now: now() }, rule);
+        assessTier(ctx, state, tier, fact, acquisitionReason?.(rule.scopeRef));
+      }
+    } catch { /* Evidence presentation grants no routing authority. */ }
+  }
+
+  function assessTier(ctx: ObservationContext, state: SessionState, tier: string, fact: DimoutFactAssessment, acquisitionReason?: string): void {
+    const prior = state.rules.get(tier);
+    const inactive = fact.state === "inactive";
+    const reason = inactive && fact.reason === "missing_fact" ? acquisitionReason ?? fact.reason : fact.reason;
+    const next: RuleAvailability = { tier, state: fact.state, reason, windowIds: fact.windowIds,
+      noticeLevel: inactive ? prior?.noticeLevel ?? 0 : 0 };
+    state.rules.set(tier, next);
+    notifyInactiveRule(ctx, next);
+    if (fact.state === "pressure") return;
+    hideTier(ctx.sessionManager, tier);
+    if (fact.state === "incomplete") return;
+    const record = state.tiers.get(tier);
+    if (record) record.episode = undefined;
+  }
+
+  function notifyInactiveRule(ctx: ObservationContext, rule: RuleAvailability): void {
+    if (rule.state !== "inactive" || !ctx.hasUI) return;
+    const level = isActionableAcquisitionLimit(rule.reason) ? 2 : 1;
+    if (rule.noticeLevel >= level) return;
+    // Consume before optional UI, including the one actionable update.
+    rule.noticeLevel = level;
+    try { ctx.ui.notify(`Dimout protection inactive for ${escapeId(rule.tier)}: ${dimoutReasonText(rule.reason)} Normal routing continues.`, "warning"); } catch { /* optional UI */ }
+  }
+
   function inspect(ctx: SessionContext, generation: number): DimoutObservationReport {
     try {
-      expire();
       const manager = ctx.sessionManager;
       const state = sessions.get(manager);
       if (state?.id !== manager.getSessionId() || state.generation !== generation) return EMPTY_REPORT;
@@ -223,10 +267,13 @@ export function createDimoutObservations(now = Date.now) {
       return {
         state: records.length ? "evaluated" : "not_evaluated",
         total: records.length,
+        ...(state.rules.size ? { rules: [...state.rules.values()].slice(0, MAX_DIMOUT_RULES).map(({ noticeLevel: _noticeLevel, ...rule }) => ({
+          ...rule, tier: escapeId(rule.tier), windowIds: rule.windowIds.map((id) => escapeId(id)),
+        })) } : {}),
         observations: records.slice(0, MAX_INSPECT_RECORDS).map((latest) => reportObservation(latest, time)),
       };
     } catch { return EMPTY_REPORT; }
   }
 
-  return { capture, update, inspect, hideAll, reset, resetAll };
+  return { capture, update, assess, inspect, hideAll, reset, resetAll };
 }

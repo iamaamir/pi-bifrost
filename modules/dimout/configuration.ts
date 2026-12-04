@@ -7,7 +7,7 @@ export const MAX_DIMOUT_ALTERNATIVES = 64;
 
 interface DimoutRule {
   readonly scopeRef: string;
-  readonly windowId: string;
+  readonly windowId?: string;
   readonly alternatives: readonly string[];
   readonly remainingRatioAtOrBelow?: number;
   readonly minimumAuthority?: EconomicSource["authority"];
@@ -59,10 +59,14 @@ function ruleRecord(raw: unknown): raw is Record<string, unknown> {
   ].includes(key));
 }
 
+function validWindowId(value: unknown): value is string | undefined {
+  return value === undefined || boundedId(value);
+}
+
 function normalizeRule(raw: unknown, scopes: EconomicEvidencePolicy["scopes"]): NormalizedRule | undefined {
   if (!ruleRecord(raw)) return;
   const { scopeRef, windowId, alternatives, remainingRatioAtOrBelow = 0.25, minimumAuthority = "declared", maxAgeMs } = raw;
-  if (!boundedId(scopeRef, MAX_SCOPE_ALIASES) || !Object.hasOwn(scopes ?? {}, scopeRef) || !boundedId(windowId)) return;
+  if (!boundedId(scopeRef, MAX_SCOPE_ALIASES) || !Object.hasOwn(scopes ?? {}, scopeRef) || !validWindowId(windowId)) return;
   const keys = normalizeAlternatives(alternatives);
   if (!keys || !validThreshold(remainingRatioAtOrBelow) || !validAuthority(minimumAuthority) || !validMaxAge(maxAgeMs)) return;
   return Object.freeze({ scopeRef, windowId, alternatives: keys, remainingRatioAtOrBelow, minimumAuthority, maxAgeMs });

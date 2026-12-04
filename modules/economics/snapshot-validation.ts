@@ -1,3 +1,4 @@
+import { effectiveWindowStamp, isRuntimeEconomicSignal, isRuntimeEconomicSource } from "./immutability.ts";
 import type { AllowanceWindow, EconomicDiagnostic, EconomicSignal, EconomicSnapshot, EconomicValidationResult, EconomicWindowWatermark, ReservePolicy } from "./contracts.ts";
 import { diagnostic, safeEpoch, safeRevision, boundedId, MAX_SCOPE_ALIASES } from "./validation-primitives.ts";
 import { MAX_WINDOWS_PER_ECONOMIC_SIGNAL, validateEconomicSignal } from "./observation-validation.ts";
@@ -23,7 +24,10 @@ function malformedWatermark(watermark: EconomicWindowWatermark): boolean {
 }
 
 function invalidWatermark(watermark: EconomicWindowWatermark, policy: EconomicEvidencePolicy): boolean {
-  return malformedWatermark(watermark) || !registeredWatermark(watermark, policy);
+  const conflict = (watermark as unknown as Record<string, unknown>).conflictedUntil;
+  return malformedWatermark(watermark) || !registeredWatermark(watermark, policy)
+    || (conflict !== undefined && (!safeEpoch(conflict)
+      || !policy.sources.some((source) => source.id === watermark.sourceId && isRuntimeEconomicSource(source))));
 }
 
 function validateWatermarks(snapshot: EconomicSnapshot, policy: EconomicEvidencePolicy): EconomicDiagnostic[] {
@@ -52,7 +56,7 @@ function matchingWatermark(signal: EconomicSignal, window: AllowanceWindow, wate
 function missingWatermark(signal: EconomicSignal, window: AllowanceWindow, watermarks: EconomicSnapshot["watermarks"]): boolean {
   const watermark = matchingWatermark(signal, window, watermarks);
   return !watermark || !window.period || watermark.periodId !== window.period.id
-    || watermark.periodSequence !== window.period.sequence || watermark.revision < signal.revision;
+    || watermark.periodSequence !== window.period.sequence || watermark.revision < effectiveWindowStamp(signal, window).revision;
 }
 
 function signalWatermarkDiagnostic(signal: EconomicSignal, window: AllowanceWindow): EconomicDiagnostic {
@@ -86,7 +90,7 @@ function validateSignals(snapshot: EconomicSnapshot, policy: EconomicEvidencePol
       diagnostics.push(diagnostic("snapshot.invalid_signal"));
       continue;
     }
-    diagnostics.push(...validateEconomicSignal(signal, policy));
+    diagnostics.push(...validateEconomicSignal(signal, policy, isRuntimeEconomicSignal(signal)));
     const key = JSON.stringify([signal.sourceId, signal.scopeRef]);
     if (signalKeys.has(key)) diagnostics.push(diagnostic("snapshot.duplicate_signal", "error", { sourceId: signal.sourceId, scopeRef: signal.scopeRef }));
     signalKeys.add(key);

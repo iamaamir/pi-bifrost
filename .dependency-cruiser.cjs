@@ -90,6 +90,27 @@ module.exports = {
       to: { path: "^modules/dimout/" },
     },
     {
+      name: "allowance-protocol-dependencies",
+      severity: "error",
+      comment: "Protocol dependency closure stays within protocols and the reported-fact type owner.",
+      from: { path: "^modules/allowance-acquisition/protocols/" },
+      to: { pathNot: "^(?:modules/allowance-acquisition/protocols/|modules/economics/publication\\.ts$)" },
+    },
+    {
+      name: "allowance-protocol-no-runtime-economics",
+      severity: "error",
+      comment: "Only the erased reported-fact type import is allowed.",
+      from: { path: "^modules/allowance-acquisition/protocols/" },
+      to: { path: "^modules/economics/publication\\.ts$", dependencyTypesNot: ["type-only"] },
+    },
+    {
+      name: "allowance-acquisition-host-only",
+      severity: "error",
+      comment: "Only the host entry and acquisition module may import acquisition production code.",
+      from: { path: PRODUCTION_ROOTS, pathNot: "^(?:index\\.ts$|modules/allowance-acquisition/)" },
+      to: { path: "^modules/allowance-acquisition/" },
+    },
+    {
       name: "no-unresolvable",
       severity: "error",
       comment: "Unresolvable imports break the packed extension or the router build.",

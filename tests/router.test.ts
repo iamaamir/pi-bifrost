@@ -1120,3 +1120,19 @@ async function waitUntil(predicate: () => boolean): Promise<void> {
   }
   throw new Error("Timed out waiting for test callback.");
 }
+
+it("D451 detached router rejects forged runtime provenance, stamps and conflict metadata", () => {
+  const input = snapshot({ config: { ...snapshot().config, schemaVersion: 2 } });
+  const policy = { mode: "observe" as const, scopes: { quota: { kind: "provider" as const, provider: "fixture" } },
+    sources: [{ id: "manual", scopeRef: "quota", authority: "declared" as const }], admission: [] };
+  const signal = { sourceId: "manual", scopeRef: "quota", billing: "unknown" as const, observedAt: 1, expiresAt: 2000, revision: 1,
+    windows: [{ id: "day", period: { id: "p1", sequence: 1 }, unit: "ratio" as const, remaining: 0.2 }] };
+  const mark = { sourceId: "manual", scopeRef: "quota", windowId: "day", periodId: "p1", periodSequence: 1, revision: 1 };
+  const plain = { revision: 1, signals: [signal], watermarks: [mark] };
+  assert.doesNotThrow(() => createRouter({ ...input, economic: { policy, snapshot: plain } }));
+  for (const forged of [
+    { ...plain, signals: [{ ...signal, runtime: true }] },
+    { ...plain, signals: [{ ...signal, windows: [{ ...signal.windows[0]!, stamp: { observedAt: 1, expiresAt: 2000, revision: 1 } }] }] },
+    { ...plain, watermarks: [{ ...mark, conflictedUntil: 1500 }] },
+  ]) assert.throws(() => createRouter({ ...input, economic: { policy, snapshot: forged } }), /Invalid router snapshot data/);
+});

@@ -1,3 +1,8 @@
+import { publishReportedAllowance, publishEconomicEvidence, publishSparseEconomicEvidence, retireRuntimeEconomicEvidence } from "../publication.ts";
+import { runtimeEconomicSource, runtimeAllowanceBinding, retireRuntimeEconomicSource, effectiveWindowStamp, cloneEconomicSignal } from "../immutability.ts";
+import { selectWindowFact, windowEvidenceDeadline } from "../allowance-window-selection.ts";
+import { validateEconomicEvidenceSnapshot } from "../snapshot-validation.ts";
+import { candidateFact } from "../billing-facts.ts";
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { AllowanceWindow, EconomicSignal, EconomicSnapshot, ReservePolicy } from "../contracts.ts";
@@ -203,4 +208,176 @@ it("accepts the watermark limit and rejects only a valid insertion beyond it", (
   };
   assert.ok(validateEconomicPolicy(overSourceLimit).diagnostics.some((item) => item.code === "policy.source_limit"));
   // A valid policy has at most 16 registered source entries; duplicate signal keys are rejected, so 256 signals are unreachable.
+});
+
+// D451 tests use trusted synthetic facts, not claims about a live bucket/reset protocol.
+
+function sparseFixture() {
+  const source = runtimeEconomicSource({ id: "runtime", scopeRef: "selected", authority: "declared" }, { provider: "fixture" });
+  const current = { ...policy, sources: [...policy.sources, source] };
+  const sample = (revision: number, observedAt: number, windows: readonly AllowanceWindow[]): EconomicSignal => ({
+    sourceId: "runtime", scopeRef: "selected", billing: "unknown", observedAt, expiresAt: observedAt + 120_000, revision, windows,
+  });
+  const fact = (id: string, reset = 200_000, remaining = 0.2): AllowanceWindow => ({
+    id, period: { id: `synthetic-${reset}`, sequence: reset }, unit: "ratio", remaining, resetsAt: reset,
+  });
+  return { source, current, sample, fact, publish: (snapshot: EconomicSnapshot, observation: EconomicSignal) => publishSparseEconomicEvidence(snapshot, current, observation) };
+}
+
+it("reported allowance derives local ordering and revisions at the canonical owner", () => {
+  const f = sparseFixture();
+  const report = { id: "5h", remaining: 0.2, resetsAt: 200_000, period: { id: "caller-cannot-order", sequence: 999 } };
+  const first = publishReportedAllowance(emptyEconomicSnapshot(), f.current, f.source, [report], 1000);
+  assert.equal(first.accepted, true);
+  assert.deepEqual(first.snapshot.signals[0]!.windows[0]!.period, { id: "200000", sequence: 1 });
+  const second = publishReportedAllowance(first.snapshot, f.current, f.source, [report], 2000);
+  assert.equal(second.accepted, true);
+  assert.equal(second.snapshot.signals[0]!.revision, 2);
+  assert.equal(second.snapshot.signals[0]!.windows[0]!.period.sequence, 1);
+  const sparse = publishReportedAllowance(second.snapshot, f.current, f.source, [{ id: "weekly", remaining: 0.8, resetsAt: 600_000 }], 3000);
+  assert.equal(effectiveWindowStamp(sparse.snapshot.signals[0]!, sparse.snapshot.signals[0]!.windows[0]!).observedAt, 2000);
+  const next = publishReportedAllowance(sparse.snapshot, f.current, f.source, [{ ...report, resetsAt: 300_000 }], 200_000);
+  assert.equal(next.accepted, true);
+  assert.equal(next.snapshot.signals[0]!.revision, 4);
+  assert.equal(next.snapshot.signals[0]!.windows.find((item) => item.id === "5h")!.period.sequence, 2);
+});
+
+it("D451 canonical sparse ingress preserves independent stamps, deadlines and watermarks without freezing inputs", () => {
+  const f = sparseFixture();
+  const input = f.sample(1, 1000, [f.fact("5h"), f.fact("weekly", 600_000)]);
+  const first = f.publish(emptyEconomicSnapshot(), input);
+  assert.equal(first.accepted, true);
+  const firstStamp = effectiveWindowStamp(first.snapshot.signals[0]!, first.snapshot.signals[0]!.windows[1]!);
+  const cloned = cloneEconomicSignal(first.snapshot.signals[0]!);
+  const stamp = effectiveWindowStamp(cloned, cloned.windows[1]!);
+  assert.notEqual(stamp, firstStamp, "clone must copy internal stamp");
+  assert.equal(Object.isFrozen(stamp), false);
+  const secondInput = f.sample(2, 100_000, [f.fact("5h")]);
+  const second = f.publish(first.snapshot, secondInput);
+  assert.equal(second.accepted, true);
+  assert.equal(validateEconomicEvidenceSnapshot(second.snapshot, f.current, 121_000).valid, true);
+  assert.equal(selectWindowFact(second.snapshot, f.current, "selected", "weekly", 121_000), "stale_fact", "peer must not re-age");
+  assert.equal(typeof selectWindowFact(second.snapshot, f.current, "selected", "5h", 121_000), "object");
+  assert.equal(windowEvidenceDeadline(second.snapshot, "selected", "weekly", 120_999), 121_000);
+  assert.equal(second.snapshot.watermarks.find((mark) => mark.windowId === "weekly")?.revision, 1);
+  assert.equal(Object.isFrozen(input.windows[0]?.period), false);
+  assert.equal(Object.isFrozen(secondInput.windows[0]?.period), false);
+  assert.equal(Object.isFrozen(firstStamp), true);
+  assert.equal(first.snapshot.revision, 1);
+  assert.equal(second.snapshot.revision, 2);
+});
+
+it("D451 rejects forged internal fields on every canonical ingress and untrusted snapshot copies", () => {
+  const f = sparseFixture();
+  const stamp = { observedAt: 1, expiresAt: 100, revision: 1 };
+  for (const forged of [
+    { ...signal(), runtime: true },
+    { ...signal(), windows: [{ ...window(), stamp }] },
+    { ...signal(), windows: [{ ...window(), stamp: { observedAt: 10, expiresAt: 9, revision: -1 } }] },
+  ]) {
+    assert.equal(publishEconomicObservation(emptyEconomicSnapshot(), policy, forged).code, "observation_invalid");
+    assert.equal(publishEconomicEvidence(emptyEconomicSnapshot(), policy, forged).code, "observation_invalid");
+    assert.equal(f.publish(emptyEconomicSnapshot(), { ...forged, sourceId: "runtime", billing: "unknown" }).code, "observation_invalid");
+  }
+  const first = f.publish(emptyEconomicSnapshot(), f.sample(1, 1000, [f.fact("5h")]));
+  assert.equal(validateEconomicEvidenceSnapshot(structuredClone(first.snapshot), f.current, 1001).valid, false);
+  const untrusted = { ...f.current, sources: f.current.sources.map((source) => ({ ...source })) };
+  assert.equal(publishSparseEconomicEvidence(emptyEconomicSnapshot(), untrusted, f.sample(1, 1000, [f.fact("5h")])).accepted, false);
+  assert.equal(publishEconomicObservation(emptyEconomicSnapshot(), f.current, f.sample(1, 1000, [f.fact("5h")])).accepted, false);
+  assert.equal(Object.isFrozen(stamp), false);
+  const malformed = { revision: 1, signals: null, watermarks: [] } as unknown as EconomicSnapshot;
+  assert.equal(f.publish(malformed, f.sample(1, 1000, [f.fact("5h")])).snapshot, malformed);
+  assert.equal(publishSparseEconomicEvidence(emptyEconomicSnapshot(), { ...f.current, sources: null } as unknown as ReservePolicy,
+    f.sample(1, 1000, [f.fact("5h")])).accepted, false);
+});
+
+it("D451 reset conflict withdraws only affected fact, latches original reset and requires a later qualified sample", () => {
+  const f = sparseFixture();
+  let snapshot = f.publish(emptyEconomicSnapshot(), f.sample(1, 1000, [f.fact("5h"), f.fact("weekly", 600_000)])).snapshot;
+  snapshot = f.publish(snapshot, f.sample(2, 2000, [f.fact("5h", 201_000), f.fact("weekly", 600_000, 0.8)])).snapshot;
+  assert.equal(selectWindowFact(snapshot, f.current, "selected", "5h", 2001), "missing_fact");
+  assert.equal(typeof selectWindowFact(snapshot, f.current, "selected", "weekly", 2001), "object");
+  const mark = snapshot.watermarks.find((item) => item.windowId === "5h");
+  assert.equal((mark as typeof mark & { conflictedUntil: number }).conflictedUntil, 200_000);
+  assert.equal(mark?.periodSequence, 200_000);
+  for (const [revision, now, reset] of [[3, 3000, 200_000], [4, 4000, 300_000], [5, 200_000, 200_000]] as const) {
+    snapshot = f.publish(snapshot, f.sample(revision, now, [f.fact("5h", reset)])).snapshot;
+    assert.equal(selectWindowFact(snapshot, f.current, "selected", "5h", now), "missing_fact", "conflict cannot recover on same/early period");
+  }
+  assert.equal(selectWindowFact(snapshot, f.current, "selected", "5h", 250_000), "missing_fact", "clock alone cannot recover");
+  snapshot = f.publish(snapshot, f.sample(6, 250_000, [f.fact("5h", 300_000)])).snapshot;
+  assert.equal(typeof selectWindowFact(snapshot, f.current, "selected", "5h", 250_000), "object");
+  assert.equal(Object.hasOwn(snapshot.watermarks.find((item) => item.windowId === "5h")!, "conflictedUntil"), false);
+});
+
+it("D451 runtime retirement preserves manual history and permits lower revision in a new epoch, not an old handle", () => {
+  const f = sparseFixture();
+  const manual = publishEconomicObservation(emptyEconomicSnapshot(), f.current, signal()).snapshot;
+  const live = f.publish(manual, f.sample(99, 1000, [f.fact("5h")])).snapshot;
+  const retired = retireRuntimeEconomicEvidence(live);
+  retireRuntimeEconomicSource(f.source);
+  assert.equal(retired.revision, live.revision + 1);
+  assert.deepEqual(retired.signals, manual.signals);
+  assert.deepEqual(retired.watermarks, manual.watermarks);
+  assert.equal(f.publish(retired, f.sample(100, 1001, [f.fact("5h")])).accepted, false, "stale source handle cannot commit");
+  const next = sparseFixture();
+  const newEpoch = next.publish(retired, next.sample(1, 1001, [next.fact("5h")]));
+  assert.equal(newEpoch.accepted, true);
+  assert.equal(newEpoch.snapshot.revision, retired.revision + 1);
+  assert.deepEqual(newEpoch.snapshot.signals.find((item) => item.sourceId === "api"), manual.signals[0]);
+});
+
+it("D451 runtime facts are not billing facts and do not suppress a valid manual billing declaration", () => {
+  const f = sparseFixture();
+  let snapshot = f.publish(emptyEconomicSnapshot(), f.sample(1, 1000, [f.fact("5h")])).snapshot;
+  assert.equal(candidateFact({ model: "fixture/m", provider: "fixture" }, { policy: f.current, snapshot, now: 1001 }, { accountDispatch: false }).freshness, "missing");
+  snapshot = publishEconomicEvidence(snapshot, f.current, signal({ observedAt: 1000, expiresAt: 10000 })).snapshot;
+  const billing = candidateFact({ model: "fixture/m", provider: "fixture" }, { policy: f.current, snapshot, now: 1001 }, { accountDispatch: false });
+  assert.equal(billing.billingClass, "subscription");
+  assert.deepEqual(billing.sourceAliases, ["api"]);
+});
+
+it("D451 runtime allowance evidence has no hard-admission authority even if a caller supplies a mixed policy", async () => {
+  const { evaluateReserves } = await import("../reserve-evaluation.ts");
+  const f = sparseFixture();
+  const snapshot = f.publish(emptyEconomicSnapshot(), f.sample(1, 1000, [f.fact("5h")])).snapshot;
+  const mixed = { ...f.current, mode: "policy" as const, admission: [{ id: "hard", scopeRef: "selected", windowId: "5h", reserveRatio: 0.5, unknown: "ignore" as const }] };
+  const result = evaluateReserves({ snapshot, policy: mixed, candidate: { model: "fixture/m", provider: "fixture" },
+    requestedTier: "general", evaluatedTier: "general", hostCapabilities: { accountDispatch: false }, now: 1001 });
+  assert.equal(result.wouldReject, false);
+  assert.equal(result.results[0]?.reason, "missing_fact");
+});
+
+it("D451 invalid reconciliation cannot retire or alter the installed runtime snapshot", async () => {
+  const { reconcileEconomicEvidence } = await import("../reconciliation.ts");
+  const f = sparseFixture();
+  const snapshot = f.publish(emptyEconomicSnapshot(), f.sample(1, 1000, [f.fact("5h")])).snapshot;
+  const quarantine = new Map([["manual", 4]]);
+  const rejected = reconcileEconomicEvidence(snapshot, f.current, { ...f.current, sources: [{ id: "bad", scopeRef: "missing", authority: "declared" }] }, quarantine);
+  assert.equal(rejected.snapshot, snapshot);
+  assert.equal(rejected.quarantinedSourceRevisions, quarantine);
+  assert.ok(rejected.diagnostics.length > 0);
+});
+
+
+it("runtime source binding is copied, bounded, and cannot be rebound by a policy or copied handle", () => {
+  const binding = { provider: "fixture", expectedWindowIds: ["daily", "monthly"] };
+  const source = runtimeEconomicSource({ id: "runtime", scopeRef: "selected", authority: "declared" }, binding);
+  binding.expectedWindowIds.push("foreign");
+  assert.deepEqual(runtimeAllowanceBinding(source)?.expectedWindowIds, ["daily", "monthly"]);
+  const current = { ...policy, sources: [source] };
+  const report = { id: "daily", remaining: 0.2, resetsAt: 200_000 };
+  const first = publishReportedAllowance(emptyEconomicSnapshot(), current, source, [report], 1000);
+  assert.equal(first.accepted, true);
+  const wrongScope = { ...current, scopes: { selected: { kind: "provider" as const, provider: "foreign" } } };
+  for (const result of [
+    publishReportedAllowance(first.snapshot, wrongScope, source, [report], 1001),
+    publishReportedAllowance(first.snapshot, current, { ...source }, [report], 1001),
+    publishReportedAllowance(first.snapshot, current, source, [{ ...report, id: "foreign" }], 1001),
+  ]) {
+    assert.equal(result.accepted, false);
+    assert.equal(result.snapshot, first.snapshot);
+  }
+  assert.throws(() => runtimeEconomicSource(source, { provider: "fixture", expectedWindowIds: ["daily", "daily"] }), /Invalid runtime allowance binding/);
+  assert.throws(() => runtimeEconomicSource(source, { provider: "fixture", expectedWindowIds: Array.from({ length: 17 }, (_, i) => String(i)) }), /Invalid runtime allowance binding/);
 });

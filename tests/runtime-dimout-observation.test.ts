@@ -1,8 +1,12 @@
+import { registerDimoutRuntimeSources } from "../runtime-allowance-composition.ts";
+import { emptyEconomicSnapshot, publishEconomicEvidence, publishSparseEconomicEvidence } from "../modules/economics/publication.ts";
+import { inspectDimoutConfig } from "../modules/dimout/configuration.ts";
+import type { ReservePolicy } from "../modules/economics/contracts.ts";
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { Text, visibleWidth } from "@earendil-works/pi-tui";
 import type { ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import type { DimoutProjection } from "../modules/dimout/projection.ts";
+import { projectDimout, type DimoutProjection } from "../modules/dimout/projection.ts";
 import { createDimoutObservations } from "../runtime-dimout-observation.ts";
 
 function pressure(periodSequence = 1, validUntil = 100_000, keys = ["q/a", "q/b", "q/c", "q/d", "q/e"]): DimoutProjection {
@@ -156,7 +160,14 @@ it("escapes Unicode line separators without confusing literal escapes", () => {
   const state = createDimoutObservations(() => 1000);
   const ctx = context({}, "session");
   const keys = ["q/a\u2028b", "q/a\u2029b", "q/a\\u{2028}b", "q/a\\u{2029}b"];
-  state.update(ctx, 1, "routine", pressure(1, 100_000, keys), authorized);
+  const projection = pressure(1, 100_000, keys);
+  assert.ok(projection.status === "would_prefer" && projection.evidence);
+  state.update(ctx, 1, "routine", { ...projection, evidence: {
+    ...projection.evidence, triggeringWindowIds: ["day\u2028night", "week\u001b[31m", "day\\u{2028}night"],
+  } }, authorized);
+  assert.deepEqual(state.inspect(ctx, 1).observations[0]?.evidence?.triggeringWindowIds, [
+    "day\\u{2028}night", "week\\u{1b}[31m", "day\\u{5c}u{2028}night",
+  ]);
   assert.deepEqual(state.inspect(ctx, 1).observations[0]?.alternativeIds, [
     "q/a\\u{2028}b", "q/a\\u{2029}b", "q/a\\u{5c}u{2028}b", "q/a\\u{5c}u{2029}b",
   ]);
@@ -237,4 +248,177 @@ it("isolates context failures and rejects unauthorized or obsolete observations"
   state.update(broken, 1, "routine", pressure(), authorized);
   assert.equal(state.inspect(broken, 1).state, "not_evaluated");
   state.resetAll();
+});
+
+
+it("D451 current per-rule inactivity, manual fallback, expiry and notification faults stay bounded and independent", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const state = createDimoutObservations(), manager = {}, baseUI = fakeUI();
+  const notices: string[] = [];
+  let throws = false;
+  const ui = Object.assign(baseUI.ui, { notify(text: string) { notices.push(text); if (throws) throw Error("optional notification fault"); } });
+  const ctx = context(manager, "session", ui);
+  const base: ReservePolicy = { mode: "observe", admission: [], scopes: { quota: { kind: "provider", provider: "openai-codex" }, unsupported: { kind: "provider", provider: "custom" } },
+    sources: [{ id: "manual", scopeRef: "quota", authority: "declared" }] };
+  const parsed = inspectDimoutConfig({ tiers: {
+    any: { scopeRef: "quota", alternatives: ["q/a"] },
+    exact: { scopeRef: "quota", windowId: "weekly", alternatives: ["q/a"] },
+    high: { scopeRef: "quota", alternatives: ["q/a"], minimumAuthority: "authoritative" },
+    custom: { scopeRef: "unsupported", alternatives: ["q/a"] },
+  } }, base);
+  assert.ok(parsed.valid);
+  const policy = registerDimoutRuntimeSources(base, parsed.policy, { provider: "openai-codex", expectedWindowIds: ["5h", "weekly"] })!;
+  let snapshot = emptyEconomicSnapshot();
+  const assess = () => state.assess(ctx, 1, policy, snapshot, parsed.policy,
+    (scopeRef) => scopeRef === "unsupported" ? "allowance.scope_unsupported" : undefined);
+  for (let i = 0; i < 100; i++) assess();
+  assert.equal(notices.length, 4, "one per rule, not one global scope latch or one per attempt");
+  assert.match(notices.find((notice) => notice.includes("for custom:")) ?? "", /Automatic acquisition is unsupported/);
+  assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "any")?.reason, "missing_fact");
+  assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "custom")?.reason, "allowance.scope_unsupported");
+  const source = policy.sources.find((entry) => entry.id !== "manual")!;
+  const fact = { id: "5h", period: { id: "synthetic", sequence: 1 }, unit: "ratio" as const, remaining: 0.2 };
+  snapshot = publishSparseEconomicEvidence(snapshot, policy, { sourceId: source.id, scopeRef: "quota", billing: "unknown", observedAt: 1000, expiresAt: 2000, revision: 1, windows: [fact] }).snapshot;
+  assess();
+  assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "any")?.state, "pressure");
+  assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "exact")?.state, "inactive");
+  assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "high")?.state, "inactive");
+  assert.equal(notices.length, 4);
+  // Failed sample cannot withdraw still-valid facts or cause notification churn.
+  const rejected = publishSparseEconomicEvidence(snapshot, policy, { sourceId: source.id, scopeRef: "quota", billing: "unknown", observedAt: 1001, expiresAt: 2001, revision: 0, windows: [fact] });
+  assert.equal(rejected.accepted, false);
+  snapshot = rejected.snapshot;
+  assess();
+  t.mock.timers.tick(1000);
+  assess();
+  assert.equal(notices.length, 5, "only recovered rule begins a new unavailable episode");
+  assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "any")?.state, "inactive");
+  snapshot = publishEconomicEvidence(snapshot, policy, { sourceId: "manual", scopeRef: "quota", billing: "subscription", observedAt: 2000, expiresAt: 4000, revision: 1,
+    windows: [{ ...fact, id: "weekly" }] }).snapshot;
+  assess();
+  assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "exact")?.state, "pressure");
+  const bytes = JSON.stringify({ policy, snapshot, dimout: parsed.policy });
+  state.assess(ctx, 1, policy, snapshot, { ...parsed.policy, enabled: false });
+  assert.equal(notices.length, 5, "explicit disable never notifies or enables policy");
+  assert.equal(JSON.stringify({ policy, snapshot, dimout: parsed.policy }), bytes);
+  t.mock.timers.tick(2000);
+  throws = true;
+  assess();
+  assess();
+  assert.equal(notices.length, 7, "throwing notices consumed per rule without losing later rule transitions");
+  assert.equal(state.inspect(ctx, 1).rules?.length, 4);
+  state.resetAll();
+  assert.equal(state.inspect(ctx, 1).state, "not_evaluated");
+});
+
+it("D451 any-window pressure episode survives trigger/revision changes until healthy or unavailable", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const state = createDimoutObservations(), manager = {}, { ui, calls } = fakeUI();
+  const ctx = context(manager, "session", ui);
+  const anyPressure = (windowId: string, revision: number) => {
+    const result = pressure(revision);
+    assert.ok(result.status === "would_prefer" && result.evidence);
+    return { ...result, evidence: { ...result.evidence, windowId, revision, triggeringWindowIds: [windowId] } };
+  };
+  state.update(ctx, 1, "routine", anyPressure("5h", 1), authorized);
+  const shown = calls.filter(Boolean).length;
+  state.update(ctx, 1, "routine", anyPressure("weekly", 2), authorized);
+  state.update(ctx, 1, "routine", anyPressure("weekly", 3), authorized);
+  assert.equal(calls.filter(Boolean).length, shown, "ongoing pressure never rearms because another window remains pressured");
+  state.update(ctx, 1, "routine", { status: "neutral", reason: "above_threshold" }, authorized);
+  state.update(ctx, 1, "routine", anyPressure("5h", 4), authorized);
+  assert.equal(calls.filter(Boolean).length, shown + 1);
+  state.resetAll();
+});
+
+it("PRISM477-01 reports one actionable update without repeated failure notices", () => {
+  const state = createDimoutObservations(() => 1000);
+  const notices: string[] = [];
+  const { ui } = fakeUI();
+  Object.assign(ui, { notify(text: string) { notices.push(text); } });
+  const ctx = context({}, "session", ui);
+  const policy: ReservePolicy = { mode: "observe", admission: [], sources: [], scopes: { quota: { kind: "provider", provider: "openai-codex" } } };
+  const parsed = inspectDimoutConfig({ tiers: { routine: { scopeRef: "quota", alternatives: ["q/a"] } } }, policy);
+  assert.ok(parsed.valid);
+  for (const reason of [undefined, "allowance.metadata_unavailable", "allowance.unsupported_host", "allowance.unsupported_host", "allowance.metadata_unavailable", "allowance.unsupported_binding"]) {
+    state.assess(ctx, 1, policy, emptyEconomicSnapshot(), parsed.policy, () => reason);
+  }
+  assert.equal(notices.length, 2);
+  assert.match(notices[0]!, /Waiting for usable allowance evidence/);
+  assert.match(notices[1]!, /unsupported on this host.*manual allowance facts/);
+  assert.equal(state.inspect(ctx, 1).rules?.[0]?.reason, "allowance.unsupported_binding");
+});
+
+it("AX477-02 hides obsolete pressure on incomplete evidence without rearming", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const state = createDimoutObservations(), { ui, calls } = fakeUI();
+  const ctx = context({}, "session", ui);
+  const base: ReservePolicy = { mode: "observe", admission: [], sources: [], scopes: { quota: { kind: "provider", provider: "openai-codex" } } };
+  const parsed = inspectDimoutConfig({ tiers: { routine: { scopeRef: "quota", alternatives: ["q/a"] } } }, base);
+  assert.ok(parsed.valid);
+  const policy = registerDimoutRuntimeSources(base, parsed.policy, { provider: "openai-codex", expectedWindowIds: ["5h", "weekly"] })!;
+  const source = policy.sources[0]!;
+  let snapshot = emptyEconomicSnapshot();
+  const sample = (remaining: number, revision: number) => {
+    snapshot = publishSparseEconomicEvidence(snapshot, policy, { sourceId: source.id, scopeRef: "quota", billing: "unknown", observedAt: 1000, expiresAt: 100_000, revision,
+      windows: [{ id: "5h", period: { id: "p", sequence: 1 }, unit: "ratio", remaining }] }).snapshot;
+    state.assess(ctx, 1, policy, snapshot, parsed.policy);
+  };
+  const projection = pressure();
+  assert.ok(projection.status === "would_prefer" && projection.evidence);
+  const any = { ...projection, evidence: { ...projection.evidence, windowId: "5h", triggeringWindowIds: ["5h"] } };
+  sample(0.2, 1);
+  state.update(ctx, 1, "routine", any, authorized);
+  assert.ok(calls.at(-1));
+  sample(0.8, 2);
+  assert.equal(state.inspect(ctx, 1).rules?.[0]?.state, "incomplete");
+  assert.equal(calls.at(-1), undefined);
+  sample(0.2, 3);
+  state.update(ctx, 1, "routine", any, authorized);
+  assert.equal(calls.filter(Boolean).length, 1);
+  state.resetAll();
+});
+
+it("AX477-02-R1 preserves the episode through an authorized incomplete manual-inventory projection", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const state = createDimoutObservations(), { ui, calls } = fakeUI();
+  const ctx = context({}, "session", ui);
+  const policy: ReservePolicy = { mode: "observe", admission: [], scopes: { quota: { kind: "provider", provider: "p" } },
+    sources: [{ id: "manual", scopeRef: "quota", authority: "declared" }] };
+  const parsed = inspectDimoutConfig({ tiers: { routine: { scopeRef: "quota", alternatives: ["q/a"] } } }, policy);
+  assert.ok(parsed.valid);
+  let snapshot = emptyEconomicSnapshot();
+  const step = (remaining: number, revision: number) => {
+    const publication = publishEconomicEvidence(snapshot, policy, { sourceId: "manual", scopeRef: "quota", billing: "subscription",
+      observedAt: 1000, expiresAt: 100_000, revision,
+      windows: [{ id: "5h", period: { id: "p", sequence: 1 }, unit: "ratio", remaining }] });
+    assert.ok(publication.accepted);
+    snapshot = publication.snapshot;
+    state.assess(ctx, 1, policy, snapshot, parsed.policy);
+    const projection = projectDimout({ policy, snapshot, dimout: parsed.policy, intent: "automatic_classified_tier",
+      requestedTier: "routine", evaluatedTier: "routine", now: 1000,
+      candidates: [{ provider: "p", model: "p/a" }, { provider: "q", model: "q/a" }] });
+    state.update(ctx, 1, "routine", projection, authorized);
+    return projection;
+  };
+  assert.equal(step(0.2, 1).status, "would_prefer");
+  assert.equal(calls.filter(Boolean).length, 1);
+  assert.deepEqual(step(0.8, 2), { status: "neutral", reason: "missing_fact" });
+  assert.equal(state.inspect(ctx, 1).rules?.[0]?.state, "incomplete");
+  assert.equal(calls.at(-1), undefined);
+  assert.equal(step(0.2, 3).status, "would_prefer");
+  assert.equal(calls.filter(Boolean).length, 1, "unknown inventory must not rearm through route update");
+  state.resetAll();
+});
+
+it("AX477-03 observation inspection is read-only even after its evidence deadline", () => {
+  let now = 1000;
+  const state = createDimoutObservations(() => now), { ui, calls } = fakeUI();
+  const ctx = context({}, "session", ui);
+  state.update(ctx, 1, "routine", pressure(1, 2000), authorized);
+  now = 2000;
+  assert.equal(state.inspect(ctx, 1).observations[0]?.validity, "expired_or_unverified");
+  assert.equal(calls.length, 1, "inspection does not own widget expiry");
+  state.resetAll();
+  assert.equal(calls.at(-1), undefined);
 });
