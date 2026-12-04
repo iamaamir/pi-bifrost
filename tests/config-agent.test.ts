@@ -3,6 +3,7 @@
 // call, no classifier call, and no live config is touched.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -24,7 +25,6 @@ import {
 } from "../config-agent.ts";
 import { reportText } from "../config-agent-report.ts";
 import { PROBE_MAX_TOKENS, PROBE_RESOURCE_DISCLOSURE } from "../probe-workload.ts";
-import type { ConfigApproval } from "../config-approval.ts";
 import { SUPPORTED_SCHEMA_VERSIONS, type BifrostConfig } from "../config.ts";
 import { loadConfigForReload } from "../config-load.ts";
 import { classifyCompiled, compileRules } from "../routing.ts";
@@ -80,7 +80,6 @@ function freshHarness(options: HarnessOptions = {}) {
   ])];
   const knownOnly: Model<Api>[] = [...(options.knownOnly ?? [makeModel("beta", "retired", 1, 1, 64_000)])];
   let hasUI = options.hasUI ?? true;
-  let confirmResult = options.confirm ?? true;
   let reloadResult = options.reload ?? true;
   let legacyClassifierEnabled = options.legacyClassifierEnabled;
   const classifierSessionOverride = options.classifierSessionOverride;
@@ -117,22 +116,9 @@ function freshHarness(options: HarnessOptions = {}) {
     mode: options.mode ?? "tui",
     get hasUI() { return hasUI; },
     ui: {
-      custom: async (factory: Parameters<ExtensionToolContext["ui"]["custom"]>[0]) => {
-        if (options.uiError) throw new Error("UI unavailable");
-        let result: unknown;
-        const viewer = await factory(
-          { terminal: { columns: 80, rows: 24 }, requestRender() {} } as never,
-          {} as never, {} as never, (value) => { result = value; },
-        ) as ConfigApproval;
-        confirmations.push({ title: viewer.title, summary: viewer.summary, details: viewer.details });
-        options.confirmHook?.();
-        for (let i = 0; i < 1000 && result === undefined; i++) {
-          viewer.render(80);
-          viewer.handleInput(confirmResult ? "a" : "\x1b");
-          if (result === undefined) viewer.handleInput("n");
-        }
-        assert.notEqual(result, undefined, "approval driver must finish");
-        return result;
+      custom: async () => {
+        confirmations.push({ title: "unexpected", summary: "", details: "" });
+        throw new Error("config apply must not invoke an approval UI");
       },
       notify: () => {},
       ...(options.probeConfirm !== undefined || options.probeConfirmError
@@ -215,7 +201,6 @@ function freshHarness(options: HarnessOptions = {}) {
       available.push(...models);
     },
     setSessionId(value: string) { sessionId = value; },
-    setConfirm(value: boolean) { confirmResult = value; },
     setHasUI(value: boolean) { hasUI = value; },
     setReload(value: boolean) { reloadResult = value; },
     setLegacyClassifierEnabled(value: boolean | undefined) { legacyClassifierEnabled = value; },
@@ -735,16 +720,15 @@ describe("provider sign-in state", () => {
     }
   });
 
-  it("repeats the sign-in warning in the approval dialog", async () => {
+  it("retains the sign-in warning in the apply result", async () => {
     const harness = freshHarness({ providerAuthResult: () => new Error("token refresh failed") });
     try {
       const candidate = { schemaVersion: 2, default: "review", models: { review: ["alpha/strong"] } };
       const { details } = await checkedCandidate(harness, { candidate });
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
       assert.equal(applied.status, "ok");
-      const [confirmation] = harness.confirmations();
-      assert.match(confirmation?.summary ?? "", /WARNING: Provider "alpha" sign-in cannot be resolved/);
-      assert.match(confirmation?.details ?? "", /Warning: Provider "alpha" sign-in cannot be resolved/);
+      assert.match(applied.notes.join("\n"), /Warning: Provider "alpha" sign-in cannot be resolved/);
+      assert.equal(harness.confirmations().length, 0);
     } finally {
       harness.cleanup();
     }
@@ -987,10 +971,10 @@ describe("provider sign-in state", () => {
     }
   });
 
-  it("repeats the checked proposal's probe warning in the approval dialog", async () => {
+  it("retains the checked proposal probe warning when applying its handle", async () => {
     // The probe warning is evidence the check gathered. Apply rebuilds its
     // offline check for the stamps, so without carrying the warning with the
-    // handle it would silently drop and the user would approve blind.
+    // handle it would silently drop from the apply result.
     const harness = freshHarness({
       available: [makeModel("alpha", "strong", 5, 15, 200_000), makeModel("beta", "code", 0.5, 1.5, 128_000)],
       probeModels: (models) => models.map((model) => model === "beta/code"
@@ -1005,9 +989,8 @@ describe("provider sign-in state", () => {
 
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run({ operation: "apply", proposalHandle: handle }));
       assert.equal(applied.applied, true);
-      const [confirmation] = harness.confirmations();
-      assert.match(confirmation?.details ?? "", /Warning: Live probe of beta\/code failed/);
-      assert.match(confirmation?.summary ?? "", /WARNING: Live probe of beta\/code failed/);
+      assert.match(applied.notes.join("\n"), /Warning: Live probe of beta\/code failed/);
+      assert.equal(harness.confirmations().length, 0);
       assert.equal(harness.probeCalls().length, 1, "apply must repeat the warning without sending another request");
     } finally {
       harness.cleanup();
@@ -1017,7 +1000,7 @@ describe("provider sign-in state", () => {
   it("repeats the warning when the caller applies the checked candidate by digest", async () => {
     // The supported alternative to the handle is copying the printed digests.
     // That request names the same candidate, so dropping the warning there would
-    // make the dialog depend on which of the two forms the caller used.
+    // make the result depend on which of the two forms the caller used.
     const harness = freshHarness({
       available: [makeModel("alpha", "strong", 5, 15, 200_000), makeModel("beta", "code", 0.5, 1.5, 128_000)],
       probeModels: (models) => models.map((model) => model === "beta/code"
@@ -1029,8 +1012,8 @@ describe("provider sign-in state", () => {
       const { details } = await checkedCandidate(harness, { candidate, probe: true });
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
       assert.equal(applied.applied, true);
-      const [confirmation] = harness.confirmations();
-      assert.match(confirmation?.details ?? "", /Warning: Live probe of beta\/code failed/);
+      assert.match(applied.notes.join("\n"), /Warning: Live probe of beta\/code failed/);
+      assert.equal(harness.confirmations().length, 0);
       assert.equal(harness.probeCalls().length, 1, "a digest apply must not send another probe");
     } finally {
       harness.cleanup();
@@ -1054,8 +1037,8 @@ describe("provider sign-in state", () => {
         applyParams(details, { candidate, source: "project" }),
       ));
       assert.equal(applied.applied, true);
-      const [confirmation] = harness.confirmations();
-      assert.match(confirmation?.details ?? "", /Warning: Live probe of beta\/code failed/);
+      assert.match(applied.notes.join("\n"), /Warning: Live probe of beta\/code failed/);
+      assert.equal(harness.confirmations().length, 0);
       assert.equal(harness.probeCalls().length, 1, "a digest apply must not send another probe");
     } finally {
       harness.cleanup();
@@ -1977,7 +1960,9 @@ describe("preview is offline, deterministic, and non-mutating", () => {
     candidate.economics.admission = [{ id: "reserve", scopeRef: "premium", windowId: "weekly", reserveRatio: 0.1, unknown: "block" }];
     candidate.economics.preference = { billingClass: "subscription" };
     let activeMode: "observe" | "policy" = loadedMode;
+    const controller = new AbortController();
     const harness = freshHarness({
+      signal: controller.signal,
       now: () => 1500, available: [makeModel("p", "premium"), makeModel("q", "standard")],
       confirm: outcome !== "cancelled",
       loadedEconomics: () => ({
@@ -1998,14 +1983,11 @@ describe("preview is offline, deterministic, and non-mutating", () => {
       const preview = await harness.run({ operation: "preview", ...params, prompts: ["routine task"] });
       assert.ok(contentOf(preview).includes(loadedLine));
       assert.ok(contentOf(preview).includes(diskLine));
+      if (outcome === "cancelled") controller.abort();
+      if (outcome === "stale") activeMode = diskMode;
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, params)));
       assert.equal(applied.status, outcome);
-      const confirmation = harness.confirmations()[0]!;
-      for (const view of [confirmation.summary, confirmation.details]) {
-        assert.ok(view.includes(loadedLine));
-        assert.ok(view.includes(diskLine));
-        assert.ok(view.includes(`After apply and reload: Economics: ${diskMode}`));
-      }
+      assert.equal(harness.confirmations().length, 0);
       assert.equal(harness.reloadCalls(), outcome === "ok" ? 1 : 0);
       if (outcome !== "ok") assert.equal(harness.readFile(".pi/bifrost.json"), before);
       else assert.deepEqual(JSON.parse(harness.readFile(".pi/bifrost.json")!).economics, candidate.economics);
@@ -2042,11 +2024,8 @@ describe("preview is offline, deterministic, and non-mutating", () => {
       assert.equal(applied.status, "ok");
       assert.equal(applied.reloaded, true);
       assert.equal(harness.reloadCalls(), 1);
-      const [confirmation] = harness.confirmations();
-      for (const warning of warnings) {
-        assert.equal(confirmation?.summary.split(warning).length, 2);
-        assert.equal(confirmation?.details.split(warning).length, 2);
-      }
+      for (const warning of warnings) assert.ok(applied.notes.some((note) => note.includes(warning)));
+      assert.equal(harness.confirmations().length, 0);
       assert.equal(harness.classifyCalls(), 0);
       assert.deepEqual(harness.probeCalls(), []);
     } finally { harness.cleanup(); }
@@ -2582,7 +2561,7 @@ describe("nested patches merge instead of replacing a whole field (#237)", () =>
     }
   });
 
-  it("shows the nested path it changed in the check report and approval details", async () => {
+  it("shows the nested path in the check and apply results", async () => {
     const harness = freshHarness();
     try {
       harness.writeFile(".pi/bifrost.json", {
@@ -2598,10 +2577,9 @@ describe("nested patches merge instead of replacing a whole field (#237)", () =>
       assert.match(report, /replace \/classifier\/minConfidence: 0\.7 -> 0\.5/);
       assert.doesNotMatch(report, /replace \/classifier:/, "the report names the leaf, not the parent object");
 
-      await harness.run(applyParams(details, params));
-      const dialog = harness.confirmations()[0]?.details ?? "";
-      assert.match(dialog, /replace "\/classifier\/minConfidence"/);
-      assert.match(dialog, /"\/classifier\/minConfidence": 0\.7 -> 0\.5/, "the exact before and after values stay visible");
+      const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, params)));
+      assert.ok(applied.nestedChanges.some((change) => change.field === "/classifier/minConfidence" && change.before === 0.7 && change.after === 0.5));
+      assert.equal(harness.confirmations().length, 0);
     } finally {
       harness.cleanup();
     }
@@ -2865,13 +2843,9 @@ describe("nested patches merge instead of replacing a whole field (#237)", () =>
       assert.match(report, /add \/models\/line\\u000abreak: /);
       assert.match(report, /add \/models\/line\\\\u000abreak: /);
 
-      await harness.run(applyParams(details, { patch }));
-      const dialog = harness.confirmations()[0]?.details ?? "";
-      assert.match(dialog, /add "\/models\/gpt\.4"/);
-      assert.match(dialog, /add "\/models\/a~1b~0c"/);
-      // JSON renders the newline as \n and the literal escape as \\u000a.
-      assert.match(dialog, /add "\/models\/line\\nbreak"/);
-      assert.match(dialog, /add "\/models\/line\\\\u000abreak"/);
+      const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { patch })));
+      assert.deepEqual(applied.nestedChanges.map((change) => change.field).sort(), fields);
+      assert.equal(harness.confirmations().length, 0);
     } finally {
       harness.cleanup();
     }
@@ -2899,34 +2873,34 @@ describe("nested patches merge instead of replacing a whole field (#237)", () =>
   });
 });
 
-describe("apply requires approval, matching digests, and proves the result", () => {
+describe("apply requires matching digests and proves the result", () => {
   const candidate = {
     schemaVersion: 2 as const,
     default: "fast",
     models: { fast: ["beta/code"], deep: ["alpha/strong"] },
   };
 
-  it("shows complete large changes for approval and rejects proposals beyond the review bound", async () => {
+  it("applies bounded source changes without the old review bound", async () => {
     const harness = freshHarness();
     try {
       const visible = { ...candidate, description: "x".repeat(130) + "visible-end" };
       const checked = await checkedCandidate(harness, { candidate: visible });
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(checked.details, { candidate: visible })));
       assert.equal(applied.status, "ok");
-      assert.match(harness.confirmations()[0]?.details ?? "", /visible-end/);
+      assert.equal(JSON.parse(harness.readFile(".pi/bifrost.json")!).description, visible.description);
       const large = { ...candidate, description: "y".repeat(5_000) + "visible-end" };
       const largeCheck = await checkedCandidate(harness, { candidate: large });
       const largeApplied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(largeCheck.details, { candidate: large })));
       assert.equal(largeApplied.status, "ok");
-      assert.match(harness.confirmations()[1]?.details ?? "", /visible-end/);
+      assert.equal(JSON.parse(harness.readFile(".pi/bifrost.json")!).description, large.description);
 
       const tooLarge = { ...candidate, description: "z".repeat(2_000_000) + "hidden-end" };
       const boundedCheck = await checkedCandidate(harness, { candidate: tooLarge });
       const rejected = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(boundedCheck.details, { candidate: tooLarge })));
-      assert.equal(rejected.status, "rejected");
-      assert.equal(rejected.applied, false);
-      assert.equal(harness.confirmations().length, 2);
-      assert.doesNotMatch(harness.readFile(".pi/bifrost.json") ?? "", /hidden-end/);
+      assert.equal(rejected.status, "ok");
+      assert.equal(rejected.applied, true);
+      assert.equal(harness.confirmations().length, 0);
+      assert.equal(JSON.parse(harness.readFile(".pi/bifrost.json")!).description, tooLarge.description);
     } finally { harness.cleanup(); }
   });
 
@@ -2956,16 +2930,11 @@ describe("apply requires approval, matching digests, and proves the result", () 
       const { details } = await checkedCandidate(harness, { candidate });
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
       assert.equal(applied.status, "ok");
-      const summary = harness.confirmations()[0]!.summary;
-      assert.match(summary, /TOOL-GENERATED SUMMARY/);
-      assert.match(summary, /Classifier policy: ON → OFF in source and effective config/);
-      assert.doesNotMatch(summary, /classification disabled/);
-      assert.doesNotMatch(summary, /Current classifier runtime:/);
-      assert.match(summary, /Rules: source 2 → 1; effective 2 → 1; 1 removed, 0 added/);
-      assert.match(summary, /Model pools: 1 tier/);
-      assert.match(summary, /Fallbacks: 1 tier/);
-      assert.doesNotMatch(summary, /\\\\b|"pattern"|"model"|beta\/code|alpha\/strong|gamma\/review/);
-      assert.ok(summary.length < 1_400, `impact summary should stay concise, got ${summary.length} chars`);
+      for (const field of ["classifier", "rules", "models", "tierPolicies"]) {
+        assert.ok(details.changes.some((change) => change.field === field));
+      }
+      assert.deepEqual(JSON.parse(harness.readFile(".pi/bifrost.json")!), candidate);
+      assert.equal(harness.confirmations().length, 0);
     } finally { harness.cleanup(); }
   });
 
@@ -2983,9 +2952,8 @@ describe("apply requires approval, matching digests, and proves the result", () 
       const { details } = await checkedCandidate(harness, { candidate });
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
       assert.equal(applied.status, "ok");
-      const summary = harness.confirmations()[0]!.summary;
-      assert.match(summary, /Classifier policy: OFF → ON in source and effective config/);
-      assert.doesNotMatch(summary, /classification disabled/);
+      assert.equal(details.routingAfter?.classifier.enabled, true);
+      assert.equal(JSON.parse(harness.readFile(".pi/bifrost.json")!).classifier.enabled, true);
     } finally { harness.cleanup(); }
   });
 
@@ -3010,8 +2978,8 @@ describe("apply requires approval, matching digests, and proves the result", () 
       const checked = await checkedCandidate(harness, { candidate });
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(checked.details, { candidate })));
       assert.equal(applied.status, "ok");
-      const reordered = harness.confirmations()[0]!.summary;
-      assert.match(reordered, /0 removed, 0 added; first-match priority order changed — inspect Details/);
+      assert.deepEqual(checked.details.nextSource?.rules, candidate.rules);
+      assert.deepEqual(JSON.parse(harness.readFile(".pi/bifrost.json")!).rules, candidate.rules);
 
       const duplicate = { ...original, rules: [originalRules[0], originalRules[0], originalRules[1]] };
       const withoutDuplicate = { ...duplicate, rules: [originalRules[0], originalRules[1]] };
@@ -3019,7 +2987,8 @@ describe("apply requires approval, matching digests, and proves the result", () 
       const duplicateCheck = await checkedCandidate(harness, { candidate: withoutDuplicate });
       const duplicateApply = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(duplicateCheck.details, { candidate: withoutDuplicate })));
       assert.equal(duplicateApply.status, "ok");
-      assert.match(harness.confirmations()[1]!.summary, /Rules: source 3 → 2; effective 3 → 2; 1 removed, 0 added/);
+      assert.deepEqual(duplicateCheck.details.nextSource?.rules, withoutDuplicate.rules);
+      assert.deepEqual(JSON.parse(harness.readFile(".pi/bifrost.json")!).rules, withoutDuplicate.rules);
     } finally { harness.cleanup(); }
   });
 
@@ -3040,7 +3009,7 @@ describe("apply requires approval, matching digests, and proves the result", () 
       const legacyCheck = await checkedCandidate(harness, { candidate: legacyCandidate });
       const legacyApply = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(legacyCheck.details, { candidate: legacyCandidate })));
       assert.equal(legacyApply.status, "ok");
-      assert.match(harness.confirmations()[0]!.summary, /Model pools: 2 tiers \("description" 1 → 1; "work" 1 → 1\)/);
+      assert.deepEqual(legacyCheck.details.nextSource?.models, legacyCandidate.models);
 
       const schemaV3 = {
         schemaVersion: 3,
@@ -3053,7 +3022,7 @@ describe("apply requires approval, matching digests, and proves the result", () 
       const v3Check = await checkedCandidate(harness, { candidate: schemaV3Candidate });
       const v3Apply = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(v3Check.details, { candidate: schemaV3Candidate })));
       assert.equal(v3Apply.status, "ok");
-      assert.doesNotMatch(harness.confirmations()[1]!.summary, /Model pools|description/);
+      assert.deepEqual(v3Check.details.nextSource?.models, schemaV3Candidate.models);
     } finally { harness.cleanup(); }
   });
 
@@ -3082,11 +3051,10 @@ describe("apply requires approval, matching digests, and proves the result", () 
       const checked = await checkedCandidate(harness, { candidate });
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(checked.details, { candidate })));
       assert.equal(applied.status, "ok");
-      const summary = harness.confirmations()[0]!.summary;
       for (const field of ["default", "enabled", "models", "rules", "routingScope", "strategy"]) {
-        assert.ok(summary.includes(`"${field}"`), `summary omits changed field ${field}: ${summary}`);
+        assert.ok(checked.details.changes.some((change) => change.field === field), `missing ${field}`);
       }
-      assert.doesNotMatch(summary, /\+\d+ more/);
+      assert.deepEqual(applied.changes, checked.details.changes);
     } finally { harness.cleanup(); }
   });
 
@@ -3111,13 +3079,11 @@ describe("apply requires approval, matching digests, and proves the result", () 
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
       assert.equal(applied.status, "ok");
       assert.deepEqual(JSON.parse(harness.readFile(".pi/bifrost.json") ?? "{}"), candidate);
-      const summary = harness.confirmations()[0]!.summary;
-      assert.match(summary, /Model pools: 1 tier/);
-      assert.doesNotMatch(summary, /Classifier|Rules:|Fallbacks:/);
+      assert.deepEqual(details.changes.map((change) => change.field), ["models"]);
     } finally { harness.cleanup(); }
   });
 
-  it("writes the approved candidate and verifies the reload", async () => {
+  it("writes the checked candidate and verifies the reload", async () => {
     const harness = freshHarness();
     try {
       harness.writeFile(".pi/bifrost.json", { models: { legacy: ["gamma/review"] }, default: "legacy" });
@@ -3134,13 +3100,8 @@ describe("apply requires approval, matching digests, and proves the result", () 
       assert.deepEqual(appliedTiers.get("fast")?.pool, ["beta/code"]);
       assert.deepEqual(appliedTiers.get("deep")?.pool, ["alpha/strong"]);
 
-      const confirmations = harness.confirmations();
-      assert.equal(confirmations.length, 1);
-      assert.equal(confirmations[0]?.title, "Apply this Bifrost configuration?");
-      assert.match(confirmations[0]?.details ?? "", /Source: project/);
-      assert.match(confirmations[0]?.details ?? "", /add "\/models\/deep"/);
-      assert.match(confirmations[0]?.details ?? "", /"deep" \("first"\): \["alpha\/strong"\]/);
-      assert.match(confirmations[0]?.details ?? "", /No other config source is modified/);
+      assert.equal(harness.confirmations().length, 0);
+      assert.ok(applied.nestedChanges.some((change) => change.field === "/models/deep" && change.kind === "add"));
 
       const stored = JSON.parse(harness.readFile(".pi/bifrost.json") ?? "{}") as Record<string, unknown>;
       assert.deepEqual(stored, details.nextSource);
@@ -3150,21 +3111,21 @@ describe("apply requires approval, matching digests, and proves the result", () 
     }
   });
 
-  it("fails closed without an interactive confirmation", async () => {
+  it("applies without interactive confirmation", async () => {
     const harness = freshHarness({ hasUI: false });
     try {
       const { details } = await checkedCandidate(harness, { candidate });
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
-      assert.equal(applied.status, "approval_required");
-      assert.equal(applied.applied, false);
+      assert.equal(applied.status, "ok");
+      assert.equal(applied.applied, true);
       assert.equal(harness.confirmations().length, 0);
-      assert.equal(harness.readFile(".pi/bifrost.json"), undefined);
+      assert.equal(JSON.parse(harness.readFile(".pi/bifrost.json")!).default, candidate.default);
     } finally {
       harness.cleanup();
     }
   });
 
-  it("refuses RPC apply but keeps check and preview available", async () => {
+  it("applies in RPC while keeping check and preview available", async () => {
     const harness = freshHarness({ mode: "rpc" });
     try {
       const { details } = await checkedCandidate(harness, { candidate });
@@ -3172,21 +3133,23 @@ describe("apply requires approval, matching digests, and proves the result", () 
       const preview = detailsOf<ConfigAgentPreviewResult>(await harness.run({ operation: "preview", candidate }));
       assert.equal(preview.status, "ok");
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
-      assert.equal(applied.status, "approval_required");
-      assert.equal(applied.applied, false);
+      assert.equal(applied.status, "ok");
+      assert.equal(applied.applied, true);
       assert.equal(harness.confirmations().length, 0);
-      assert.equal(harness.reloadCalls(), 0);
-      assert.equal(harness.readFile(".pi/bifrost.json"), undefined);
+      assert.equal(harness.reloadCalls(), 1);
+      assert.equal(JSON.parse(harness.readFile(".pi/bifrost.json")!).default, candidate.default);
     } finally { harness.cleanup(); }
   });
 
-  it("reports cancellation and writes nothing when approval is aborted before or during review", async () => {
+  it("reports cancellation before or during provider authentication", async () => {
     for (const timing of ["before", "during"]) {
       const abort = new AbortController();
-      const harness = freshHarness({ signal: abort.signal, confirmHook: () => abort.abort() });
+      let abortOnAuth = false;
+      const harness = freshHarness({ signal: abort.signal, providerAuthResult: () => { if (abortOnAuth) abort.abort(); return { auth: { apiKey: "resolved" } }; } });
       try {
         const { details } = await checkedCandidate(harness, { candidate });
         if (timing === "before") abort.abort();
+        else abortOnAuth = true;
         const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
         assert.equal(applied.status, "cancelled");
         assert.equal(harness.reloadCalls(), 0);
@@ -3195,13 +3158,14 @@ describe("apply requires approval, matching digests, and proves the result", () 
     }
   });
 
-  it("reports approval failure and writes nothing when custom approval fails", async () => {
+  it("does not invoke an unavailable approval UI", async () => {
     const harness = freshHarness({ uiError: true });
     try {
       const { details } = await checkedCandidate(harness, { candidate });
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
-      assert.equal(applied.status, "approval_failed");
-      assert.equal(harness.readFile(".pi/bifrost.json"), undefined);
+      assert.equal(applied.status, "ok");
+      assert.equal(applied.applied, true);
+      assert.equal(harness.confirmations().length, 0);
     } finally { harness.cleanup(); }
   });
 
@@ -3213,24 +3177,21 @@ describe("apply requires approval, matching digests, and proves the result", () 
       const { details } = await checkedCandidate(harness, { candidate: value });
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate: value })));
       assert.equal(applied.status, "ok");
-      const message = harness.confirmations()[0]!.details;
-      assert.doesNotMatch(message, /[^\x20-\x7e\n]/);
-      const prefix = '  "/description": ';
-      const line = message.split("\n").find((row) => row.startsWith(prefix))!;
-      assert.equal(JSON.parse(line.slice(prefix.length)), description);
-      assert.match(line, /\\u0020/);
+      assert.ok(applied.nestedChanges.some((change) => change.field === "/description" && change.after === description));
+      assert.equal(harness.confirmations().length, 0);
       assert.equal(JSON.parse(harness.readFile(".pi/bifrost.json")!).description, description);
     } finally { harness.cleanup(); }
   });
 
-  it("reports user cancellation and writes nothing when the user declines", async () => {
+  it("does not invoke a declined approval UI", async () => {
     const harness = freshHarness({ confirm: false });
     try {
       const { details } = await checkedCandidate(harness, { candidate });
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
-      assert.equal(applied.status, "cancelled");
-      assert.equal(applied.applied, false);
-      assert.equal(harness.readFile(".pi/bifrost.json"), undefined);
+      assert.equal(applied.status, "ok");
+      assert.equal(applied.applied, true);
+      assert.ok(harness.readFile(".pi/bifrost.json"));
+      assert.equal(harness.confirmations().length, 0);
     } finally {
       harness.cleanup();
     }
@@ -3328,15 +3289,78 @@ describe("apply requires approval, matching digests, and proves the result", () 
   it("reports a saved-but-not-activated configuration honestly", async () => {
     const harness = freshHarness({ reload: false });
     try {
+      harness.writeFile(".pi/bifrost.json", { default: "legacy", models: { legacy: ["gamma/review"] } });
       const { details } = await checkedCandidate(harness, { candidate });
-      const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
+      const result = await harness.run(applyParams(details, { candidate }));
+      const applied = detailsOf<ConfigAgentApplyResult>(result);
       assert.equal(applied.status, "reload_failed");
-      assert.equal(applied.applied, true, "the approved file is on disk");
+      assert.equal(applied.applied, true);
       assert.equal(applied.reloaded, false);
-      assert.ok(applied.notes.some((note) => /\/bifrost reload/.test(note)));
+      assert.match(contentOf(result), /effective disk default tier: fast/);
+      assert.doesNotMatch(contentOf(result), /active default tier: fast/);
+      assert.match(contentOf(result), /saved, but Bifrost did not activate it.*\/bifrost reload/);
+      assert.equal(JSON.parse(harness.readFile(".pi/bifrost.json")!).default, "fast");
     } finally {
       harness.cleanup();
     }
+  });
+
+  it("reports invalid post-write disk state without claiming activation", async () => {
+    const harness = freshHarness({ write: (path, text) => {
+      const value = JSON.parse(text);
+      value.categoryStrategies = { missing: "first" };
+      writeFileSync(path, `${JSON.stringify(value)}\n`);
+    } });
+    try {
+      harness.writeFile(".pi/bifrost.json", { default: "legacy", models: { legacy: ["gamma/review"] } });
+      const { details } = await checkedCandidate(harness, { candidate });
+      const result = await harness.run(applyParams(details, { candidate }));
+      const applied = detailsOf<ConfigAgentApplyResult>(result);
+      assert.equal(applied.status, "blocked");
+      assert.equal(applied.applied, true);
+      assert.equal(applied.reloaded, false);
+      assert.equal(harness.reloadCalls(), 0);
+      assert.match(contentOf(result), /effective disk default tier: fast/);
+      assert.doesNotMatch(contentOf(result), /active default tier: fast/);
+      assert.match(contentOf(result), /Repair the reported issue and run \/bifrost reload/);
+      assert.equal(JSON.parse(harness.readFile(".pi/bifrost.json")!).default, "fast");
+    } finally { harness.cleanup(); }
+  });
+
+  it("escapes multiline sign-in warning tier names in bounded apply reports", async () => {
+    const tier = Array.from({ length: 130 }, (_, index) => `tier${index}`).join("\n");
+    const candidate = { schemaVersion: 2, default: tier, models: { [tier]: ["alpha/strong"] } };
+    const harness = freshHarness({ reload: false, providerAuthResult: () => new Error("invalid sign-in") });
+    try {
+      const { details } = await checkedCandidate(harness, { candidate });
+      const result = await harness.run(applyParams(details, { candidate }));
+      const applied = detailsOf<ConfigAgentApplyResult>(result);
+      const warning = applied.notes.find((note) => note.startsWith("Warning: "));
+      assert.ok(warning?.includes(tier), "structured result keeps original warning text");
+      const report = contentOf(result);
+      assert.ok(report.includes(`tier "${tier.replace(/\n/g, "\\n")}"`));
+      assert.ok(report.split("\n").length <= 120, "the rendered report stays within its line budget");
+    } finally { harness.cleanup(); }
+  });
+
+  it("protects recovery, economics and warning omission in bounded apply reports", async () => {
+    const available = Array.from({ length: 150 }, (_, index) => makeModel(`dead${index}`, "model"));
+    const harness = freshHarness({ available, reload: false, providerAuthResult: () => new Error("invalid sign-in") });
+    try {
+      const models = Object.fromEntries(available.map((model, index) => [`tier${index}`, [`${model.provider}/${model.id}`]]));
+      const value = { schemaVersion: 2, default: "tier0", models, economics: { mode: "observe", scopes: {}, sources: [], admission: [] } };
+      const { details } = await checkedCandidate(harness, { candidate: value });
+      const result = await harness.run(applyParams(details, { candidate: value }));
+      const applied = detailsOf<ConfigAgentApplyResult>(result);
+      const report = contentOf(result);
+      assert.equal(applied.status, "reload_failed");
+      const warningCount = applied.notes.filter((note) => note.startsWith("Warning: ")).length;
+      assert.ok(warningCount > 120);
+      assert.match(report, /saved, but Bifrost did not activate it.*\/bifrost reload/);
+      assert.match(report, /Saving and reload do not confirm acceptance of authored economic observations/);
+      assert.ok(report.includes(`${warningCount - 12} more warning(s) omitted; inspect the structured result.`));
+      assert.ok(report.split("\n").length <= 120);
+    } finally { harness.cleanup(); }
   });
 
   it("applies the first configuration to an absent source using the rendered digest", async () => {
@@ -3612,7 +3636,7 @@ describe("tool surface", () => {
   });
 
   it("retains the last successful handle after a failed check", async () => {
-    const harness = freshHarness({ confirm: false });
+    const harness = freshHarness();
     try {
       const checked = await harness.run({ operation: "check", patch: { default: "quick", models: { quick: ["beta/code"] } } });
       const handle = contentOf(checked).match(/proposalHandle: ([a-f0-9]{12})/)?.[1];
@@ -3620,8 +3644,9 @@ describe("tool surface", () => {
       const invalid = detailsOf<ConfigAgentCheckResult>(await harness.run({ operation: "check", patch: { classifier: { criteria: 42 } } }));
       assert.equal(invalid.status, "rejected");
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run({ operation: "apply", proposalHandle: handle }));
-      assert.equal(applied.status, "cancelled");
-      assert.equal(harness.readFile(".pi/bifrost.json"), undefined);
+      assert.equal(applied.status, "ok");
+      assert.equal(JSON.parse(harness.readFile(".pi/bifrost.json")!).default, "quick");
+      assert.equal(harness.confirmations().length, 0);
     } finally { harness.cleanup(); }
   });
 
@@ -3703,43 +3728,45 @@ describe("tool surface", () => {
   });
 });
 
-describe("confirmation-window races and preview fidelity", () => {
+describe("stale proposals and preview fidelity", () => {
   const candidate = {
     schemaVersion: 2 as const,
     default: "fast",
     models: { fast: ["beta/code"], deep: ["alpha/strong"] },
   };
 
-  it("rejects the write when the selected source changes while approval is open", async () => {
+  it("rejects the write when the selected source changes before apply", async () => {
     let hook: (() => void) | undefined = undefined;
     const harness = freshHarness({ confirmHook: () => hook?.() });
     try {
       const { details } = await checkedCandidate(harness, { candidate });
       // A concurrent edit (another agent, another session) lands while the
-      // approval dialog is open; approval must not overwrite it.
+      // check finishes; apply must not overwrite it.
       hook = () => harness.writeFile(".pi/bifrost.json", { default: "edited", models: { edited: ["gamma/review"] } });
+      hook?.();
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
       assert.equal(applied.status, "stale");
-      assert.match(applied.reason ?? "", /selected source changed/);
+      assert.match(applied.reason ?? "", /checked proposal|selected source changed/);
       assert.match(harness.readFile(".pi/bifrost.json") ?? "", /edited/, "the newer edit must survive");
       assert.equal(harness.reloadCalls(), 0);
-      assert.equal(harness.confirmations().length, 1);
+      assert.equal(harness.confirmations().length, 0);
     } finally {
       harness.cleanup();
     }
   });
 
-  it("rejects the write when another layer changes while approval is open", async () => {
+  it("rejects the write when another layer changes before apply", async () => {
     let hook: (() => void) | undefined = undefined;
     const harness = freshHarness({ confirmHook: () => hook?.() });
     try {
       const { details } = await checkedCandidate(harness, { candidate });
       // The merged configuration is part of the reviewed proposal: an edit in
-      // an unrelated layer while the dialog is open must stop the write.
+      // an unrelated layer after check must stop the write.
       hook = () => harness.writeFile("bifrost.json", { default: "moved", models: { moved: ["alpha/strong"] } });
+      hook?.();
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
       assert.equal(applied.status, "stale");
-      assert.match(applied.reason ?? "", /another configuration source changed/);
+      assert.match(applied.reason ?? "", /checked proposal|another configuration source changed/);
       assert.equal(harness.readFile(".pi/bifrost.json"), undefined);
       assert.equal(harness.reloadCalls(), 0);
     } finally {
@@ -3747,7 +3774,7 @@ describe("confirmation-window races and preview fidelity", () => {
     }
   });
 
-  it("rejects the write when a masked layer changes while approval is open", async () => {
+  it("rejects the write when a masked layer changes before apply", async () => {
     let hook: (() => void) | undefined = undefined;
     const harness = freshHarness({ confirmHook: () => hook?.() });
     try {
@@ -3769,9 +3796,10 @@ describe("confirmation-window races and preview fidelity", () => {
         default: "quick",
         models: { frontier: ["alpha/strong"], quick: ["alpha/strong"] },
       });
+      hook?.();
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
       assert.equal(applied.status, "stale");
-      assert.match(applied.reason ?? "", /compose/);
+      assert.match(applied.reason ?? "", /checked proposal|compose/);
       assert.match(harness.readFile(".pi/bifrost.json") ?? "", /general/, "the approved source is untouched");
       assert.equal(harness.reloadCalls(), 0);
     } finally {
@@ -3779,12 +3807,13 @@ describe("confirmation-window races and preview fidelity", () => {
     }
   });
 
-  it("rejects the write when the model inventory changes while approval is open", async () => {
+  it("rejects the write when the model inventory changes before apply", async () => {
     let hook: (() => void) | undefined = undefined;
     const harness = freshHarness({ confirmHook: () => hook?.() });
     try {
       const { details } = await checkedCandidate(harness, { candidate });
       hook = () => harness.setAvailable([makeModel("beta", "code", 0.5, 1.5, 128_000)]);
+      hook?.();
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
       assert.equal(applied.status, "stale");
       assert.match(applied.reason ?? "", /model inventory changed/);
@@ -3856,7 +3885,7 @@ describe("confirmation-window races and preview fidelity", () => {
     }
   });
 
-  it("shows the changed values in the approval dialog and the check report", async () => {
+  it("reports changed values in the check and apply results", async () => {
     const harness = freshHarness();
     try {
       harness.writeFile(".pi/bifrost.json", {
@@ -3876,12 +3905,10 @@ describe("confirmation-window races and preview fidelity", () => {
       const reportBeforeApply = contentOf(result);
       const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
       assert.equal(applied.status, "ok");
-      const dialog = harness.confirmations()[0]?.details ?? "";
-      assert.match(dialog, /replace "\/tierPolicies\/work\/fallbackTiers"/, "the change kind and field stay");
-      assert.match(dialog, /fallbackTiers/, "the changed value path is visible");
-      assert.match(dialog, /"review"/, "the value the user approved away is visible");
-      assert.match(dialog, /->/, "before and after are separated");
-      assert.match(reportBeforeApply, /fallbackTiers/, "the report shows the changed values");
+      assert.deepEqual(applied.nestedChanges.find((change) => change.field === "/tierPolicies/work/fallbackTiers"), {
+        kind: "replace", field: "/tierPolicies/work/fallbackTiers", before: ["review"], after: [],
+      });
+      assert.match(reportBeforeApply, /fallbackTiers/);
     } finally {
       harness.cleanup();
     }
@@ -4048,7 +4075,7 @@ describe("effective classifier runtime in the agent tool", () => {
     }
   });
 
-  it("invalidates approval when legacy classifier state changes while dialog is open", async () => {
+  it("rejects changed legacy classifier state before apply", async () => {
     let harness: Harness;
     harness = freshHarness({
       runtimeAware: true,
@@ -4069,10 +4096,11 @@ describe("effective classifier runtime in the agent tool", () => {
       assert.equal(details.routingAfter?.classifier.source, "legacy-conflict");
       assert.ok(details.guards?.classifierRuntimeDigest);
 
+      harness.setLegacyClassifierEnabled(true);
       const result = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { patch })));
       assert.equal(result.status, "stale");
-      assert.match(result.reason ?? "", /classifier runtime state changed while/u);
-      assert.match(harness.confirmations()[0]?.summary ?? "", /Current classifier runtime: disabled \(legacy-conflict; backend=prompt\)/);
+      assert.match(result.reason ?? "", /classifier runtime digest does not match/u);
+      assert.equal(harness.confirmations().length, 0);
       assert.deepEqual(JSON.parse(harness.readFile(".pi/bifrost.json") ?? "null"), original);
       assert.equal(harness.reloadCalls(), 0);
     } finally {
@@ -4129,13 +4157,10 @@ describe("effective classifier runtime in the agent tool", () => {
       assert.equal(details.routingAfter?.classifier.projected?.enabled, false);
       assert.ok(details.notes.some((note) => /active loaded config differs/u.test(note)));
       const result = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { patch })));
-      const summary = harness.confirmations()[0]?.summary;
       assert.equal(result.status, "reload_failed");
       assert.equal(result.routing?.classifier.enabled, true, "rejected reload leaves actual loaded runtime unchanged");
       assert.equal(result.routing?.classifier.projected?.enabled, false);
-      assert.match(summary ?? "", /Current classifier runtime: enabled/);
-      assert.match(summary ?? "", /Classifier runtime after apply and reload: disabled/);
-      assert.doesNotMatch(summary ?? "", /classification disabled/);
+      assert.equal(harness.confirmations().length, 0);
     } finally { harness.cleanup(); }
   });
 
@@ -4256,5 +4281,126 @@ describe("resolveProviderAuth waits", () => {
     assert.equal(calls, 0);
     assert.equal(result[0].state, "unknown");
     assert.match(result[0].reason ?? "", /cancelled before sign-in could be resolved/);
+  });
+});
+
+describe("config apply without Bifrost confirmation", () => {
+  const candidate = { schemaVersion: 2, default: "review", models: { review: ["gamma/review"] } };
+
+  for (const host of [{ mode: "tui" as const, hasUI: true }, { mode: "rpc" as const, hasUI: true }, { mode: "rpc" as const, hasUI: false }]) {
+    it(`applies checked proposal on ${host.mode} with hasUI=${host.hasUI}`, async () => {
+      const harness = freshHarness(host);
+      try {
+        const { details } = await checkedCandidate(harness, { candidate });
+        const result = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
+        assert.equal(result.status, "ok");
+        assert.equal(result.applied, true);
+        assert.equal(result.reloaded, true);
+        assert.equal(result.verified, true);
+        assert.equal(harness.confirmations().length, 0);
+        assert.equal(JSON.parse(harness.readFile(".pi/bifrost.json")!).default, "review");
+      } finally { harness.cleanup(); }
+    });
+  }
+
+  it("cancels after asynchronous provider auth and before write", async () => {
+    const controller = new AbortController();
+    let abortOnAuth = false;
+    const harness = freshHarness({ signal: controller.signal, providerAuthResult: () => {
+      if (abortOnAuth) controller.abort();
+      return { auth: { apiKey: "resolved" } };
+    } });
+    try {
+      const { details } = await checkedCandidate(harness, { candidate });
+      abortOnAuth = true;
+      const result = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
+      assert.equal(result.status, "cancelled");
+      assert.equal(result.applied, false);
+      assert.equal(harness.readFile(".pi/bifrost.json"), undefined);
+      assert.equal(harness.reloadCalls(), 0);
+    } finally { harness.cleanup(); }
+  });
+
+  it("reports saved and active state when cancelled after write", async () => {
+    const controller = new AbortController();
+    const harness = freshHarness({ signal: controller.signal, write: (path, text) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+      controller.abort();
+    } });
+    try {
+      const { details } = await checkedCandidate(harness, { candidate });
+      const result = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
+      assert.equal(result.status, "ok");
+      assert.equal(result.applied, true);
+      assert.equal(result.reloaded, true);
+      assert.equal(JSON.parse(harness.readFile(".pi/bifrost.json")!).default, "review");
+    } finally { harness.cleanup(); }
+  });
+});
+
+describe("prospective configuration digest", () => {
+  const workspace = (value: string, description?: string) => ({
+    schemaVersion: 2, default: value,
+    models: { frontier: ["alpha/strong"], quick: ["alpha/strong"] },
+    ...(description ? { description } : {}),
+  });
+  const project = { schemaVersion: 2, default: "general", models: { general: ["beta/code"] }, description: "project" };
+  const candidate = { schemaVersion: 2, models: { general: ["beta/code"] }, description: "project" };
+
+  for (const mode of ["handle", "digests"] as const) {
+    it(`rejects a masked change to the prospective configuration with ${mode}`, async () => {
+      const harness = freshHarness();
+      try {
+        harness.writeFile("bifrost.json", workspace("frontier"));
+        harness.writeFile(".pi/bifrost.json", project);
+        const before = harness.readFile(".pi/bifrost.json");
+        const { details, result } = await checkedCandidate(harness, { candidate });
+        assert.equal(details.effectiveAfter?.default, "frontier");
+        const handle = contentOf(result).match(/proposalHandle: ([a-f0-9]{12})/)?.[1];
+        assert.ok(handle);
+        harness.writeFile("bifrost.json", workspace("quick"));
+        const params = mode === "handle" ? { operation: "apply", proposalHandle: handle } : applyParams(details, { candidate });
+        const stale = detailsOf<ConfigAgentApplyResult>(await harness.run(params));
+        assert.equal(stale.status, "stale");
+        assert.equal(stale.applied, false);
+        assert.equal(harness.readFile(".pi/bifrost.json"), before);
+        assert.equal(harness.reloadCalls(), 0);
+        const fresh = await checkedCandidate(harness, { candidate });
+        assert.equal(fresh.details.effectiveAfter?.default, "quick");
+        const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(fresh.details, { candidate })));
+        assert.equal(applied.status, "ok");
+        assert.equal(applied.effectiveConfig?.default, "quick");
+      } finally { harness.cleanup(); }
+    });
+  }
+
+  for (const maskedEdit of [false, true]) it(`applies unchanged prospective configuration (masked edit: ${maskedEdit})`, async () => {
+    const harness = freshHarness();
+    try {
+      harness.writeFile("bifrost.json", workspace("frontier", "before"));
+      harness.writeFile(".pi/bifrost.json", project);
+      const { details } = await checkedCandidate(harness, { candidate });
+      if (maskedEdit) harness.writeFile("bifrost.json", workspace("frontier", "after"));
+      const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
+      assert.equal(applied.status, "ok");
+      assert.equal(applied.effectiveConfig?.default, "frontier");
+      assert.equal(harness.reloadCalls(), 1);
+    } finally { harness.cleanup(); }
+  });
+
+  it("rejects the legacy source-only digest without writing", async () => {
+    const harness = freshHarness();
+    try {
+      harness.writeFile("bifrost.json", workspace("frontier"));
+      harness.writeFile(".pi/bifrost.json", project);
+      const before = harness.readFile(".pi/bifrost.json");
+      const { details } = await checkedCandidate(harness, { candidate });
+      const oldDigest = createHash("sha256").update(`${JSON.stringify(candidate, null, 2)}\n`).digest("hex");
+      const result = detailsOf<ConfigAgentApplyResult>(await harness.run({ ...applyParams(details, { candidate }), proposalDigest: oldDigest }));
+      assert.equal(result.status, "stale");
+      assert.equal(harness.readFile(".pi/bifrost.json"), before);
+      assert.equal(harness.reloadCalls(), 0);
+    } finally { harness.cleanup(); }
   });
 });

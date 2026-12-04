@@ -137,51 +137,29 @@ The audit repair adds finite branch checks. Source tests cover every on-disk lay
 
 Provider projection tests require one state snapshot per nonempty decision and zero for an empty catalog. They check pause semantics, cross-revision consistency and failed reads. The performance script compares the actual pinned baseline export with the current export across memory and durable-file fixtures; each case checks identical projected state. Latency measurements are evidence, not timing assertions in unit tests.
 
-## Configuration approval regression
+## Configuration-agent apply regression
 
-`tests/integration/config-approval-tui.test.mjs` starts pinned Pi in an isolated
-PTY and drives the production tool through a test command. It checks a
-TOOL-GENERATED summary can be explicitly applied; classifier disablement and
-enablement are described accurately; complete changed-field names, first-match
-rule reordering, removed/replaced rules, model-pool and fallback changes appear
-without raw rule/model JSON; and the optional exact view displays the entire
-6,000-character value plus final suffix across sequential pages before apply.
-It checks a layered workspace edit whose classifier and rules are masked by
-project policy: the summary distinguishes source changes from unchanged
-effective behavior. Both ordinary and narrow viewports have bounded summary
-pages and visible controls. It also checks early Apply refusal in exact view,
-cancellation, tiny viewports, resize reset, and one exact saved source. An
-isolated production copy omits classifier impact from the summary and fails the
-real-Pi display assertion. The fixture performs no model generation and
-substitutes reload success, so it does not prove model-issued tool dispatch or
-activation. It uses the existing Python/Pillow screen harness and outbound
-network guard.
+The configuration agent must apply an explicitly requested, checked change in
+TUI, RPC, and headless hosts without a Bifrost-specific approval dialog. Inspect,
+check, and preview must not write. Skill and tool guidance must distinguish
+read-only requests from change requests. These checks test guidance, not model
+obedience or deterministic natural-language authorization.
 
-The reviewer caps exact approval text at 2,000,000 characters and wraps by
-grapheme; larger proposals fail closed before the dialog, with no write or
-summary. Apply-from-summary does not assert that the user read every exact
-value. `tests/config-agent.test.ts` checks every changed field name, classifier
-enablement/disablement wording, first-match rule order and duplicate counts,
-scalar pools, legacy `models.description` tiers versus schema-v3 metadata,
-concise counts, no raw rule/model values, source/effective differences, actual
-retention of unrelated policy in an added-tier proposal, and unchanged stale-
-input guards. It also rejects malformed classifier criteria patches and stops
-apply when classifier runtime state changes before or during approval.
-`tests/config-skill.test.ts` checks that the published skill describes
-the size limit and tells agents to compare removals with the goal and preserve
-unrelated settings. This tests guidance text and deterministic config behavior,
-not model obedience. `tests/config-approval.test.ts` checks sequential
-summary/exact pages, cancellation, resize, and terminal wrapping.
+Tests must cover stale source, effective configuration, catalog, classifier
+runtime and loaded Economics guards. They must cover recomposition when a
+higher layer masks a changed lower layer, unrelated settings, validation and
+input bounds, and checked handles and digests. Check cancellation before the
+atomic replacement and report saved state honestly after it. Cover write,
+post-write validation, and reload failures. Atomic replacement is not a
+compare-and-swap operation: an external edit between the final check and rename
+can still be overwritten.
 
-`tests/integration/config-agent-acceptance.test.mjs` covers model-issued check
-and apply in real Pi RPC mode. It starts with classifier config off and legacy
-runtime state on. The report must show that conflict and provide a runtime
-digest. The model copies that digest into apply. RPC apply returns
-`approval_required`, and both configuration files keep their exact bytes.
-Offline preview stays available. The fake provider and network guard prevent
-external classifier requests. Current Pi ExtensionUIContext exposes no file-open
-API. Bifrost reports that limit and the saved path instead of launching an
-external editor or filling a scratch buffer.
+Keep separate informed live-probe consent and disclosure tests for TUI and
+hosts without dialogs. A real Pi fake-provider test must exercise model-issued
+check and apply, saved bytes and reload without external calls. Run an isolated
+fault control that bypasses a pre-write guard and proves its assertion fails.
+Capture actual outcomes and required UI evidence at the final candidate. Pi's
+ExtensionUIContext exposes no file-open API; report the saved path instead.
 
 ## Limits
 

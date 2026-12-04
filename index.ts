@@ -90,6 +90,7 @@ import { loadRuntimeState, resolveClassifierEnablement, runtimeStatePath, saveRu
 import { createCommandRouter, getBifrostCommandCompletions, reloadBifrostConfig, runBifrostCommand, dimoutInspectFields, log, uiBusy, uiDone, syncBifrostModeStatus, clearBifrostWidgets, type BifrostState } from "./commands.ts";
 import { configAgentConfigDigest, createBifrostConfigTool, resolveProviderAuth, summarizeEconomicConfig } from "./config-agent.ts";
 import { reportText } from "./config-agent-report.ts";
+import { renderConfigAgentResult } from "./config-agent-renderer.ts";
 import { setupDebug, debug, debugMeasure, isDebugEnabled, flushDebug } from "./debug.ts";
 import { parseInlineOverride } from "./inline-override.ts";
 import { BIFROST_AUTO_ID, BIFROST_AUTO_PROVIDER, isBifrostAuto, isVirtualModel } from "./virtual-model.ts";
@@ -3921,7 +3922,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   // teaches the agent how to compose a policy from the user's goal; this tool
   // owns inspection, validation, offline preview, and the approved write.
   if (typeof pi.registerTool === "function") {
-    pi.registerTool(createBifrostConfigTool({
+    const configTool = createBifrostConfigTool({
       extensionDir,
       reload: (ctx) => reloadBifrostConfig(state, ctx),
       dimoutObservation: (ctx) => {
@@ -3999,7 +4000,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         };
       },
       render: reportText,
-    }));
+    });
+    pi.registerTool({ ...configTool, renderResult: renderConfigAgentResult });
   }
 
   pi.registerCommand("bifrost", {

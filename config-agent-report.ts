@@ -40,6 +40,10 @@ function modelLine(model: ConfigAgentModel): string {
   return `${model.key} ($${model.inputCost.toFixed(2)} in + $${model.outputCost.toFixed(2)} out per 1M, ctx ${model.contextWindow}${model.reasoning ? ", reasoning" : ""})`;
 }
 
+function singleLine(value: string): string {
+  return value.replace(/\r\n|\r|\n/g, "\\n");
+}
+
 function bounded(lines: readonly string[]): string[] {
   if (lines.length <= MAX_REPORT_LINES) return [...lines];
   // The marker is one of the MAX_REPORT_LINES, not an extra line above it.
@@ -82,7 +86,7 @@ function dimoutObservationLines(report: ConfigAgentInspectResult["dimoutObservat
   return [
     `Dimout live observations (evaluated, not dispatched; current eligibility unknown): ${report.observations.length}/${report.total} tiers`,
     ...report.observations.flatMap(observationLines),
-    "Use candidate preview to evaluate proposed policy. Dimout observation does not change selection. Other economic policies may still apply; obtain approval before changing policy.",
+    "Use candidate preview to evaluate proposed policy. Dimout observation does not change selection. Other economic policies may still apply; change policy only when requested and resolve material tradeoffs first.",
   ];
 }
 
@@ -330,7 +334,7 @@ function renderPreview(result: ConfigAgentPreviewResult): string {
       if (entry.unavailable.length > 0) lines.push(`    known but unavailable: ${entry.unavailable.join(", ")}`);
     }
   }
-  const noteLines = result.notes.map((note) => `note: ${note.replace(/\r\n|\r|\n/g, "\\n")}`);
+  const noteLines = result.notes.map((note) => `note: ${singleLine(note)}`);
   const tail = [...noteLines, ...digestLines(result.proposalDigest, result.guards), "-------------------------------------------"];
   return boundedWithTail(lines, tail).join("\n");
 }
@@ -359,15 +363,21 @@ function renderApply(result: ConfigAgentApplyResult): string {
   if (result.routing) {
     const classifier = result.routing.classifier;
     lines.push(...economicModeLines(undefined, result.routing.economics, "", "Effective after write"));
-    lines.push(`active default tier: ${result.routing.defaultTier ?? "none"}; tiers: ${result.routing.tiers.map((tier) => tier.tier).join(", ") || "none"}`);
+    const tierLabel = result.reloaded && result.verified ? "active default tier" : "effective disk default tier";
+    lines.push(`${tierLabel}: ${singleLine(result.routing.defaultTier ?? "none")}; tiers: ${result.routing.tiers.map((tier) => singleLine(tier.tier)).join(", ") || "none"}`);
     lines.push(`classifier runtime (loaded${classifier.configGeneration === undefined ? "" : ` generation ${classifier.configGeneration}`}): ${classifier.enabled ? "enabled" : "disabled"} (${classifier.source}); configured=${classifier.configuredEnabled ? "on" : "off"}; backend=${classifier.backend ?? "auto"}`);
     if (classifier.projected) lines.push(`classifier policy projection: runtime would be ${classifier.projected.enabled ? "enabled" : "disabled"} (${classifier.projected.source}); configured=${classifier.projected.configuredEnabled ? "on" : "off"}; backend=${classifier.projected.backend ?? "auto"}`);
     if (classifier.loadedConfigMatches === false) lines.push("loaded config differs from effective disk layers; the running extension did not activate them");
     if (classifier.runtimeStateIssue) lines.push(`runtime state invalid (${classifier.runtimeStateIssue}); classification stays paused despite session overrides until repair and reload`);
   }
-  for (const note of result.notes) lines.push(`note: ${note}`);
-  lines.push("----------------------------------");
-  return bounded(lines).join("\n");
+  const warnings = result.notes.filter((note) => note.startsWith("Warning: "));
+  const tail = [
+    ...result.notes.filter((note) => !note.startsWith("Warning: ")).map((note) => `note: ${singleLine(note)}`),
+    ...warnings.slice(0, MAX_WARNING_LINES).map((note) => `note: ${singleLine(note)}`),
+    ...(warnings.length > MAX_WARNING_LINES ? [`note: ${warnings.length - MAX_WARNING_LINES} more warning(s) omitted; inspect the structured result.`] : []),
+    "----------------------------------",
+  ];
+  return boundedWithTail(lines, tail).join("\n");
 }
 
 export function reportText(result: ConfigAgentToolResult): string {

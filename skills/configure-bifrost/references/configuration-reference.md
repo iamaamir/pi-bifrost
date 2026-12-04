@@ -143,10 +143,10 @@ Do not add another provider or claim reduced consumption. Omit `windowId` to con
 Set it only for an exact window selection. The defaults are enabled, threshold
 `remainingRatioAtOrBelow: 0.25` and `minimumAuthority: "declared"`; omit these
 unless the user needs different values. Optional `maxAgeMs` limits observation
-age. Preserve the existing `economics.mode` unless the user explicitly approves
+age. Preserve the existing `economics.mode` unless the user explicitly requests
 a change. For new economics configuration, suggest observe unless the user
 requests policy. Switching to observe stops enforcement of configured reserves
-and billing preferences; switching to policy applies them. To observe only Dimout while keeping other policies active, set `economics.dimout.mode: "observe"`. Omit to inherit; explicit child policy is invalid. Remove an override only with approval; on downgrade disable Dimout first if its preference must stay inactive. Policy applies Dimout
+and billing preferences; switching to policy applies them. To observe only Dimout while keeping other policies active, set `economics.dimout.mode: "observe"`. Omit to inherit; explicit child policy is invalid. Remove an override only when the user requests it; on downgrade disable Dimout first if its preference must stay inactive. Policy applies Dimout
 only to automatically classified named tiers after hard eligibility and billing.
 The [complete example](../../../examples/economic-dimout.json) contains fictional
 models and stale fixture facts; do not use them as live data.
@@ -189,13 +189,13 @@ consumers do not receive automatic facts. Do not imply a live quota lookup.
    Never invent a period or extend expiry to make data appear fresh.
 3. Preserve existing source bindings, unrelated reserve and billing rules, and
    observations. Arrays replace in patches. Economics blocks replace across
-   layers; edit the defining source unless the user approves a complete override.
+   layers; edit the defining source unless the user requests a complete override.
 4. Check the candidate and preview an automatic representative prompt, not an
    inline tier prefix or forced-tier inventory row. Report the selected model,
    Dimout result and reason. If a mode change is requested, explain its effect
-   on reserves and billing before approval. Apply only the checked and approved
-   proposal.
-5. Apply confirms saving and reload, not acceptance of a new observation.
+   on reserves and billing before applying. If a material consequence is unclear,
+   ask before applying. Apply only the checked proposal for the requested change.
+5. A successful apply confirms saving and reload, not acceptance of a new observation.
    Agent preview uses authored facts, not retained live history. A stale or
    conflicting reading can be saved while the prior accepted fact stays active.
    Use `/bifrost inspect` to check acceptance, diagnostics and source freshness,

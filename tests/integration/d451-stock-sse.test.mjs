@@ -296,7 +296,7 @@ async function verifyMetadataMatrix(f, unchangedConfig) {
 
 async function verifySameScopePreference(f, policyConfig) {
     await f.select('bifrost/auto');
-    policyConfig.strategy = 'first';
+    policyConfig.categoryStrategies = { ...policyConfig.categoryStrategies, quick: 'first' };
     policyConfig.models.quick = ['openai-codex/gpt-5.1-codex-mini', 'openai-codex/same-scope-alternative'];
     const sameScopeRule = policyConfig.economics.dimout.tiers.quick;
     sameScopeRule.alternatives = ['openai-codex/same-scope-alternative'];
