@@ -256,13 +256,13 @@ async function assertUnsupported(f) {
     if (process.env.D451_DISTINCT_HOST || process.env.D451_HOST_MODULE) {
         assert.equal(f.requests.filter(x => x.kind === 'generation').length, 1, 'distinct host actually executes foreground generation');
         assert.equal(evidence(f, f.operations.at(-1)).success, true, 'distinct host foreground succeeds without automatic publication');
-        assert.equal(report.economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.unsupported_host');
-        assert.equal(report.economics.diagnostics.find(x => x.code === 'allowance.unsupported_host')?.scope, 'quota');
+        assert.equal(report.economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.unsupported_host_registry');
+        assert.equal(report.economics.diagnostics.find(x => x.code === 'allowance.unsupported_host_registry')?.scope, 'quota');
     }
     if (process.env.D451_ABSENT_CAPABILITY) {
         assert.equal(f.requests.filter(x => x.kind === 'generation').length, 1);
         assert.equal(accepts(evidence(f, f.operations.at(-1))), true, 'native foreground succeeds with valid allowance headers');
-        assert.equal(report.economics.diagnostics.find(x => x.code === 'allowance.unsupported_host')?.scope, 'quota');
+        assert.equal(report.economics.diagnostics.find(x => x.code === 'allowance.unsupported_host_settings')?.scope, 'quota');
         console.log('D451_ABSENT_CAPABILITY qualified scope');
     }
     console.log('R2_UNSUPPORTED', process.env.D451_SCOPE || (process.env.D451_UNSUPPORTED_ORIGIN ? 'origin' : 'version'));

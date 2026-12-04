@@ -15,7 +15,7 @@ import { assessDimoutRule, projectDimout } from "../modules/dimout/projection.ts
 const fixtureCapability: AllowanceCapability = {
   binding: { provider: "fixture-beta", expectedWindowIds: ["daily", "monthly"] },
   headerNames: ["x-fixture-day", "x-fixture-month"],
-  supportsHost: (_pi, ctx) => ctx.mode === "print",
+  hostRejection: (_pi, ctx) => ctx.mode === "print" ? undefined : "allowance.unsupported_host",
   qualify: (evidence, event, ctx) => settledUniqueResponse(evidence, event, ctx, 201) ? undefined : "allowance.attribution_unavailable",
   decode: (headers, now) => [["daily", "x-fixture-day"], ["monthly", "x-fixture-month"]].flatMap(([id, key]) => {
     if (!id || !key || headers[key] === undefined) return [];
@@ -167,4 +167,12 @@ it("AX477-01 preserves receipt time and rejects expired or future evidence at se
   assert.deepEqual(reset, { reason: "allowance.sample_expired", provider: "fixture-beta" });
   const reversed = collect(fixtureCapability, { "x-fixture-day": "0.1" }, { beforeFinish: () => t.mock.timers.setTime(1) });
   assert.deepEqual(reversed, { reason: "allowance.sample_expired", provider: "fixture-beta" });
+});
+
+it("retains the specific host rejection without accepting allowance evidence", () => {
+  const reason = "allowance.unsupported_host_transport";
+  const rejected = { ...fixtureCapability, hostRejection: () => reason };
+  assert.deepEqual(collect(rejected, { "x-fixture-day": "0.2" }), { reason, provider: "fixture-beta" });
+  const faulty = { ...fixtureCapability, hostRejection: () => { throw Error("private host detail"); } };
+  assert.deepEqual(collect(faulty, { "x-fixture-day": "0.2" }), { reason: "allowance.observer_fault", provider: "fixture-beta" });
 });

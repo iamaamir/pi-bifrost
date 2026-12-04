@@ -14,14 +14,14 @@ export interface NativeAllowanceEvidence {
 export interface AllowanceCapability {
   readonly binding: RuntimeAllowanceBinding;
   readonly headerNames: readonly string[];
-  supportsHost(pi: ExtensionAPI, ctx: ExtensionContext): boolean;
+  hostRejection(pi: ExtensionAPI, ctx: ExtensionContext): string | undefined;
   qualify(evidence: NativeAllowanceEvidence, event: TurnEndEvent, ctx: ExtensionContext): string | undefined;
   decode(headers: Record<string, string>, observedAt: number): readonly ReportedAllowanceWindow[];
 }
 
 type Operation = {
   config: object; generation: number; sessionId: string; turnIndex: number;
-  host: Map<AllowanceCapability, "supported" | "unsupported" | "fault">;
+  host: Map<AllowanceCapability, string>;
   fault: boolean; responses: number; status?: number; receivedAt?: number;
   headers?: Record<string, string>; physical?: string; streamMismatch: boolean;
 };
@@ -31,9 +31,9 @@ type Observation = {
 };
 type Result = Observation | { reason: string; provider?: string };
 
-function hostSupport(capability: AllowanceCapability, pi: ExtensionAPI, ctx: ExtensionContext): "supported" | "unsupported" | "fault" {
-  try { return capability.supportsHost(pi, ctx) ? "supported" : "unsupported"; }
-  catch { return "fault"; }
+function hostSupport(capability: AllowanceCapability, pi: ExtensionAPI, ctx: ExtensionContext): string {
+  try { return capability.hostRejection(pi, ctx) ?? "supported"; }
+  catch { return "allowance.observer_fault"; }
 }
 
 function copyHeaders(headers: Record<string, string>, names: readonly string[]): Record<string, string> {
@@ -62,8 +62,7 @@ function finishOperation(operation: Operation, event: TurnEndEvent, ctx: Extensi
   const capability = capabilities.find((item) => item.binding.provider === provider);
   if (!capability) return { reason: "allowance.unsupported_provider", provider };
   const host = operation.host.get(capability);
-  if (host === "fault") return { reason: "allowance.observer_fault", provider };
-  if (host !== "supported") return { reason: "allowance.unsupported_host", provider };
+  if (host !== "supported") return { reason: host ?? "allowance.unsupported_host", provider };
   try {
     const headers = copyHeaders(operation.headers ?? {}, capability.headerNames);
     const reason = capability.qualify({ ...operation, headers }, event, ctx);

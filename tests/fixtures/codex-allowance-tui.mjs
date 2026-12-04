@@ -51,7 +51,7 @@ export default function(pi) {
       qualified: false,
     };
     try {
-      proof.qualified = codexAllowance.supportsHost(pi, ctx);
+      proof.qualified = codexAllowance.hostRejection(pi, ctx) === undefined;
     } catch (error) {
       proof.error = String(error);
     }

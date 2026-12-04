@@ -65,7 +65,7 @@ settlement proof out of the protocol. Extract helpers only when actual callers s
 | --- | --- |
 | `binding` | Exact provider ID. Supply `expectedWindowIds` only when complete coverage is established. Otherwise omit it. |
 | `headerNames` | Only the response headers needed for qualified allowance facts. |
-| `supportsHost` | A check for the supported executing host and transport. |
+| `hostRejection` | Return a bounded diagnostic reason for an unsupported host or transport, or undefined for a qualified host. |
 | `qualify` | A check for the settled request and provider binding. Return a diagnostic reason on rejection. |
 | `decode` | Valid reported windows, each with `id`, `remaining` (ratio from 0 to 1) and `resetsAt` (absolute epoch milliseconds). |
 
