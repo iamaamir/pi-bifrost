@@ -51,6 +51,15 @@ test("config agent result summary is concise and operation-specific", () => {
   assert.match(apply.join("\n"), /Saved, but not active/u);
   assert.match(apply.join("\n"), /Run \/bifrost reload/u);
 
+  const unverifiedApply = configAgentResultSummary({
+    operation: "apply", status: "ok", source: "project", notes: [],
+    applied: true, reloaded: true, verified: false, nestedChanges: [], issues: [],
+  });
+  assert.ok(unverifiedApply);
+  assert.match(unverifiedApply.join("\n"), /Saved and reloaded; activation not verified/u);
+  assert.doesNotMatch(unverifiedApply.join("\n"), /Saved, but not active/u);
+  assert.match(unverifiedApply.join("\n"), /Run \/bifrost inspect to verify active configuration/u);
+
   const staleApply = configAgentResultSummary({
     operation: "apply", status: "stale", source: "project", notes: ["Nothing was written. Run check again."],
     applied: false, reloaded: false, verified: false, nestedChanges: [], issues: [],
@@ -100,6 +109,24 @@ test("expanded result preserves original text, truncation marker, and tool data"
   assert.match(text, /complete report\nsecond line/u);
   assert.match(text, /7 more warning\(s\) omitted; inspect the structured result/u);
   assert.deepEqual(result, unchanged);
+});
+
+test("unknown details fall back to tool text and isError styles the failure heading", () => {
+  const colors: string[] = [];
+  const theme = {
+    fg: (color: string, text: string) => { colors.push(color); return text; },
+    bold: (text: string) => text,
+  };
+  const component = renderConfigAgentResult(
+    { content: [{ type: "text", text: "original failure report" }], details: { operation: "check", status: "ok" }, isError: true },
+    { expanded: false, isPartial: false },
+    theme as unknown as Parameters<typeof renderConfigAgentResult>[2],
+    {} as Parameters<typeof renderConfigAgentResult>[3],
+  );
+  const text = component.render(100).map((line) => line.trimEnd()).filter(Boolean).join("\n");
+  assert.match(text, /original failure report/u);
+  assert.doesNotMatch(text, /Valid · ready to apply/u);
+  assert.equal(colors[0], "error");
 });
 
 test("expanded view preserves full tool report for every operation", () => {
