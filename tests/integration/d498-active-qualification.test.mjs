@@ -149,24 +149,33 @@ async function verifyNativeAuthority(f) {
     assert.equal(seen.at(-1).account, accountB);
     assert.equal(seen.at(-1).key, 'Bearer ' + token(accountB));
     await runtime.setRuntimeApiKey(provider, token(accountA));
-    let routeAuth;
+    let routeAuth, rotateDuringRoute = false;
     runtime.registerVirtualModel({ provider: 'research-router', id: 'auto', name: 'Research Auto', thinkingLevels: ['off'],
         async route() {
             const physical = registry.find(provider, 'fixture');
             routeAuth = await registry.getApiKeyAndHeaders(physical);
-            await runtime.setRuntimeApiKey(provider, token(accountB));
+            if (rotateDuringRoute) await runtime.setRuntimeApiKey(provider, token(accountB));
             return { model: physical, thinkingLevel: 'off' };
         } });
     await runtime.refresh({ allowNetwork: false });
     const auto = registry.find('research-router', 'auto');
     assert.ok(auto);
+    assert.equal((await runtime.completeSimple(auto, context, options)).stopReason, 'stop');
+    assert.equal(routeAuth?.apiKey, token(accountA));
+    assert.equal(seen.at(-1).account, accountA);
+    await runtime.setRuntimeApiKey(provider, token(accountB));
+    assert.equal((await runtime.completeSimple(auto, context, options)).stopReason, 'stop');
+    assert.equal(routeAuth?.apiKey, token(accountB));
+    assert.equal(seen.at(-1).account, accountB);
+    await runtime.setRuntimeApiKey(provider, token(accountA));
+    rotateDuringRoute = true;
     const result = await runtime.completeSimple(auto, context, options);
     assert.equal(result.stopReason, 'stop');
     assert.equal(routeAuth?.apiKey, token(accountA));
     assert.equal(seen.at(-1).account, accountB);
     assert.equal(seen.at(-1).key, 'Bearer ' + token(accountB));
-    assert.equal(seen.filter(x => x.method === 'POST').length, 3);
-    console.log('D498_NATIVE_AUTH physical status unchanged; virtual route A dispatched B');
+    assert.equal(seen.filter(x => x.method === 'POST').length, 5);
+    console.log('D498_NATIVE_AUTH ordinary physical and virtual binding; between-turn change detected; injected race retained');
 }
 
 async function verifyUsageProtocols(f) {

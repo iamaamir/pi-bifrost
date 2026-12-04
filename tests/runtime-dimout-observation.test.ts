@@ -272,7 +272,8 @@ it("D451 current per-rule inactivity, manual fallback, expiry and notification f
   const assess = () => state.assess(ctx, 1, policy, snapshot, parsed.policy,
     (scopeRef) => scopeRef === "unsupported" ? "allowance.scope_unsupported" : undefined);
   for (let i = 0; i < 100; i++) assess();
-  assert.equal(notices.length, 4, "one per rule, not one global scope latch or one per attempt");
+  assert.equal(notices.length, 2, "one per actionable cause, not per tier or attempt");
+  assert.match(notices[0]!, /for any, exact, high:/);
   assert.match(notices.find((notice) => notice.includes("for custom:")) ?? "", /Automatic acquisition is unsupported/);
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "any")?.reason, "missing_fact");
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "custom")?.reason, "allowance.scope_unsupported");
@@ -283,7 +284,7 @@ it("D451 current per-rule inactivity, manual fallback, expiry and notification f
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "any")?.state, "pressure");
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "exact")?.state, "inactive");
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "high")?.state, "inactive");
-  assert.equal(notices.length, 4);
+  assert.equal(notices.length, 3, "the high-authority rule changes to an actionable cause");
   // Failed sample cannot withdraw still-valid facts or cause notification churn.
   const rejected = publishSparseEconomicEvidence(snapshot, policy, { sourceId: source.id, scopeRef: "quota", billing: "unknown", observedAt: 1001, expiresAt: 2001, revision: 0, windows: [fact] });
   assert.equal(rejected.accepted, false);
@@ -291,7 +292,8 @@ it("D451 current per-rule inactivity, manual fallback, expiry and notification f
   assess();
   t.mock.timers.tick(1000);
   assess();
-  assert.equal(notices.length, 5, "only recovered rule begins a new unavailable episode");
+  assert.equal(notices.length, 4, "recovered tier and changed stale cause are grouped");
+  assert.match(notices.at(-1)!, /for any, high:/);
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "any")?.state, "inactive");
   snapshot = publishEconomicEvidence(snapshot, policy, { sourceId: "manual", scopeRef: "quota", billing: "subscription", observedAt: 2000, expiresAt: 4000, revision: 1,
     windows: [{ ...fact, id: "weekly" }] }).snapshot;
@@ -305,7 +307,7 @@ it("D451 current per-rule inactivity, manual fallback, expiry and notification f
   throws = true;
   assess();
   assess();
-  assert.equal(notices.length, 7, "throwing notices consumed per rule without losing later rule transitions");
+  assert.equal(notices.length, 6, "one grouped expiry notice consumed even when UI throws");
   assert.equal(state.inspect(ctx, 1).rules?.length, 4);
   state.resetAll();
   assert.equal(state.inspect(ctx, 1).state, "not_evaluated");
@@ -331,7 +333,7 @@ it("D451 any-window pressure episode survives trigger/revision changes until hea
   state.resetAll();
 });
 
-it("PRISM477-01 reports one actionable update without repeated failure notices", () => {
+it("D498 reports material cause changes without repeating transient attempts", () => {
   const state = createDimoutObservations(() => 1000);
   const notices: string[] = [];
   const { ui } = fakeUI();
@@ -343,9 +345,11 @@ it("PRISM477-01 reports one actionable update without repeated failure notices",
   for (const reason of [undefined, "allowance.metadata_unavailable", "allowance.unsupported_host", "allowance.unsupported_host", "allowance.metadata_unavailable", "allowance.unsupported_binding"]) {
     state.assess(ctx, 1, policy, emptyEconomicSnapshot(), parsed.policy, () => reason);
   }
-  assert.equal(notices.length, 2);
+  assert.equal(notices.length, 4);
   assert.match(notices[0]!, /Waiting for usable allowance evidence/);
   assert.match(notices[1]!, /unsupported on this host.*manual allowance facts/);
+  assert.match(notices[2]!, /Waiting for usable allowance evidence/);
+  assert.match(notices[3]!, /unsupported for this binding/);
   assert.equal(state.inspect(ctx, 1).rules?.[0]?.reason, "allowance.unsupported_binding");
 });
 

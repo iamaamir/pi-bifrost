@@ -31,15 +31,22 @@ export interface DimoutObservationReport {
 type SessionContext = Pick<ExtensionContext, "sessionManager">;
 type ObservationContext = Pick<ExtensionContext, "sessionManager" | "mode" | "hasUI" | "ui">;
 
-function isActionableAcquisitionLimit(reason: string): boolean {
-  return reason.startsWith("allowance.unsupported_") ||
-    ["allowance.scope_unsupported", "allowance.scope_mixed_consumers", "allowance.scope_explicit_source_order", "allowance.scope_source_capacity"].includes(reason);
+// Waiting for a usable sample is one cause, not an alert on each failed attempt.
+function noticeCause(reason: string): string {
+  switch (reason) {
+    case "allowance.metadata_unavailable":
+    case "allowance.attribution_unavailable": return "missing_fact";
+    case "allowance.sample_expired": return "stale_fact";
+    case "allowance.unsupported_provider": return "allowance.scope_unsupported";
+    case "allowance.scope_observer_fault": return "allowance.observer_fault";
+    default: return reason;
+  }
 }
 
 const EMPTY_REPORT: DimoutObservationReport = { state: "not_evaluated", total: 0, observations: [] };
 
 type TierState = { latest: Latest; episode?: string };
-type RuleAvailability = { tier: string; state: DimoutFactAssessment["state"]; reason: string; windowIds: readonly string[]; noticeLevel: 0 | 1 | 2 };
+type RuleAvailability = { tier: string; state: DimoutFactAssessment["state"]; reason: string; windowIds: readonly string[]; notifiedCause?: string };
 type SessionState = { id: string; generation: number; tiers: Map<string, TierState>; rules: Map<string, RuleAvailability> };
 type Slot = {
   ui: ExtensionUIContext;
@@ -226,21 +233,23 @@ export function createDimoutObservations(now = Date.now) {
       const state = session(ctx.sessionManager, ctx.sessionManager.getSessionId(), generation);
       const configured = new Set(Object.keys(dimout.tiers));
       for (const tier of state.rules.keys()) if (!configured.has(tier)) state.rules.delete(tier);
+      const notices = new Map<string, string[]>();
       for (const [tier, rule] of Object.entries(dimout.tiers).slice(0, MAX_DIMOUT_RULES)) {
         const fact = assessDimoutRule({ policy, snapshot, now: now() }, rule);
-        assessTier(ctx, state, tier, fact, acquisitionReason?.(rule.scopeRef));
+        assessTier(ctx, state, tier, fact, acquisitionReason?.(rule.scopeRef), notices);
       }
+      notifyInactiveRules(ctx, notices);
     } catch { /* Evidence presentation grants no routing authority. */ }
   }
 
-  function assessTier(ctx: ObservationContext, state: SessionState, tier: string, fact: DimoutFactAssessment, acquisitionReason?: string): void {
+  function assessTier(ctx: ObservationContext, state: SessionState, tier: string, fact: DimoutFactAssessment, acquisitionReason: string | undefined, notices: Map<string, string[]>): void {
     const prior = state.rules.get(tier);
     const inactive = fact.state === "inactive";
     const reason = inactive && fact.reason === "missing_fact" ? acquisitionReason ?? fact.reason : fact.reason;
     const next: RuleAvailability = { tier, state: fact.state, reason, windowIds: fact.windowIds,
-      noticeLevel: inactive ? prior?.noticeLevel ?? 0 : 0 };
+      notifiedCause: inactive || fact.state === "incomplete" ? prior?.notifiedCause : undefined };
     state.rules.set(tier, next);
-    notifyInactiveRule(ctx, next);
+    if (inactive && ctx.hasUI) collectInactiveNotice(next, notices);
     if (fact.state === "pressure") return;
     hideTier(ctx.sessionManager, tier);
     if (fact.state === "incomplete") return;
@@ -248,13 +257,21 @@ export function createDimoutObservations(now = Date.now) {
     if (record) record.episode = undefined;
   }
 
-  function notifyInactiveRule(ctx: ObservationContext, rule: RuleAvailability): void {
-    if (rule.state !== "inactive" || !ctx.hasUI) return;
-    const level = isActionableAcquisitionLimit(rule.reason) ? 2 : 1;
-    if (rule.noticeLevel >= level) return;
-    // Consume before optional UI, including the one actionable update.
-    rule.noticeLevel = level;
-    try { ctx.ui.notify(`Dimout protection inactive for ${escapeId(rule.tier)}: ${dimoutReasonText(rule.reason)} Normal routing continues.`, "warning"); } catch { /* optional UI */ }
+  function collectInactiveNotice(rule: RuleAvailability, notices: Map<string, string[]>): void {
+    const cause = noticeCause(rule.reason);
+    if (rule.notifiedCause === cause) return;
+    rule.notifiedCause = cause;
+    const tiers = notices.get(cause) ?? [];
+    tiers.push(rule.tier);
+    notices.set(cause, tiers);
+  }
+
+  function notifyInactiveRules(ctx: ObservationContext, notices: Map<string, string[]>): void {
+    for (const [cause, tiers] of notices) {
+      const visible = tiers.slice(0, 4).map((tier) => escapeId(tier, 40)).join(", ");
+      const omitted = tiers.length > 4 ? ` (+${tiers.length - 4} more)` : "";
+      try { ctx.ui.notify(`Dimout protection inactive for ${visible}${omitted}: ${dimoutReasonText(cause)} Normal routing continues.`, "warning"); } catch { /* optional UI */ }
+    }
   }
 
   function inspect(ctx: SessionContext, generation: number): DimoutObservationReport {
@@ -267,7 +284,7 @@ export function createDimoutObservations(now = Date.now) {
       return {
         state: records.length ? "evaluated" : "not_evaluated",
         total: records.length,
-        ...(state.rules.size ? { rules: [...state.rules.values()].slice(0, MAX_DIMOUT_RULES).map(({ noticeLevel: _noticeLevel, ...rule }) => ({
+        ...(state.rules.size ? { rules: [...state.rules.values()].slice(0, MAX_DIMOUT_RULES).map(({ notifiedCause: _notifiedCause, ...rule }) => ({
           ...rule, tier: escapeId(rule.tier), windowIds: rule.windowIds.map((id) => escapeId(id)),
         })) } : {}),
         observations: records.slice(0, MAX_INSPECT_RECORDS).map((latest) => reportObservation(latest, time)),
