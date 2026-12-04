@@ -52,8 +52,9 @@ export async function readUsage(endpoint, baseUrl, headers, signal) {
         const response = await fetch(url, { method: 'GET', headers, redirect: 'error', signal });
         const observedAt = Date.now();
         if (!response.ok || !response.body) {
-            await response.body?.cancel();
-            return failure(response, observedAt);
+            const result = failure(response, observedAt);
+            try { await response.body?.cancel(); } catch { /* Retain known HTTP status. */ }
+            return result;
         }
         try {
             const payload = await readJson(response.body, signal);

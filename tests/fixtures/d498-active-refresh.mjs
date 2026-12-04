@@ -68,7 +68,8 @@ export function createRefresh(now, providers) {
             }
             return complete(state, slot, result, commit);
         } catch {
-            return complete(state, slot, { kind: 'unavailable' }, commit);
+            complete(state, slot, { kind: 'unavailable' }, commit);
+            return false;
         } finally {
             clearTimeout(slot.timer);
             state.slot = undefined;
