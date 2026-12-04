@@ -447,6 +447,12 @@ it("rejects a pre-recorded network guard violation without an uncaught close err
   }
 });
 
+function nativeAdvisoryGenerations(first, scenario) {
+  const failed = `fake/${first}`;
+  if (scenario === "enabled") return [failed, "backup/healthy"];
+  return Array(scenario === "disabled" ? 3 : 1).fill(failed);
+}
+
 function registerNativeToolCases(getPort) {
   // Exercise the real host's tool continuation on either side of a native
   // model transition. Only the initial empty failed generation may switch.
@@ -847,8 +853,7 @@ describe("auto virtual production path", { timeout: 240_000, concurrency: 1 }, (
             await rpc.userTurn("synthetic native retry advisory");
             const after = await fakeStats(server.port);
             const generations = after.stats.slice(before.stats.length).filter(entry => entry.kind === "generation");
-            const expected = enabled ? [`fake/${first}`, "backup/healthy"]
-              : Array(hostRetry ? 3 : 1).fill(`fake/${first}`);
+            const expected = nativeAdvisoryGenerations(first, scenario);
             assert.deepEqual(generations.map(entry => `${entry.provider}/${entry.model}`), expected);
             const notices = rpc.records.slice(start).filter(entry => entry.type === "extension_ui_request"
               && entry.method === "notify" && entry.message === "Bifrost: Automatic retry with another model is disabled by default.\nAsk your agent to enable it in Bifrost.");
