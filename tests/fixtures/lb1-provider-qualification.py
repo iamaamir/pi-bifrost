@@ -14,8 +14,8 @@ import time
 
 REPO = Path(sys.argv[1])
 OUTPUT = Path(sys.argv[2])
-HEAD = "4cae6a1f37c7ac3851a466b8408694b80fb5e298"
-BASE = "7c52d029174d0671f65e730ee1588edc159725f8"
+HEAD = "5c4447bdff2065b9f7dc8dd140fc168b7157ce16"
+BASE = "a4ac35245480358379c7191eb5272083fb784cb0"
 CONSUMER = "tests/integration/child-auto-inline.test.mjs"
 OWNER = "tests/fixtures/http-pi-harness.mjs"
 SERVER = "scripts/fake-provider-server.mjs"
@@ -36,9 +36,25 @@ def replace_once(source, old, new):
     assert source.count(old) == 1, old
     return source.replace(old, new)
 
+cancelled = False
+deadline = time.monotonic() + 120
+
+def request_cancel(_signum, _frame):
+    # Do not interrupt Popen or finally: retain creation handles and reap first.
+    global cancelled
+    cancelled = True
+
+for name in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(name, request_cancel)
+
+def check_cancel():
+    if cancelled or time.monotonic() >= deadline:
+        raise TimeoutError("qualification controller cancelled or deadline exceeded")
+
 def until(predicate, seconds, detail):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
+        check_cancel()
         result = predicate()
         if result:
             return result
@@ -154,6 +170,7 @@ def stage(root, ref, mode):
     consumer.write_text(source)
 
 def control(label, ref, mode, expect_escape=False):
+    check_cancel()
     with tempfile.TemporaryDirectory(prefix="lb1-provider-") as tmp:
         root = Path(tmp)
         stage(root, ref, mode)
@@ -172,6 +189,7 @@ def control(label, ref, mode, expect_escape=False):
                     "--test-name-pattern=^explicit child host keeps Auto inline overrides qualification provider boundary$",
                     str(root / CONSUMER)], cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
                     start_new_session=True)
+                check_cancel()
                 result = {"label": label, "source": ref, "mode": mode}
                 if mode in ("gate", "direct", "cleanup"):
                     def ready_or_failure():
@@ -219,6 +237,7 @@ def control(label, ref, mode, expect_escape=False):
                         assert code == 0 and receipt(root / "provider-ready.json"), "actual before/after must pass"
                         assert not children(os.getpid()) - {sentinel.pid}, "normal stop left an adopted child"
                         result["normalStop"] = "GREEN"
+                check_cancel()
                 assert sentinel.poll() is None, "foreign-scope sentinel changed"
                 assert not (root / "network.log").exists() or not (root / "network.log").read_bytes(), "network guard violation"
                 result["sentinelUnchanged"] = True
