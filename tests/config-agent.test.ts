@@ -3289,6 +3289,22 @@ describe("apply requires matching digests and proves the result", () => {
     } finally { harness.cleanup(); }
   });
 
+  it("escapes multiline sign-in warning tier names in bounded apply reports", async () => {
+    const tier = Array.from({ length: 130 }, (_, index) => `tier${index}`).join("\n");
+    const candidate = { schemaVersion: 2, default: tier, models: { [tier]: ["alpha/strong"] } };
+    const harness = freshHarness({ reload: false, providerAuthResult: () => new Error("invalid sign-in") });
+    try {
+      const { details } = await checkedCandidate(harness, { candidate });
+      const result = await harness.run(applyParams(details, { candidate }));
+      const applied = detailsOf<ConfigAgentApplyResult>(result);
+      const warning = applied.notes.find((note) => note.startsWith("Warning: "));
+      assert.ok(warning?.includes(tier), "structured result keeps original warning text");
+      const report = contentOf(result);
+      assert.ok(report.includes(`tier "${tier.replace(/\n/g, "\\n")}"`));
+      assert.ok(report.split("\n").length <= 120, "the rendered report stays within its line budget");
+    } finally { harness.cleanup(); }
+  });
+
   it("protects recovery, economics and warning omission in bounded apply reports", async () => {
     const available = Array.from({ length: 150 }, (_, index) => makeModel(`dead${index}`, "model"));
     const harness = freshHarness({ available, reload: false, providerAuthResult: () => new Error("invalid sign-in") });
