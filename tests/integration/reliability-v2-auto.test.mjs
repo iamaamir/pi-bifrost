@@ -332,7 +332,7 @@ const nativePolicyCases = [
   { name: "host budget exhausted with eligible candidate", models: { quick: [nativeA, nativeC, nativeB] },
     expected: [nativeA, nativeC], success: false },
   { name: "native enabled with terminal allowance retry off", models: { quick: ["fake/usage-exhausted", nativeB] },
-    retryEnabled: false, expected: ["fake/usage-exhausted"], success: false, notice: "Terminal allowance retry is off. No further automatic retry was sent." },
+    retryEnabled: false, expected: ["fake/usage-exhausted"], success: false, notice: "Terminal allowance retry is off. No terminal allowance retry was sent." },
   { name: "native allowance retry with terminal recovery off", models: { quick: ["fake/usage-exhausted", nativeB] },
     expected: ["fake/usage-exhausted", nativeB], success: true, intermediateAllowance: true },
   { name: "native failover cannot stack terminal allowance retry", models: { quick: [nativeA, "fake-limited/usage-exhausted", nativeB] },
@@ -401,8 +401,8 @@ function assertNativePolicyOutcome(work, mode, scenario, result, generations, ou
   if (scenario.notice) assert.ok(result.stderr.includes(scenario.notice), result.stderr);
   if (scenario.intermediateAllowance) {
     assert.match(result.stderr, /Pi retry selected fake-backup\/healthy after fake\/usage-exhausted failed/);
-    assert.doesNotMatch(result.stderr, /No further automatic retry was sent|No eligible terminal allowance retry was available/);
-    if (mode === "v2") assert.match(result.stderr, /fake\/usage-exhausted hit a billing or usage limit; paused until/);
+    assert.doesNotMatch(result.stderr, /No terminal allowance retry was sent|No terminal allowance retry was available/);
+    if (mode === "v2") assert.match(result.stderr, /fake\/usage-exhausted returned a billing or usage limit\.\s+fake\/usage-exhausted paused until/);
   }
   if (scenario.name === "qualified inferred rate pause excludes same-provider sibling") {
     assert.match(result.stderr, /Pi retry selected fake-backup\/healthy after fake\/rate-limit-429 failed/);
@@ -1547,7 +1547,7 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
         assert.notEqual(result.code, 0, "the usage-limited provider ends the turn when automatic recovery is disabled");
         assert.equal((after.attempts["usage-exhausted"] ?? 0) - (before.attempts["usage-exhausted"] ?? 0), 1);
         assert.equal((after.attempts.healthy ?? 0) - (before.attempts.healthy ?? 0), 0);
-        assert.match(result.stderr, /Automatic retry is off/);
+        assert.match(result.stderr, /Terminal allowance retry is off\. No terminal allowance retry was sent\./);
       } finally {
         rmSync(home, { recursive: true, force: true });
         rmSync(work, { recursive: true, force: true });
@@ -1688,15 +1688,15 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
         assert.equal((after.attempts.healthy ?? 0) - (before.attempts.healthy ?? 0), 1,
           "the next fresh user turn selects the other configured eligible model");
         assert.match(result.stderr, /Bifrost auto: quick → fake\/usage-exhausted/);
-        assert.match(result.stderr, /hit a billing or usage limit; paused until/);
-        assert.match(result.stderr, /Automatic retry is off/);
+        assert.match(result.stderr, /returned a billing or usage limit\.\s+fake\/usage-exhausted paused until/);
+        assert.match(result.stderr, /Terminal allowance retry is off\. No terminal allowance retry was sent\./);
         assert.match(result.stderr, /Bifrost auto: quick → fake\/healthy/);
 
         const statePath = mode === "v2" ? ".pi/bifrost-reliability-v2.json" : ".pi/bifrost-reliability.json";
         const state = JSON.parse(readFileSync(join(work, statePath), "utf8"));
         const record = mode === "v2" ? state.scopes["model:20:fake/usage-exhausted"] : state.models["fake/usage-exhausted"];
         assert.ok(record.openUntil > Date.now() + 59 * 60_000, "default cooldown remains active for the next turn");
-        assert.ok(result.stderr.includes(`paused until ${new Date(record.openUntil).toISOString()}`),
+        assert.ok(result.stderr.includes(`paused until ${new Date(record.openUntil).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })}`) || result.stderr.includes(`, ${new Date(record.openUntil).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })}`),
           "the applied notice must report the persisted effective expiry");
         if (mode === "v1") {
           assert.equal(record.lastFailureReason, "allowance_exhausted:text_heuristic:model-only");
