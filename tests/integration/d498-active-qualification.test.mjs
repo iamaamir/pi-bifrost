@@ -7,64 +7,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
 import { codexSse } from '../fixtures/codex-allowance-host.mjs';
+import { readUsage } from '../fixtures/d498-active-http.mjs';
+import { codexWindows, kimiWindow } from '../fixtures/d498-active-protocols.mjs';
+import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence } from '../../runtime-allowance-composition.ts';
+import { emptyEconomicSnapshot } from '../../modules/economics/publication.ts';
+import { inspectDimoutConfig } from '../../modules/dimout/configuration.ts';
+import { assessDimoutRule } from '../../modules/dimout/projection.ts';
 
 const token = account => 'e30.' + Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: account } })).toString('base64url') + '.fixture';
 const accountA = 'fixture-a', accountB = 'fixture-b';
 const maxBytes = 64 * 1024;
-
-function codexWindows(payload, now) {
-    const byDuration = new Map([[18000, '5h'], [604800, 'weekly']]);
-    const seen = new Set(), windows = [];
-    for (const value of [payload?.rate_limit?.primary_window, payload?.rate_limit?.secondary_window]) {
-        if (!value) continue;
-        const id = byDuration.get(value.limit_window_seconds);
-        if (!id) continue;
-        if (seen.has(id)) return [];
-        seen.add(id);
-        const { used_percent: used, reset_at: reset } = value;
-        if (!Number.isFinite(used) || used < 0 || used > 100 || !Number.isSafeInteger(reset) || reset * 1000 <= now) continue;
-        windows.push({ id, remaining: (100 - used) / 100, resetsAt: reset * 1000 });
-    }
-    return windows;
-}
-
-function kimiWindow(payload, now) {
-    // Deliberately qualify only the explicit weekly representation and reject the
-    // published contradictory legacy/modern witness; do not infer missing counters.
-    const legacy = payload?.usage, modern = payload?.usages?.limit_7d;
-    if (!legacy || !modern || !/^\d+$/.test(legacy.limit) || !/^\d+$/.test(legacy.used)) return [];
-    const limit = Number(legacy.limit), used = Number(legacy.used);
-    const reset = Date.parse(modern.reset_time), legacyReset = Date.parse(legacy.resetTime);
-    if (!Number.isSafeInteger(limit) || !Number.isSafeInteger(used) || limit <= 0 || used > limit) return [];
-    if (!Number.isFinite(reset) || reset <= now || !Number.isFinite(legacyReset) || Math.abs(reset - legacyReset) > 2000) return [];
-    if (!Number.isFinite(modern.used_ratio) || modern.used_ratio !== used / limit) return [];
-    return [{ id: 'weekly', remaining: 1 - modern.used_ratio, resetsAt: Math.min(reset, legacyReset) }];
-}
-
-async function readUsage(origin, path, key, signal) {
-    // The caller supplies a fixture key; real authority is deliberately absent.
-    const response = await fetch(origin + path, { method: 'GET', headers: { Authorization: 'Bearer ' + key }, redirect: 'error', signal });
-    if (!response.ok || !response.body) {
-        await response.body?.cancel();
-        throw Error('usage unavailable');
-    }
-    const reader = response.body.getReader();
-    const chunks = [];
-    let size = 0;
-    try {
-        for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            size += value.byteLength;
-            if (size > maxBytes) throw Error('response exceeds bound');
-            chunks.push(value);
-        }
-        return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    } finally {
-        await reader.cancel();
-        reader.releaseLock();
-    }
-}
 
 function usagePayloads(now) {
     const reset = Math.floor(now / 1000) + 3600;
@@ -81,6 +33,10 @@ async function serve(req, res, seen, payloads) {
         if (req.url === '/oversize') { res.end('x'.repeat(maxBytes + 1)); return; }
         if (req.url === '/stall') { res.writeHead(200); res.flushHeaders(); return; }
         if (req.url === '/denied') { res.writeHead(401); res.end('{}'); return; }
+        if (req.url === '/forbidden') { res.writeHead(403); res.end('{}'); return; }
+        if (req.url === '/limited') { res.writeHead(429, { 'retry-after': '180' }); res.end('{}'); return; }
+        if (req.url === '/unavailable') { res.writeHead(503); res.end('{}'); return; }
+        if (req.url === '/malformed') { res.end('{'); return; }
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify(req.url === '/wham/usage' ? payloads.codex : payloads.kimi));
         return;
@@ -178,6 +134,31 @@ async function verifyNativeAuthority(f) {
     console.log('D498_NATIVE_AUTH ordinary physical and virtual binding; between-turn change detected; injected race retained');
 }
 
+function verifyEconomicPublication(codex, kimi, now) {
+    const base = { mode: 'policy', admission: [], sources: [], scopes: {
+        codex: { kind: 'provider', provider: 'openai-codex' },
+        kimi: { kind: 'provider', provider: 'kimi-coding' },
+    } };
+    const parsed = inspectDimoutConfig({ tiers: {
+        codex: { scopeRef: 'codex', alternatives: ['other/alt'] },
+        kimi: { scopeRef: 'kimi', alternatives: ['other/alt'] },
+    } }, base);
+    assert.ok(parsed.valid);
+    const dimout = parsed.policy;
+    const first = registerDimoutRuntimeSources(base, dimout, { provider: 'openai-codex', expectedWindowIds: ['5h', 'weekly'] });
+    const policy = registerDimoutRuntimeSources(first, dimout, { provider: 'kimi-coding' });
+    const codexResult = publishDimoutRuntimeEvidence(emptyEconomicSnapshot(), policy,
+        { provider: 'openai-codex', model: 'openai-codex/fixture' }, codexWindows(codex, now), now);
+    assert.equal(codexResult.accepted, true);
+    assert.equal(assessDimoutRule({ policy, snapshot: codexResult.snapshot, now }, dimout.tiers.codex).state, 'pressure');
+    assert.equal(assessDimoutRule({ policy, snapshot: codexResult.snapshot, now }, dimout.tiers.kimi).state, 'inactive');
+    const both = publishDimoutRuntimeEvidence(codexResult.snapshot, policy,
+        { provider: 'kimi-coding', model: 'kimi-coding/fixture-kimi' }, kimiWindow(kimi, now), now);
+    assert.equal(both.accepted, true);
+    for (const tier of ['codex', 'kimi']) assert.equal(assessDimoutRule({ policy, snapshot: both.snapshot, now }, dimout.tiers[tier]).state, 'pressure');
+    assert.equal(assessDimoutRule({ policy, snapshot: both.snapshot, now: now + 120000 }, dimout.tiers.codex).state, 'inactive');
+}
+
 async function verifyUsageProtocols(f) {
     const { origin, registry, now, payloads, seen } = f;
     const codex = await registry.getApiKeyAndHeaders(registry.find('openai-codex', 'fixture'));
@@ -187,10 +168,14 @@ async function verifyUsageProtocols(f) {
     assert.equal(kimi.apiKey, 'fixture-kimi-key');
     const signal = () => AbortSignal.timeout(5000);
     const before = seen.length;
-    const c = await readUsage(origin, '/wham/usage', codex.apiKey, signal());
-    const k = await readUsage(origin, '/usages', kimi.apiKey, signal());
+    const get = (path, key, abort = signal(), base = origin) => readUsage(origin + path, base, { Authorization: 'Bearer ' + key }, abort);
+    const codexResult = await get('/wham/usage', codex.apiKey);
+    const kimiResult = await get('/usages', kimi.apiKey);
+    assert.equal(codexResult.kind, 'ok');
+    assert.equal(kimiResult.kind, 'ok');
+    const c = codexResult.payload, k = kimiResult.payload;
     assert.deepEqual(codexWindows(c, now), [{ id: '5h', remaining: 0.1, resetsAt: payloads.reset * 1000 }]);
-    assert.deepEqual(kimiWindow(k, now), [{ id: 'weekly', remaining: 1 - 0.9, resetsAt: payloads.reset * 1000 }]);
+    assert.deepEqual(kimiWindow(k, now), [{ id: 'weekly', remaining: 0.1, resetsAt: payloads.reset * 1000 }]);
     const conflict = structuredClone(k);
     conflict.usages.limit_7d.used_ratio = 0;
     assert.deepEqual(kimiWindow(conflict, now), []);
@@ -201,9 +186,20 @@ async function verifyUsageProtocols(f) {
     const invalid = structuredClone(c);
     invalid.rate_limit.primary_window.used_percent = 101;
     assert.deepEqual(codexWindows(invalid, now), []);
-    for (const path of ['/redirect', '/oversize', '/denied']) await assert.rejects(readUsage(origin, path, kimi.apiKey, signal()));
-    await assert.rejects(readUsage(origin, '/stall', kimi.apiKey, AbortSignal.timeout(500)));
-    assert.deepEqual(seen.slice(before).map(x => x.path), ['/wham/usage', '/usages', '/redirect', '/oversize', '/denied', '/stall']);
+    verifyEconomicPublication(c, k, now);
+    const mismatch = structuredClone(k);
+    mismatch.usage.remaining = '99';
+    assert.deepEqual(kimiWindow(mismatch, now), []);
+    const inconsistent = structuredClone(k);
+    inconsistent.usages.limit_7d.reset_time = new Date(payloads.reset * 1000 + 1).toISOString();
+    assert.deepEqual(kimiWindow(inconsistent, now), []);
+    for (const path of ['/redirect', '/unavailable']) assert.equal((await get(path, kimi.apiKey)).kind, 'unavailable');
+    for (const path of ['/oversize', '/malformed']) assert.equal((await get(path, kimi.apiKey)).kind, 'invalid');
+    for (const path of ['/denied', '/forbidden']) assert.equal((await get(path, kimi.apiKey)).kind, 'denied');
+    assert.deepEqual(await get('/limited', kimi.apiKey), { kind: 'throttled', retryAfterMs: 180000 });
+    assert.equal((await get('/stall', kimi.apiKey, AbortSignal.timeout(500))).kind, 'unavailable');
+    assert.equal((await get('/usages', kimi.apiKey, signal(), 'http://127.0.0.1:1')).kind, 'unavailable');
+    assert.deepEqual(seen.slice(before).map(x => x.path), ['/wham/usage', '/usages', '/redirect', '/unavailable', '/oversize', '/malformed', '/denied', '/forbidden', '/limited', '/stall']);
     assert.equal(seen.slice(before).every(x => x.method === 'GET'), true);
     console.log('D498_PROTOCOL two simulated formats; contradiction/duplicate/expiry/range/redirect/body/auth/deadline controls');
 }

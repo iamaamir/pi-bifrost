@@ -1,106 +1,90 @@
-// Disposable D498 lifecycle experiment. No production admission or provider authority.
+// D498 candidate controls; no production admission or provider authority.
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-
-const maxActive = 2;
-const minInterval = 30_000;
-
-// Existing Economics remains responsible for freshness and fact storage. This
-// experiment receives demand and a synchronous commit callback, never facts.
-function createRefresh(now, providers) {
-    const states = new Map(providers.map(provider => [provider, { lastAttempt: -Infinity }]));
-    let active = 0;
-    function retire(provider) {
-        const state = states.get(provider);
-        if (!state) return;
-        state.slot?.controller.abort();
-        state.slot = undefined;
-        state.lastAttempt = -Infinity;
-    }
-    function demand(provider, needed, read, commit) {
-        const state = states.get(provider);
-        if (!state || !needed || state.slot || active >= maxActive || now() - state.lastAttempt < minInterval) return;
-        const slot = { controller: new AbortController(), startedAt: now() };
-        state.slot = slot;
-        state.lastAttempt = slot.startedAt;
-        active++;
-        return settle(state, slot, read, commit);
-    }
-    async function settle(state, slot, read, commit) {
-        try {
-            const value = await read(slot.controller.signal);
-            if (state.slot !== slot || slot.controller.signal.aborted || now() < slot.startedAt || now() - slot.startedAt >= 15_000) return false;
-            commit(value, slot.startedAt);
-            return true;
-        } catch {
-            return false;
-        } finally {
-            if (state.slot === slot) state.slot = undefined;
-            active--;
-        }
-    }
-    return { demand, retire, get active() { return active; } };
-}
+import { createRefresh } from '../fixtures/d498-active-refresh.mjs';
 
 function deferred() {
-    let resolve, reject;
-    const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
-    return { promise, resolve, reject };
+    let resolve;
+    const promise = new Promise(yes => { resolve = yes; });
+    return { promise, resolve };
 }
+const ok = value => ({ kind: 'ok', value });
 
-it('D498 refresh: coalescence, unrelated provider isolation, retirement and ABA', async () => {
-    let time = 1000;
-    const owner = createRefresh(() => time, ['codex', 'kimi']);
+it('D498 refresh: retired unresolved work stays bounded and other providers proceed', async () => {
+    const owner = createRefresh(() => 1000, ['codex', 'kimi', 'other']);
     const first = deferred(), next = deferred(), other = deferred();
     const commits = [], signals = [];
-    const request = task => signal => { signals.push(signal); return task.promise; };
-    const commit = (value, startedAt) => commits.push([value, startedAt]);
-    const a = owner.demand('codex', true, request(first), commit);
+    const read = task => signal => { signals.push(signal); return task.promise; };
+    const commit = value => commits.push(value);
+    const a = owner.demand('codex', true, read(first), commit);
     assert.ok(a);
-    assert.equal(owner.demand('codex', true, request(first), commit), undefined);
-    assert.equal(owner.demand('unknown', true, request(first), commit), undefined);
+    assert.equal(owner.demand('codex', true, read(first), commit), undefined);
+    assert.equal(owner.demand('unknown', true, read(first), commit), undefined);
     owner.retire('codex');
     assert.equal(signals[0].aborted, true);
-    const b = owner.demand('codex', true, request(next), commit);
+    assert.equal(owner.demand('codex', true, read(next), commit), undefined);
+    const b = owner.demand('kimi', true, read(other), commit);
     assert.ok(b);
     assert.equal(owner.active, 2);
-    assert.equal(owner.demand('kimi', true, request(other), commit), undefined, 'retired unresolved work still owns capacity');
-    first.resolve('old A');
+    assert.equal(owner.demand('other', true, read(next), commit), undefined);
+    first.resolve(ok('obsolete'));
     assert.equal(await a, false);
-    assert.equal(owner.active, 1);
-    assert.equal(owner.demand('codex', true, request(next), commit), undefined, 'late result cannot clear replacement slot');
-    const c = owner.demand('kimi', true, request(other), commit);
+    const c = owner.demand('codex', true, read(next), commit);
     assert.ok(c);
-    next.resolve('new A');
-    other.resolve('K');
+    other.resolve(ok('K'));
+    next.resolve(ok('new A'));
     assert.equal(await b, true);
     assert.equal(await c, true);
-    assert.deepEqual(commits, [['new A', 1000], ['K', 1000]]);
+    assert.deepEqual(commits, [ok('K'), ok('new A')]);
     assert.equal(owner.active, 0);
     assert.equal(signals.length, 3);
 });
 
-it('D498 refresh: demand only, failure spacing, elapsed bound and recovery', async () => {
-    let time = 1000, requests = 0;
-    const owner = createRefresh(() => time, ['codex', 'kimi']);
+it('D498 refresh: demand-only spacing, server backoff, denial and recovery', async () => {
+    let now = 1000, requests = 0;
+    const owner = createRefresh(() => now, ['codex', 'kimi']);
     const commits = [];
-    const commit = (value, observedAt) => commits.push([value, observedAt]);
-    const failure = async () => { requests++; throw Error('fixture unavailable'); };
-    const read = async () => { requests++; return 'reading'; };
-    assert.equal(await owner.demand('codex', true, failure, commit), false);
-    for (let i = 0; i < 100; i++) assert.equal(owner.demand('codex', true, read, commit), undefined);
-    time += minInterval;
-    assert.equal(owner.demand('codex', false, read, commit), undefined);
-    assert.equal(requests, 1, 'no polling or refresh while evidence is usable');
-    const slow = deferred();
-    const late = owner.demand('codex', true, () => { requests++; return slow.promise; }, commit);
-    time += 15_000;
-    slow.resolve('late');
-    assert.equal(await late, false);
-    assert.deepEqual(commits, []);
-    time += minInterval;
-    assert.equal(await owner.demand('codex', true, read, commit), true);
-    assert.deepEqual(commits, [['reading', time]]);
-    assert.equal(requests, 3);
+    const commit = result => commits.push(result);
+    const read = result => async () => { requests++; return result; };
+    const demand = result => owner.demand('codex', true, read(result), commit);
+    const unavailable = { kind: 'unavailable' };
+    assert.equal(await demand(unavailable), false);
+    for (let i = 0; i < 100; i++) assert.equal(demand(ok('early')), undefined);
+    now += 30000;
+    assert.equal(owner.demand('codex', false, read(ok('fresh')), commit), undefined);
+    assert.equal(await demand({ kind: 'throttled', retryAfterMs: 180000 }), false);
+    now += 179999;
+    assert.equal(demand(ok('early')), undefined);
+    now++;
+    assert.equal(await demand({ kind: 'denied' }), false);
+    now += 119999;
+    assert.equal(demand(ok('early')), undefined);
+    now++;
+    assert.equal(await demand(ok('fresh')), true);
+    now += 30000;
+    assert.equal(await demand(unavailable), false);
+    now += 30000;
+    assert.equal(await demand(ok('recovered')), true);
+    assert.equal(requests, 6);
+    assert.equal(commits.length, 6);
+    assert.equal(owner.active, 0);
+});
+
+it('D498 refresh: actual deadline aborts once; uncancellable auth holds capacity', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let now = 1000, signal;
+    const owner = createRefresh(() => now, ['codex', 'kimi']);
+    const pending = deferred(), commits = [];
+    const a = owner.demand('codex', true, abort => { signal = abort; return pending.promise; }, value => commits.push(value));
+    now += 15000;
+    t.mock.timers.tick(15000);
+    assert.equal(signal.aborted, true);
+    assert.deepEqual(commits, [{ kind: 'unavailable' }]);
+    assert.equal(owner.active, 1);
+    assert.equal(owner.demand('codex', true, async () => ok('early'), () => {}), undefined);
+    assert.equal(await owner.demand('kimi', true, async () => ok('K'), value => commits.push(value)), true);
+    pending.resolve(ok('late'));
+    assert.equal(await a, false);
+    assert.deepEqual(commits, [{ kind: 'unavailable' }, ok('K')]);
     assert.equal(owner.active, 0);
 });
