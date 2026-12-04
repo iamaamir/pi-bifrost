@@ -297,6 +297,22 @@ function applyParams(details: ConfigAgentCheckResult, params: Record<string, unk
 }
 
 describe("agent-facing configuration inspection", () => {
+  it("reports current allowance facts before any retained route evaluation", async () => {
+    const harness = freshHarness();
+    try {
+      const details = detailsOf<ConfigAgentInspectResult>(await harness.run({ operation: "inspect" }));
+      const text = reportText({ ...details, dimoutObservation: {
+        state: "not_evaluated", total: 0, observations: [], rules: [{
+          tier: "routine", state: "inactive", reason: "missing_fact",
+          acquisitionReason: "allowance.unsupported_host", windowIds: [],
+        }],
+      } });
+      assert.match(text, /Dimout current allowance facts \(1\/1 tiers; not a route evaluation\)/);
+      assert.match(text, /routine · inactive: Automatic acquisition is unsupported on this host/);
+      assert.match(text, /no retained evaluation for this session/);
+    } finally { harness.cleanup(); }
+  });
+
   it("keeps Dimout alternative arrays distinguishable in agent text", async () => {
     const harness = freshHarness();
     try {
@@ -1874,11 +1890,11 @@ describe("preview is offline, deterministic, and non-mutating", () => {
     ["policy", true, 1999, "preferred", "pressure_reached", "q/standard",
       "Dimout: pressure reached; selection pool limited to 1 eligible alternative"],
     ["policy", true, 2000, "neutral", "stale_fact", "p/premium",
-      "Dimout: not applied (stale fact)"],
+      "Dimout: not applied (stale fact). Allowance evidence expired. A fresh reading is required."],
     ["policy", true, 1500, "would_prefer", "pressure_reached", "p/premium",
       "Dimout: pressure reached; 1 eligible alternative; observe leaves selection unchanged", "observe"],
     ["policy", false, 1500, "neutral", "disabled", "p/premium",
-      "Dimout: not applied (disabled)"],
+      "Dimout: not applied (disabled). Dimout is disabled."],
   ] as const) it(`explains ${mode}/${enabled}${childMode ? "/override" : ""} Dimout in agent preview at ${now}`, async () => {
     const example = JSON.parse(readFileSync(new URL("../examples/economic-dimout.json", import.meta.url), "utf-8")) as BifrostConfig;
     assert.ok(example.economics?.dimout);
@@ -2036,6 +2052,9 @@ describe("preview is offline, deterministic, and non-mutating", () => {
         assert.equal(details.cases[0]?.decidedBy, "regex_rule");
         assert.equal(details.cases[0]?.selected, selected);
         assert.equal(details.cases[0]?.dimout?.reason, reason);
+        if (reason === "no_eligible_alternative") {
+          assert.match(reportText(details), /No configured alternative is eligible in the current pool/);
+        }
       }
       assert.equal(harness.readFile(".pi/bifrost.json"), before);
       assert.equal(harness.reloadCalls(), 0);

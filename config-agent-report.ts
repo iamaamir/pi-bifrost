@@ -23,6 +23,7 @@ import {
 } from "./config-agent.ts";
 
 import { PROBE_RESOURCE_DISCLOSURE } from "./probe-workload.ts";
+import { dimoutReasonText, dimoutRuleLine } from "./ui/dimout-diagnostics.ts";
 
 const MAX_REPORT_LINES = 120;
 /** Changes get their own budget: a long proposal must not push warnings, probe
@@ -76,6 +77,14 @@ function observationLines(record: Observation): string[] {
   return lines;
 }
 
+function dimoutCurrentRuleLines(report: ConfigAgentInspectResult["dimoutObservation"]): string[] {
+  const rules = report?.rules ?? [];
+  if (!rules.length) return [];
+  const shown = rules.slice(0, 12);
+  return [`Dimout current allowance facts (${shown.length}/${rules.length} tiers; not a route evaluation):`,
+    ...shown.map((rule) => `  ${dimoutRuleLine(rule)}`)];
+}
+
 function dimoutObservationLines(report: ConfigAgentInspectResult["dimoutObservation"]): string[] {
   if (!report) return [];
   if (report.state === "not_evaluated") return ["Dimout live observation: no retained evaluation for this session."];
@@ -94,6 +103,7 @@ function renderInspect(result: ConfigAgentInspectResult): string {
     `default tier: ${result.routing.defaultTier ?? "none"}`,
     `global strategy: ${result.routing.strategy ?? "first"}`,
     ...economicModeLines(result.loadedEconomics, result.routing.economics, "Loaded", "Effective disk"),
+    ...dimoutCurrentRuleLines(result.dimoutObservation),
     ...dimoutObservationLines(result.dimoutObservation),
     "layers (lowest to highest precedence):",
     ...result.layers.map((layer) => `  ${layer.layer}${layer.editable ? "" : " (read-only)"}: ${layer.path}${layer.exists ? ` [${layer.bytes} bytes, ${layer.fields.length} field(s)]` : " [absent]"}${layer.readError ? ` -- ${layer.readError}` : ""}`),
@@ -343,7 +353,7 @@ function dimoutPreviewLines(dimout: ConfigAgentPreviewResult["cases"][number]["d
     ? `pressure reached; ${alternatives}; observe leaves selection unchanged`
     : dimout.status === "preferred"
       ? `pressure reached; selection pool limited to ${alternatives}`
-      : `not applied (${dimout.reason.replaceAll("_", " ")})`;
+      : `not applied (${dimout.reason.replaceAll("_", " ")}). ${dimoutReasonText(dimout.reason)}`;
   return [`    Dimout: ${effect}${forced ? "; forced-tier inventory bypass" : ""}`];
 }
 
