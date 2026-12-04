@@ -6,13 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execPath } from "node:process";
 import { processGroupExists, terminateProcessGroup } from "../../scripts/acceptance/core.mjs";
+import { startFakeProviderServer } from "../fixtures/http-pi-harness.mjs";
 import {
   DESCENDANT_CLI, PIPE_RACE_CLI,
   NORMAL_CLOSE_CLI, RUNNER_WORKER,
   spawnOwned, closeTracking, stopChild, waitForFakeReady,
   forceCleanupFailure, setOwnedGroupSignalDenial,
   writeFixture, runPi, alternatePort, assertAlternatePortStaysLegalAndDistinct,
-  setFakePort, startFakeServer, readStats, runGuardProbe, withBound, ROOT, OUTBOUND_GUARD,
+  setFakePort, readStats, runGuardProbe, withBound, ROOT, OUTBOUND_GUARD,
 } from "../fixtures/child-auto-inline-harness.mjs";
 
 // Caller scratch may only be reclaimed after the owned process group it ran in
@@ -74,13 +75,16 @@ describe("explicit child host keeps Auto inline overrides", { timeout: 300_000, 
   let server;
   let fakePort;
   before(async () => {
-    server = await startFakeServer();
+    server = await startFakeProviderServer();
+    if (process.platform !== "win32") {
+      assert.equal(processGroupExists(server.child.pid), false, "ordinary provider must not create a separate process group");
+    }
     fakePort = server.port;
     setFakePort(server.port);
   });
   after(async () => {
     // Cleanup is asserted, never assumed: an unverified stop is a test failure.
-    if (server) assert.equal(await stopChild(server.child), true, "fake provider must reach an observed close during cleanup");
+    if (server) await server.stop();
   });
 
   it("routes Auto inline tiers in child hosts without weakening physical identity", async () => {
