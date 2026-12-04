@@ -91,13 +91,14 @@ async function fixture(t, settings = {}) {
         await respond(res, behavior, kind, entry.index, resetAt);
     });
     t.after(async () => {
-        const violations = existsSync(join(scratch, 'violations')) ? readFileSync(join(scratch, 'violations'), 'utf8') : '';
+        let violations = '';
         try {
             await session?.abort();
             session?.dispose();
         } finally {
             server.closeAllConnections();
             await new Promise(resolve => server.close(resolve));
+            violations = existsSync(join(scratch, 'violations')) ? readFileSync(join(scratch, 'violations'), 'utf8') : '';
             process.chdir(oldCwd);
             process.env = oldEnv;
             if (cliRunner.state.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
@@ -366,26 +367,29 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
     assert.deepEqual(sparseWindows.find(x => x.id === 'weekly').stamp, weeklyStamp, 'malformed peer must not re-age retained weekly evidence');
     assert.ok(sparseWindows.find(x => x.id === '5h').stamp.observedAt > weeklyStamp.observedAt, 'valid peer refreshes independently');
     await f.command('reload');
-    const oldReset = Math.floor(Date.now() / 1000) + 5;
-    const weekly = { 'x-codex-secondary-used-percent': '80', 'x-codex-secondary-window-minutes': '10080', 'x-codex-secondary-reset-at': reset };
-    f.setPolicy(() => ({ headers: { ...weekly, 'x-codex-primary-used-percent': '80', 'x-codex-primary-reset-at': String(oldReset) } }));
-    await f.session.prompt('reset initial');
-    assert.equal(f.windows.find(x => x.id === '5h').period.sequence, 1, 'local first sequence');
-    assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['5h', 'weekly']);
-    f.setPolicy(() => ({ headers: { ...weekly, 'x-codex-primary-used-percent': '80', 'x-codex-primary-reset-at': String(oldReset + 200) } }));
-    await f.session.prompt('reset conflict');
-    assert.equal(f.snapshot.watermarks.find(x => x.windowId === '5h').periodSequence, 1, 'conflict does not advance local sequence');
-    assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['weekly'], 'conflict withdraws only 5h');
-    f.setPolicy(() => ({ headers: { ...weekly, 'x-codex-primary-used-percent': '80', 'x-codex-primary-reset-at': String(oldReset) } }));
-    await f.session.prompt('reset no early recovery');
-    assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['weekly'], 'original marker cannot clear conflict');
-    await delay(Math.max(0, oldReset * 1000 - Date.now() + 20));
-    assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['weekly'], 'clock alone cannot recover');
-    f.setPolicy(() => ({ headers: { ...weekly, 'x-codex-primary-used-percent': '80', 'x-codex-primary-reset-at': String(oldReset + 60) } }));
-    await f.session.prompt('fresh after reset');
-    assert.equal(f.windows.find(x => x.id === '5h').period.sequence, 2, 'fresh sample advances local sequence exactly once');
-    assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['5h', 'weekly'], 'fresh future marker recovers despite earlier than conflicting marker');
-    console.log('R2_RESET continuity conflict and fresh recovery');
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    try {
+        const oldReset = Math.floor(Date.now() / 1000) + 5;
+        const weekly = { 'x-codex-secondary-used-percent': '80', 'x-codex-secondary-window-minutes': '10080', 'x-codex-secondary-reset-at': reset };
+        f.setPolicy(() => ({ headers: { ...weekly, 'x-codex-primary-used-percent': '80', 'x-codex-primary-reset-at': String(oldReset) } }));
+        await f.session.prompt('reset initial');
+        assert.equal(f.windows.find(x => x.id === '5h').period.sequence, 1, 'local first sequence');
+        assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['5h', 'weekly']);
+        f.setPolicy(() => ({ headers: { ...weekly, 'x-codex-primary-used-percent': '80', 'x-codex-primary-reset-at': String(oldReset + 200) } }));
+        await f.session.prompt('reset conflict');
+        assert.equal(f.snapshot.watermarks.find(x => x.windowId === '5h').periodSequence, 1, 'conflict does not advance local sequence');
+        assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['weekly'], 'conflict withdraws only 5h');
+        f.setPolicy(() => ({ headers: { ...weekly, 'x-codex-primary-used-percent': '80', 'x-codex-primary-reset-at': String(oldReset) } }));
+        await f.session.prompt('reset no early recovery');
+        assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['weekly'], 'original marker cannot clear conflict');
+        t.mock.timers.tick(oldReset * 1000 - Date.now() + 20);
+        assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['weekly'], 'clock alone cannot recover');
+        f.setPolicy(() => ({ headers: { ...weekly, 'x-codex-primary-used-percent': '80', 'x-codex-primary-reset-at': String(oldReset + 60) } }));
+        await f.session.prompt('fresh after reset');
+        assert.equal(f.windows.find(x => x.id === '5h').period.sequence, 2, 'fresh sample advances local sequence exactly once');
+        assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['5h', 'weekly'], 'fresh future marker recovers despite earlier than conflicting marker');
+        console.log('R2_RESET continuity conflict and fresh recovery');
+    } finally { t.mock.timers.reset(); }
     await f.command('reload');
     for (const [name, headers] of [
         ['explicit-default-active', { 'x-codex-active-limit': 'codex' }],
@@ -532,7 +536,8 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
     const configBytes = readFileSync(f.configPath, 'utf8');
     let failedReloadRequest, releaseFailedReload;
     const failedReloadBody = new Promise(r => releaseFailedReload = r);
-    f.setPolicy(entry => entry.body.model === 'classifier' ? {} : (failedReloadRequest = entry, { bodyGate: failedReloadBody }));
+    const seedRemaining = f.windows.find(x => x.id === '5h').remaining;
+    f.setPolicy(entry => entry.body.model === 'classifier' ? {} : (failedReloadRequest = entry, { bodyGate: failedReloadBody, headers: { 'x-codex-primary-used-percent': '83' } }));
     const oldBinding = f.session.prompt('native operation survives rejected config installation');
     await until(() => failedReloadRequest);
     const beforeRejectedReload = (await f.inspect()).economics.sources.length;
@@ -540,10 +545,12 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
     writeFileSync(f.configPath, '{invalid json');
     await f.command('reload');
     assert.equal((await f.inspect()).economics.sources.length, beforeRejectedReload, 'failed install preserves automatic source state');
+    assert.equal(f.windows.find(x => x.id === '5h').remaining, seedRemaining, 'held response does not publish before settlement');
     writeFileSync(f.configPath, configBytes);
     releaseFailedReload();
     await oldBinding;
     assert.equal((await f.inspect()).economics.sources.length, 1, 'old operation survives rejected installation');
+    assert.ok(Math.abs(f.windows.find(x => x.id === '5h').remaining - 0.17) < 1e-9, 'held operation publishes its distinct balance after rejected installation');
     // Explicit manual authority retires outstanding collector before successful native settlement.
     let manualRequest, releaseManual;
     const manualBody = new Promise(r => releaseManual = r);
@@ -572,7 +579,10 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
     await f.session.prompt('next authorized turn remains usable after retirement');
     assert.equal((await f.inspect()).economics.sources.length, 1, 'next authorized turn publishes');
     await f.secondSession();
+    assert.equal((await f.inspect()).economics.sources.length, 0, 'replacement session starts without prior automatic evidence');
+    f.setPolicy(() => ({ headers: { 'x-codex-primary-used-percent': '87' } }));
     await f.session.prompt('replacement session stays independent');
+    assert.ok(Math.abs(f.windows.find(x => x.id === '5h').remaining - 0.13) < 1e-9, 'replacement session publishes its own balance');
     const replacement = evidence(f, f.operations.at(-1));
     assert.equal(accepts(replacement), true);
     console.log('SECOND_SDK_SESSION', JSON.stringify({ responses: replacement.responses.length, accepted: accepts(replacement) }));
