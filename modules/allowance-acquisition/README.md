@@ -2,7 +2,7 @@
 
 This private Pi integration collects provider-reported allowance metadata from a settled foreground turn. A capability declares its provider, bounded header fields, known window inventory (or unknown coverage), host qualification, settlement proof and decoder. The capability never publishes or retains economic facts. The existing host composition registers eligible provider scopes, then Economics validates, owns local continuity, publishes independent windows and retires evidence. Dimout sees only Economics facts.
 
-Codex is the only production capability. The stock Pi SSE path requires the executing registry identity, required native APIs, mandatory unique successful response, matching persisted assistant turn and exact stock binding. Pi 1.4.0 is the qualified baseline. Runtime admission does not depend on package versions; behavioral qualification of other hosts remains necessary. Decode only the default provider allowance; named/model/account meters and unsupported hosts remain unavailable. A reset is a reported deadline, not a provider period sequence. No polling, credential acquisition, extra requests, config writes or transport replacement.
+Codex is the only production capability. The stock Pi 1.4.0 SSE proof requires the executing registry identity, coherent packages, mandatory unique successful response, matching persisted assistant turn and exact stock binding. Decode only the default provider allowance; named/model/account meters and unsupported hosts remain unavailable. A reset is a reported deadline, not a provider period sequence. No polling, credential acquisition, extra requests, config writes or transport replacement.
 
 For example, a qualified response reports 75% used in the 300-minute default window. The decoder returns a remaining ratio of 0.25 and the reported deadline. Economics accepts the source only within authorized scope; Dimout independently decides pressure. A missing peer does not renew its age.
 
@@ -65,7 +65,7 @@ settlement proof out of the protocol. Extract helpers only when actual callers s
 | --- | --- |
 | `binding` | Exact provider ID. Supply `expectedWindowIds` only when complete coverage is established. Otherwise omit it. |
 | `headerNames` | Only the response headers needed for qualified allowance facts. |
-| `hostRejection` | Return a bounded diagnostic reason for an unsupported host or transport, or undefined for a qualified host. |
+| `supportsHost` | A check for the supported executing host and transport. |
 | `qualify` | A check for the settled request and provider binding. Return a diagnostic reason on rejection. |
 | `decode` | Valid reported windows, each with `id`, `remaining` (ratio from 0 to 1) and `resetsAt` (absolute epoch milliseconds). |
 
@@ -124,13 +124,3 @@ node --test --experimental-strip-types tests/allowance-acquisition.test.ts
 node --test --experimental-strip-types tests/integration/d451-stock-sse.test.mjs
 npm run typecheck
 ```
-
-### Host compatibility
-
-Check the executing registry and native capabilities rather than package versions.
-The explicit SSE transport, response attribution, stock binding, settlement and
-freshness checks remain mandatory. Missing capabilities or insufficient evidence
-leave acquisition inactive; normal routing and manual facts remain available.
-The pinned Pi 1.4.0 baseline is unchanged. API availability is not proof that a
-different host preserves the native response callback and settlement contract.
-Qualify other installations with the native D451 suite before claiming support.

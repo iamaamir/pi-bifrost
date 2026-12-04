@@ -1,6 +1,20 @@
 import { ModelRegistry, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import * as nodeModule from "node:module";
+import { readFileSync, realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { codexHeaderNames, codexWindowIds, decodeCodexAllowanceHeaders } from "../protocols/codex.ts";
 import { settledUniqueResponse, type AllowanceCapability } from "./observer.ts";
+
+function qualifiedHost(registry: ExtensionContext["modelRegistry"]): boolean {
+  // AgentSession constructs this public facade. A separately loaded host must
+  // not borrow the extension's pinned package versions as its own identity.
+  if (!(registry instanceof ModelRegistry) || typeof nodeModule.findPackageJSON !== "function") return false;
+  const owner = import.meta.resolve("@earendil-works/pi-coding-agent");
+  const packages = ["pi-coding-agent", "pi-agent-core", "pi-ai"].map((name) => nodeModule.findPackageJSON(`@earendil-works/${name}`, owner));
+  if (!packages.every((path) => path && JSON.parse(readFileSync(path, "utf8")).version === "1.4.0")) return false;
+  const coreAI = nodeModule.findPackageJSON("@earendil-works/pi-ai", pathToFileURL(packages[1]!).href);
+  return !!coreAI && realpathSync(coreAI) === realpathSync(packages[2]!);
+}
 
 const provider = "openai-codex";
 const api = "openai-codex-responses";
@@ -8,17 +22,8 @@ const api = "openai-codex-responses";
 export const codexAllowance: AllowanceCapability = {
   binding: { provider, expectedWindowIds: codexWindowIds },
   headerNames: codexHeaderNames,
-  hostRejection(pi, ctx) {
-    // Use the executing registry, not package metadata (which may describe a different installation).
-    if (!(ctx.modelRegistry instanceof ModelRegistry)) return "allowance.unsupported_host_registry";
-    if (typeof pi.getSettings !== "function") return "allowance.unsupported_host_settings";
-    if (typeof ctx.modelRegistry.find !== "function"
-      || typeof ctx.modelRegistry.getRegisteredProviderConfig !== "function"
-      || typeof ctx.modelRegistry.getRegisteredNativeProvider !== "function"
-      || typeof ctx.sessionManager?.getBranch !== "function"
-      || typeof ctx.sessionManager?.getSessionId !== "function") return "allowance.unsupported_host_capability";
-    if (pi.getSettings()?.transport !== "sse") return "allowance.unsupported_host_transport";
-    return undefined;
+  supportsHost(pi, ctx) {
+    return qualifiedHost(ctx.modelRegistry) && typeof pi.getSettings === "function" && pi.getSettings().transport === "sse";
   },
   qualify(evidence, event, ctx) {
     const message = event.message;

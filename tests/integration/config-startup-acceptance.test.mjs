@@ -354,7 +354,7 @@ describe("startup config source acceptance", { timeout: 60_000, concurrency: 1 }
     const project = join(paths.work, ".pi", "bifrost.json");
     const warnings = [
       "A Dimout rule requires authoritative allowance facts. Pi cannot supply them from configuration. Use declared for user-supplied facts.",
-      "A Dimout rule has no alternative that can match its tier and is outside its allowance scope. Check the tier's models and list an alternative outside that scope.",
+      "A Dimout rule has no usable alternative in its tier. Check the tier's models and allowance scope; set allowSameScope only for an intended same-scope preference.",
     ];
     const economics = {
       mode: "policy",
