@@ -26,21 +26,25 @@ function usagePayloads(now) {
     return { codex, kimi, reset };
 }
 
-async function serve(req, res, seen, payloads) {
-    if (req.method === 'GET') {
-        seen.push({ method: req.method, path: req.url, key: req.headers.authorization });
-        if (req.url === '/redirect') { res.writeHead(302, { location: '/usages' }); res.end(); return; }
-        if (req.url === '/oversize') { res.end('x'.repeat(maxBytes + 1)); return; }
-        if (req.url === '/stall') { res.writeHead(200); res.flushHeaders(); return; }
-        if (req.url === '/denied') { res.writeHead(401); res.end('{}'); return; }
-        if (req.url === '/forbidden') { res.writeHead(403); res.end('{}'); return; }
-        if (req.url === '/limited') { res.writeHead(429, { 'retry-after': '180' }); res.end('{}'); return; }
-        if (req.url === '/unavailable') { res.writeHead(503); res.end('{}'); return; }
-        if (req.url === '/malformed') { res.end('{'); return; }
-        res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify(req.url === '/wham/usage' ? payloads.codex : payloads.kimi));
-        return;
+function serveUsage(req, res, seen, payloads) {
+    seen.push({ method: req.method, path: req.url, key: req.headers.authorization });
+    switch (req.url) {
+        case '/redirect': res.writeHead(302, { location: '/usages' }); res.end(); return;
+        case '/oversize': res.end('x'.repeat(maxBytes + 1)); return;
+        case '/stall': res.writeHead(200); res.flushHeaders(); return;
+        case '/denied': res.writeHead(401); res.end('{}'); return;
+        case '/forbidden': res.writeHead(403); res.end('{}'); return;
+        case '/limited': res.writeHead(429, { 'retry-after': '180' }); res.end('{}'); return;
+        case '/unavailable': res.writeHead(503); res.end('{}'); return;
+        case '/malformed': res.end('{'); return;
+        default:
+            res.setHeader('content-type', 'application/json');
+            res.end(JSON.stringify(req.url === '/wham/usage' ? payloads.codex : payloads.kimi));
     }
+}
+
+async function serve(req, res, seen, payloads) {
+    if (req.method === 'GET') return serveUsage(req, res, seen, payloads);
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const raw = Buffer.concat(chunks);
