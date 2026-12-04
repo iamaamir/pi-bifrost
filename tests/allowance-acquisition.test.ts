@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { ExtensionAPI, ExtensionContext, AfterProviderResponseEvent, ProviderStreamEvent, TurnEndEvent } from "@earendil-works/pi-coding-agent";
-import { codexAllowance, compatibleCodexPackageVersions } from "../modules/allowance-acquisition/pi/codex.ts";
+import { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { codexAllowance } from "../modules/allowance-acquisition/pi/codex.ts";
 import { createAllowanceObserver, settledUniqueResponse, type AllowanceCapability } from "../modules/allowance-acquisition/pi/observer.ts";
 import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence, runtimeAllowanceScopeBlocker, describeAllowanceScopes, recordAllowanceAttempt } from "../runtime-allowance-composition.ts";
 import { emptyEconomicSnapshot, retireRuntimeEconomicEvidence } from "../modules/economics/publication.ts";
@@ -177,13 +178,23 @@ it("retains the specific host rejection without accepting allowance evidence", (
   assert.deepEqual(collect(faulty, { "x-fixture-day": "0.2" }), { reason: "allowance.observer_fault", provider: "fixture-beta" });
 });
 
-it("admits reviewed coherent Pi families without accepting mixed or unreviewed releases", () => {
-  for (const version of ["1.4.0", "1.8.0"]) {
-    assert.equal(compatibleCodexPackageVersions([version, version, version]), true);
+it("qualifies Codex host capabilities without package version metadata", () => {
+  const registry = Object.assign(Object.create(ModelRegistry.prototype), {
+    find() {}, getRegisteredProviderConfig() {}, getRegisteredNativeProvider() {},
+  });
+  const sessionManager = { getBranch: () => [], getSessionId: () => "fixture" };
+  const ctx = { modelRegistry: registry, sessionManager } as unknown as ExtensionContext;
+  const pi = { getSettings: () => ({ transport: "sse" }) } as unknown as ExtensionAPI;
+  assert.equal(codexAllowance.hostRejection(pi, ctx), undefined);
+  assert.equal(codexAllowance.hostRejection({} as ExtensionAPI, ctx), "allowance.unsupported_host_settings");
+  assert.equal(codexAllowance.hostRejection({ getSettings: () => ({ transport: "auto" }) } as unknown as ExtensionAPI, ctx), "allowance.unsupported_host_transport");
+  assert.equal(codexAllowance.hostRejection(pi, { ...ctx, modelRegistry: {} } as ExtensionContext), "allowance.unsupported_host_registry");
+  for (const name of ["find", "getRegisteredProviderConfig", "getRegisteredNativeProvider"]) {
+    const missing = Object.assign(Object.create(registry), { [name]: undefined });
+    assert.equal(codexAllowance.hostRejection(pi, { ...ctx, modelRegistry: missing }), "allowance.unsupported_host_capability");
   }
-  for (const versions of [[], ["1.8.0", "1.8.0"], ["1.8.0", "1.4.0", "1.8.0"],
-    ["1.8.0", "1.8.0", undefined], ["1.4.0", "1.8.0", "1.4.0"],
-    ["1.9.0", "1.9.0", "1.9.0"], ["2.0.0", "2.0.0", "2.0.0"]]) {
-    assert.equal(compatibleCodexPackageVersions(versions), false);
+  for (const name of ["getBranch", "getSessionId"]) {
+    const missing = { ...sessionManager, [name]: undefined };
+    assert.equal(codexAllowance.hostRejection(pi, { ...ctx, sessionManager: missing } as unknown as ExtensionContext), "allowance.unsupported_host_capability");
   }
 });
