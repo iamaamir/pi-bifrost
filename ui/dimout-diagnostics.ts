@@ -19,6 +19,14 @@ const REASON_TEXT: Readonly<Record<string, string>> = {
   "insufficient_authority": "Allowance facts do not meet the configured authority.",
   "invalid_fact": "Allowance evidence is invalid. Ask your agent to check the facts.",
   "unsupported_fact": "Allowance evidence is unsupported. Check the configured scope.",
+  "disabled": "Dimout is disabled.",
+  "unconfigured_tier": "This tier has no Dimout rule.",
+  "bypassed_origin": "This request does not permit automatic allowance preference.",
+  "fallback_tier": "Dimout does not apply to a fallback tier.",
+  "above_threshold": "Allowance is above the configured threshold.",
+  "no_pressured_candidate": "No eligible candidate matches the protected scope.",
+  "no_eligible_alternative": "No configured alternative is eligible in the current pool.",
+  "invalid_projection": "The preference result is invalid. The selection pool is unchanged.",
 };
 
 export function dimoutReasonText(reason: string): string {
