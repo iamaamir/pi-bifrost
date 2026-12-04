@@ -52,7 +52,7 @@ it("expires idle widgets without repeating or losing the same episode", (t) => {
     "! Bifrost · Allowance pressure",
     "  ━━──────────  20% left · day",
     "Alternatives (5): q/a · q/b · q/c · q/d (1 not listed; ask agent)",
-    "Dimout did not change selection. Ask your agent to preview protection for approval.",
+    "Dimout did not change selection. Ask your agent to preview alternative models.",
   ]);
   assert.equal(colors.filter((color) => color === "warning").length, 2);
   assert.equal(colors.includes("accent"), false);
