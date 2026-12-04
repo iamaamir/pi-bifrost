@@ -90,64 +90,90 @@ function warningLines(result: ConfigAgentToolResult): string[] {
   return lines;
 }
 
-function resultSummary(result: ConfigAgentToolResult): string[] {
-  const lines: string[] = [];
-  switch (result.operation) {
-    case "inspect": {
-      lines.push(result.status === "ok" ? "✓ Configuration inspected" : "! Configuration needs attention");
-      if (result.status === "ok") {
-        lines.push(`  Bifrost       ${result.routing.enabled ? "Enabled" : "Disabled"}`);
-        lines.push(`  Default tier  ${result.routing.defaultTier ?? "Not set"}`);
-        if (result.routing.strategy) lines.push(`  Strategy      ${result.routing.strategy}`);
-        lines.push(`  Layers        ${result.layers.length} configuration sources`);
-      }
-      break;
-    }
-    case "check": {
-      const ready = result.status === "ok" && result.writeEligible;
-      lines.push(ready ? "✓ Valid · ready to apply" : result.status === "ok" ? "✓ Valid · no write needed" : "✗ Check blocked");
-      lines.push(`  Scope         ${sourceLabel(result.source) ?? "Configuration"}`);
-      const changes = result.nestedChanges;
-      if (changes.length === 0) lines.push("  Changes       None");
-      else {
-        lines.push(`  Changes       ${changes.length} setting${changes.length === 1 ? "" : "s"}`);
-        for (const change of changes.slice(0, MAX_COLLAPSED_CHANGES)) lines.push(`                ${changeLabel(change)}`);
-        if (changes.length > MAX_COLLAPSED_CHANGES) lines.push(`                ${changes.length - MAX_COLLAPSED_CHANGES} more; expand for details`);
-      }
-      break;
-    }
-    case "preview": {
-      lines.push(result.status === "ok" ? "✓ Offline preview complete" : "✗ Preview blocked");
-      lines.push(`  Scope         ${sourceLabel(result.source) ?? "Configuration"}`);
-      lines.push("  Network       Disabled · no prompts sent");
-      for (const tier of result.tiers.slice(0, MAX_COLLAPSED_TIERS)) {
-        const selected = tier.selected ? ` → ${tier.selectedTier ?? tier.tier}: ${tier.selected}` : " → no model selected";
-        lines.push(`  ${tier.requestedTier ?? tier.tier}${selected}`);
-      }
-      if (result.tiers.length > MAX_COLLAPSED_TIERS) lines.push(`  ${result.tiers.length - MAX_COLLAPSED_TIERS} more tier results; expand for details`);
-      break;
-    }
-    case "apply": {
-      const source = sourceLabel(result.source);
-      if (result.applied && result.reloaded && result.verified) lines.push("✓ Saved, reloaded and verified");
-      else if (result.applied) lines.push("! Saved, but not active");
-      else if (result.status === "stale") lines.push("! Proposal is stale · nothing was written");
-      else if (result.status === "cancelled") lines.push("! Apply cancelled · nothing was written");
-      else lines.push(result.status === "ok" ? "✓ No changes needed" : "✗ Apply did not complete");
-      if (source) lines.push(`  Scope         ${source}`);
-      const changes = result.nestedChanges;
-      if (changes.length > 0) lines.push(`  Changes       ${changes.length} setting${changes.length === 1 ? "" : "s"}`);
-      for (const change of changes.slice(0, MAX_COLLAPSED_CHANGES)) lines.push(`                ${changeLabel(change)}`);
-      if (changes.length > MAX_COLLAPSED_CHANGES) lines.push(`                ${changes.length - MAX_COLLAPSED_CHANGES} more; expand for details`);
-      if (result.applied && !result.reloaded) lines.push("  Next          Run /bifrost reload and check for errors.");
-      else if (!result.applied && result.status === "stale") lines.push("  Next          Run check again, then apply the fresh proposal.");
-      else if (!result.applied && result.status === "cancelled") lines.push("  Next          Nothing changed; apply again only if still wanted.");
-      break;
-    }
-  }
+type ConfigInspectResult = Extract<ConfigAgentToolResult, { operation: "inspect" }>;
+type ConfigCheckResult = Extract<ConfigAgentToolResult, { operation: "check" }>;
+type ConfigPreviewResult = Extract<ConfigAgentToolResult, { operation: "preview" }>;
+type ConfigApplyResult = Extract<ConfigAgentToolResult, { operation: "apply" }>;
 
-  lines.push(...warningLines(result));
-  const visibleNotes = "notes" in result ? result.notes.filter((note) => !note.startsWith("Warning: ")) : [];
+function inspectSummary(result: ConfigInspectResult): string[] {
+  const lines = [result.status === "ok" ? "✓ Configuration inspected" : "! Configuration needs attention"];
+  if (result.status === "ok") {
+    lines.push(`  Bifrost       ${result.routing.enabled ? "Enabled" : "Disabled"}`);
+    lines.push(`  Default tier  ${result.routing.defaultTier ?? "Not set"}`);
+    if (result.routing.strategy) lines.push(`  Strategy      ${result.routing.strategy}`);
+    lines.push(`  Layers        ${result.layers.length} configuration sources`);
+  }
+  return lines;
+}
+
+function checkSummary(result: ConfigCheckResult): string[] {
+  const ready = result.status === "ok" && result.writeEligible;
+  const lines = [ready ? "✓ Valid · ready to apply" : result.status === "ok" ? "✓ Valid · no write needed" : "✗ Check blocked"];
+  lines.push(`  Scope         ${sourceLabel(result.source) ?? "Configuration"}`);
+  const changes = result.nestedChanges;
+  if (changes.length === 0) lines.push("  Changes       None");
+  else {
+    lines.push(`  Changes       ${changes.length} setting${changes.length === 1 ? "" : "s"}`);
+    for (const change of changes.slice(0, MAX_COLLAPSED_CHANGES)) lines.push(`                ${changeLabel(change)}`);
+    if (changes.length > MAX_COLLAPSED_CHANGES) lines.push(`                ${changes.length - MAX_COLLAPSED_CHANGES} more; expand for details`);
+  }
+  return lines;
+}
+
+function previewSummary(result: ConfigPreviewResult): string[] {
+  const lines = [result.status === "ok" ? "✓ Offline preview complete" : "✗ Preview blocked"];
+  lines.push(`  Scope         ${sourceLabel(result.source) ?? "Configuration"}`);
+  lines.push("  Network       Disabled · no prompts sent");
+  for (const tier of result.tiers.slice(0, MAX_COLLAPSED_TIERS)) {
+    const selected = tier.selected ? ` → ${tier.selectedTier ?? tier.tier}: ${tier.selected}` : " → no model selected";
+    lines.push(`  ${tier.requestedTier ?? tier.tier}${selected}`);
+  }
+  if (result.tiers.length > MAX_COLLAPSED_TIERS) lines.push(`  ${result.tiers.length - MAX_COLLAPSED_TIERS} more tier results; expand for details`);
+  return lines;
+}
+
+function applyStatus(result: ConfigApplyResult): string {
+  if (result.applied && result.reloaded && result.verified) return "✓ Saved, reloaded and verified";
+  if (result.applied && result.reloaded) return "! Saved and reloaded; activation not verified";
+  if (result.applied) return "! Saved, but not active";
+  if (result.status === "stale") return "! Proposal is stale · nothing was written";
+  if (result.status === "cancelled") return "! Apply cancelled · nothing was written";
+  return result.status === "ok" ? "✓ No changes needed" : "✗ Apply did not complete";
+}
+
+function applyNextStep(result: ConfigApplyResult): string | undefined {
+  if (result.applied && !result.reloaded) return "Run /bifrost reload and check for errors.";
+  if (result.applied && !result.verified) return "Run /bifrost inspect to verify active configuration.";
+  if (!result.applied && result.status === "stale") return "Run check again, then apply the fresh proposal.";
+  if (!result.applied && result.status === "cancelled") return "Nothing changed; apply again only if still wanted.";
+  return undefined;
+}
+
+function applySummary(result: ConfigApplyResult): string[] {
+  const lines = [applyStatus(result)];
+  const source = sourceLabel(result.source);
+  if (source) lines.push(`  Scope         ${source}`);
+  const changes = result.nestedChanges;
+  if (changes.length > 0) lines.push(`  Changes       ${changes.length} setting${changes.length === 1 ? "" : "s"}`);
+  for (const change of changes.slice(0, MAX_COLLAPSED_CHANGES)) lines.push(`                ${changeLabel(change)}`);
+  if (changes.length > MAX_COLLAPSED_CHANGES) lines.push(`                ${changes.length - MAX_COLLAPSED_CHANGES} more; expand for details`);
+  const nextStep = applyNextStep(result);
+  if (nextStep) lines.push(`  Next          ${nextStep}`);
+  return lines;
+}
+
+function operationSummary(result: ConfigAgentToolResult): string[] {
+  switch (result.operation) {
+    case "inspect": return inspectSummary(result);
+    case "check": return checkSummary(result);
+    case "preview": return previewSummary(result);
+    case "apply": return applySummary(result);
+  }
+}
+
+function resultSummary(result: ConfigAgentToolResult): string[] {
+  const lines = [...operationSummary(result), ...warningLines(result)];
+  const visibleNotes = result.notes.filter((note) => !note.startsWith("Warning: "));
   for (const note of visibleNotes.slice(0, 2)) lines.push(`  Note          ${note}`);
   if (visibleNotes.length > 2) lines.push(`  ${visibleNotes.length - 2} more notes; expand for details`);
   lines.push("", "Expand for full report");
