@@ -3,7 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
@@ -32,6 +32,9 @@ function fixture(mode) {
     const path = join(root, "scripts", "verify-release.mjs");
     writeFileSync(path, readFileSync(path, "utf8").replace("20 * 60 * 1000", "4000"));
   }
+  // These gates use real npm/Pi, not Python UI. Unit-only CI need not install Pillow.
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin", "python3"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
   writeFileSync(join(root, ".gitignore"), "screenshots/\n");
   writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: Object.fromEntries(gateScripts.map((name) => [name, `node gate.cjs ${name}`])) }));
   writeFileSync(join(root, "gate.cjs"), `const fs = require("node:fs");
@@ -92,7 +95,7 @@ for (const mode of ["SIGINT", "SIGTERM", "timeout", "failure"]) {
     const sentinelClosed = once(sentinel, "close");
     const child = spawn(process.execPath, [join(root, "scripts", "verify-release.mjs")], {
       cwd: root,
-      env: { ...fixtureGitEnv(), PI_BIN: join(project, "node_modules", ".bin", "pi"), AGENT_TUI_BIN: join(project, "node_modules", ".bin", "agent-tui"), BIFROST_NATIVE_VERIFIER_CANARY: "inherited" },
+      env: { ...fixtureGitEnv(), PATH: join(root, "bin") + delimiter + process.env.PATH, PI_BIN: join(project, "node_modules", ".bin", "pi"), AGENT_TUI_BIN: join(project, "node_modules", ".bin", "agent-tui"), BIFROST_NATIVE_VERIFIER_CANARY: "inherited" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const closed = once(child, "close");
