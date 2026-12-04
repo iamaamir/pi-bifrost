@@ -1697,13 +1697,13 @@ def validate_capture_assertions(name: str) -> None:
         # in tests/classifier-status.test.ts, before terminal replay.
     if name in ("classifier-search", "classifier-search-empty"):
         picker_text = " ".join((OUT / f"{name}.txt").read_text(errors="ignore").split())
-        expected = "fixture-class-b/fixture-model" if name == "classifier-search" else "No matching models"
-        if expected not in picker_text or (name == "classifier-search" and "fixture-class-a/fixture-model" in picker_text):
+        expected = "fixture-model [fixture-class-b]" if name == "classifier-search" else "No matching models"
+        if expected not in picker_text or (name == "classifier-search" and "fixture-model [fixture-class-a]" in picker_text):
             raise AssertionError(f"classifier search showed the wrong results: {picker_text}")
     if name == "classifier-auto-pick-empty":
         picker_text = " ".join((OUT / "classifier-auto-pick-empty.txt").read_text(errors="ignore").split())
         if any(required not in picker_text for required in (
-            "Select classifier model", "Auto-pick", "availability/order can change which provider receives them",
+            "Select classifier model", "Auto-pick", "Uses first model in Pi's catalog",
         )):
             raise AssertionError(f"native classifier picker did not show the Auto-pick provider warning: {picker_text}")
     if name == "classifier-picker":

@@ -10,7 +10,7 @@ it("forwards mouse wheel and clicks while keeping search usable", async () => {
     component = factory({ requestRender() {} }, theme, getKeybindings(), done);
   }) } };
   const result = searchableSelect(ctx as never, {
-    title: "Pick", warning: "Warning", placeholder: "Search", noMatch: "No matches", selectedLabel: "Selected",
+    title: "Pick", noMatch: "No matches",
     items: [{ label: "Alpha", value: "alpha" }, { label: "Beta", value: "beta" }],
   });
   let lines = component.render(80);
