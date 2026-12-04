@@ -1266,9 +1266,9 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, po
         send(master, "j", cancel=cancel)
         pause(cancel, 0.2)
     second = allowance_capture_frame(log_path, size, "dimout-automatic-inspect-scrolled",
-        ("Bifrost inspect", "quick · healthy", "Automatic acquisition is unsupported"), cancel)
+        ("Bifrost inspect", "quick · healthy", "Automatic acquisition is", "unsupported for this scope."), cancel)
     combined = first + " " + second
-    for value in ("general · pressure", "quick · healthy", "No usable allowance metadata", "Automatic acquisition is unsupported"):
+    for value in ("general · pressure", "quick · healthy", "No usable allowance metadata", "Automatic acquisition is", "unsupported for this scope."):
         if value not in combined:
             raise AssertionError(f"narrow inspection lost {value!r}: {combined}")
 
