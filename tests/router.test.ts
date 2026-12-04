@@ -79,6 +79,33 @@ describe("experimental resolve-only router", () => {
     assert.throws(() => check({ ...policy, dimout: { tiers: Object.fromEntries(alternatives.map((key) => [key, rule])) } }), /Invalid router snapshot data/);
   });
 
+  it("preserves explicit same-scope preference across the router snapshot boundary", async () => {
+    const input = snapshot();
+    const config = { ...input.config, schemaVersion: 2 as const, models: { quick: ["fixture/quick-model", "fixture/general-model"] },
+      rules: [{ pattern: "work", model: "quick" }] };
+    const policy = {
+      mode: "policy" as const, admission: [],
+      scopes: { premium: { kind: "provider" as const, provider: "fixture" } },
+      sources: [{ id: "manual", scopeRef: "premium", authority: "declared" as const }],
+    };
+    const publication = publishEconomicObservation(emptyEconomicSnapshot(), { ...policy, mode: "observe" }, {
+      sourceId: "manual", scopeRef: "premium", billing: "subscription", observedAt: 999, expiresAt: 2000, revision: 1,
+      windows: [{ id: "day", period: { id: "first", sequence: 1 }, unit: "ratio", remaining: 0.25 }],
+    });
+    assert.ok(publication.accepted);
+    const build = (allowSameScope?: boolean) => createRouter({ ...input, config, economic: {
+      policy: { ...policy, dimout: { tiers: { quick: { scopeRef: "premium", alternatives: ["fixture/general-model"], allowSameScope } } } },
+      snapshot: publication.snapshot,
+    } });
+    for (const allowSameScope of [undefined, false, true]) {
+      const result = await build(allowSameScope).resolve({ prompt: "work" });
+      assert.ok(result.status === "completed");
+      assert.equal(result.decision.selected, allowSameScope ? "fixture/general-model" : "fixture/quick-model");
+      assert.equal(result.decision.dimout?.reason, allowSameScope ? "pressure_reached" : "no_eligible_alternative");
+    }
+    assert.throws(() => build("true" as never), /Invalid router economic snapshot/);
+  });
+
   it("binds Dimout to a v2 tier named description but not v3 tier metadata", () => {
     const input = snapshot();
     const config = { ...input.config, models: { ...input.config.models, description: "fixture/quick-model" } };

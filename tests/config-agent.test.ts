@@ -1927,6 +1927,44 @@ describe("preview is offline, deterministic, and non-mutating", () => {
     } finally { harness.cleanup(); }
   });
 
+  for (const [mode, withFacts, selected, reason] of [
+    ["observe", false, "p/premium", "missing_fact"],
+    ["policy", false, "p/premium", "missing_fact"],
+    ["observe", true, "p/premium", "pressure_reached"],
+    ["policy", true, "p/terra", "pressure_reached"],
+  ] as const) it(`checks and previews same-provider Dimout: ${mode}, facts=${withFacts}`, async () => {
+    const candidate = JSON.parse(readFileSync(new URL("../examples/economic-dimout.json", import.meta.url), "utf-8"));
+    candidate.models.routine = ["p/premium", "p/terra"];
+    candidate.economics.mode = mode;
+    candidate.economics.scopes.premium = { kind: "provider", provider: "p" };
+    candidate.economics.dimout.tiers.routine.alternatives = ["p/terra"];
+    candidate.economics.dimout.tiers.routine.allowSameScope = true;
+    delete candidate.economics.dimout.tiers.routine.windowId;
+    if (!withFacts) {
+      candidate.economics.sources = [];
+      delete candidate.economics.observations;
+    }
+    const harness = freshHarness({ now: () => 1500, available: [makeModel("p", "premium"), makeModel("p", "terra")],
+      probeModels: () => { throw new Error("offline preview must not probe"); } });
+    try {
+      const before = harness.readFile(".pi/bifrost.json");
+      const { details: checked } = await checkedCandidate(harness, { candidate });
+      assert.equal(checked.status, "ok", JSON.stringify(checked.issues));
+      assert.equal(checked.issues.some(issue => issue.code === "config.dimout_no_structural_alternative"), false);
+      const preview = detailsOf<ConfigAgentPreviewResult>(await harness.run({
+        operation: "preview", candidate, prompts: ["please handle this routine task"],
+      }));
+      assert.equal(preview.status, "ok", JSON.stringify(preview.notes));
+      assert.equal(preview.cases[0]?.selected, selected);
+      assert.equal(preview.cases[0]?.dimout?.reason, reason);
+      assert.equal(preview.cases[0]?.dimout?.status, !withFacts ? "neutral" : mode === "policy" ? "preferred" : "would_prefer");
+      assert.equal(harness.classifyCalls(), 0);
+      assert.deepEqual(harness.probeCalls(), []);
+      assert.equal(harness.reloadCalls(), 0);
+      assert.equal(harness.readFile(".pi/bifrost.json"), before);
+    } finally { harness.cleanup(); }
+  });
+
   for (const [loadedMode, diskMode, outcome] of [
     ["policy", "observe", "ok"],
     ["observe", "policy", "ok"],
