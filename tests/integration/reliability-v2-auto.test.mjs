@@ -1574,7 +1574,8 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
         const after = await fakeStats(server.port);
         assert.notEqual(result.code, 0, "the usage-limited provider ends the turn when no alternative is configured");
         assert.equal((after.attempts["usage-exhausted"] ?? 0) - (before.attempts["usage-exhausted"] ?? 0), 1);
-        assert.match(result.stderr, /No eligible configured alternative/);
+        assert.equal((result.stderr.match(/No eligible configured alternative/g) ?? []).length, 1);
+        assert.match(result.stderr, /Run \/bifrost inspect before resubmitting/);
         assert.match(result.stderr, /no retry was sent/);
       } finally {
         rmSync(home, { recursive: true, force: true });
