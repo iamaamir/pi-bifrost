@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DynamicBorder } from "@earendil-works/pi-coding-agent";
-import { Container, Input, SelectList, Text, fuzzyFilter, type SelectItem, visibleWidth } from "@earendil-works/pi-tui";
+import { Container, Input, SelectList, Text, fuzzyFilter, type SelectItem, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 
 /** Present searchable items; return the selected value, or undefined on cancel. */
 export async function searchableSelect(
@@ -50,6 +50,7 @@ export async function searchableSelect(
         return container.render(width);
       },
       invalidate: () => container.invalidate(),
+      handleMouse: (event: TuiMouseEvent) => container.handleMouse(event),
       handleInput(data: string) {
         if (keybindings.matches(data, "tui.select.up") || keybindings.matches(data, "tui.select.down") ||
             keybindings.matches(data, "tui.select.confirm") || keybindings.matches(data, "tui.select.cancel")) {
