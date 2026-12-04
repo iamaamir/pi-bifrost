@@ -14,7 +14,7 @@ import {
   saveReliability,
 } from "../reliability.ts";
 import { makeCtx, makeModel } from "./helpers.ts";
-import { RuntimeReliabilityTracker } from "../runtime-reliability.ts";
+import { RuntimeReliabilityTracker, allowancePauseNotice } from "../runtime-reliability.ts";
 
 describe("runtime reliability simulation", () => {
   it("opens circuit on runtime failure, routes around it, then closes after successful probe", () => {
@@ -124,4 +124,32 @@ describe("RuntimeReliabilityTracker ledger", () => {
     tracker.begin("a/one");
     assert.deepEqual(tracker.settle(), [{ model: "a/one", outcome: "abandoned" }]);
   });
+});
+
+describe("allowance pause notice", () => {
+  const now = new Date(2026, 0, 1, 20, 3).getTime();
+  const until = now + 57 * 60_000;
+  it("identifies provider scope and distinguishes cooldown from provider reset", () => {
+    assert.match(allowancePauseNotice("fixture/model", true, until, now), /provider fixture paused until 9:00 PM \(in 57 min\)/);
+    assert.match(allowancePauseNotice("fixture/model", true, until, now), /provider reset time not confirmed/);
+  });
+  it("identifies model-only scope", () => {
+    assert.match(allowancePauseNotice("fixture/model", false, until, now), /fixture\/model paused until/);
+    assert.doesNotMatch(allowancePauseNotice("fixture/model", false, until, now), /provider fixture paused/);
+  });
+  it("includes the date for a later day", () => {
+    const next = new Date(2026, 0, 2, 21).getTime();
+    assert.match(allowancePauseNotice("fixture/model", true, next, now), /2 Jan, 9:00 PM \(in 24 hr 57 min\)/);
+  });
+  it("includes the year across a year boundary", () => {
+    const next = new Date(2027, 0, 1, 21).getTime();
+    assert.match(allowancePauseNotice("fixture/model", true, next, now), /1 Jan 2027, 9:00 PM/);
+  });
+  for (const value of [undefined, now, now - 1, NaN, Infinity, 9e15, now + 0.5]) {
+    it(`does not claim an active pause for ${value}`, () => {
+      const notice = allowancePauseNotice("fixture/model", true, value, now);
+      assert.match(notice, /no active cooldown was confirmed/);
+      assert.doesNotMatch(notice, /paused until/);
+    });
+  }
 });

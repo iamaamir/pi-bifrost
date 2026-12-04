@@ -155,3 +155,30 @@ export class RuntimeReliabilityTracker {
     return settled;
   }
 }
+
+/** Local display only; stored timestamps remain unchanged. */
+function cooldownDisplay(until: number, now: number): string {
+  const end = new Date(until);
+  const today = new Date(now);
+  const time = end.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
+  const date = end.toDateString() === today.toDateString() ? "" : end.toLocaleDateString("en-GB", {
+    day: "numeric", month: "short", ...(end.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}),
+  }) + ", ";
+  const minutes = Math.ceil((until - now) / 60_000);
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  const duration = [
+    hours > 0 ? `${hours} hr` : "",
+    remainder > 0 ? `${remainder} min` : "",
+  ].filter(Boolean).join(" ");
+  return `${date}${time} (in ${duration})`;
+}
+
+/** Report Bifrost's confirmed pause, never a predicted provider allowance reset. */
+export function allowancePauseNotice(model: string, providerScoped: boolean, openUntil: number | undefined, now: number): string {
+  if (openUntil === undefined || !Number.isSafeInteger(openUntil) || openUntil <= now || openUntil > 8.64e15) {
+    return `Bifrost: ${model} returned a billing or usage limit; no active cooldown was confirmed.`;
+  }
+  const scope = providerScoped ? `provider ${model.slice(0, model.indexOf("/"))}` : model;
+  return `Bifrost: ${model} returned a billing or usage limit.\n${scope} paused until ${cooldownDisplay(openUntil, now)}.\nBifrost cooldown; provider reset time not confirmed.`;
+}

@@ -93,7 +93,7 @@ import { reportText } from "./config-agent-report.ts";
 import { setupDebug, debug, debugMeasure, isDebugEnabled, flushDebug } from "./debug.ts";
 import { parseInlineOverride } from "./inline-override.ts";
 import { BIFROST_AUTO_ID, BIFROST_AUTO_PROVIDER, isBifrostAuto, isVirtualModel } from "./virtual-model.ts";
-import { createDispatchOwnership, RuntimeReliabilityTracker } from "./runtime-reliability.ts";
+import { createDispatchOwnership, RuntimeReliabilityTracker, allowancePauseNotice } from "./runtime-reliability.ts";
 import { VirtualOverride } from "./virtual-override.ts";
 import { createVirtualRoute, noModelError, poolProblem } from "./virtual-routing.ts";
 import { provesNativeRetryLineage, type RetryLineageFact } from "./failover.ts";
@@ -2238,14 +2238,14 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             ? state.providerCooldownStore?.read(receipt.modelKey.slice(0, receipt.modelKey.indexOf("/")), true).openUntil
             : receipt.store.readSnapshot().scopes[`model:${receipt.modelKey.length}:${receipt.modelKey}`]?.openUntil;
         } catch { /* warning remains best-effort */ }
-        if (enabled && cooldownEnabled && openUntil !== undefined) {
-          const until = Number.isSafeInteger(openUntil) && openUntil <= 8.64e15 ? new Date(openUntil).toISOString() : "the configured cooldown";
+        if (enabled && cooldownEnabled) {
+          const notice = allowancePauseNotice(receipt.modelKey, providerScoped, openUntil, Date.now());
           try {
             const retryEnabled = state.config.reliability?.retryOnAllowanceExhausted === true;
             // Native settlement reports the pause without claiming the retry has ended.
             const action = allowanceNotice === "native" ? "" : takeAllowanceRetryStopReason(ctx)
-              ?? (retryEnabled ? "No eligible terminal allowance retry was available. Review the turn, select another model, or resubmit." : allowanceRetryOffNotice());
-            log(ctx, `Bifrost: ${providerScoped ? `provider ${receipt.modelKey.slice(0, receipt.modelKey.indexOf("/"))} is paused` : `${receipt.modelKey} hit a billing or usage limit`}; paused until ${until}.${action ? ` ${action}` : ""}`, "warning");
+              ?? (retryEnabled ? "No terminal allowance retry was available. Review the failed turn. Run /bifrost inspect to check model availability." : allowanceRetryOffNotice());
+            log(ctx, `${notice}${action ? ` ${action}` : ""}`, "warning");
           } catch { /* best effort */ }
         } else if (!cooldownEnabled) {
           try { log(ctx, `Bifrost: ${receipt.modelKey} returned a billing or usage limit. Terminal allowance retry requires reliability and allowance cooldowns to be enabled.`, "warning"); } catch { /* best effort */ }
@@ -2938,9 +2938,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   }
 
   function allowanceRetryOffNotice(): string {
-    return state.config.reliability?.failover === true
-      ? "Terminal allowance retry is off. No further automatic retry was sent."
-      : "Automatic retry is off.";
+    return "Terminal allowance retry is off. No terminal allowance retry was sent.";
   }
 
   function setAllowanceRetryStopReason(ctx: ExtensionContext, reason: string): void {
@@ -4397,14 +4395,14 @@ export default function bifrostExtension(pi: ExtensionAPI) {
               : state.reliabilityStore.getCircuitState(outcome.model).openUntil;
           } catch { /* best-effort message, routing remains fail-closed */ }
           if (openUntil === undefined || openUntil <= Date.now() || !Number.isSafeInteger(openUntil) || openUntil > 8.64e15) {
-            log(ctx, `Bifrost: ${outcome.model} returned a billing or usage limit; no active cooldown was confirmed.`, "warning");
+            log(ctx, allowancePauseNotice(outcome.model, providerScoped, openUntil, Date.now()), "warning");
             continue;
           }
-          const until = new Date(openUntil).toISOString();
+          const notice = allowancePauseNotice(outcome.model, providerScoped, openUntil, Date.now());
           const retryEnabled = state.config.reliability?.retryOnAllowanceExhausted === true;
           const action = takeAllowanceRetryStopReason(ctx)
-            ?? (retryEnabled ? "No eligible terminal allowance retry was available. Review the turn, select another model, or resubmit." : allowanceRetryOffNotice());
-          log(ctx, `Bifrost: ${providerScoped ? `provider ${outcome.model.slice(0, outcome.model.indexOf("/"))} is paused` : `${outcome.model} hit a billing or usage limit`}; paused until ${until}. ${action}`, "warning");
+            ?? (retryEnabled ? "No terminal allowance retry was available. Review the failed turn. Run /bifrost inspect to check model availability." : allowanceRetryOffNotice());
+          log(ctx, `${notice} ${action}`, "warning");
         } else if (allowanceObservation) {
           log(ctx, `Bifrost: ${outcome.model} hit a provider billing or usage limit. Terminal allowance retry requires reliability and allowance cooldowns to be enabled.`, "warning");
         } else {
@@ -4818,7 +4816,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         const trial = state.reliabilityStore.tryClaimTrial(selectedKey);
         if (!trial.allowed) {
           debug("input", "trial_unavailable", { model: modelKey(model) });
-          log(ctx, `Bifrost: ${modelKey(model)} already has a half-open trial in progress`, "warning");
+          log(ctx, `Bifrost: ${modelKey(model)} is not available for a new recovery check. Run /bifrost inspect.`, "warning");
           syncBifrostModeStatus(ctx, state);
           endInput();
           if (claimedProviderTrial) {
