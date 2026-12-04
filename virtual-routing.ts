@@ -27,6 +27,18 @@ export function reasonLabel(reason: RouteReasonCode): string {
   return REASON_LABELS[reason];
 }
 
+const EXCLUSION_GUIDANCE: Record<SkippedCandidate["reason"], string> = {
+  open_circuit: "Check model and provider cooldowns in /bifrost inspect.",
+  trial_active: "Check active recovery trials in /bifrost inspect.",
+  provider_not_allowed: "Review configured provider restrictions.",
+  sign_in_unavailable: "Check provider credentials.",
+  request_attempted: "Review the failed turn before resubmitting.",
+};
+
+function exclusionGuidance(skipped: readonly SkippedCandidate[]): string {
+  return [...new Set(skipped.map((entry) => EXCLUSION_GUIDANCE[entry.reason]))].join(" ");
+}
+
 /** Explains what to fix: empty pool, excluded-only pool, or unresolved pool. */
 export function poolProblem(
   tier: string,
@@ -39,7 +51,7 @@ export function poolProblem(
   }
   if (skipped && skipped.length > 0) {
     const list = skipped.map((entry) => `${entry.key} (${reasonLabel(entry.reason)})`).join(", ");
-    return `pool [${patterns.join(", ")}] resolved models, all excluded: ${list}`;
+    return `pool [${patterns.join(", ")}] resolved models, all excluded: ${list}. ${exclusionGuidance(skipped)}`;
   }
   return `pool [${patterns.join(", ")}] resolved 0 available models — check provider credentials and model ids`;
 }
@@ -75,8 +87,8 @@ export function noModelError(
     : "";
   const problem = reason === "requested_tier_excluded" || reserveFiltered
     ? (reserveFiltered
-      ? `reserve policy excluded ${reserveCount} configured candidate(s)${reserveAttribution}${reasonCodes.length ? ` (reasons: ${reasonCodes.join(", ")})` : ""}${requestedUnavailableDetail}${exclusionDetail}`
-      : "configured candidates excluded by reserve policy")
+      ? `reserve policy excluded ${reserveCount} configured candidate(s)${reserveAttribution}${reasonCodes.length ? ` (reasons: ${reasonCodes.join(", ")})` : ""}${requestedUnavailableDetail}${exclusionDetail}. Review reserve policy in /bifrost inspect.`
+      : "configured candidates excluded by reserve policy. Review reserve policy in /bifrost inspect.")
     : poolProblem(tier, pool, skipped);
   const availability = reason === "requested_tier_unavailable" && fallbackOnly
     ? "no available physical model"

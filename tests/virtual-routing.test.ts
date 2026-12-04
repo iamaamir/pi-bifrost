@@ -46,6 +46,29 @@ describe("virtual fail-closed errors", () => {
     );
   });
 
+  it("gives agent guidance for an active recovery trial without promising recovery", () => {
+    const message = noModelError("quick", ["fixture/model"], "requested_tier_unhealthy", [{ key: "fixture/model", reason: "trial_active" }]);
+    assert.match(message, /trial in progress/);
+    assert.match(message, /Check active recovery trials in \/bifrost inspect/);
+    assert.doesNotMatch(message, /recovered|reset at/);
+  });
+
+  it("matches guidance to each exclusion and deduplicates mixed pools", () => {
+    const message = poolProblem("quick", ["fixture/*"], [
+      { key: "fixture/one", reason: "open_circuit" },
+      { key: "fixture/two", reason: "open_circuit" },
+      { key: "fixture/three", reason: "sign_in_unavailable" },
+      { key: "fixture/four", reason: "provider_not_allowed" },
+      { key: "fixture/five", reason: "request_attempted" },
+    ]);
+    assert.equal(message.split("Check model and provider cooldowns").length, 2);
+    assert.match(message, /\/bifrost inspect/);
+    assert.match(message, /Check provider credentials/);
+    assert.match(message, /Review configured provider restrictions/);
+    assert.match(message, /Review the failed turn before resubmitting/);
+    assert.doesNotMatch(message, /\/bifrost reliability/);
+  });
+
   it("distinguishes a configured pool that resolved no available model", () => {
     const message = noModelError("general", ["openai-codex/gpt-5.6-luna"], "requested_tier_unavailable");
     assert.match(message, /pool \[openai-codex\/gpt-5\.6-luna\] resolved 0 available models/);
