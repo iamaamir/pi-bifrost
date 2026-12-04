@@ -76,6 +76,36 @@ test("config agent result summary is concise and operation-specific", () => {
   assert.match(cancelledApply.join("\n"), /Apply cancelled · nothing was written/u);
 });
 
+test("collapsed summaries escape embedded line breaks in warnings, paths, and tier names", () => {
+  const tier = Array.from({ length: 130 }, (_, index) => `tier${index}`).join("\n");
+  const escapedTier = tier.replace(/\r\n|\r|\n/g, "\\n");
+  const details = [
+    {
+      operation: "inspect", status: "ok", notes: [], layers: [], issues: [],
+      routing: { enabled: true, defaultTier: tier },
+    },
+    {
+      operation: "check", status: "ok", notes: [`Warning: provider sign-in issue for ${tier}`, `Other note: ${tier}`],
+      source: "project", writeEligible: true, nestedChanges: [{ field: `/models/${tier}` }],
+      issues: [{ severity: "warning", message: `Provider sign-in issue for ${tier}` }],
+    },
+    {
+      operation: "preview", status: "ok", source: "project", notes: [], issues: [],
+      tiers: [{ tier, requestedTier: tier, selectedTier: tier, selected: "provider/model" }],
+    },
+  ];
+
+  for (const detail of details) {
+    const unchanged = structuredClone(detail);
+    const summary = configAgentResultSummary(detail)?.join("\n");
+    assert.ok(summary);
+    assert.ok(summary.includes(escapedTier));
+    assert.ok(summary.split("\n").length < 20, "collapsed output stays short");
+    assert.doesNotMatch(summary, /tier0\ntier1/u, "untrusted newlines do not add display rows");
+    assert.deepEqual(detail, unchanged, "display formatting does not mutate structured data");
+  }
+});
+
 test("config agent result summary bounds detail while reporting omissions and rejects unknown shapes", () => {
   const warnings = Array.from({ length: 5 }, (_, index) => ({ severity: "warning", message: `Warning ${index + 1}` }));
   const summary = configAgentResultSummary({
