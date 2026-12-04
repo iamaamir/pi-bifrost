@@ -300,6 +300,7 @@ const routerSnapshotSchema: DataSchema = {
       observations: { array: economicSignalSchema },
       dimout: { enabled: scalar, mode: scalar, tiers: { limit: MAX_DIMOUT_RULES, map: {
         scopeRef: scalar, windowId: scalar, alternatives: { array: scalar, limit: MAX_DIMOUT_ALTERNATIVES },
+        allowSameScope: scalar,
         remainingRatioAtOrBelow: scalar, minimumAuthority: scalar, maxAgeMs: scalar,
       } } },
     },

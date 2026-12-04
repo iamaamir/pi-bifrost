@@ -137,10 +137,25 @@ describe("economic config integration", () => {
     const candidate: BifrostConfig = { schemaVersion: 2, models: { quick: pool as unknown as string | string[] }, economics };
     assert.deepEqual(validateEconomicConfig(candidate), warn ? [{
       severity: "warning", code: "config.dimout_no_structural_alternative", path: "economics.dimout.tiers.*.alternatives",
-      message: "A Dimout rule has no alternative that can match its tier and is outside its allowance scope. Check the tier's models and list an alternative outside that scope.",
+      message: "A Dimout rule has no usable alternative in its tier. Check the tier's models and allowance scope; set allowSameScope only for an intended same-scope preference.",
     }] : []);
     assert.deepEqual(validateEconomicConfig(candidate, "source"), []);
     assert.deepEqual(validateEconomicConfig({ ...candidate, economics: { ...economics, dimout: { ...economics.dimout, enabled: false } } }), []);
+  });
+
+  it("requires opt-in for same-provider alternatives and still checks tier membership", () => {
+    const scope = { kind: "provider", provider: "fixture" } as const;
+    const base = config({ scopes: { selected: scope } });
+    const models = { quick: ["fixture/a", "fixture/b"] };
+    for (const [allowSameScope, alternative, warn] of [
+      [undefined, "fixture/b", true], [false, "fixture/b", true],
+      [true, "fixture/b", false], [true, "fixture/missing", true],
+    ] as const) {
+      const candidate: BifrostConfig = { schemaVersion: 2, models, economics: {
+        ...base, dimout: { tiers: { quick: { scopeRef: "selected", alternatives: [alternative], allowSameScope } } },
+      } };
+      assert.equal(validateEconomicConfig(candidate).some(issue => issue.code === "config.dimout_no_structural_alternative"), warn);
+    }
   });
 
   it("keeps Dimout warnings independent and malformed alternatives invalid", () => {

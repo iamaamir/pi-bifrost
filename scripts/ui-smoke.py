@@ -1248,7 +1248,7 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, po
                 raise AssertionError("inactive rule presented pressure")
         if attempt == 4:
             allowance_capture_frame(log_path, size, "dimout-automatic-recovered",
-                ("Bifrost · Allowance pressure", "20% left · 5h", "Dimout did not change selection.", "preview protection."), cancel)
+                ("Bifrost · Allowance pressure", "20% left · 5h", "Dimout did not change selection.", "preview alternative models."), cancel)
     # Same session, no reload. Real UI notify calls are recorded by the fixture
     # without replacing their native presentation.
     notices = [json.loads(line)["message"] for line in (workspace / "fixture-notices.jsonl").read_text().splitlines()]
@@ -1667,7 +1667,7 @@ def capture(
         if name in ("dimout-observe", "dimout-observe-narrow", "dimout-any-window", "dimout-any-window-narrow"):
             visible = " ".join(" ".join(screen.lines()).split())
             allowance_label = "18% left · weekly" if name.startswith("dimout-any-window") else "20% left · day"
-            protection_label = "preview protection."
+            protection_label = "preview alternative models."
             for required in ("Bifrost · Allowance pressure", allowance_label, "Alternatives (1): fake/classifier", "Dimout did not change selection.", protection_label):
                 if required not in visible:
                     raise AssertionError(f"Dimout observe widget lost {required!r}: {visible}")

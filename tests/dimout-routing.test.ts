@@ -126,3 +126,33 @@ it("observes Dimout without weakening policy reserves, billing, order, draws or 
   assert.deepEqual(billing.resolution.primary.selectionCandidates, [premium]);
   assert.equal(billing.resolution.primary.dimout?.reason, "no_eligible_alternative");
 });
+
+it("uses same-provider alternatives only after explicit opt-in and never restores hard exclusions", () => {
+  const providerPolicy: ReservePolicy = { ...evidence, scopes: {
+    premium: { kind: "provider", provider: "p" }, blocked: { kind: "model", model: "p/terra" },
+  } };
+  const terra = makeModel("p", "terra");
+  const ctx = makeCtx([premium, terra]);
+  const cfg = { ...config, models: { routine: ["p/premium", "p/terra"] } };
+  const evaluate = (allowSameScope: boolean, policy = providerPolicy, remaining = 0.25, intent: EconomicRouteContext["dimoutIntent"] = "automatic_classified_tier") => {
+    const facts = fixture(policy, remaining);
+    const parsed = inspectDimoutConfig({ tiers: { routine: { scopeRef: "premium", alternatives: ["p/terra"], allowSameScope } } }, policy);
+    assert.ok(parsed.valid);
+    return resolveConfiguredTier(ctx, "routine", cfg, undefined, undefined, 150, { ...facts, dimout: parsed.policy, dimoutIntent: intent }, () => 0, {
+      intrinsicOrigin: "automatic", anchor: { modelKey: "p/premium", provider: "p", lastSuccessfulDispatchAt: 120 },
+    }).resolution;
+  };
+  assert.equal(evaluate(false).primary.dimout?.reason, "no_eligible_alternative");
+  const applied = evaluate(true);
+  assert.equal(applied.selected, terra);
+  assert.deepEqual(applied.primary.selectionCandidates, [terra]);
+  const observed = evaluate(true, { ...providerPolicy, mode: "observe" });
+  assert.equal(observed.selected, premium);
+  assert.equal(observed.primary.dimout?.status, "would_prefer");
+  assert.deepEqual(observed.primary.selectionCandidates, [premium, terra]);
+  assert.equal(evaluate(true, providerPolicy, 0.26).selected, premium);
+  assert.equal(evaluate(true, providerPolicy, 0.25, "bypass").selected, premium);
+  const blocked = evaluate(true, { ...providerPolicy, admission: [{ id: "reserve", scopeRef: "blocked", windowId: "week", reserveRatio: 0, unknown: "block" }] });
+  assert.equal(blocked.selected, premium);
+  assert.equal(blocked.primary.dimout?.reason, "no_eligible_alternative");
+});

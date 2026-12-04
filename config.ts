@@ -12,6 +12,7 @@ import { emptyEconomicSnapshot, publishEconomicObservation, type EconomicSignal,
 import { inspectEconomicComposition, type ComposedEconomicConfig } from "./economic-composition.ts";
 import { publishEconomicEvidence } from "./modules/economics/publication.ts";
 import { matchScope, type EconomicScope } from "./modules/economics/scope.ts";
+import { allowsAlternativeScope } from "./modules/dimout/projection.ts";
 import { SUPPORTED_SCHEMA_VERSIONS, schemaVersionAtLeast } from "./schema-version.ts";
 import { mergeRoutingScope, routingScopeConflicts, type RoutingScope } from "./routing-scope.ts";
 import { ALL_STRATEGIES } from "./modules/strategies/selection.ts";
@@ -557,18 +558,18 @@ function dimoutConfigWarnings(
     });
   }
   if (Object.entries(dimout.tiers).some(([tier, rule]) =>
-    !hasPossibleDimoutAlternative(models?.[tier], rule.alternatives, scopes[rule.scopeRef]))) {
+    !hasPossibleDimoutAlternative(models?.[tier], rule.alternatives, scopes[rule.scopeRef], rule.allowSameScope))) {
     warnings.push({
       severity: "warning",
       code: "config.dimout_no_structural_alternative",
       path: "economics.dimout.tiers.*.alternatives",
-      message: "A Dimout rule has no alternative that can match its tier and is outside its allowance scope. Check the tier's models and list an alternative outside that scope.",
+      message: "A Dimout rule has no usable alternative in its tier. Check the tier's models and allowance scope; set allowSameScope only for an intended same-scope preference.",
     });
   }
   return warnings;
 }
 
-function hasPossibleDimoutAlternative(pool: unknown, alternatives: readonly string[], scope: EconomicScope | undefined): boolean {
+function hasPossibleDimoutAlternative(pool: unknown, alternatives: readonly string[], scope: EconomicScope | undefined, allowSameScope?: boolean): boolean {
   // Unknown or malformed inputs are not proof of impossibility.
   if (!scope || scope.kind === "account") return true;
   if (typeof pool !== "string" && (!Array.isArray(pool) || ![...pool].every((entry) => typeof entry === "string"))) return true;
@@ -585,7 +586,7 @@ function hasPossibleDimoutAlternative(pool: unknown, alternatives: readonly stri
       find: (provider, id) => models.find((model) => model.provider === provider && model.id === id),
     },
   }, pool);
-  return candidates.some((model) => matchScope(scope, { model: modelKey(model), provider: model.provider }, { accountDispatch: false }) === false);
+  return candidates.some((model) => allowsAlternativeScope(matchScope(scope, { model: modelKey(model), provider: model.provider }, { accountDispatch: false }), allowSameScope));
 }
 
 /**

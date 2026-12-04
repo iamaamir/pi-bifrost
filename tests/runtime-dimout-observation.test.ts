@@ -52,7 +52,7 @@ it("expires idle widgets without repeating or losing the same episode", (t) => {
     "! Bifrost · Allowance pressure",
     "  ━━──────────  20% left · day",
     "Alternatives (5): q/a · q/b · q/c · q/d (1 not listed; ask agent)",
-    "Dimout did not change selection. Ask your agent to preview protection.",
+    "Dimout did not change selection. Ask your agent to preview alternative models.",
   ]);
   assert.equal(colors.filter((color) => color === "warning").length, 2);
   assert.equal(colors.includes("accent"), false);
@@ -149,7 +149,7 @@ it("uses truthful percentages, arbitrary windows and unambiguous identities", (t
     assert.equal(lines.length, 4);
     const narrow = lines.flatMap((line) => new Text(line, 1, 0).render(32));
     assert.ok(narrow.every((line) => visibleWidth(line) <= 32));
-    assert.match(narrow.join("\n"), /preview protection/);
+    assert.match(narrow.join("\n"), /preview alternative models\./);
     assert.deepEqual(state.inspect(context(manager, "session"), 1).observations[0]?.alternativeIds,
       [keys[0], keys[1], keys[2], "q/\\u{1b}unsafe"]);
   }

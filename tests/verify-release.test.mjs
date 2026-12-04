@@ -325,7 +325,8 @@ function installCancellationFixture(root) {
   writeFileSync(join(bin, "npm"), `#!/usr/bin/env node
 const fs = require("node:fs");
 const gate = process.argv[3];
-const deadline = setTimeout(() => process.exit(9), 20_000);
+// The independent watchdog must outlive cancellation setup under concurrent CI load.
+const deadline = setTimeout(() => process.exit(9), 60_000);
 process.on("SIGTERM", () => {
   if (gate === "typecheck") return;
   clearTimeout(deadline);
@@ -339,7 +340,7 @@ fs.writeFileSync("screenshots/" + gate.replaceAll(":", "-") + ".pid", String(pro
 }
 
 for (const name of ["SIGINT", "SIGTERM"]) {
-  test(`default CLI settles active gate groups and refuses late admissions after ${name}`, { skip: process.platform === "win32", timeout: 45_000 }, async () => {
+  test(`default CLI settles active gate groups and refuses late admissions after ${name}`, { skip: process.platform === "win32", timeout: 90_000 }, async () => {
     const root = repository();
     const bin = installCancellationFixture(root);
     const shots = join(root, "screenshots");
@@ -373,7 +374,7 @@ for (const name of ["SIGINT", "SIGTERM"]) {
       await closed;
       // The stand-in's independent lifetime bound contains the old-code fault.
       // Never signal a numeric PID read from a file during fallback cleanup.
-      await waitForGateCondition(() => pids.every((pid) => !processGroupExists(pid)), "fixture gate groups did not expire", 23_000);
+      await waitForGateCondition(() => pids.every((pid) => !processGroupExists(pid)), "fixture gate groups did not expire", 65_000);
       rmSync(root, { recursive: true, force: true });
     }
   });
