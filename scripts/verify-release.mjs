@@ -5,6 +5,7 @@ import { lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from 
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveTestBinary } from "./resolve-test-binary.mjs";
+import { terminateProcessGroup } from "./acceptance/core.mjs";
 
 export const REQUIRED_GATES = [
   ["unit", "test"],
@@ -99,43 +100,74 @@ function preflight(root) {
   return "Pi 1.4.0, agent-tui, and Python Pillow are available.";
 }
 
-function executeGate(root, script) {
+function interruptedGate(signal) {
+  return { status: signal.reason === "SIGINT" ? 130 : 143, stdout: "", stderr: `Gate skipped after ${signal.reason}.` };
+}
+
+function verificationError(signal, error) {
+  if (signal?.aborted) return `Verification stopped after ${signal.reason}.`;
+  return error;
+}
+
+function executeGate(root, script, signal) {
+  if (signal?.aborted) return Promise.resolve(interruptedGate(signal));
   const stdout = captureStream();
   const stderr = captureStream();
   return new Promise((resolveResult) => {
     const child = spawn("npm", ["run", script], { cwd: root, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
     let settled = false;
     let timedOut = false;
+    let termination;
     let forceKill;
-    const finish = (result) => {
+    const finish = async (result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       clearTimeout(forceKill);
+      signal?.removeEventListener("abort", terminate);
+      const cleaned = termination === undefined || await termination === true;
+      const status = !cleaned ? 1 : timedOut ? 124 : signal?.aborted ? interruptedGate(signal).status : result.status;
+      const detail = cleaned ? "" : "\nCould not confirm that the gate process group terminated.";
       resolveResult({
-        ...result,
+        status,
         stdout: stdout.text(),
-        stderr: `${stderr.text()}${result.stderr ? `\n${result.stderr}` : ""}`,
+        stderr: `${stderr.text()}${result.stderr ? `\n${result.stderr}` : ""}${detail}`,
       });
     };
-    const kill = (signal) => {
-      try {
-        if (child.pid && process.platform !== "win32") process.kill(-child.pid, signal);
-        else child.kill(signal);
-      } catch { /* The process may exit between timeout and signal delivery. */ }
+    const killChild = (name) => {
+      try { child.kill(name); } catch { /* Child may already have exited. */ }
+    };
+    const terminate = () => {
+      if (termination || forceKill || settled) return;
+      // Keep the existing direct-child escalation on Windows.
+      if (process.platform === "win32") {
+        killChild("SIGTERM");
+        forceKill = setTimeout(() => killChild("SIGKILL"), 2000);
+        return;
+      }
+      termination = terminateProcessGroup(child).catch(() => false);
+      // A detached descendant can hold inherited pipes open after the gate
+      // group settles. Report uncertain close instead of waiting indefinitely.
+      void termination.then(() => {
+        if (settled) return;
+        void finish({ status: 1, stderr: "Gate close was not observed after termination." });
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.unref();
+      });
     };
     const timeout = setTimeout(() => {
       timedOut = true;
-      kill("SIGTERM");
-      forceKill = setTimeout(() => kill("SIGKILL"), 2000);
+      terminate();
     }, 20 * 60 * 1000);
+    signal?.addEventListener("abort", terminate, { once: true });
     child.stdout.on("data", (chunk) => stdout.append(chunk));
     child.stderr.on("data", (chunk) => stderr.append(chunk));
-    child.on("error", (error) => finish({ status: 1, stderr: error.message }));
-    child.on("close", (code, signal) => finish({
-      status: timedOut ? 124 : code ?? 1,
-      stderr: timedOut ? "Verification gate timed out after 20 minutes." : signal ? `Process ended by ${signal}.` : "",
-    }));
+    child.on("error", (error) => { void finish({ status: 1, stderr: error.message }); });
+    child.on("close", (code, childSignal) => { void finish({
+      status: code ?? 1,
+      stderr: timedOut ? "Verification gate timed out after 20 minutes." : childSignal ? `Process ended by ${childSignal}.` : "",
+    }); });
   });
 }
 
@@ -211,7 +243,8 @@ function qualifyProposedMerge(root, expected) {
 
 export async function runVerification({
   root = resolve(dirname(fileURLToPath(import.meta.url)), ".."),
-  execute = ({ script }) => executeGate(root, script),
+  signal,
+  execute = ({ script }) => executeGate(root, script, signal),
   checkPreflight = () => preflight(root),
   proposedMerge,
 } = {}) {
@@ -274,6 +307,7 @@ export async function runVerification({
     error = cause instanceof Error ? cause.message : String(cause);
   }
 
+  error = verificationError(signal, error);
   const sourceHashAtEnd = sourceHash(root);
   const headShaAtEnd = git(root, ["rev-parse", "HEAD"]);
   const workingTreeCleanAtEnd = workingTreeClean(root);
@@ -306,10 +340,19 @@ export async function runVerification({
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const result = await runVerification();
-  process.stdout.write(`Verification ${result.exitCode === 0 ? "passed" : "failed"}; manifest: ${result.manifestPath}\n`);
-  if (result.error) process.stderr.write(`${result.error}\n`);
-  if (result.sourceChangedDuringRun) process.stderr.write("Repository source changed during verification; rerun against a frozen candidate.\n");
-  if (result.revisionChangedDuringRun) process.stderr.write("HEAD changed during verification; rerun against a frozen candidate.\n");
-  process.exitCode = result.exitCode;
+  const cancellation = new AbortController();
+  const interrupt = (name) => cancellation.abort(name);
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", interrupt);
+  try {
+    const result = await runVerification({ signal: cancellation.signal });
+    process.stdout.write(`Verification ${result.exitCode === 0 ? "passed" : "failed"}; manifest: ${result.manifestPath}\n`);
+    if (result.error) process.stderr.write(`${result.error}\n`);
+    if (result.sourceChangedDuringRun) process.stderr.write("Repository source changed during verification; rerun against a frozen candidate.\n");
+    if (result.revisionChangedDuringRun) process.stderr.write("HEAD changed during verification; rerun against a frozen candidate.\n");
+    process.exitCode = result.exitCode;
+  } finally {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
+  }
 }

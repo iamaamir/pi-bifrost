@@ -1,3 +1,4 @@
+import { isRuntimeEconomicSignal } from "./immutability.ts";
 import { AUTHORITY_RANK, type EconomicAuthority } from "./authority.ts";
 import type { BillingMode, EconomicSignal, EconomicSnapshot, ReservePolicy } from "./contracts.ts";
 import { matchScope, type DispatchScope, type EconomicHostCapabilities } from "./scope.ts";
@@ -84,7 +85,7 @@ function resolveScopeFact(
 function resolveMatchingScope(scopeRef: string, input: BillingFactContext): ScopeFact {
   const sources = input.policy.sources.filter((source) => source.scopeRef === scopeRef);
   const sourceIds = new Set(sources.map((source) => source.id));
-  const allSignals = input.snapshot.signals.filter((signal) => signal.scopeRef === scopeRef && sourceIds.has(signal.sourceId));
+  const allSignals = input.snapshot.signals.filter((signal) => !isRuntimeEconomicSignal(signal) && signal.scopeRef === scopeRef && sourceIds.has(signal.sourceId));
   const freshSignals = allSignals.filter((signal) => isFresh(signal, input.now));
   if (allSignals.length === 0) return statusFact("missing");
   const authorities = new Map(sources.map((source) => [source.id, source.authority]));

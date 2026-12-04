@@ -8,7 +8,7 @@ import type {
 } from "./contracts.ts";
 import { cloneEconomicSignal, deepFreeze } from "./immutability.ts";
 import { normalizeEconomicPolicy } from "./normalize.ts";
-import { emptyEconomicSnapshot, publishEconomicEvidence, publishEconomicObservation } from "./publication.ts";
+import { emptyEconomicSnapshot, publishEconomicEvidence, publishEconomicObservation, retireRuntimeEconomicEvidence } from "./publication.ts";
 import { validateEconomicEvidencePolicy, type EconomicEvidencePolicy } from "./policy-validation.ts";
 import type { EconomicScope } from "./scope.ts";
 
@@ -32,7 +32,7 @@ export function reconcileEconomicSnapshot(
   nextConfig: EconomicConfig | undefined,
   previousQuarantine: ReadonlyMap<string, number> = new Map(),
 ): EconomicSnapshotReconciliation {
-  const prior = previous ?? emptyEconomicSnapshot();
+  const prior = retireRuntimeEconomicEvidence(previous ?? emptyEconomicSnapshot());
   const policy = normalizeEconomicPolicy(nextConfig);
   if (!policy) return disabledReconciliation(prior, previousPolicy, previousQuarantine);
 
@@ -52,7 +52,7 @@ export function reconcileEconomicEvidence(
   const prior = previous ?? emptyEconomicSnapshot();
   const validation = validateEconomicEvidencePolicy(next);
   if (!validation.valid) return { snapshot: prior, diagnostics: validation.diagnostics, quarantinedSourceRevisions: previousQuarantine };
-  return reconcileBindings(prior, previousPolicy, { kind: "evidence", policy: next }, next.observations, previousQuarantine);
+  return reconcileBindings(retireRuntimeEconomicEvidence(prior), previousPolicy, { kind: "evidence", policy: next }, next.observations, previousQuarantine);
 }
 
 function reconcileBindings(

@@ -1,3 +1,4 @@
+import { isRuntimeEconomicSignal } from "./immutability.ts";
 import { allowanceRatio, selectWindowFact } from "./allowance-window-selection.ts";
 import { validateEconomicPolicy } from "./policy-validation.ts";
 import { validateEconomicSnapshotShape } from "./snapshot-validation.ts";
@@ -88,7 +89,8 @@ function evaluateRule(
   const matched = matchScope(scope, input.candidate, input.hostCapabilities);
   if (matched === "unsupported") return { ruleId: rule.id, scopeRef: rule.scopeRef, windowId: rule.windowId, status: "unknown", reason: "unsupported_scope", unknownHandling: rule.unknown };
   if (!matched) return { ruleId: rule.id, scopeRef: rule.scopeRef, windowId: rule.windowId, status: "pass", reason: "above_reserve", unknownHandling: rule.unknown };
-  const selected = selectWindowFact(input.snapshot, input.policy, rule.scopeRef, rule.windowId, input.now);
+  const selected = selectWindowFact({ ...input.snapshot, signals: input.snapshot.signals.filter((signal) => !isRuntimeEconomicSignal(signal)) },
+    input.policy, rule.scopeRef, rule.windowId, input.now);
   if (typeof selected === "string") {
     return { ruleId: rule.id, scopeRef: rule.scopeRef, windowId: rule.windowId, status: "unknown", reason: selected, unknownHandling: rule.unknown };
   }

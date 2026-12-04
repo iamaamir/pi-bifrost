@@ -568,3 +568,14 @@ describe("strategy enum parity", () => {
     }
   });
 });
+
+it("D451 config schema accepts omitted or exact selector but rejects a new selector surface", () => {
+  const rule = { scopeRef: "quota", alternatives: ["q/alt"] };
+  const config = { schemaVersion: 2 as const, models: { general: ["p/m", "q/alt"] }, economics: { mode: "policy" as const, admission: [],
+    scopes: { quota: { kind: "provider" as const, provider: "p" } }, sources: [], dimout: { tiers: { general: rule } } } };
+  assert.deepEqual(validateEffectiveConfigStructure(config), []);
+  assert.equal(validateConfig(config).filter(issue => issue.severity === "error").length, 0);
+  for (const extra of [{ windowIds: ["weekly"] }, { windowId: ["weekly"] }, { windowId: "" }, { windowId: null }]) {
+    assert.ok(validateEffectiveConfigStructure({ ...config, economics: { ...config.economics, dimout: { tiers: { general: { ...rule, ...extra } } } } }).length);
+  }
+});

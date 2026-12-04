@@ -437,6 +437,19 @@ test("every committed boundary rule fires on a minimal violating fixture", () =>
       "modules/economics/facts.ts": 'import { marker } from "../dimout/projection";\nexport const fact = marker;\n',
       "modules/dimout/projection.ts": "export const marker = 1;\n",
     }],
+    ["allowance-protocol-dependencies", {
+      "modules/allowance-acquisition/protocols/codex.ts": 'import { marker } from "./helper";\nexport const value = marker;\n',
+      "modules/allowance-acquisition/protocols/helper.ts": 'import { marker } from "../pi/observer";\nexport const value = marker;\n',
+      "modules/allowance-acquisition/pi/observer.ts": "export const marker = 1;\n",
+    }],
+    ["allowance-protocol-no-runtime-economics", {
+      "modules/allowance-acquisition/protocols/codex.ts": 'import { marker } from "../../economics/publication";\nexport const value = marker;\n',
+      "modules/economics/publication.ts": "export const marker = 1;\n",
+    }],
+    ["allowance-acquisition-host-only", {
+      "modules/economics/facts.ts": 'import type { Fact } from "../allowance-acquisition/protocols/codex";\nexport type Value = Fact;\n',
+      "modules/allowance-acquisition/protocols/codex.ts": "export type Fact = number;\n",
+    }],
     ["no-unresolvable", {
       "router.ts": 'import { missing } from "./missing";\nexport const value = missing;\n',
     }],
@@ -452,6 +465,16 @@ test("every committed boundary rule fires on a minimal violating fixture", () =>
   const configured = [...config.matchAll(/^\s*name:\s*"([a-z-]+)",$/gmu)].map((match) => match[1]);
   assert.deepEqual(fired.sort(), configured.sort(),
     "every configured rule needs a firing fixture, and every fixture needs a configured rule");
+});
+
+test("allowance protocol accepts the reported-fact type and explicit host composition", () => {
+  const allowed = cruiseFixture({
+    "modules/economics/publication.ts": "export type Fact = number;\n",
+    "modules/allowance-acquisition/protocols/codex.ts": 'import type { Fact } from "../../economics/publication";\nexport const value: Fact = 1;\n',
+    "modules/allowance-acquisition/pi/codex.ts": 'import { value } from "../protocols/codex";\nexport const capability = value;\n',
+    "index.ts": 'import { capability } from "./modules/allowance-acquisition/pi/codex";\nexport const installed = capability;\n',
+  });
+  assert.deepEqual(allowed, []);
 });
 
 test("Economics cannot import Dimout types, but Dimout can import Economics", () => {

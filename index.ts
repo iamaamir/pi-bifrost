@@ -1,5 +1,7 @@
 import { registerBifrostNotices } from "./ui/notice.ts";
 import { createDimoutObservations } from "./runtime-dimout-observation.ts";
+import { createAllowanceObserver } from "./modules/allowance-acquisition/pi/observer.ts";
+import { codexAllowance } from "./modules/allowance-acquisition/pi/codex.ts";
 import type { ExtensionAPI, ExtensionContext, TurnEndEvent, AgentBeforeSettleEvent, SessionMessageEntry, ModelRouteRequest, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
@@ -61,6 +63,9 @@ import {
 } from "./routing.ts";
 import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
 import { reconcileComposedEconomics } from "./economic-composition.ts";
+import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence, describeAllowanceScopes, recordAllowanceAttempt, allowanceScopeReason } from "./runtime-allowance-composition.ts";
+import { retireRuntimeEconomicEvidence } from "./modules/economics/publication.ts";
+import { isRuntimeEconomicSource, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
 import { emptyEconomicSnapshot, evaluateReserves, hasHardEconomicAdmission } from "./economic-signals.ts";
 import { ReliabilityStore } from "./reliability-store.ts";
 import type { ReliabilityV2Store } from "./reliability-v2-store.ts";
@@ -82,7 +87,7 @@ import {
   type AutoDispatchReceipt,
 } from "./runtime-reliability-v2.ts";
 import { loadRuntimeState, resolveClassifierEnablement, runtimeStatePath, saveRuntimeState, isPassiveModelSelection, createSelfSelectTracker } from "./runtime-state.ts";
-import { createCommandRouter, getBifrostCommandCompletions, reloadBifrostConfig, runBifrostCommand, log, uiBusy, uiDone, syncBifrostModeStatus, clearBifrostWidgets, type BifrostState } from "./commands.ts";
+import { createCommandRouter, getBifrostCommandCompletions, reloadBifrostConfig, runBifrostCommand, dimoutInspectFields, log, uiBusy, uiDone, syncBifrostModeStatus, clearBifrostWidgets, type BifrostState } from "./commands.ts";
 import { configAgentConfigDigest, createBifrostConfigTool, resolveProviderAuth, summarizeEconomicConfig } from "./config-agent.ts";
 import { reportText } from "./config-agent-report.ts";
 import { setupDebug, debug, debugMeasure, isDebugEnabled, flushDebug } from "./debug.ts";
@@ -655,6 +660,7 @@ function classifierRetryAt(value: string, now: number): number | undefined {
     ? parsed : undefined;
 }
 
+
 export default function bifrostExtension(pi: ExtensionAPI) {
   registerBifrostNotices(pi);
   const extensionDir = fileURLToPath(new URL(".", import.meta.url));
@@ -741,6 +747,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   const providerTrialSessionRefs = new Set<WeakRef<object>>();
   const providerTrialSessionRefBySession = new WeakMap<object, WeakRef<object>>();
   const autoRouteProofsBySession = new WeakMap<object, AutoRouteProof[]>();
+  const failoverAdvisedTurns = new WeakSet<object>();
   interface AutoBootstrapRecord {
     promise: Promise<boolean>;
     readonly originalConfig: BifrostConfig;
@@ -1123,8 +1130,73 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   };
 
   const dimoutObservations = createDimoutObservations();
+  let allowanceObserver: ReturnType<typeof createAllowanceObserver> | undefined;
+  try { allowanceObserver = createAllowanceObserver(pi, [codexAllowance]); }
+  catch { allowanceDiagnostic("allowance.observer_fault"); }
+  function retireAllowanceBinding(): void {
+    allowanceObserver?.retire();
+    const retired = new Set(state.economicPolicy?.sources.filter(isRuntimeEconomicSource) ?? []);
+    for (const source of retired) retireRuntimeEconomicSource(source);
+    state.economicDiagnostics = state.economicDiagnostics?.filter((item) => !item.code.startsWith("allowance."));
+    if (state.economicSnapshot) state.economicSnapshot = retireRuntimeEconomicEvidence(state.economicSnapshot);
+    if (state.economicPolicy && retired.size) state.economicPolicy = Object.freeze({ ...state.economicPolicy,
+      sources: state.economicPolicy.sources.filter((source) => !retired.has(source)) });
+    if (!allowanceObserver) allowanceDiagnostic("allowance.observer_fault");
+  }
+  state.getAllowanceDiagnostics = () => {
+    const diagnostics = state.economicDiagnostics ?? [];
+    if (!state.economicPolicy || !state.dimoutPolicy?.enabled) return diagnostics;
+    return describeAllowanceScopes(state.economicPolicy, state.dimoutPolicy, diagnostics, allowanceObserver?.supportsProvider);
+  };
+  function assessAllowanceRules(ctx: ExtensionContext): void {
+    try {
+      const diagnostics = state.getAllowanceDiagnostics?.() ?? [];
+      state.economicDiagnostics = diagnostics;
+      dimoutObservations.assess(ctx, state.configGeneration ?? 0, state.economicPolicy, state.economicSnapshot, state.dimoutPolicy,
+        (scopeRef) => allowanceScopeReason(diagnostics, scopeRef));
+    } catch { /* Optional acquisition diagnostics cannot interrupt routing. */ }
+  }
+  function allowanceDiagnostic(code: string | undefined, provider?: string): void {
+    state.economicDiagnostics = recordAllowanceAttempt(state.economicPolicy, state.dimoutPolicy, state.economicDiagnostics ?? [], code, provider);
+  }
+
+  pi.on("turn_start", (event, ctx) => {
+    if (!state.dimoutPolicy?.enabled || !state.enabled || state.pinned) return;
+    allowanceObserver?.start(ctx, event.turnIndex, state.config, state.configGeneration ?? 0);
+    assessAllowanceRules(ctx);
+  });
+  pi.on("after_provider_response", (event, ctx) => allowanceObserver?.response(event, ctx));
+  pi.on("provider_stream_event", (event, ctx) => allowanceObserver?.stream(event, ctx));
+  pi.on("turn_end", (event, ctx) => {
+    const observation = allowanceObserver?.finish(event, ctx, state.config, state.configGeneration ?? 0);
+    if (!observation || !state.dimoutPolicy?.enabled) return;
+    try {
+      if ("reason" in observation) {
+        allowanceDiagnostic(observation.reason, observation.provider);
+        assessAllowanceRules(ctx);
+        return;
+      }
+      if (!observation.windows.length) {
+        allowanceDiagnostic("allowance.metadata_unavailable", observation.binding.provider);
+        assessAllowanceRules(ctx);
+        return;
+      }
+      if (!state.economicSnapshot || !state.economicPolicy) return;
+      const policy = registerDimoutRuntimeSources(state.economicPolicy, state.dimoutPolicy, observation.binding);
+      if (!policy) return;
+      const result = publishDimoutRuntimeEvidence(state.economicSnapshot, policy,
+        observation.dispatch, observation.windows, observation.observedAt);
+      if (result.accepted) {
+        state.economicPolicy = policy;
+        state.economicSnapshot = result.snapshot;
+        allowanceDiagnostic(undefined, observation.binding.provider);
+      } else allowanceDiagnostic("allowance.publication_unavailable", observation.binding.provider);
+      assessAllowanceRules(ctx);
+    } catch { allowanceDiagnostic("allowance.observer_fault"); }
+  });
 
   state.onConfigInstalled = (nextConfig, previousConfig, validatedReload = false, ctx) => {
+    retireAllowanceBinding();
     dimoutObservations.resetAll();
     for (const record of autoBootstrapRecords) cancelAutoBootstrap(record.session, record.session === ctx?.sessionManager ? ctx : undefined);
     if (ctx && ctx.mode === "tui" && ctx.hasUI) ctx.ui.setWidget("bifrost-probe", []);
@@ -1180,6 +1252,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   };
 
   state.onManualControl = (session, action) => {
+    retireAllowanceBinding();
     dimoutObservations.hideAll();
     cancelAutoBootstrap(session);
     clearAllowanceRetry(session, "manual_control");
@@ -2925,7 +2998,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   }
 
   function nativeFailoverCurrent(ctx: ExtensionContext, request: ModelRouteRequest, proof: AutoRouteProof, boundary: AutoUserBoundary): boolean {
-    return state.config.reliability?.failover === true && state.config.reliability?.enabled !== false
+    return state.config.reliability?.enabled !== false
       && !ctx.signal?.aborted && !request.signal?.aborted && !ctx.hasPendingMessages?.()
       && autoBoundaryStillActive(ctx, { ...proof, message: boundary.message })
       && !routingPolicyInvalid(state) && !providerCooldownWriteFailed;
@@ -2948,7 +3021,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     });
   }
 
-  function nativeRetryProof(ctx: ExtensionContext, request: ModelRouteRequest, boundary: AutoUserBoundary): AutoRouteProof | undefined {
+  function nativeRetryProof(ctx: ExtensionContext, request: ModelRouteRequest, boundary: AutoUserBoundary, advisory = false): AutoRouteProof | undefined {
+    if (!advisory && state.config.reliability?.failover !== true) return undefined;
     if (request.reason !== "retry" || !request.failed || isVirtualModel(request.failed.model)) return undefined;
     const failedKey = modelKey(request.failed.model);
     const proof = uniqueV1RouteProof(ctx, boundary, failedKey);
@@ -2957,6 +3031,18 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     if (allowanceRetryAttemptBySession.has(ctx.sessionManager)) return undefined;
     const facts = nativeRetryFacts(ctx, request, boundary);
     return facts && provesNativeRetryLineage(facts, proof.attemptedModels) ? proof : undefined;
+  }
+
+  function adviseNativeFailover(ctx: ExtensionContext, request: ModelRouteRequest): void {
+    // Feature discovery only. Never settle, resolve or change retry authority here.
+    try {
+      const boundary = findAutoUserBoundary(ctx, request);
+      if (!boundary || failoverAdvisedTurns.has(boundary.message) || !nativeRetryProof(ctx, request, boundary, true)) return;
+      failoverAdvisedTurns.add(boundary.message);
+      log(ctx, "Bifrost: Automatic retry with another model is disabled by default.\nAsk your agent to enable it in Bifrost.", "warning");
+    } catch {
+      // Advisory inspection or notification failure must not affect Pi's retry.
+    }
   }
 
   async function settleNativeFailure(ctx: ExtensionContext, proof: AutoRouteProof, receipt: AutoDispatchReceipt | undefined): Promise<boolean> {
@@ -3377,7 +3463,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       const route = createVirtualRoute({
         overrides: overrideFor(ctx),
         retryAlternate: async (currentRequest) => {
-          if (state.config.reliability?.failover !== true || state.config.reliability?.enabled === false) return undefined;
+          if (state.config.reliability?.enabled === false) return undefined;
+          if (state.config.reliability?.failover !== true) {
+            adviseNativeFailover(ctx, currentRequest);
+            return undefined;
+          }
           const boundary = autoBoundary ?? findAutoUserBoundary(ctx, currentRequest);
           const proof = boundary && nativeRetryProof(ctx, currentRequest, boundary);
           if (!boundary || !proof) { if (dispatchReceipt) dispatchReceipt.outcome = undefined; return undefined; }
@@ -3836,7 +3926,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     pi.registerTool(createBifrostConfigTool({
       extensionDir,
       reload: (ctx) => reloadBifrostConfig(state, ctx),
-      dimoutObservation: (ctx) => dimoutObservations.inspect(ctx, state.configGeneration ?? 0),
+      dimoutObservation: (ctx) => {
+        const diagnostics = state.getAllowanceDiagnostics?.() ?? [];
+        const { dimout } = dimoutInspectFields(state.dimoutPolicy, state, Date.now(), diagnostics);
+        return { ...dimoutObservations.inspect(ctx, state.configGeneration ?? 0), rules: dimout?.rules };
+      },
       loadedEconomics: () => state.economicPolicyValid === false
         ? { configured: true, spendCap: false, mode: "invalid" }
         : summarizeEconomicConfig(state.config),
@@ -3913,12 +4007,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   pi.registerCommand("bifrost", {
     description: "Bifrost model router control",
     getArgumentCompletions: getBifrostCommandCompletions,
-    handler: async (args, ctx) => {
-      await runBifrostCommand(args, ctx, handleCommand);
-    },
+    handler: (args, ctx) => runBifrostCommand(args, ctx, handleCommand),
   });
 
   pi.on("session_start", async (_event, ctx) => {
+    retireAllowanceBinding();
     dimoutObservations.reset(ctx.sessionManager);
     dimoutInputs.delete(ctx.sessionManager);
     pendingInferredRateBySession.delete(ctx.sessionManager);
@@ -3962,6 +4055,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_before_tree", async (_event, ctx) => {
+    retireAllowanceBinding();
     dimoutObservations.reset(ctx.sessionManager);
     pendingInferredRateBySession.delete(ctx.sessionManager);
     allowanceActivityBySession.delete(ctx.sessionManager);
@@ -3978,6 +4072,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    retireAllowanceBinding();
     dimoutObservations.reset(ctx.sessionManager);
     pendingInferredRateBySession.delete(ctx.sessionManager);
     allowanceActivityBySession.delete(ctx.sessionManager);
@@ -4354,6 +4449,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       debug("bifrost", "model_select.restore", { model: modelKey(event.model) });
       return;
     }
+    retireAllowanceBinding();
     dimoutObservations.hideAll();
     // Selecting the virtual profile is an explicit request for per-prompt routing.
     if (isBifrostAuto(ctx.model)) {

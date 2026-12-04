@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import base64
 import fcntl
-import http.client
 import json
 import os
 import pty
@@ -19,10 +19,11 @@ import threading
 import time
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, closing, suppress
 from dataclasses import dataclass
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -524,32 +525,30 @@ def stop_process(proc: subprocess.Popen[bytes]) -> None:
             proc.stdout.close()
 
 
-def fake_stats(port: int) -> dict[str, Any]:
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
-    try:
+class FakeStats(TypedDict):
+    attempts: dict[str, int]
+    stats: list[dict[str, Any]]
+
+
+def fake_stats(port: int) -> FakeStats:
+    with closing(HTTPConnection("127.0.0.1", port, timeout=1)) as connection:
         connection.request("GET", "/_stats")
         response = connection.getresponse()
         if response.status != 200:
-            raise OSError(f"fake provider stats returned HTTP {response.status}")
+            raise HTTPException(f"fake provider stats returned HTTP {response.status}")
         payload = json.loads(response.read())
-    finally:
-        connection.close()
     if not isinstance(payload, dict):
         raise ValueError("fake provider stats returned a non-object")
     return payload
 
 
 def set_generation_gate(port: int, action: str, model: str) -> None:
-    path = f"/_generation-gate/{action}?{urlencode({'model': model})}"
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-    try:
-        connection.request("POST", path)
+    with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as connection:
+        connection.request("POST", f"/_generation-gate/{action}?{urlencode({'model': model})}")
         response = connection.getresponse()
         if response.status != 200:
-            raise OSError(f"fake provider gate returned HTTP {response.status}")
+            raise HTTPException(f"fake provider gate returned HTTP {response.status}")
         result = json.loads(response.read())
-    finally:
-        connection.close()
     if not isinstance(result, dict) or result.get("held") != (action == "hold"):
         raise AssertionError(f"generation gate did not {action} {model}: {result}")
 
@@ -563,7 +562,7 @@ def wait_for_model_attempts(port: int, before: dict[str, int], models: Sequence[
             attempts = stats.get("attempts", {})
             if isinstance(attempts, dict) and all(int(attempts.get(model, 0)) > before.get(model, 0) for model in models):
                 return
-        except (OSError, http.client.HTTPException, ValueError):
+        except (OSError, HTTPException, ValueError):
             pass
         pause(cancel, 0.1)
     raise TimeoutError(f"expected bounded fake-provider requests were not observed for {', '.join(models)}")
@@ -593,7 +592,7 @@ def wait_for_provider_request(port: int, provider: str, model: str, timeout: flo
                 for request in requests
             ):
                 return
-        except (OSError, http.client.HTTPException, ValueError):
+        except (OSError, HTTPException, ValueError):
             pass
         pause(cancel, 0.1)
     raise TimeoutError(f"expected request to {provider}/{model} was not observed")
@@ -828,6 +827,7 @@ def spawn_pi(
     size: tuple[int, int] = (WIDTH, HEIGHT),
     *,
     fake_port: int,
+    extension: Path = ROOT,
     classifier_fixture: bool = False,
 ) -> CaptureProcess:
     if not PI or not Path(PI).exists():
@@ -847,8 +847,9 @@ def spawn_pi(
             [
                 PI,
                 "-e",
-                str(ROOT),
+                str(extension),
                 *(["-e", str(ROOT / "tests/fixtures/ui-classifier-provider.mjs")] if classifier_fixture else []),
+                *([] if extension == ROOT else ["--no-extensions"]),
                 "--approve",
                 "--no-session",
                 # The consent-dialog capture needs the shipped bifrost_config tool, so
@@ -1171,6 +1172,160 @@ def wait_stable(path: Path, timeout: float = 8.0, stable_for: float = 0.6, *, ca
     raise TimeoutError(f"log not stable: {path}")
 
 
+def configure_codex_capture(workspace: Path, agent_dir: Path, port: int, *, foreign_module: bool) -> Path:
+    origin = f"http://127.0.0.1:{port}"
+    token_payload = json.dumps({"https://api.openai.com/auth": {"chatgpt_account_id": "fixture-account"}})
+    token = "e30." + base64.urlsafe_b64encode(token_payload.encode()).decode().rstrip("=") + ".fixture"
+    models_path = agent_dir / "models.json"
+    models = json.loads(models_path.read_text())
+    models["providers"]["openai-codex"] = {
+        "baseUrl": origin, "api": "openai-codex-responses", "apiKey": token,
+        "models": [{"id": "gpt-5.1-codex-mini", "reasoning": False}],
+    }
+    models_path.write_text(json.dumps(models))
+    (agent_dir / "settings.json").write_text(json.dumps({
+        "theme": "light", "transport": "sse", "retry": {"enabled": False},
+        "cacheWarming": "off", "compaction": {"enabled": False},
+    }))
+    subprocess.run(["node", str(ROOT / "tests/fixtures/codex-allowance-tui.mjs"), str(workspace), origin],
+                   cwd=str(ROOT), check=True, timeout=20)
+    return workspace / ("fixture-extension.mjs" if foreign_module else "fixture-extension.ts")
+
+
+def allowance_capture_frame(log_path: Path, size: tuple[int, int], name: str, required: tuple[str, ...], cancel: threading.Event) -> str:
+    deadline = time.monotonic() + 8.0
+    while True:
+        check_cancel(cancel)
+        screen = Screen(*size)
+        screen.parse(log_path.read_text(errors="ignore"))
+        lines = screen.lines()
+        if "Bifrost inspect" in required:
+            lines = [line.split("│")[1] for line in lines if line.count("│") >= 2]
+        text = " ".join(" ".join(lines).split())
+        if all(value in text for value in required) or time.monotonic() >= deadline:
+            break
+        pause(cancel, 0.1)
+    for value in required:
+        if value not in text:
+            raise AssertionError(f"{name}: missing {value!r}: {text}")
+    (OUT / f"{name}.txt").write_text("\n".join(screen.lines()) + "\n")
+    screen.draw(OUT / f"{name}.png")
+    return text
+
+
+def verify_allowance_host(workspace: Path, name: str, *, qualified: bool, cancel: threading.Event) -> None:
+    path = workspace / "fixture-host.json"
+    wait_for_output(path, cancel=cancel)
+    proof = json.loads(path.read_text())
+    shutil.copyfile(path, OUT / f"{name}-host.json")
+    expected = {"sameRegistryClass": qualified, "version": "1.4.0", "transport": "sse", "qualified": qualified}
+    if proof != expected:
+        raise AssertionError(f"native host qualification: {proof}, expected {expected}")
+
+
+def assert_allowance_inspect_reasons(text: str) -> None:
+    text = " ".join(text.replace("│", " ").split())
+    general = r"general · pressure: Allowance pressure\. Acquisition: No usable allowance metadata in the last response\."
+    quick = r"quick · healthy: Above threshold\. Acquisition: Automatic acquisition is unsupported for this scope\."
+    if not re.search(general, text) or not re.search(quick, text):
+        raise AssertionError(f"inspection lost tier-specific acquisition reasons: {text}")
+
+
+def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, port: int, size: tuple[int, int], cancel: threading.Event) -> None:
+    config_path = workspace / "bifrost.json"
+    config_bytes = config_path.read_bytes()
+    model = "gpt-5.1-codex-mini"
+    for attempt in range(1, 5):
+        before = fake_stats(port)["attempts"]
+        send(master, f"allowance fixture turn {attempt}\r", cancel=cancel)
+        wait_for_model_attempts(port, before, (model,), cancel=cancel)
+        pause(cancel, 1.5)
+        if attempt == 1:
+            verify_allowance_host(workspace, "dimout-automatic", qualified=True, cancel=cancel)
+            text = allowance_capture_frame(log_path, size, "dimout-automatic-inactive",
+                ("Dimout protection inactive for general", "Waiting for usable allowance evidence", "Normal routing continues."), cancel)
+            if "Bifrost · Allowance pressure" in text:
+                raise AssertionError("inactive rule presented pressure")
+        if attempt == 4:
+            allowance_capture_frame(log_path, size, "dimout-automatic-recovered",
+                ("Bifrost · Allowance pressure", "20% left · 5h", "Dimout did not change selection.", "preview protection for approval."), cancel)
+    # Same session, no reload. Real UI notify calls are recorded by the fixture
+    # without replacing their native presentation.
+    notices = [json.loads(line)["message"] for line in (workspace / "fixture-notices.jsonl").read_text().splitlines()]
+    if sum(message.startswith("Dimout protection inactive for general:") for message in notices) != 1:
+        raise AssertionError(f"unexpected inactive notice count: {notices}")
+    routes = [entry["model"] for entry in fake_stats(port)["stats"] if entry["kind"] == "generation"]
+    if routes != [model] * 4 or config_path.read_bytes() != config_bytes:
+        raise AssertionError(f"observe changed routing or configuration: {routes}")
+    send(master, "/fixture-inspect\r", cancel=cancel)
+    json_path = workspace / "fixture-inspect.json"
+    plain_path = workspace / "fixture-inspect.txt"
+    wait_for_output(json_path, cancel=cancel)
+    wait_for_output(plain_path, cancel=cancel)
+    report = json.loads(json_path.read_text())
+    rules = {rule["tier"]: rule for rule in report["economics"]["dimout"]["rules"]}
+    if (rules["general"]["state"], rules["general"]["acquisitionReason"], rules["quick"]["state"], rules["quick"]["acquisitionReason"]) != (
+        "pressure", "allowance.metadata_unavailable", "healthy", "allowance.scope_unsupported",
+    ):
+        raise AssertionError(f"unexpected mixed inspection: {rules}")
+    plain = plain_path.read_text()
+    assert_allowance_inspect_reasons(plain)
+    shutil.copyfile(json_path, OUT / "dimout-automatic-inspect.json")
+    shutil.copyfile(plain_path, OUT / "dimout-automatic-inspect-plain.txt")
+    send(master, "/bifrost inspect\r", cancel=cancel)
+    pause(cancel, 1.0)
+    send(master, "jj\r", cancel=cancel)
+    pause(cancel, 0.5)
+    send(master, "jjjj\r", cancel=cancel)
+    pause(cancel, 0.5)
+    allowance_capture_frame(log_path, size, "dimout-automatic-inspect",
+        ("Bifrost inspect", "general · pressure: Allowance pressure.", "Acquisition: No usable allowance metadata"), cancel)
+    # Move from the Economics parent to Dimout, general, then quick.
+    # Page Down jumps to the final diagnostic and clips the healthy row.
+    for _ in range(3):
+        send(master, "j", cancel=cancel)
+        pause(cancel, 0.2)
+    second = allowance_capture_frame(log_path, size, "dimout-automatic-inspect-scrolled",
+        ("Bifrost inspect", "general · pressure", "quick · healthy", "unsupported for this scope."), cancel)
+    assert_allowance_inspect_reasons(second)
+
+
+def qualify_unsupported_allowance(master: int, log_path: Path, workspace: Path, port: int, size: tuple[int, int], cancel: threading.Event) -> None:
+    # A native ESM entry bypasses Pi's virtual modules and imports a distinct
+    # registry class. Even a valid sample must not publish facts.
+    config_bytes = (workspace / "bifrost.json").read_bytes()
+    model = "gpt-5.1-codex-mini"
+    for attempt in range(1, 4):
+        before = fake_stats(port)["attempts"]
+        send(master, f"allowance fixture turn {attempt}\r", cancel=cancel)
+        wait_for_model_attempts(port, before, (model,), cancel=cancel)
+        pause(cancel, 1.5)
+        if attempt == 1:
+            verify_allowance_host(workspace, "dimout-foreign-module-unsupported", qualified=False, cancel=cancel)
+            text = allowance_capture_frame(log_path, size, "dimout-foreign-module-unsupported-notice",
+                ("Automatic acquisition is unsupported on this host", "Normal routing continues."), cancel)
+            if "Bifrost · Allowance pressure" in text:
+                raise AssertionError("unsupported bundled host presented pressure")
+        if attempt == 3:
+            text = allowance_capture_frame(log_path, size, "dimout-foreign-module-unsupported-settled",
+                ("fixture allowance answer 3",), cancel)
+            if "Bifrost · Allowance pressure" in text:
+                raise AssertionError("unsupported host presented pressure after a valid sample")
+    send(master, "/fixture-inspect\r", cancel=cancel)
+    json_path = workspace / "fixture-inspect.json"
+    wait_for_output(json_path, cancel=cancel)
+    report = json.loads(json_path.read_text())
+    rules = {rule["tier"]: rule for rule in report["economics"]["dimout"]["rules"]}
+    if rules["general"]["state"] != "inactive" or rules["general"]["acquisitionReason"] != "allowance.unsupported_host":
+        raise AssertionError(f"foreign module accepted a sample: {rules}")
+    if rules["quick"]["state"] != "healthy":
+        raise AssertionError("foreign module lost manual peer")
+    routes = [entry["model"] for entry in fake_stats(port)["stats"] if entry["kind"] == "generation"]
+    if routes != [model] * 3 or (workspace / "bifrost.json").read_bytes() != config_bytes:
+        raise AssertionError("unsupported acquisition changed routing or configuration")
+    shutil.copyfile(json_path, OUT / "dimout-foreign-module-unsupported.json")
+
+
 def capture(
     name: str,
     enabled: bool,
@@ -1236,6 +1391,8 @@ def capture(
         native_retry = name in ("native-failover-success", "native-failover-exhausted", "native-failover-cancelled")
         native_cancel = name == "native-failover-cancelled"
         write_agent_fixture(agent_dir, fake_port, model_inventory, only_models, name in ("allowance-recovery", "native-failover-success", "native-failover-cancelled"))
+        automatic_allowance = name in ("dimout-automatic-recovery", "dimout-foreign-module-unsupported")
+        extension = configure_codex_capture(workspace, agent_dir, fake_port, foreign_module=name == "dimout-foreign-module-unsupported") if automatic_allowance else ROOT
         if native_retry:
             (agent_dir / "settings.json").write_text(json.dumps({
                 "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 1,
@@ -1252,8 +1409,10 @@ def capture(
             provider, model = "fake", "config-consent"
         check_cancel(cancel)
         launch_pending = True
-        capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size, fake_port=fake_port,
-                           **({"classifier_fixture": True} if name in ("classifier-select-provider", "classifier-clear-pin", "classifier-search", "classifier-search-empty") else {}))
+        launch_options = {"extension": extension} if automatic_allowance else {}
+        if name in ("classifier-select-provider", "classifier-clear-pin", "classifier-search", "classifier-search-empty"):
+            launch_options["classifier_fixture"] = True
+        capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size, fake_port=fake_port, **launch_options)
         launch_pending = False
         if not capture.owned:
             raise RuntimeError("capture session anchor did not own its process group")
@@ -1267,6 +1426,10 @@ def capture(
 
         pause(cancel, 2.5)
         wait_for_output(log_path, cancel=cancel)
+        if name == "dimout-automatic-recovery":
+            qualify_automatic_allowance(master, log_path, workspace, fake_port, size, cancel)
+        if name == "dimout-foreign-module-unsupported":
+            qualify_unsupported_allowance(master, log_path, workspace, fake_port, size, cancel)
         if reload_invalid_economics:
             fixture_config_path = workspace / "bifrost.json"
             fixture_config = json.loads(fixture_config_path.read_text())
@@ -1466,13 +1629,13 @@ def capture(
         raw = log_path.read_text(errors="ignore") if log_path.exists() else ""
         screen = Screen(*size)
         screen.parse(raw)
+        text = " ".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", raw).split())
         if native_retry:
             generation_models = [f'{entry["provider"]}/{entry["model"]}' for entry in fake_stats(fake_port)["stats"][len(before["stats"]):]
                                  if entry["kind"] == "generation"]
             expected_routes = ["fake/fail"] if name == "native-failover-exhausted" else ["fake/fail", "fake-backup/healthy"]
             if generation_models != expected_routes:
                 raise AssertionError(f"native retry generation sequence: {generation_models}, expected {expected_routes}")
-            text = " ".join(re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", raw).split())
             notice = ("Pi retry selected fake-backup/healthy after fake/fail failed"
                       if name != "native-failover-exhausted" else "No other eligible model for this turn. No alternate was sent for this retry. Review /bifrost reliability")
             if notice not in text:
@@ -1491,9 +1654,11 @@ def capture(
                 if required not in visible:
                     raise AssertionError(f"narrow native recovery lost {required!r}: {visible}")
 
-        if name in ("dimout-observe", "dimout-observe-narrow"):
+        if name in ("dimout-observe", "dimout-observe-narrow", "dimout-any-window", "dimout-any-window-narrow"):
             visible = " ".join(" ".join(screen.lines()).split())
-            for required in ("Bifrost · Allowance pressure", "20% left · day", "Alternatives (1): fake/classifier", "Dimout did not change selection.", "preview protection."):
+            allowance_label = "18% left · weekly" if name.startswith("dimout-any-window") else "20% left · day"
+            protection_label = "preview protection for approval." if name.startswith("dimout-any-window") else "preview protection."
+            for required in ("Bifrost · Allowance pressure", allowance_label, "Alternatives (1): fake/classifier", "Dimout did not change selection.", protection_label):
                 if required not in visible:
                     raise AssertionError(f"Dimout observe widget lost {required!r}: {visible}")
             generated = [entry["model"] for entry in fake_stats(fake_port)["stats"][len(before["stats"]):]
@@ -1561,6 +1726,54 @@ def capture(
                            if entry["kind"] == "generation"]
             if next_routes != ["healthy"]:
                 raise AssertionError(f"Dimout reload changed dispatch: {next_routes}")
+            assert_no_network_violations(home)
+        if name == "dimout-any-window-narrow":
+            # Missing facts disable protection, not routing. Reloaded fresh facts
+            # must restore presentation without restarting Pi or changing dispatch.
+            config_path = workspace / "bifrost.json"
+            original = config_path.read_text()
+            missing = json.loads(original)
+            missing["economics"]["observations"] = []
+            missing["economics"]["sources"] = []
+            config_path.write_text(json.dumps(missing) + "\n")
+            send(master, "/bifrost reload\r", cancel=cancel)
+            pause(cancel, 1.5)
+            inactive_before = fake_stats(fake_port)
+            send(master, "dimout pressure witness\r", cancel=cancel)
+            wait_for_model_attempts(fake_port, inactive_before["attempts"], ("healthy",), cancel=cancel)
+            wait_stable(log_path, cancel=cancel)
+            inactive = Screen(*size)
+            inactive.parse(log_path.read_text(errors="ignore"))
+            text = " ".join(" ".join(inactive.lines()).split())
+            for required in ("Dimout protection inactive for general", "Automatic acquisition is unsupported", "Normal routing continues."):
+                if required not in text:
+                    raise AssertionError(f"inactive Dimout lost {required!r}: {text}")
+            if "Bifrost · Allowance pressure" in text:
+                raise AssertionError("missing facts retained pressure widget")
+            inactive.draw(OUT / "dimout-any-window-inactive.png")
+            fresh = json.loads(original)
+            fresh["economics"]["observations"][0].update({
+                "revision": 2, "observedAt": int(time.time() * 1000) - 1,
+                "expiresAt": int(time.time() * 1000) + 600000,
+            })
+            config_path.write_text(json.dumps(fresh) + "\n")
+            send(master, "/bifrost reload\r", cancel=cancel)
+            pause(cancel, 1.5)
+            recovered_before = fake_stats(fake_port)
+            send(master, "dimout pressure witness\r", cancel=cancel)
+            wait_for_model_attempts(fake_port, recovered_before["attempts"], ("healthy",), cancel=cancel)
+            wait_stable(log_path, cancel=cancel)
+            recovered = Screen(*size)
+            recovered.parse(log_path.read_text(errors="ignore"))
+            text = " ".join(" ".join(recovered.lines()).split())
+            for required in ("Bifrost · Allowance pressure", "18% left · weekly", "Dimout did not change selection."):
+                if required not in text:
+                    raise AssertionError(f"recovered Dimout lost {required!r}: {text}")
+            generated = [entry["model"] for entry in fake_stats(fake_port)["stats"][len(inactive_before["stats"]):]
+                         if entry["kind"] == "generation"]
+            if generated != ["healthy", "healthy"]:
+                raise AssertionError(f"Dimout inactive/recovery changed dispatch: {generated}")
+            recovered.draw(OUT / "dimout-any-window-recovered.png")
             assert_no_network_violations(home)
         if native_cancel:
             # Keep the cancellation screenshot, then prove the editor accepts a
@@ -1640,6 +1853,16 @@ def capture_outputs(name: str) -> list[Path]:
         paths.append(OUT / "dimout-observe-expired.png")
     if name == "dimout-observe-narrow":
         paths.append(OUT / "dimout-observe-reloaded.png")
+    if name == "dimout-any-window-narrow":
+        paths.extend([OUT / "dimout-any-window-inactive.png", OUT / "dimout-any-window-recovered.png"])
+    if name == "dimout-automatic-recovery":
+        for stage in ("inactive", "recovered", "inspect", "inspect-scrolled"):
+            paths.extend(OUT / f"dimout-automatic-{stage}{suffix}" for suffix in (".png", ".txt"))
+        paths.extend([OUT / "dimout-automatic-inspect.json", OUT / "dimout-automatic-inspect-plain.txt", OUT / "dimout-automatic-host.json"])
+    if name == "dimout-foreign-module-unsupported":
+        paths.extend(OUT / f"dimout-foreign-module-unsupported-{frame}{suffix}"
+                     for frame in ("notice", "settled") for suffix in (".png", ".txt"))
+        paths.extend([OUT / "dimout-foreign-module-unsupported.json", OUT / "dimout-foreign-module-unsupported-host.json"])
     return paths
 
 
@@ -1810,11 +2033,15 @@ def run_capture(capture_spec, cancel: threading.Event) -> Path:
     check_cancel(cancel)
     name, enabled, actions = capture_spec[:3]
     config_override = capture_spec[3] if len(capture_spec) > 3 else None
-    if name in ("dimout-observe", "dimout-observe-narrow"):
+    if name in ("dimout-observe", "dimout-observe-narrow", "dimout-any-window", "dimout-any-window-narrow"):
         config_override = json.loads(json.dumps(config_override))
         observation = config_override["economics"]["observations"][0]
         now = int(time.time() * 1000)
         observation.update(observedAt=now - 1000, expiresAt=now + 600000)
+    if name in ("dimout-automatic-recovery", "dimout-foreign-module-unsupported"):
+        config_override = json.loads(json.dumps(config_override))
+        now = int(time.time() * 1000)
+        config_override["economics"]["observations"][0].update(observedAt=now - 1000, expiresAt=now + 600000)
     model_inventory = capture_spec[4] if len(capture_spec) > 4 else []
     reload_invalid_economics = capture_spec[5] if len(capture_spec) > 5 else False
     fresh_install = capture_spec[6] if len(capture_spec) > 6 else False
@@ -1915,10 +2142,41 @@ def main() -> int:
                 "dimout": {"mode": "observe", "tiers": {"general": {"scopeRef": "quota", "windowId": "day", "alternatives": ["fake/classifier"]}}},
             },
         }
+        dimout_any_config = json.loads(json.dumps(dimout_observe_config))
+        del dimout_any_config["economics"]["dimout"]["tiers"]["general"]["windowId"]
+        dimout_any_config["economics"]["observations"][0]["windows"] = [
+            {"id": "day", "period": {"id": "p1", "sequence": 1}, "unit": "ratio", "remaining": 0.8},
+            {"id": "weekly", "period": {"id": "p1", "sequence": 1}, "unit": "ratio", "remaining": 0.18},
+        ]
+        automatic_config = {
+            "schemaVersion": 2, "strategy": "first", "default": "general",
+            "categoryStrategies": {"general": "first", "quick": "first"},
+            "models": {"general": ["openai-codex/gpt-5.1-codex-mini", "fake/healthy"], "quick": ["fake/healthy", "fake/classifier"]},
+            "rules": [{"pattern": "allowance fixture turn", "model": "general"}],
+            "classifier": {"enabled": False}, "cache": {"enabled": False}, "affinity": {"mode": "off"},
+            "economics": {
+                "mode": "observe", "admission": [],
+                "scopes": {"quota": {"kind": "provider", "provider": "openai-codex"},
+                           "manual": {"kind": "model", "model": "fake/healthy"}},
+                "sources": [{"id": "manual", "scopeRef": "manual", "authority": "declared"}],
+                "observations": [{"sourceId": "manual", "scopeRef": "manual", "billing": "subscription",
+                    "observedAt": 1, "expiresAt": 2, "revision": 1,
+                    "windows": [{"id": "day", "period": {"id": "p1", "sequence": 1}, "unit": "ratio", "remaining": 0.8}]}],
+                "dimout": {"mode": "observe", "tiers": {
+                    "general": {"scopeRef": "quota", "alternatives": ["fake/healthy"]},
+                    "quick": {"scopeRef": "manual", "windowId": "day", "alternatives": ["fake/classifier"]},
+                }},
+            },
+        }
         captures = [
         ("startup", True, []),
+        ("dimout-automatic-recovery", True, [], automatic_config, [], False, False, True, None, None, False, (60, 24)),
+        ("dimout-foreign-module-unsupported", True, [], automatic_config, [], False, False, True, None, None, False, (60, 24)),
         ("dimout-observe", True, [(0.5, "dimout pressure witness\r")], dimout_observe_config),
         ("dimout-observe-narrow", True, [(0.5, "dimout pressure witness\r")], dimout_observe_config,
+         [], False, False, True, None, None, False, (60, 24)),
+        ("dimout-any-window", True, [(0.5, "dimout pressure witness\r")], dimout_any_config),
+        ("dimout-any-window-narrow", True, [(0.5, "dimout pressure witness\r")], dimout_any_config,
          [], False, False, True, None, None, False, (60, 24)),
         ("fresh-physical", True, [(1.0, "quick show fresh setup works\r"), (1.0, "/bifrost inspect\r")], None, [], False, True, False, ["healthy"]),
         ("fresh-auto", True, [(1.0, "quick show fresh setup works\r")], None, [], False, True, True, ["healthy"]),

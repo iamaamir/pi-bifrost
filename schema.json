@@ -539,7 +539,7 @@
     },
     "DimoutRule": {
       "type": "object", "additionalProperties": false,
-      "required": ["scopeRef", "windowId", "alternatives"],
+      "required": ["scopeRef", "alternatives"],
       "properties": {
         "description": { "type": "string" },
         "scopeRef": { "type": "string", "minLength": 1, "maxLength": 64 },
