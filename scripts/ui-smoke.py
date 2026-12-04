@@ -1220,6 +1220,14 @@ def verify_allowance_host(workspace: Path, name: str, *, qualified: bool, cancel
         raise AssertionError(f"native host qualification: {proof}, expected {expected}")
 
 
+def assert_allowance_inspect_reasons(text: str) -> None:
+    text = " ".join(text.replace("│", " ").split())
+    general = r"general · pressure: Allowance pressure\. Acquisition: No usable allowance metadata in the last response\."
+    quick = r"quick · healthy: Above threshold\. Acquisition: Automatic acquisition is unsupported for this scope\."
+    if not re.search(general, text) or not re.search(quick, text):
+        raise AssertionError(f"inspection lost tier-specific acquisition reasons: {text}")
+
+
 def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, port: int, size: tuple[int, int], cancel: threading.Event) -> None:
     config_path = workspace / "bifrost.json"
     config_bytes = config_path.read_bytes()
@@ -1258,9 +1266,7 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, po
     ):
         raise AssertionError(f"unexpected mixed inspection: {rules}")
     plain = plain_path.read_text()
-    for value in ("general · pressure: Allowance pressure.", "quick · healthy: Above threshold.", "No usable allowance metadata", "Automatic acquisition is unsupported"):
-        if value not in plain:
-            raise AssertionError(f"plain inspection lost {value!r}")
+    assert_allowance_inspect_reasons(plain)
     shutil.copyfile(json_path, OUT / "dimout-automatic-inspect.json")
     shutil.copyfile(plain_path, OUT / "dimout-automatic-inspect-plain.txt")
     send(master, "/bifrost inspect\r", cancel=cancel)
@@ -1277,10 +1283,7 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, po
         pause(cancel, 0.2)
     second = allowance_capture_frame(log_path, size, "dimout-automatic-inspect-scrolled",
         ("Bifrost inspect", "quick · healthy", "Automatic acquisition is", "unsupported for this scope."), cancel)
-    combined = first + " " + second
-    for value in ("general · pressure", "quick · healthy", "No usable allowance metadata", "Automatic acquisition is", "unsupported for this scope."):
-        if value not in combined:
-            raise AssertionError(f"narrow inspection lost {value!r}: {combined}")
+    assert_allowance_inspect_reasons(first + " " + second)
 
 
 def qualify_unsupported_allowance(master: int, log_path: Path, workspace: Path, port: int, size: tuple[int, int], cancel: threading.Event) -> None:
@@ -1299,6 +1302,11 @@ def qualify_unsupported_allowance(master: int, log_path: Path, workspace: Path, 
                 ("Automatic acquisition is unsupported on this host", "Normal routing continues."), cancel)
             if "Bifrost · Allowance pressure" in text:
                 raise AssertionError("unsupported bundled host presented pressure")
+        if attempt == 3:
+            text = allowance_capture_frame(log_path, size, "dimout-foreign-module-unsupported-settled",
+                ("fixture allowance answer 3",), cancel)
+            if "Bifrost · Allowance pressure" in text:
+                raise AssertionError("unsupported host presented pressure after a valid sample")
     send(master, "/fixture-inspect\r", cancel=cancel)
     json_path = workspace / "fixture-inspect.json"
     wait_for_output(json_path, cancel=cancel)
@@ -1847,7 +1855,8 @@ def capture_outputs(name: str) -> list[Path]:
             paths.extend(OUT / f"dimout-automatic-{stage}{suffix}" for suffix in (".png", ".txt"))
         paths.extend([OUT / "dimout-automatic-inspect.json", OUT / "dimout-automatic-inspect-plain.txt", OUT / "dimout-automatic-host.json"])
     if name == "dimout-foreign-module-unsupported":
-        paths.extend(OUT / f"dimout-foreign-module-unsupported-notice{suffix}" for suffix in (".png", ".txt"))
+        paths.extend(OUT / f"dimout-foreign-module-unsupported-{frame}{suffix}"
+                     for frame in ("notice", "settled") for suffix in (".png", ".txt"))
         paths.extend([OUT / "dimout-foreign-module-unsupported.json", OUT / "dimout-foreign-module-unsupported-host.json"])
     return paths
 

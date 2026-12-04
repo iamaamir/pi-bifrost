@@ -79,8 +79,13 @@ async function fixture(t, settings = {}) {
             return;
         }
         const chunks = [];
-        for await (const chunk of req)
-            chunks.push(chunk);
+        try {
+            for await (const chunk of req) chunks.push(chunk);
+        } catch (error) {
+            if (req.destroyed && !req.complete) return;
+            res.destroy(error);
+            return;
+        }
         const raw = Buffer.concat(chunks);
         const body = JSON.parse((req.headers['content-encoding'] === 'zstd' ? zstdDecompressSync(raw) : raw).toString());
         const kind = body.model === 'classifier' ? 'classifier' : body.input.some(x => JSON.stringify(x).includes('Summarize')) ? 'summary' : 'generation';
@@ -412,11 +417,16 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
         ['swapped-slots', { 'x-codex-primary-window-minutes': '10080', 'x-codex-secondary-used-percent': '80', 'x-codex-secondary-window-minutes': '300', 'x-codex-secondary-reset-at': String(Math.floor(Date.now() / 1000) + 400) }],
         ['malformed-reset-valid-peer', { 'x-codex-primary-reset-at': 'invalid', 'x-codex-secondary-used-percent': '80', 'x-codex-secondary-window-minutes': '10080', 'x-codex-secondary-reset-at': String(Math.floor(Date.now() / 1000) + 500) }],
     ]) {
+        await f.command('reload');
+        assert.equal((await f.inspect()).economics.sources.length, 0, 'metadata case starts without prior evidence');
         const before = f.requests.length;
         f.setPolicy(() => ({ headers }));
         await f.session.prompt('metadata case ' + name);
         const report = await f.inspect();
         assert.equal(report.economics.sources.length, 1, 'valid default family registers source: ' + name);
+        const expected = name === 'malformed-reset-valid-peer' ? [['weekly', 20]]
+            : name === 'swapped-slots' ? [['5h', 20], ['weekly', 30]] : [['5h', 30]];
+        assert.deepEqual(f.windows.map(window => [window.id, Math.round(window.remaining * 100)]).sort(), expected, name);
         assert.deepEqual(f.requests.slice(before).map(x => x.body.model), ['classifier', 'gpt-5.1-codex-mini'], 'metadata adds no inference or routing effect');
         assert.equal(readFileSync(f.configPath, 'utf8'), unchangedConfig, 'observation never rewrites configuration');
         console.log('DEFAULT_FAMILY', name);
@@ -569,8 +579,9 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
     let manualRequest, releaseManual;
     const manualBody = new Promise(r => releaseManual = r);
     f.setPolicy(entry => entry.body.model === 'classifier' ? {} : (manualRequest = entry, { bodyGate: manualBody }));
+    const manualStart = f.hooks.length;
     const manuallyRetired = f.session.prompt('native operation loses authority to manual pin');
-    await until(() => manualRequest);
+    await until(() => manualRequest && f.hooks.slice(manualStart).some(h => h.type === 'after_provider_response' && h.headers['x-fixture-origin'] === 'target'));
     await f.command('pin');
     releaseManual();
     await manuallyRetired;
@@ -581,8 +592,9 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
     let releaseRetired, retiring;
     const retiredBody = new Promise(r => releaseRetired = r);
     f.setPolicy(entry => entry.body.model === 'classifier' ? {} : (retiring = entry, { bodyGate: retiredBody }));
+    const retireStart = f.hooks.length;
     const retired = f.session.prompt('native operation retired by successful reload');
-    await until(() => retiring);
+    await until(() => retiring && f.hooks.slice(retireStart).some(h => h.type === 'after_provider_response' && h.headers['x-fixture-origin'] === 'target'));
     await f.command('reload');
     releaseRetired();
     await retired;
