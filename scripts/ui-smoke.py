@@ -1257,9 +1257,13 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, po
     send(master, "jjjj\r", cancel=cancel)
     pause(cancel, 0.5)
     first = allowance_capture_frame(log_path, size, "dimout-automatic-inspect", ("Bifrost inspect",), cancel)
-    send(master, "\x1b[6~", cancel=cancel)
-    pause(cancel, 0.5)
-    second = allowance_capture_frame(log_path, size, "dimout-automatic-inspect-scrolled", ("Bifrost inspect",), cancel)
+    # Move from the Economics parent to Dimout, general, then quick.
+    # Page Down jumps to the final diagnostic and clips the healthy row.
+    for _ in range(3):
+        send(master, "j", cancel=cancel)
+        pause(cancel, 0.2)
+    second = allowance_capture_frame(log_path, size, "dimout-automatic-inspect-scrolled",
+        ("Bifrost inspect", "quick · healthy", "Automatic acquisition is unsupported"), cancel)
     combined = first + " " + second
     for value in ("general · pressure", "quick · healthy", "No usable allowance metadata", "Automatic acquisition is unsupported"):
         if value not in combined:
