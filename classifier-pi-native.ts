@@ -62,7 +62,7 @@ type ModelResolution = ResolvedClassifierModel | "missing_credential" | "missing
 function catalogError(cause: "missing_credential" | "missing_catalog"): string {
   return cause === "missing_credential"
     ? `no TypeSafe credential; run /login or set ${TYPE_SAFE_API_KEY_ENV}`
-    : "no classifier model in Pi's catalog; refresh the catalog and check the enabledModels filter in settings.json";
+    : "no available classifier model in Pi's catalog; check provider credentials and the enabledModels filter in settings.json";
 }
 
 async function resolveClassifierModel(options: PiNativeOptions, signal: AbortSignal): Promise<ModelResolution> {
@@ -75,7 +75,7 @@ async function resolveClassifierModel(options: PiNativeOptions, signal: AbortSig
       : undefined;
     return model ? { model, id: configured } : cause();
   }
-  const [first] = await options.registry.getAvailableOfType("classifier", "typesafe", { signal });
+  const [first] = await options.registry.getAvailableOfType("classifier", undefined, { signal });
   return first ? { model: first, id: `${first.provider}/${first.id}` } : cause();
 }
 

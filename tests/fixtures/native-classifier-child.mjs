@@ -10,6 +10,7 @@ assert.ok(scratch, "BIFROST_NATIVE_CLASSIFIER_SCRATCH is required by the parent"
 const violationPath = process.env.BIFROST_TEST_NETWORK_VIOLATIONS;
 const fault = process.env.BIFROST_NATIVE_CLASSIFIER_FAULT ?? "";
 const scenario = process.env.BIFROST_NATIVE_CLASSIFIER_SCENARIO ?? "";
+const configuredClassifierModel = scenario === "auto-pick" ? undefined : "fixture-class/fixture-jev";
 for (const name of ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "HF_TOKEN", "HUGGINGFACE_HUB_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]) {
   assert.equal(process.env[name], undefined, `${name} leaked into the isolated classifier child`);
 }
@@ -141,7 +142,7 @@ it("routes real AgentSession through Pi-native classifier to a different physica
     classifier: {
       enabled: classifierEnabled,
       backend: "pi-native",
-      piNative: { model: "fixture-class/fixture-jev", timeoutMs: 1000 },
+      piNative: { model: configuredClassifierModel, timeoutMs: 1000 },
       totalTimeoutMs: classifyMode === "late" ? 150 : undefined,
       ...(precedenceScenario ? { model: "faux/prompt-decoy" } : {}),
       fallback: precedenceScenario ? "prompt" : "regex",

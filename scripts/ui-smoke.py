@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import http.client
 import json
 import os
 import pty
@@ -16,14 +17,13 @@ import tempfile
 import termios
 import threading
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "screenshots" / "ui-smoke"
@@ -524,22 +524,37 @@ def stop_process(proc: subprocess.Popen[bytes]) -> None:
             proc.stdout.close()
 
 
-def fake_stats(port: int) -> dict[str, object]:
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}/_stats", timeout=1) as response:
-        return json.loads(response.read())
+def fake_stats(port: int) -> dict[str, Any]:
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        connection.request("GET", "/_stats")
+        response = connection.getresponse()
+        if response.status != 200:
+            raise OSError(f"fake provider stats returned HTTP {response.status}")
+        payload = json.loads(response.read())
+    finally:
+        connection.close()
+    if not isinstance(payload, dict):
+        raise ValueError("fake provider stats returned a non-object")
+    return payload
 
 
 def set_generation_gate(port: int, action: str, model: str) -> None:
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/_generation-gate/{action}?model={model}", method="POST",
-    )
-    with urllib.request.urlopen(request, timeout=2) as response:
+    path = f"/_generation-gate/{action}?{urlencode({'model': model})}"
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        connection.request("POST", path)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise OSError(f"fake provider gate returned HTTP {response.status}")
         result = json.loads(response.read())
-    if result.get("held") != (action == "hold"):
+    finally:
+        connection.close()
+    if not isinstance(result, dict) or result.get("held") != (action == "hold"):
         raise AssertionError(f"generation gate did not {action} {model}: {result}")
 
 
-def wait_for_model_attempts(port: int, before: dict[str, int], models: tuple[str, ...], timeout: float = 25.0, *, cancel: threading.Event) -> None:
+def wait_for_model_attempts(port: int, before: dict[str, int], models: Sequence[str], timeout: float = 25.0, *, cancel: threading.Event) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         check_cancel(cancel)
@@ -548,7 +563,7 @@ def wait_for_model_attempts(port: int, before: dict[str, int], models: tuple[str
             attempts = stats.get("attempts", {})
             if isinstance(attempts, dict) and all(int(attempts.get(model, 0)) > before.get(model, 0) for model in models):
                 return
-        except (OSError, urllib.error.URLError, ValueError):
+        except (OSError, http.client.HTTPException, ValueError):
             pass
         pause(cancel, 0.1)
     raise TimeoutError(f"expected bounded fake-provider requests were not observed for {', '.join(models)}")
@@ -578,7 +593,7 @@ def wait_for_provider_request(port: int, provider: str, model: str, timeout: flo
                 for request in requests
             ):
                 return
-        except (OSError, urllib.error.URLError, ValueError):
+        except (OSError, http.client.HTTPException, ValueError):
             pass
         pause(cancel, 0.1)
     raise TimeoutError(f"expected request to {provider}/{model} was not observed")
@@ -813,6 +828,7 @@ def spawn_pi(
     size: tuple[int, int] = (WIDTH, HEIGHT),
     *,
     fake_port: int,
+    classifier_fixture: bool = False,
 ) -> CaptureProcess:
     if not PI or not Path(PI).exists():
         raise SystemExit(f"pinned Pi binary not found: {PI}")
@@ -832,6 +848,7 @@ def spawn_pi(
                 PI,
                 "-e",
                 str(ROOT),
+                *(["-e", str(ROOT / "tests/fixtures/ui-classifier-provider.mjs")] if classifier_fixture else []),
                 "--approve",
                 "--no-session",
                 # The consent-dialog capture needs the shipped bifrost_config tool, so
@@ -1186,6 +1203,7 @@ def capture(
     reader_thread: threading.Thread | None = None
     capture: CaptureProcess | None = None
     fake_process: subprocess.Popen[bytes] | None = None
+    fake_port: int | None = None
     native_cancel = False
     launch_pending = False
     provider_pending = False
@@ -1209,7 +1227,9 @@ def capture(
             config["classifier"] = {"enabled": False, "backend": "prompt"}
             if config_override:
                 config.update(config_override)
-            config_path = workspace / ".pi" / "bifrost.json" if name == "init-refresh" else workspace / "bifrost.json"
+            config_path = (workspace / ".pi" / "bifrost.json"
+                           if name in ("init-refresh", "classifier-select-provider", "classifier-clear-pin")
+                           else workspace / "bifrost.json")
             config_path.parent.mkdir(parents=True, exist_ok=True)
             config_path.write_text(json.dumps(config, indent=2) + "\n")
         agent_dir = home / ".pi" / "agent"
@@ -1232,7 +1252,8 @@ def capture(
             provider, model = "fake", "config-consent"
         check_cancel(cancel)
         launch_pending = True
-        capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size, fake_port=fake_port)
+        capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size, fake_port=fake_port,
+                           **({"classifier_fixture": True} if name in ("classifier-select-provider", "classifier-clear-pin", "classifier-search", "classifier-search-empty") else {}))
         launch_pending = False
         if not capture.owned:
             raise RuntimeError("capture session anchor did not own its process group")
@@ -1263,6 +1284,24 @@ def capture(
             pause(cancel, delay)
             send(master, payload, cancel=cancel)
             pause(cancel, 1.5)
+
+        if name in ("classifier-select-provider", "classifier-clear-pin"):
+            wait_for_model_attempts(fake_port, attempts_before, ("healthy",), cancel=cancel)
+            saved = json.loads((workspace / ".pi" / "bifrost.json").read_text())
+            classifier = saved["classifier"]
+            if classifier.get("backend") != "pi-native":
+                raise AssertionError(f"classifier backend not saved: {classifier}")
+            pin = classifier.get("piNative", {}).get("model")
+            expected_pin = "fixture-class-b/fixture-model" if name == "classifier-select-provider" else None
+            if pin != expected_pin:
+                raise AssertionError(f"saved classifier model {pin!r}, expected {expected_pin!r}")
+            expected_model = expected_pin or "fixture-class-a/fixture-model"
+            calls = (workspace / "classifier-calls.txt").read_text().splitlines()
+            if calls != [expected_model]:
+                raise AssertionError(f"classifier calls {calls!r}, expected {[expected_model]!r}")
+
+        if name == "classifier-select-provider" and "No matching models" not in log_path.read_text(errors="ignore"):
+            raise AssertionError("classifier search did not show its empty state before recovery")
 
         if name == "classify":
             wait_for_model_attempts(
@@ -1443,7 +1482,7 @@ def capture(
             visible = " ".join(" ".join(screen.lines()).split())
             if not re.search(r"abort|cancel", visible, re.IGNORECASE):
                 raise AssertionError(f"cancelled native recovery did not show a stop: {visible}")
-            if "No further automatic retry was sent" in text:
+            if "No further automatic retry was sent" in visible:
                 raise AssertionError("cancelled alternate reported a contradictory stop or a reply")
 
         if name == "native-failover-success":
@@ -1565,6 +1604,8 @@ def capture(
                     step_errors.append(error)
         try:
             if fake_process is not None and native_cancel:
+                if fake_port is None:
+                    raise RuntimeError("fake provider port unavailable during cancellation cleanup")
                 set_generation_gate(fake_port, "release", "healthy")
         except BaseException as error:
             step_errors.append(error)
@@ -1654,6 +1695,17 @@ def validate_capture_assertions(name: str) -> None:
         # the real signal: the 42-column endpoint only stays contiguous
         # when no renderer line wrapped it. Renderer width is asserted
         # in tests/classifier-status.test.ts, before terminal replay.
+    if name in ("classifier-search", "classifier-search-empty"):
+        picker_text = " ".join((OUT / f"{name}.txt").read_text(errors="ignore").split())
+        expected = "fixture-class-b/fixture-model" if name == "classifier-search" else "No matching models"
+        if expected not in picker_text or (name == "classifier-search" and "fixture-class-a/fixture-model" in picker_text):
+            raise AssertionError(f"classifier search showed the wrong results: {picker_text}")
+    if name == "classifier-auto-pick-empty":
+        picker_text = " ".join((OUT / "classifier-auto-pick-empty.txt").read_text(errors="ignore").split())
+        if any(required not in picker_text for required in (
+            "Select classifier model", "Auto-pick", "availability/order can change which provider receives them",
+        )):
+            raise AssertionError(f"native classifier picker did not show the Auto-pick provider warning: {picker_text}")
     if name == "classifier-picker":
         picker_text = (OUT / "classifier-picker.txt").read_text(errors="ignore")
         if "Classifier backend" not in picker_text or "prompt — choose a Pi model" not in picker_text:
@@ -1926,7 +1978,16 @@ def main() -> int:
             ["fail"],
         ),
         ("dashboard", True, [(1.0, "/bifrost\r")]),
+        ("classifier-select-provider", True,
+         [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r"), (0.5, "zzzzzz"), (0.5, "\r"), (0.5, "\x15"), (0.5, "class-b"), (0.5, "\r"), (0.5, "route this request\r")],
+         {"classifier": {"enabled": True, "backend": "prompt", "criteria": {"general": "General work"}}}, (), False, False, True),
+        ("classifier-clear-pin", True,
+         [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r"), (0.5, "\r"), (0.5, "route this request\r")],
+         {"classifier": {"enabled": True, "backend": "pi-native", "piNative": {"model": "fixture-class-b/fixture-model"}, "criteria": {"general": "General work"}}}, (), False, False, True),
+        ("classifier-search", True, [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r"), (0.5, "class-b")]),
+        ("classifier-search-empty", True, [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r"), (0.5, "zzzzzz")]),
         ("classifier-picker", True, [(0.5, "/bifrost classifier\r")], {"classifier": {"enabled": False, "backend": "prompt"}}),
+        ("classifier-auto-pick-empty", True, [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r")], {"classifier": {"enabled": False, "backend": "prompt"}}),
         (
             "classifier-status",
             True,
