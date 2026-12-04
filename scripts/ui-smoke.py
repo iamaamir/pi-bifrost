@@ -1243,17 +1243,18 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, po
         if attempt == 1:
             verify_allowance_host(workspace, "dimout-automatic", qualified=True, cancel=cancel)
             text = allowance_capture_frame(log_path, size, "dimout-automatic-inactive",
-                ("Dimout protection inactive for general", "Waiting for usable allowance evidence", "Normal routing continues."), cancel)
-            if "Bifrost · Allowance pressure" in text:
-                raise AssertionError("inactive rule presented pressure")
+                ("fixture allowance answer 1",), cancel)
+            if "Bifrost · Allowance pressure" in text or "Dimout protection inactive for general" in text:
+                raise AssertionError("temporary inactivity must remain silent")
         if attempt == 4:
             allowance_capture_frame(log_path, size, "dimout-automatic-recovered",
                 ("Bifrost · Allowance pressure", "20% left · 5h", "Dimout did not change selection.", "preview alternative models."), cancel)
     # Same session, no reload. Real UI notify calls are recorded by the fixture
     # without replacing their native presentation.
-    notices = [json.loads(line)["message"] for line in (workspace / "fixture-notices.jsonl").read_text().splitlines()]
-    if sum(message.startswith("Dimout protection inactive for general:") for message in notices) != 1:
-        raise AssertionError(f"unexpected inactive notice count: {notices}")
+    notice_path = workspace / "fixture-notices.jsonl"
+    notices = [json.loads(line)["message"] for line in notice_path.read_text().splitlines()] if notice_path.exists() else []
+    if any("Dimout protection inactive" in message for message in notices):
+        raise AssertionError(f"unexpected temporary inactivity notification: {notices}")
     routes = [entry["model"] for entry in fake_stats(port)["stats"] if entry["kind"] == "generation"]
     if routes != [model] * 4 or config_path.read_bytes() != config_bytes:
         raise AssertionError(f"observe changed routing or configuration: {routes}")

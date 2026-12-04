@@ -2,6 +2,7 @@ import type { ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-co
 import { assessDimoutRule, type DimoutFactAssessment, type DimoutObservationEvidence, type DimoutProjection } from "./modules/dimout/projection.ts";
 import type { EconomicSnapshot, ReservePolicy } from "./modules/economics/contracts.ts";
 import { dimoutWidgetLines } from "./ui/dimout-observation.ts";
+import { log } from "./ui/notice.ts";
 import { dimoutReasonText, escapeDimoutId as escapeId } from "./ui/dimout-diagnostics.ts";
 import { MAX_DIMOUT_RULES, type DimoutPolicy } from "./modules/dimout/configuration.ts";
 
@@ -31,17 +32,16 @@ export interface DimoutObservationReport {
 type SessionContext = Pick<ExtensionContext, "sessionManager">;
 type ObservationContext = Pick<ExtensionContext, "sessionManager" | "mode" | "hasUI" | "ui">;
 
-// Waiting for a usable sample is one cause, not an alert on each failed attempt.
-function noticeCause(reason: string): string {
-  switch (reason) {
-    case "allowance.metadata_unavailable":
-    case "allowance.attribution_unavailable": return "missing_fact";
-    case "allowance.sample_expired": return "stale_fact";
-    case "allowance.unsupported_provider": return "allowance.scope_unsupported";
-    case "allowance.scope_observer_fault": return "allowance.observer_fault";
-    default: return reason;
-  }
-}
+// Only conditions that require intervention produce a notice.
+const ACTIONABLE_CAUSES = new Map([
+  ["allowance.scope_unsupported", "allowance.scope_unsupported"],
+  ["allowance.unsupported_provider", "allowance.scope_unsupported"],
+  ["allowance.unsupported_host", "allowance.unsupported_host"],
+  ["allowance.unsupported_binding", "allowance.unsupported_binding"],
+  ["allowance.scope_mixed_consumers", "allowance.scope_mixed_consumers"],
+  ["allowance.scope_explicit_source_order", "allowance.scope_explicit_source_order"],
+  ["allowance.scope_source_capacity", "allowance.scope_source_capacity"],
+]);
 
 const EMPTY_REPORT: DimoutObservationReport = { state: "not_evaluated", total: 0, observations: [] };
 
@@ -227,12 +227,11 @@ export function createDimoutObservations(now = Date.now) {
     } catch { /* Observations must not stop routing. */ }
   }
 
-  function assess(ctx: ObservationContext, generation: number, policy: ReservePolicy | undefined, snapshot: EconomicSnapshot | undefined, dimout: DimoutPolicy | undefined, acquisitionReason?: (scopeRef: string) => string | undefined): void {
+  function assess(ctx: ExtensionContext, generation: number, policy: ReservePolicy | undefined, snapshot: EconomicSnapshot | undefined, dimout: DimoutPolicy | undefined, acquisitionReason?: (scopeRef: string) => string | undefined): void {
     try {
       if (!policy || !snapshot || !dimout?.enabled) return;
       const state = session(ctx.sessionManager, ctx.sessionManager.getSessionId(), generation);
-      const configured = new Set(Object.keys(dimout.tiers));
-      for (const tier of state.rules.keys()) if (!configured.has(tier)) state.rules.delete(tier);
+      pruneRules(state, dimout);
       const notices = new Map<string, string[]>();
       for (const [tier, rule] of Object.entries(dimout.tiers).slice(0, MAX_DIMOUT_RULES)) {
         const fact = assessDimoutRule({ policy, snapshot, now: now() }, rule);
@@ -242,14 +241,14 @@ export function createDimoutObservations(now = Date.now) {
     } catch { /* Evidence presentation grants no routing authority. */ }
   }
 
+  function pruneRules(state: SessionState, dimout: DimoutPolicy): void {
+    const configured = new Set(Object.keys(dimout.tiers));
+    for (const tier of state.rules.keys()) if (!configured.has(tier)) state.rules.delete(tier);
+  }
+
   function assessTier(ctx: ObservationContext, state: SessionState, tier: string, fact: DimoutFactAssessment, acquisitionReason: string | undefined, notices: Map<string, string[]>): void {
-    const prior = state.rules.get(tier);
-    const inactive = fact.state === "inactive";
-    const reason = inactive && fact.reason === "missing_fact" ? acquisitionReason ?? fact.reason : fact.reason;
-    const next: RuleAvailability = { tier, state: fact.state, reason, windowIds: fact.windowIds,
-      notifiedCause: inactive || fact.state === "incomplete" ? prior?.notifiedCause : undefined };
-    state.rules.set(tier, next);
-    if (inactive && ctx.hasUI) collectInactiveNotice(next, notices);
+    const next = recordRule(state, tier, fact, acquisitionReason);
+    if (ctx.hasUI) collectInactiveNotice(next, notices);
     if (fact.state === "pressure") return;
     hideTier(ctx.sessionManager, tier);
     if (fact.state === "incomplete") return;
@@ -257,20 +256,30 @@ export function createDimoutObservations(now = Date.now) {
     if (record) record.episode = undefined;
   }
 
+  function recordRule(state: SessionState, tier: string, fact: DimoutFactAssessment, acquisitionReason?: string): RuleAvailability {
+    const prior = state.rules.get(tier);
+    const reason = fact.state === "inactive" && fact.reason === "missing_fact" ? acquisitionReason ?? fact.reason : fact.reason;
+    const recovered = fact.state === "pressure" || fact.state === "healthy";
+    const next = { tier, state: fact.state, reason, windowIds: fact.windowIds, notifiedCause: recovered ? undefined : prior?.notifiedCause };
+    state.rules.set(tier, next);
+    return next;
+  }
+
   function collectInactiveNotice(rule: RuleAvailability, notices: Map<string, string[]>): void {
-    const cause = noticeCause(rule.reason);
-    if (rule.notifiedCause === cause) return;
+    if (rule.state !== "inactive") return;
+    const cause = ACTIONABLE_CAUSES.get(rule.reason);
+    if (!cause || rule.notifiedCause === cause) return;
     rule.notifiedCause = cause;
     const tiers = notices.get(cause) ?? [];
     tiers.push(rule.tier);
     notices.set(cause, tiers);
   }
 
-  function notifyInactiveRules(ctx: ObservationContext, notices: Map<string, string[]>): void {
+  function notifyInactiveRules(ctx: ExtensionContext, notices: Map<string, string[]>): void {
     for (const [cause, tiers] of notices) {
       const visible = tiers.slice(0, 4).map((tier) => escapeId(tier, 40)).join(", ");
       const omitted = tiers.length > 4 ? ` (+${tiers.length - 4} more)` : "";
-      try { ctx.ui.notify(`Dimout protection inactive for ${visible}${omitted}: ${dimoutReasonText(cause)} Normal routing continues.`, "warning"); } catch { /* optional UI */ }
+      try { log(ctx, `Dimout protection inactive for ${visible}${omitted}`, `${dimoutReasonText(cause)} Normal routing continues.`, "warning"); } catch { /* optional UI */ }
     }
   }
 
