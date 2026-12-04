@@ -315,26 +315,37 @@ for (const [name, mutate, pattern] of rejectionCases) {
   });
 }
 
+function candidateReceipt() {
+  // Keep candidate-owned test artifacts outside package inputs during parallel tests.
+  const screenshots = join(REPO_ROOT, "screenshots");
+  mkdirSync(screenshots, { recursive: true });
+  const dir = mkdtempSync(join(screenshots, "merge-receipt-"));
+  cleanups.push(dir);
+  const path = join(dir, "receipt.json");
+  writeFileSync(path, JSON.stringify(defaultReceipt()));
+  return { dir, path };
+}
+
 test("rejects candidate-owned receipt inside the candidate checkout", () => {
   const fixture = scaffold();
-  const inside = join(REPO_ROOT, "candidate-receipt.json");
-  writeFileSync(inside, JSON.stringify(defaultReceipt()));
-  cleanups.push(inside);
-  const result = runController({ ...fixture, receiptPath: inside }, ["--apply"]);
-  assert.match(result.stdout, /candidate-owned review receipt rejected/);
-  assert.equal(result.mergeCalls.length, 0);
+  const inside = candidateReceipt();
+  try {
+    const result = runController({ ...fixture, receiptPath: inside.path }, ["--apply"]);
+    assert.match(result.stdout, /candidate-owned review receipt rejected/);
+    assert.equal(result.mergeCalls.length, 0);
+  } finally { rmSync(inside.dir, { recursive: true, force: true }); }
 });
 
 test("rejects symlink escaping into the candidate checkout", () => {
   const fixture = scaffold();
-  const inside = join(REPO_ROOT, "candidate-receipt.json");
-  writeFileSync(inside, JSON.stringify(defaultReceipt()));
-  cleanups.push(inside);
-  const link = join(fixture.dir, "link-receipt.json");
-  symlinkSync(inside, link);
-  const result = runController({ ...fixture, receiptPath: link }, ["--apply"]);
-  assert.match(result.stdout, /candidate-owned review receipt rejected/);
-  assert.equal(result.mergeCalls.length, 0);
+  const inside = candidateReceipt();
+  try {
+    const link = join(fixture.dir, "link-receipt.json");
+    symlinkSync(inside.path, link);
+    const result = runController({ ...fixture, receiptPath: link }, ["--apply"]);
+    assert.match(result.stdout, /candidate-owned review receipt rejected/);
+    assert.equal(result.mergeCalls.length, 0);
+  } finally { rmSync(inside.dir, { recursive: true, force: true }); }
 });
 
 test("rejects TOCTOU head change before merge", () => {
@@ -538,14 +549,15 @@ for (const tree of [undefined, "0".repeat(40)]) {
 
 test("candidate-owned receipt remains rejected independently of launch cwd", () => {
   const fixture = scaffold();
-  const inside = join(REPO_ROOT, "candidate-receipt-other-cwd.json");
-  writeFileSync(inside, JSON.stringify(defaultReceipt())); cleanups.push(inside);
-  const other = join(fixture.dir, "other"); mkdirSync(other);
-  assert.equal(spawnSync("git", ["init", "--quiet"], { cwd: other, env: fixtureGitEnv() }).status, 0);
-  const result = runController({ ...fixture, receiptPath: inside }, ["--apply"], other);
-  assert.equal(result.stderr, "");
-  assert.match(result.stdout, /candidate-owned review receipt rejected/);
-  assert.equal(result.mergeCalls.length, 0, "candidate-owned review receipt must remain rejected independently of launch cwd");
+  const inside = candidateReceipt();
+  try {
+    const other = join(fixture.dir, "other"); mkdirSync(other);
+    assert.equal(spawnSync("git", ["init", "--quiet"], { cwd: other, env: fixtureGitEnv() }).status, 0);
+    const result = runController({ ...fixture, receiptPath: inside.path }, ["--apply"], other);
+    assert.equal(result.stderr, "");
+    assert.match(result.stdout, /candidate-owned review receipt rejected/);
+    assert.equal(result.mergeCalls.length, 0, "candidate-owned review receipt must remain rejected independently of launch cwd");
+  } finally { rmSync(inside.dir, { recursive: true, force: true }); }
 });
 
 test("revoked trusted receipt at recheck must prevent merge", () => {

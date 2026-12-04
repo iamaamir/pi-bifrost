@@ -82,7 +82,7 @@ function dimoutObservationLines(report: ConfigAgentInspectResult["dimoutObservat
   return [
     `Dimout live observations (evaluated, not dispatched; current eligibility unknown): ${report.observations.length}/${report.total} tiers`,
     ...report.observations.flatMap(observationLines),
-    "Use candidate preview to evaluate proposed policy. Dimout observation does not change selection. Other economic policies may still apply; obtain approval before changing policy.",
+    "Use candidate preview to evaluate proposed policy. Dimout observation does not change selection. Other economic policies may still apply; change policy only when requested and resolve material tradeoffs first.",
   ];
 }
 

@@ -1493,7 +1493,7 @@ def capture(
 
         if name in ("dimout-observe", "dimout-observe-narrow"):
             visible = " ".join(" ".join(screen.lines()).split())
-            for required in ("Bifrost · Allowance pressure", "20% left · day", "Alternatives (1): fake/classifier", "Dimout did not change selection.", "preview protection for approval."):
+            for required in ("Bifrost · Allowance pressure", "20% left · day", "Alternatives (1): fake/classifier", "Dimout did not change selection.", "preview protection."):
                 if required not in visible:
                     raise AssertionError(f"Dimout observe widget lost {required!r}: {visible}")
             generated = [entry["model"] for entry in fake_stats(fake_port)["stats"][len(before["stats"]):]

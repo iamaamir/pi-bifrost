@@ -10,7 +10,7 @@
  * `check` and `preview` never write and never send a model request; the adapter
  * resolves provider sign-in state, which may refresh an expired OAuth token.
  * `apply` writes one reviewed source with the same atomic writer the rest of
- * Bifrost uses, after an explicit confirmation, and only when the proposal
+ * Bifrost uses, when explicitly requested by the user and only when the proposal
  * still matches the inputs it was generated from.
  *
  * No second schema validator, routing engine, or routing policy lives here:
@@ -30,7 +30,6 @@ import {
   MAX_CONFIG_SOURCE_BYTES,
   SUPPORTED_SCHEMA_VERSIONS,
   classifierTotalTimeoutIssue,
-  schemaVersionAtLeast,
   validateConfig,
   validateTierPolicyConfig,
   type BifrostConfig,
@@ -44,15 +43,12 @@ import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
 import { createRouter, type RouterModel, type RouterRegistrySnapshot, type RouterSnapshot } from "./router.ts";
 import { writeTextFile } from "./storage.ts";
 import { isGenerativeModel } from "./virtual-model.ts";
-import { approveConfig } from "./config-approval.ts";
 import { PROBE_RESOURCE_DISCLOSURE } from "./probe-workload.ts";
 
 // ── Limits ─────────────────────────────────────────────────────
 
 const MAX_PROMPTS = 8;
 const MAX_PROMPT_CHARS = 2_000;
-// Bound approval text sent to the terminal; larger complete diffs fail closed.
-const MAX_APPROVAL_MESSAGE_CHARS = 2_000_000;
 
 // ── Public types ───────────────────────────────────────────────
 
@@ -131,7 +127,7 @@ export interface ConfigAgentGuards {
   readonly effectiveDigest: string;
   /** Digest of the model inventory. */
   readonly catalogDigest: string;
-  /** Runtime approval fingerprint (classifier and loaded Economics); rechecked before and after approval. */
+  /** Runtime fingerprint (classifier and loaded Economics); rechecked before writing. */
   readonly classifierRuntimeDigest: string | null;
 }
 
@@ -374,7 +370,7 @@ export interface ConfigAgentApplyResult {
   readonly reloaded: boolean;
   readonly verified: boolean;
   readonly changes: readonly ConfigAgentChange[];
-  /** Path-level changes, matching the list the check and approval showed. */
+  /** Path-level changes, matching the list the check reported. */
   readonly nestedChanges: readonly ConfigAgentChange[];
   readonly effectiveConfig: Record<string, unknown> | null;
   readonly routing: ConfigAgentRoutingSummary | null;
@@ -437,8 +433,7 @@ function sourceDigestText(digest: string | null | undefined): string {
   return digest ?? "absent";
 }
 
-/** Short digest form shared by the approval dialog and the rendered report, so
- * the value a user approves is recognizably the value check printed. */
+/** Short digest form for rendered reports. */
 export function shortDigest(digest: string | null): string {
   return digest === null ? "absent" : digest.slice(0, 12);
 }
@@ -1258,7 +1253,7 @@ function routingSummary(
 }
 
 // Keep the existing proposal wire field. Bind loaded Economics to the same
-// runtime guard as the classifier, rather than introduce a second approval path.
+// runtime guard as the classifier, rather than introduce a second guard.
 function classifierRuntimeDigest(before: ConfigAgentClassifierRuntime | undefined, after: ConfigAgentClassifierRuntime | undefined, economics?: ConfigAgentRoutingSummary["economics"]): string | null {
   return after || economics ? sha256(canonicalJson({ before: before ?? null, after: after ?? null, economics: economics ?? null })) : null;
 }
@@ -1395,7 +1390,7 @@ function changePath(segments: readonly string[]): string {
  * Path-level change list for reporting. Objects recurse so a deep merge shows
  * the fields it actually touched, while arrays stay one entry at their path
  * because an element-by-element list would imply a merge that does not happen.
- * `changes` keeps the established top-level contract for approval summaries.
+ * `changes` keeps the established top-level contract for consumers.
  */
 function diffNestedChanges(before: unknown, after: unknown, segments: readonly string[], changes: ConfigAgentChange[]): void {
   if (isPlainRecord(before) && isPlainRecord(after)) {
@@ -1608,7 +1603,7 @@ export function checkConfigCandidate(input: ConfigAgentCheckInput): ConfigAgentC
     status: errors.length > 0 ? "rejected" : "ok",
     source: plan.source,
     sourcePath: plan.sourcePath,
-    proposalDigest: sha256(plan.nextText),
+    proposalDigest: sha256(canonicalJson({ source: plan.nextText, effectiveAfter: effectiveDigest(after.config) })),
     guards: {
       sourceDigest: plan.current.digest,
       effectiveDigest: effectiveDigest(before.config),
@@ -1919,240 +1914,17 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
 // ── apply ──────────────────────────────────────────────────────
 
 export interface ConfigAgentApplyInput extends ConfigAgentCheckInput {
-  /** Must return true only after the user explicitly approved this exact proposal. */
-  readonly confirm: (title: string, summary: string, details: string) => Promise<boolean> | boolean;
-  /** Warnings the user already saw on the checked proposal, such as a live
-   * probe failure. Approval repeats them so apply never re-sends a request. */
+  readonly signal?: AbortSignal;
+  /** Warnings from the checked proposal, such as a live probe failure. */
   readonly checkedIssues?: readonly ConfigAgentIssueSummary[];
   readonly write?: (path: string, text: string) => void;
   readonly reload: () => boolean;
-  /** Re-derives the model inventory when apply revalidates after approval. */
+  /** Re-derives the model inventory when apply revalidates before writing. */
   readonly liveCatalog?: () => ConfigAgentCatalog;
 }
 
-/** ASCII JSON escapes make whitespace, controls, and bidi/zero-width text unambiguous. */
-function approvalJson(value: unknown): string {
-  return canonicalJson(value).replace(/[^\x21-\x7e]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
-}
-
-/** Warning prose keeps spaces readable; only control and non-ASCII characters are escaped. */
-function approvalText(value: string): string {
-  return value.replace(/[^\x20-\x7e]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
-}
-
-function approvalDetails(checked: ConfigAgentCheckResult): string | null {
-  // The path-level list shows the fields a deep-merged patch actually changed
-  // instead of two whole parent objects; it is empty exactly when nothing changed.
-  const changes = checked.nestedChanges;
-  const lines = [
-    `Source: ${checked.source} (${approvalJson(checked.sourcePath)})`,
-    `Proposal: ${shortDigest(checked.proposalDigest)}`,
-    changes.length === 0
-      ? "Changes: none"
-      : `Changes: ${changes.map((change) => `${change.kind} ${approvalJson(change.field)}`).join(", ")}`,
-  ];
-  for (const change of changes) {
-    if (change.kind === "add") lines.push(`  ${approvalJson(change.field)}: ${approvalJson(change.after)}`);
-    else if (change.kind === "remove") lines.push(`  ${approvalJson(change.field)}: ${approvalJson(change.before)} (removed)`);
-    else lines.push(`  ${approvalJson(change.field)}: ${approvalJson(change.before)} -> ${approvalJson(change.after)}`);
-  }
-  const runtime = checked.routingAfter?.classifier;
-  if (runtime) {
-    lines.push(`Classifier runtime: ${runtime.enabled ? "enabled" : "disabled"} (${runtime.source}); configured=${runtime.configuredEnabled ? "on" : "off"}; backend=${runtime.backend ?? "unresolved"}${runtime.legacyConflict ? `; legacy saved=${runtime.legacyConflict.saved} conflicts with configured=${runtime.legacyConflict.configured}` : ""}`);
-  }
-  lines.push(...economicTransitionLines(checked.loadedEconomics, checked.routingBefore?.economics, checked.routingAfter?.economics, "After apply and reload"));
-  const tiers = checked.routingAfter?.tiers ?? [];
-  if (tiers.length > 0) {
-    lines.push("Tiers after the change:");
-    for (const tier of tiers) lines.push(`  ${approvalJson(tier.tier)} (${approvalJson(tier.strategy)}): ${approvalJson(tier.pool)}`);
-  }
-  for (const warning of checked.issues.filter((issue) => issue.severity === "warning")) {
-    lines.push(`Warning: ${approvalText(warning.message)}`);
-  }
-  lines.push("No other config source is modified.");
-  const message = lines.join("\n");
-  return message.length <= MAX_APPROVAL_MESSAGE_CHARS ? message : null;
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return isPlainRecord(value) ? value : {};
-}
-
-function approvalValue(value: unknown): string {
-  if (value === undefined) return "(not set)";
-  const text = approvalJson(value);
-  return text.length <= 180 ? text : `${text.slice(0, 177)}... (see full exact change)`;
-}
-
-function approvalList(values: readonly string[], limit: number): string {
-  const shown = values.slice(0, limit).join(", ");
-  return values.length > limit ? `${shown}, … ${values.length - limit} more (see full exact change)` : shown;
-}
-
-function ruleChanges(beforeValue: unknown, afterValue: unknown): { before: number; after: number; removed: string[]; added: string[]; orderChanged: boolean } | undefined {
-  const before = Array.isArray(beforeValue) ? beforeValue : [];
-  const after = Array.isArray(afterValue) ? afterValue : [];
-  if (canonicalJson(before) === canonicalJson(after)) return undefined;
-  const counts = (rules: readonly unknown[]): Map<string, number> => {
-    const result = new Map<string, number>();
-    for (const rule of rules) {
-      const key = canonicalJson(rule);
-      result.set(key, (result.get(key) ?? 0) + 1);
-    }
-    return result;
-  };
-  const beforeCounts = counts(before);
-  const afterCounts = counts(after);
-  const delta = (from: Map<string, number>, to: Map<string, number>): string[] =>
-    [...from].flatMap(([rule, count]) => Array.from({ length: Math.max(0, count - (to.get(rule) ?? 0)) }, () => rule)).sort();
-  const removed = delta(beforeCounts, afterCounts);
-  const added = delta(afterCounts, beforeCounts);
-  return { before: before.length, after: after.length, removed, added, orderChanged: removed.length === 0 && added.length === 0 };
-}
-
-function summarizeRules(checked: ConfigAgentCheckResult, before: Record<string, unknown>, after: Record<string, unknown>, lines: string[]): void {
-  const source = checked.changes.find((change) => change.field === "rules");
-  const sourceDelta = source ? ruleChanges(source.before, source.after) : undefined;
-  const effectiveDelta = ruleChanges(before.rules, after.rules);
-  const sameImpact = sourceDelta && effectiveDelta
-    && canonicalJson(sourceDelta.removed) === canonicalJson(effectiveDelta.removed)
-    && canonicalJson(sourceDelta.added) === canonicalJson(effectiveDelta.added)
-    && sourceDelta.orderChanged === effectiveDelta.orderChanged;
-  const orderNote = (delta: NonNullable<typeof sourceDelta>): string =>
-    delta.orderChanged ? "; first-match priority order changed — inspect Details" : "";
-  if (sameImpact && sourceDelta && effectiveDelta) {
-    lines.push(`Rules: source ${sourceDelta.before} → ${sourceDelta.after}; effective ${effectiveDelta.before} → ${effectiveDelta.after}; ${effectiveDelta.removed.length} removed, ${effectiveDelta.added.length} added${sourceDelta.after === 0 && sourceDelta.before > 0 ? " — ALL target-source rules removed" : ""}${orderNote(sourceDelta)}.`);
-  } else {
-    if (sourceDelta) lines.push(`Target-source rules: ${sourceDelta.before} → ${sourceDelta.after}; ${sourceDelta.removed.length} removed, ${sourceDelta.added.length} added${sourceDelta.after === 0 && sourceDelta.before > 0 ? " — ALL target-source rules removed" : ""}${orderNote(sourceDelta)}.`);
-    if (effectiveDelta) lines.push(`Effective rules: ${effectiveDelta.before} → ${effectiveDelta.after}; ${effectiveDelta.removed.length} removed, ${effectiveDelta.added.length} added${effectiveDelta.after === 0 && effectiveDelta.before > 0 ? " — ALL effective rules removed" : ""}${orderNote(effectiveDelta)}.`);
-    else if (sourceDelta) lines.push("Effective rules unchanged; source edit has no current routing effect.");
-  }
-}
-
-function changedKeys(beforeValue: unknown, afterValue: unknown): string[] {
-  const before = asRecord(beforeValue);
-  const after = asRecord(afterValue);
-  return [...new Set([...Object.keys(before), ...Object.keys(after)])]
-    .filter((key) => canonicalJson(before[key]) !== canonicalJson(after[key])).sort();
-}
-
-function mapDelta(beforeValue: unknown, afterValue: unknown, valueSummary: (value: unknown) => string): string | undefined {
-  const before = asRecord(beforeValue);
-  const after = asRecord(afterValue);
-  const keys = changedKeys(before, after);
-  if (keys.length === 0) return undefined;
-  const examples = keys.slice(0, 3).map((key) => `${approvalValue(key)} ${valueSummary(before[key])} → ${valueSummary(after[key])}`);
-  return `${keys.length} tier${keys.length === 1 ? "" : "s"} (${examples.join("; ")}${keys.length > 3 ? `; +${keys.length - 3} more` : ""})`;
-}
-
-function poolCount(value: unknown): string {
-  return String(poolEntries(value as string | string[] | undefined).length);
-}
-
-function modelPools(value: unknown, schemaVersion: unknown): Record<string, unknown> {
-  const models = asRecord(value);
-  return schemaVersionAtLeast(schemaVersion, 3)
-    ? Object.fromEntries(Object.entries(models).filter(([key]) => key !== "description"))
-    : models;
-}
-
-function policyFallbacks(value: unknown): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(asRecord(value)).map(([tier, policy]) => [tier, asRecord(policy).fallbackTiers]));
-}
-
-function sameMapImpact(sourceBefore: unknown, sourceAfter: unknown, effectiveBefore: unknown, effectiveAfter: unknown): boolean {
-  const sourceKeys = changedKeys(sourceBefore, sourceAfter);
-  const effectiveKeys = changedKeys(effectiveBefore, effectiveAfter);
-  return canonicalJson(sourceKeys) === canonicalJson(effectiveKeys) && sourceKeys.every((key) =>
-    canonicalJson(asRecord(sourceBefore)[key]) === canonicalJson(asRecord(effectiveBefore)[key])
-      && canonicalJson(asRecord(sourceAfter)[key]) === canonicalJson(asRecord(effectiveAfter)[key]),
-  );
-}
-
-function summarizeMap(label: string, sourceBefore: unknown, sourceAfter: unknown, effectiveBefore: unknown, effectiveAfter: unknown, lines: string[], valueSummary: (value: unknown) => string): void {
-  const source = mapDelta(sourceBefore, sourceAfter, valueSummary);
-  const effective = mapDelta(effectiveBefore, effectiveAfter, valueSummary);
-  if (source && effective && sameMapImpact(sourceBefore, sourceAfter, effectiveBefore, effectiveAfter)) {
-    lines.push(`${label}: ${effective}.`);
-  } else {
-    if (source) lines.push(`Target-source ${label.toLowerCase()}: ${source}.`);
-    if (effective) lines.push(`Effective ${label.toLowerCase()}: ${effective}.`);
-    else if (source) lines.push(`Effective ${label.toLowerCase()} unchanged; source edit has no current routing effect.`);
-  }
-}
-
-function classifierState(value: unknown): string {
-  return asRecord(value).enabled === false ? "OFF" : "ON";
-}
-
-function summarizeClassifier(checked: ConfigAgentCheckResult, before: Record<string, unknown>, after: Record<string, unknown>, lines: string[]): void {
-  const source = checked.changes.find((change) => change.field === "classifier");
-  const effectiveBefore = before.classifier;
-  const effectiveAfter = after.classifier;
-  const effectiveChanged = canonicalJson(effectiveBefore) !== canonicalJson(effectiveAfter);
-  if (!source && !effectiveChanged) return;
-  const stateChange = `${classifierState(source?.before)} → ${classifierState(source?.after)}`;
-  const sourceLabel = source?.kind === "remove" ? "removed from target source" : `settings changed (enabled ${stateChange})`;
-  const effectiveStateChange = `${classifierState(effectiveBefore)} → ${classifierState(effectiveAfter)}`;
-  if (source && effectiveChanged && stateChange === effectiveStateChange && stateChange !== "ON → ON") {
-    lines.push(`Classifier policy: ${stateChange} in source and effective config.`);
-  } else if (source && canonicalJson(source.before) === canonicalJson(effectiveBefore) && canonicalJson(source.after) === canonicalJson(effectiveAfter)) {
-    lines.push(`Classifier settings (source + effective): ${sourceLabel}.`);
-  } else {
-    if (source) lines.push(`Target-source classifier: ${sourceLabel}.`);
-    if (effectiveChanged) {
-      const state = `${classifierState(effectiveBefore)} → ${classifierState(effectiveAfter)}`;
-      lines.push(`Effective classifier policy: ${state}.`);
-    } else if (source) lines.push(`Effective classifier policy remains ${classifierState(effectiveBefore)}; source edit has no current effect.`);
-  }
-}
-
-function approvalSummary(checked: ConfigAgentCheckResult): string {
-  const counts = { add: 0, replace: 0, remove: 0 };
-  for (const change of checked.changes) counts[change.kind] += 1;
-  const fields = checked.changes.map((change) => approvalValue(change.field));
-  const removed = checked.changes.filter((change) => change.kind === "remove").map((change) => approvalValue(change.field));
-  const lines = [
-    "TOOL-GENERATED SUMMARY — impact only; not full values.",
-    `Source: ${checked.source}.`,
-    `Fields: ${counts.add} added, ${counts.replace} replaced, ${counts.remove} removed: ${fields.join(", ") || "none"}`,
-  ];
-  if (removed.length > 0) lines.push(`REMOVED source keys: ${approvalList(removed.slice(0, 5), 5)}${removed.length > 5 ? `; +${removed.length - 5} more` : ""}`);
-
-  const before = asRecord(checked.effectiveBefore);
-  const after = asRecord(checked.effectiveAfter);
-  summarizeClassifier(checked, before, after, lines);
-  lines.push(...economicTransitionLines(checked.loadedEconomics, checked.routingBefore?.economics, checked.routingAfter?.economics, "After apply and reload"));
-  const runtimeBefore = checked.routingBefore?.classifier;
-  const runtimeAfter = checked.routingAfter?.classifier;
-  const projectedAfter = runtimeAfter?.projected;
-  const classifierChanged = checked.changes.some((change) => change.field === "classifier");
-  const runtimeDiffersFromProjection = runtimeAfter && projectedAfter
-    && (runtimeAfter.enabled !== projectedAfter.enabled || runtimeAfter.source !== projectedAfter.source || runtimeAfter.backend !== projectedAfter.backend);
-  if (runtimeAfter && (runtimeAfter.loadedConfigMatches === false || runtimeAfter.runtimeStateIssue || runtimeAfter.legacyConflict || runtimeDiffersFromProjection)) {
-    lines.push(`Current classifier runtime: ${runtimeAfter.enabled ? "enabled" : "disabled"} (${runtimeAfter.source}; backend=${runtimeAfter.backend ?? "unresolved"}); loaded config generation=${runtimeAfter.configGeneration ?? "unknown"}; configured=${runtimeAfter.configuredEnabled ? "on" : "off"}.`);
-  }
-  if (runtimeBefore?.loadedConfigMatches === false) lines.push("Current runtime uses loaded config that differs from effective disk layers; inspection and approval show both states.");
-  if ((classifierChanged || runtimeAfter?.loadedConfigMatches === false) && projectedAfter) {
-    lines.push(`Classifier runtime after apply and reload: ${projectedAfter.enabled ? "enabled" : "disabled"} (${projectedAfter.source}; backend=${projectedAfter.backend ?? "unresolved"}); configured=${projectedAfter.configuredEnabled ? "on" : "off"}${projectedAfter.runtimeStateIssue ? `; runtime state invalid=${projectedAfter.runtimeStateIssue}` : ""}.`);
-  }
-  if (runtimeAfter?.runtimeStateIssue) lines.push("Classification is paused by invalid runtime state. Repair .pi/bifrost-state.json: it must be a JSON object, and enabled and classifierEnabled must be booleans if present. Then run /bifrost reload.");
-  summarizeRules(checked, before, after, lines);
-  const models = checked.changes.find((change) => change.field === "models");
-  summarizeMap("Model pools", modelPools(models?.before, before.schemaVersion), modelPools(models?.after, after.schemaVersion), modelPools(before.models, before.schemaVersion), modelPools(after.models, after.schemaVersion), lines, poolCount);
-  const policies = checked.changes.find((change) => change.field === "tierPolicies");
-  summarizeMap("Fallbacks", policyFallbacks(policies?.before), policyFallbacks(policies?.after), policyFallbacks(before.tierPolicies), policyFallbacks(after.tierPolicies), lines, approvalValue);
-  // A dead provider sign-in is the one warning that makes an otherwise valid
-  // config fail on its first routed turn, so the approval summary repeats it.
-  for (const warning of checked.issues.filter((issue) => issue.severity === "warning")) {
-    lines.push(`WARNING: ${approvalText(warning.message)}`);
-  }
-  lines.push("Details shows exact values. Summary approval skips them.");
-  return lines.join("\n");
-}
-
 export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promise<ConfigAgentApplyResult> {
-  const { request, catalog, cwd, extensionDir, confirm, reload, liveCatalog } = input;
+  const { request, catalog, cwd, extensionDir, reload, liveCatalog, signal } = input;
   const write = input.write ?? writeTextFile;
   const base = {
     operation: "apply" as const,
@@ -2167,12 +1939,6 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
     routing: null,
   };
   const checked = checkConfigCandidate(input);
-  // Approval rebuilds the offline check, which cannot reproduce a live probe:
-  // its warnings travel with the proposal so the user sees at the dialog what
-  // the check reported. They describe the same candidate, never a new request.
-  const reviewed: ConfigAgentCheckResult = input.checkedIssues && input.checkedIssues.length > 0
-    ? { ...checked, issues: [...checked.issues, ...input.checkedIssues] }
-    : checked;
   const withCheck = {
     ...base,
     source: checked.source,
@@ -2206,11 +1972,11 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
       ...withCheck,
       status: "usage",
       reason: `apply requires the digests from check or preview: ${missing.join(", ")} missing`,
-      notes: ["Nothing was written. Run check, show the user the proposal, then apply the reviewed digests."],
+      notes: ["Nothing was written. Run check again and apply its digests only for an explicit change request."],
     };
   }
   if (request.proposalDigest !== checked.proposalDigest) {
-    return stale("the candidate bytes no longer match the checked proposal", "Nothing was written. Run check again and re-confirm the current proposal.");
+    return stale("the candidate or prospective effective configuration no longer matches the checked proposal", "Nothing was written. Run check again against the current proposal.");
   }
   const liveSource = readSelectedSource(cwd, extensionDir, checked.source);
   if (liveSource.readError) {
@@ -2237,46 +2003,21 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
     }
   }
 
-  const message = approvalDetails(reviewed);
-  if (message === null) {
-    return { ...withCheck, status: "rejected", reason: "the full change is too large to show for approval", notes: ["Nothing was written. Make a smaller change or edit the config manually."] };
-  }
-  let approved: boolean;
-  let approvalFailed = false;
-  try {
-    approved = await confirm("Apply this Bifrost configuration?", approvalSummary(reviewed), message);
-  } catch {
-    approved = false;
-    approvalFailed = true;
-  }
-  if (!approved) {
-    return {
-      ...withCheck,
-      status: approvalFailed ? "approval_failed" : "cancelled",
-      reason: approvalFailed ? "approval dialog failed; nothing was written" : "approval was cancelled; nothing was written",
-      notes: ["Nothing was written."],
-    };
-  }
-
-  // ── Revalidate after confirmation ────────────────────────────────
-  // The pre-approval checks above describe the state the user agreed to;
-  // the authoritative gate re-reads every guarded input now. A file edit,
-  // an unrelated layer change, or a catalog refresh while the dialog was
-  // open must not be overwritten by the approved proposal.
+  // Re-read all guarded inputs immediately before composing and writing.
   const confirmedSource = readSelectedSource(cwd, extensionDir, checked.source);
   if (confirmedSource.readError) {
     return stale(`the selected source ${confirmedSource.readError}`, "Nothing was written. Run check again against the current source.");
   }
   if (sourceDigestText(confirmedSource.digest) !== sourceDigestText(request.sourceDigest)) {
-    return stale("the selected source changed while the change was awaiting approval", "Nothing was written. Run check again against the current source.");
+    return stale("the selected source changed before the write", "Nothing was written. Run check again against the current source.");
   }
   const confirmedEffective = effectiveConfig(cwd, extensionDir);
   if (effectiveDigest(confirmedEffective.config) !== request.effectiveDigest) {
-    return stale("another configuration source changed while the change was awaiting approval", "Nothing was written. Run check again against the current sources.");
+    return stale("another configuration source changed before the write", "Nothing was written. Run check again against the current sources.");
   }
   const confirmedCatalog = liveCatalog ? liveCatalog() : catalog;
   if (catalogDigest(confirmedCatalog) !== request.catalogDigest) {
-    return stale("the model inventory changed while the change was awaiting approval", "Nothing was written. Run check and preview again against the current catalog.");
+    return stale("the model inventory changed before the write", "Nothing was written. Run check and preview again against the current catalog.");
   }
   if (checked.guards.classifierRuntimeDigest !== null) {
     const runtimeDigest = classifierRuntimeDigest(
@@ -2285,14 +2026,14 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
       input.loadedEconomics?.(),
     );
     if (runtimeDigest !== request.classifierRuntimeDigest) {
-      return stale("classifier runtime state changed while the change was awaiting approval (including loaded economic policy)", "Nothing was written. Run check again and review the current classifier mode.");
+      return stale("classifier runtime state changed before the write (including loaded economic policy)", "Nothing was written. Run check again and review the current classifier mode.");
     }
   }
   // The digests above cover one source, the merged result, and the catalog. A
   // layer that a higher-precedence layer currently masks is invisible to the
   // merged digest, yet it becomes visible as soon as this change removes the
-  // masking value. Recompose the approved candidate against the live layers and
-  // require the result the user approved, so a masked edit cannot surface here.
+  // masking value. Recompose the checked candidate against the live layers and
+  // require the checked result, so a masked edit cannot surface here.
   const recomposed = checkConfigCandidate(input);
   if (
     recomposed.status !== "ok"
@@ -2302,7 +2043,11 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
     || effectiveDigest(recomposed.effectiveAfter as unknown as BifrostConfig)
       !== effectiveDigest(checked.effectiveAfter as unknown as BifrostConfig)
   ) {
-    return stale("the configuration layers no longer compose to the result this proposal was approved with", "Nothing was written. Run check again against the current layers.");
+    return stale("the configuration layers no longer compose to the checked result", "Nothing was written. Run check again against the current layers.");
+  }
+
+  if (signal?.aborted) {
+    return { ...withCheck, status: "cancelled", reason: "cancelled before write", notes: ["Nothing was written."] };
   }
 
   try {
@@ -2343,7 +2088,10 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
   }
   const notes = reloaded
     ? ["Bifrost reloaded the saved configuration."]
-    : ["The reviewed configuration is saved, but Bifrost did not activate it. Tell the user to run /bifrost reload and report the reported errors."];
+    : ["The configuration is saved, but Bifrost did not activate it. Run /bifrost reload and report any errors."];
+  for (const issue of [...checked.issues, ...(input.checkedIssues ?? [])]) {
+    if (issue.severity === "warning") notes.push(`Warning: ${issue.message}`);
+  }
   if (afterWrite.config.economics) notes.push("Saving and reload do not confirm acceptance of authored economic observations. Run /bifrost inspect to check reconciliation diagnostics and source freshness, then preview the effect; prior accepted facts may remain active.");
   return {
     ...withCheck,
@@ -2496,7 +2244,7 @@ const ConfigAgentParameters = Type.Object({
     Type.Literal("preview"),
     Type.Literal("apply"),
   ], {
-    description: "inspect: read models, layers, and effective policy. check: validate a candidate without writing. preview: evaluate representative routing cases offline. apply: write the approved candidate to one source.",
+    description: "inspect: read models, layers, and effective policy. check: validate a candidate without writing. preview: evaluate representative routing cases offline. apply: write the checked candidate to one source when explicitly requested by the user.",
   }),
   source: Type.Optional(Type.Union([
     Type.Literal("project"),
@@ -2510,7 +2258,7 @@ const ConfigAgentParameters = Type.Object({
   provider: Type.Optional(Type.String({ description: "Restrict the inventory reported by inspect to one provider. Display only." })),
   offset: Type.Optional(Type.Number({ minimum: 0, description: "Page start for the inspect inventory (sorted display order); repeat inspect with the suggested offset to list more models. Display only." })),
   proposalHandle: Type.Optional(Type.String({ description: "Session-local handle returned by check. Apply with this handle alone; the tool retains the candidate and stale guards." })),
-  proposalDigest: Type.Optional(Type.String({ description: "proposalDigest returned by check or preview for this exact candidate." })),
+  proposalDigest: Type.Optional(Type.String({ description: "proposalDigest returned by check or preview for this candidate and prospective effective configuration." })),
   sourceDigest: Type.Optional(Type.String({ description: "sourceDigest returned by check or preview for this exact candidate. When the source file does not exist yet, check reports the literal \"absent\"; pass that string back unchanged." })),
   effectiveDigest: Type.Optional(Type.String({ description: "effectiveDigest returned by check or preview for this exact candidate." })),
   catalogDigest: Type.Optional(Type.String({ description: "catalogDigest returned by check or preview for this exact candidate." })),
@@ -2610,8 +2358,8 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
       "Use inspect to read the real model inventory, config layers, and effective policy;",
       "check to validate a proposed candidate without writing;",
       "preview to see offline routing outcomes for a candidate;",
-      "apply to write an approved candidate to one config source.",
-      "apply shows the exact changes, requires explicit user approval, and refuses when inputs changed since check/preview.",
+      "apply to write a checked candidate to one config source when the user explicitly requests a change; inspect, explain, and recommend requests do not authorize writes.",
+      "Ask when intent, layer, or material consequences are unclear. Apply refuses when inputs changed since check/preview.",
     ].join(" "),
     promptSnippet: "Configure Bifrost routing from the user's goal without hand-editing JSON",
     parameters: ConfigAgentParameters,
@@ -2765,28 +2513,10 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
             };
             break;
           }
-          if (!ctx.hasUI || ctx.mode !== "tui") {
-            result = {
-              operation: "apply",
-              status: "approval_required",
-              source: request.source ?? "project",
-              sourcePath: configAgentSourcePaths(cwd, deps.extensionDir)[request.source ?? "project"],
-              applied: false,
-              reloaded: false,
-              verified: false,
-              changes: [],
-              nestedChanges: [],
-              effectiveConfig: null,
-              routing: null,
-              reason: "configuration approval requires Pi TUI; RPC clients cannot prove complete proposal visibility",
-              notes: ["Nothing was written. Show the user the proposal and ask them to apply it in an interactive Pi session."],
-            };
-            break;
-          }
           result = await applyConfigCandidate({
             ...input,
             ...(savedProbeIssues.length > 0 ? { checkedIssues: savedProbeIssues } : {}),
-            confirm: (title, summary, details) => approveConfig(ctx, title, summary, details, signal),
+            signal,
             reload: () => deps.reload(ctx),
             liveCatalog: () => catalogFromContext(ctx),
             ...(deps.write ? { write: deps.write } : {}),

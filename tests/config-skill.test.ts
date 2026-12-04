@@ -106,11 +106,13 @@ describe("configure-bifrost skill packaging", () => {
     ]) {
       assert.ok(text.includes(required), `the skill must mention ${required}`);
     }
-    assert.match(text, /Never apply without the user's agreement/);
+    assert.match(text, /explicit request to change configuration authorizes that scoped change/);
+    assert.match(text, /recommend requests do not authorize writes/);
+    assert.match(text, /intent, target layer, or a consequential tradeoff is unclear/);
+    assert.match(text, /Do not apply after a failed\s+check or for a read-only request/);
+    assert.match(text, /TUI, RPC, and headless hosts need no\s+Bifrost-specific confirmation/);
     assert.match(text, /Do not retry `apply` after a `stale` result/);
-    assert.match(text, /For exact changes within the current 2,000,000-character\s+approval bound/);
-    assert.match(text, /Larger exact\s+changes fail closed before the dialog; no summary is shown and nothing is\s+written/);
-    assert.match(text, /Do not retry or split the same proposal into multiple writes/);
+    assert.doesNotMatch(text, /2,000,000-character|approval_required|exact view/i);
     assert.match(text, /only\s+then repeat check with `"probe":true`/);
     assert.match(text, /one primary probe per model the candidate can select, without session\s+fallback/);
     assert.match(text, /the host may raise or omit the limit/);
@@ -162,8 +164,9 @@ describe("configure-bifrost skill packaging", () => {
 describe("bifrost_config tool registration", () => {
   it("registers the agent tool alongside the extension", () => {
     const registered: string[] = [];
+    let description = "";
     const pi = {
-      registerTool: (tool: { name: string }) => { registered.push(tool.name); },
+      registerTool: (tool: { name: string; description: string }) => { registered.push(tool.name); description = tool.description; },
       registerVirtualModel: () => {},
       registerCommand: () => {},
       on: () => () => {},
@@ -184,6 +187,9 @@ describe("bifrost_config tool registration", () => {
       process.chdir(cwd);
     }
     assert.deepEqual(registered, [BIFROST_CONFIG_TOOL_NAME]);
+    assert.match(description, /user explicitly requests a change/);
+    assert.match(description, /inspect, explain, and recommend requests do not authorize writes/);
+    assert.match(description, /intent, layer, or material consequences are unclear/);
   });
 });
 

@@ -2,7 +2,7 @@
 //
 // Boundary: real pinned Pi in RPC mode, the shipped extension, a fake provider
 // whose model is scripted to call the tool. This proves RPC check stays usable,
-// apply fails closed without an approval UI, and preview retains the old route.
+// apply writes and reloads without an approval UI, and preview sees the active route.
 // No outbound network beyond the local fixture. Live providers and credentials
 // are excluded; the outbound guard fences everything else off.
 import assert from "node:assert/strict";
@@ -28,6 +28,10 @@ let lastApplyReport;
 let lastCheckReport;
 let lastPreviewReport;
 let lastDimoutInspectReport;
+let recoveryPhase = 0;
+let recoveryReports = [];
+let recoverySourcePath;
+let sourceAtStale;
 
 const PATCH = {
   schemaVersion: 2,
@@ -62,6 +66,13 @@ function toolCallSse(response, name, args) {
 
 const DIGEST_KEYS = ["proposalDigest", "sourceDigest", "effectiveDigest", "catalogDigest", "classifierRuntimeDigest"];
 
+function writeEvidence(name, value) {
+  const dir = process.env.BIFROST_RPC_EVIDENCE;
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, name), JSON.stringify(value, null, 2));
+}
+
 function reportFromMessages(messages, header) {
   return (messages ?? [])
     .map((message) => message.content)
@@ -94,6 +105,30 @@ function scriptedDimoutInspect(response, messages, text) {
     return textSse(response, "observed");
   }
   return toolCallSse(response, "bifrost_config", { operation: "inspect" });
+}
+
+function scriptedRecoveryResponse(response, messages) {
+  const latest = (messages ?? []).map((message) => message.content).reverse()
+    .find((content) => typeof content === "string" && content.includes("--- bifrost")) ?? "";
+  if (recoveryPhase === 0) {
+    recoveryPhase = 1;
+    return toolCallSse(response, "bifrost_config", { operation: "check", source: "project", patch: PATCH });
+  }
+  if (recoveryPhase === 1 || recoveryPhase === 3) {
+    const digests = digestsFromTranscript(latest);
+    if (recoveryPhase === 1) digests.proposalDigest = "0".repeat(64);
+    recoveryPhase++;
+    return toolCallSse(response, "bifrost_config", { operation: "apply", source: "project", patch: PATCH, ...digests });
+  }
+  recoveryReports.push(latest);
+  if (recoveryPhase === 2) {
+    sourceAtStale = readFileSync(recoverySourcePath, "utf8");
+    recoveryPhase = 3;
+    return toolCallSse(response, "bifrost_config", { operation: "check", source: "project", patch: PATCH });
+  }
+  recoveryPhase = 5;
+  return textSse(response, "configuration applied after recheck");
+
 }
 
 function scriptedConfigResponse(response, messages, text) {
@@ -154,6 +189,7 @@ function startFakeProvider() {
       requests.push({ model: payload.model });
       const text = JSON.stringify(payload.messages ?? []);
       if (text.includes("dimout-live-inspect-marker")) return scriptedDimoutInspect(response, payload.messages, text);
+      if (text.includes("e2e-config-recover-marker")) return scriptedRecoveryResponse(response, payload.messages);
       return scriptedConfigResponse(response, payload.messages, text);
     });
   });
@@ -405,7 +441,37 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
     await assertDimoutInspect(port, "bifrost/auto", "policy");
   });
 
-  it("checks in RPC but refuses apply without a complete-review host contract", async () => {
+  it("reports stale RPC apply and applies after a fresh check", async () => {
+    const env = fixture(port);
+    const rpc = startRpc({ ...env, port });
+    const requestStart = requests.length;
+    try {
+      recoveryPhase = 0;
+      recoveryReports = [];
+      recoverySourcePath = join(env.work, ".pi", "bifrost.json");
+      const before = readFileSync(recoverySourcePath, "utf8");
+      await rpc.userTurn("please update routing e2e-config-recover-marker");
+      assert.equal(recoveryPhase, 5);
+      assert.match(recoveryReports[0] ?? "", /status: stale/);
+      assert.match(recoveryReports[0] ?? "", /applied: false; reloaded: false; verified: false/);
+      assert.equal(sourceAtStale, before);
+      assert.match(recoveryReports[1] ?? "", /status: ok/);
+      assert.match(recoveryReports[1] ?? "", /applied: true; reloaded: true; verified: true/);
+      assert.equal(JSON.parse(readFileSync(recoverySourcePath, "utf8")).default, "agentrole");
+      writeEvidence("stale-and-recovery.json", { reports: recoveryReports, sourceAtStale, saved: JSON.parse(readFileSync(recoverySourcePath, "utf8")) });
+      assert.equal(rpc.records.some((row) => row.type === "extension_ui_request" && ["confirm", "select", "custom"].includes(row.method)), false);
+      const closed = await rpc.close();
+      assert.equal(closed.code, 0, rpc.stderr);
+      assert.equal(closed.violations, "");
+    } finally {
+      rpc.close().catch(() => {});
+      requests.splice(requestStart);
+      rmSync(env.home, { recursive: true, force: true });
+      rmSync(env.work, { recursive: true, force: true });
+    }
+  });
+
+  it("checks and applies in RPC without a confirmation dialog", async () => {
     const env = fixture(port);
     const rpc = startRpc({ ...env, port });
     try {
@@ -449,14 +515,16 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
       assert.match(lastPreviewReport ?? "", /note: prompts 4, 5, 6, 7, 8 exceeded 2,000 characters; each route was computed from the first 2,000 characters\./);
       assert.doesNotMatch(lastPreviewReport ?? "", /SENSITIVE-TAIL/);
 
-      assert.match(lastApplyReport ?? "", /approval_required/);
-      assert.equal(readFileSync(savedPath, "utf8"), before, "RPC apply must preserve exact source bytes");
+      assert.match(lastApplyReport ?? "", /status: ok[\s\S]*applied: true; reloaded: true; verified: true/);
+      assert.notEqual(readFileSync(savedPath, "utf8"), before);
+      assert.equal(JSON.parse(readFileSync(savedPath, "utf8")).default, "agentrole");
+      writeEvidence("success.json", { report: lastApplyReport, saved: JSON.parse(readFileSync(savedPath, "utf8")) });
       assert.equal(readFileSync(statePath, "utf8"), stateBefore, "config inspection and apply must preserve legacy runtime bytes");
 
-      // Offline inspection remains available and the old policy stays active.
+      // Offline inspection confirms the saved policy is active.
       const preview = await rpc.prompt("/bifrost preview --json route this prompt e2e");
       const report = await jsonReport(preview, () => rpc.stderr);
-      assert.equal(report.tier, "general", JSON.stringify(report));
+      assert.equal(report.tier, "agentrole", JSON.stringify(report));
       assert.equal(report.source, "fallback", JSON.stringify(report));
 
       const closed = await rpc.close();

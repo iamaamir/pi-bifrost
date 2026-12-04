@@ -5,7 +5,7 @@ description: Compose and safely apply Pi-Bifrost routing configuration from a pl
 
 # Configure Bifrost
 
-Turn a routing goal in plain language into a **valid, reviewed, ordinary
+Turn a routing goal in plain language into a **valid, ordinary
 `bifrost.json`**. Bifrost owns the primitives, validation, and write safety. You
 own the goal, the composition, and the explanation.
 
@@ -14,7 +14,8 @@ goal needs something Bifrost does not do, say so.
 
 ## Workflow
 
-1. **Read the goal.** Extract: primary objective (quality, cost, latency,
+1. **Read the goal.** An explicit request to change configuration authorizes that scoped change. Inspect, explain, preview, and recommend requests do not authorize writes. Ask if intent, target layer, or a consequential tradeoff is unclear. These instructions guide the model; they do not enforce
+   its choices. Extract: primary objective (quality, cost, latency,
    reliability, continuity), kind of work (coding, review, debugging,
    architecture, routine automation), model preferences and restrictions,
    billing constraints, and how much routing flexibility is wanted. If the
@@ -25,7 +26,8 @@ goal needs something Bifrost does not do, say so.
    precedence, the current effective policy, and current restrictions. Never use a model id from memory or from documentation. When the
    inventory is long, repeat inspect with `"provider": "<id>"` to list one
    provider's models, and page further with `"offset": 40`, then `80`, and so
-   on; the filter and offset only narrow what is reported. Inspect also reports
+   on; the filter and offset only narrow what is reported. Resolving provider
+   sign-in can refresh an expired OAuth token. Inspect also reports
    effective classifier runtime state, configured state, backend, and any
    legacy-state conflict; use runtime state, not `classifier.enabled` alone,
    when describing whether classification is active. It reports each provider's
@@ -102,45 +104,37 @@ goal needs something Bifrost does not do, say so.
    this session are listed in `probeSkipped` and are not probed; they are
    skipped, not reported as probe failures. A skipped model was never asked, so
    it proves nothing about reachability. Do not treat it as probed or as failed.
-5. **Preview routing outcomes.** Call `bifrost_config` with
+5. **Preview routing outcomes when useful.** Call `bifrost_config` with
    `{"operation":"preview", ...}` and 2–5 representative prompts drawn from the
    user's real work. To preview current disk configuration, omit candidate and patch. Preview is offline: it sends nothing anywhere. Read each
    requested tier, selected tier/model, and fallback reason. Keep empty
    inherited tiers: they can be intentional no-route boundaries. Do not fill,
    filter, or invent fallbacks to make a preview succeed.
-6. **Explain impact and tradeoffs.** Name changed tiers and model pools, rule
-   additions/removals, classifier changes, and fallback changes. Explain why
-   each removal or broad behavior change is necessary. If any existing setting
-   must be replaced, say so before approval. Do not present a summary as the
-   complete config or claim unchanged policy when values changed. No JSON dump
-   unless the user asks. These instructions guide the model; they do not enforce
-   its choices. Verify the proposed candidate and the approval summary instead
-   of claiming the model will preserve settings.
-7. **Ask, then apply.** Get explicit approval in the conversation, then call
-   `bifrost_config` with `{"operation":"apply", "proposalHandle":"..."}` using
-   the session-local handle from the latest successful check. Pass no candidate
-   or other fields with the handle. The tool retains the candidate and all stale
-   guards; a later successful check replaces the handle, but a failed check does not.
-   Never use an earlier handle for a different candidate. For exact changes within the current 2,000,000-character
-   approval bound, the tool shows a concise impact summary first. Larger exact
-   changes fail closed before the dialog; no summary is shown and nothing is
-   written. Do not retry or split the same proposal into multiple writes to evade
-   the bound. Ask the user to narrow the change, then check and seek approval again.
-   The user may apply the summary explicitly with `a`, or choose `d` to
-   inspect every exact change page before applying. State clearly that summary
-   approval does not mean the user inspected every value. The exact view is
-   sequential; `n` advances, `p` returns, `b` returns to summary, and `a` applies
-   from the final exact page. Escape cancels and writes nothing. A cancelled or
-   declined dialog is not an apply; report it as cancelled/declined. Classifier
-   enable/disable commands are session-only; an explicit `on` choice validates
-   the effective backend and may send current prompt text to that backend. Tell
-   the user before recommending that choice. The approval dialog also rechecks
-   classifier runtime state while open. If the summary flags classifier, rules,
-   model pools, or fallbacks, explain those impacts in conversation too.
-   Never apply without the user's agreement or after check reports an error. RPC and other
-   non-TUI sessions return `approval_required` without writing. In that case,
-   ask the user to re-check and approve in a TUI session. Keep the proposal
-   unchanged and do not bypass this gate with shell tools.
+6. **Review impact and tradeoffs.** Compare changed tiers, model pools, rules,
+   classifier settings, and fallbacks with the request. Preserve unrelated
+   policy. Ask when a removal, layer, or material privacy, routing, or cost
+   consequence is unresolved. Explain consequential effects before applying.
+   A classifier change can send prompt text to the configured backend. Do not
+   assume that a previous session choice authorizes a new prompt destination.
+   Classifier `on` and `off` commands are session-only. Tell the user that an
+   explicit `on` choice validates the backend and can send current prompt text
+   to it before recommending that choice.
+7. **Apply the requested change.** Call `bifrost_config` with
+   `{"operation":"apply", "proposalHandle":"..."}` using the session-local
+   handle from the latest successful check. Pass no candidate or other fields
+   with the handle. The tool retains the candidate and stale guards. A later
+   successful check replaces the handle, but a failed check does not. Handles
+   and source-only digests from before this update are stale; check again.
+   Never use an earlier handle for a different candidate. Do not apply after a failed
+   check or for a read-only request. TUI, RPC, and headless hosts need no
+   Bifrost-specific confirmation. Keep live-probe consent separate.
+
+   Report the source path, meaningful changes and warnings. Distinguish no
+   change, rejected or stale proposals, cancellation before writing, and write
+   failure. If a file was saved but reload or verification failed, say it is
+   saved but not active and give the reported repair or reload action. If the
+   proposal is stale, inspect and check again before applying. Do not claim
+   cancellation after a write left the file unchanged.
 
 `check`, `preview`, and `apply` all take the same candidate form:
 
@@ -220,7 +214,7 @@ Pick the shape from the goal, then the smallest set of primitives:
 | Subscription-first with metered fallbacks | `economics.preference.billingClass` with declared observations, and say that it is a preference, not a cap |
 | Mixed requests that need judgment | Keep the classifier enabled and give every custom tier explicit `classifier.criteria` |
 
-For Dimout setup or allowance updates, follow the Economics reference. Preserve the existing economics mode unless the user explicitly approves a change. Switching Economics to observe stops existing reserve enforcement. To observe only Dimout under active Economics policy, set `economics.dimout.mode: "observe"`. Omit it to inherit. Do not set child policy or flip the parent for a Dimout-only request. Ask only for missing confirmed facts. The tool cannot read retained accepted period or revision state. When a reading must supersede accepted facts, ask for the current period identity, sequence and revision if unknown. Follow the reference; do not guess. Check and preview before requesting approval. Report the reading as active only after `/bifrost inspect` confirms acceptance.
+For Dimout setup or allowance updates, follow the Economics reference. Preserve the existing economics mode unless the user explicitly requests a change. Switching Economics to observe stops existing reserve enforcement. To observe only Dimout under active Economics policy, set `economics.dimout.mode: "observe"`. Omit it to inherit. Do not set child policy or flip the parent for a Dimout-only request. Ask only for missing confirmed facts. The tool cannot read retained accepted period or revision state. When a reading must supersede accepted facts, ask for the current period identity, sequence and revision if unknown. Follow the reference; do not guess. Check and preview before applying the requested change. Report the reading as active only after `/bifrost inspect` confirms acceptance.
 
 Leave out anything the goal does not need. Do not disable an existing
 classifier only because the goal mentions fixed roles. Disable it only when the
@@ -240,7 +234,7 @@ Tiers: orchestrator -> provider/strong (first)
 Classifier: unchanged (existing setting retained)
 Tradeoff: review prompts that do not match a rule use the default tier.
 Not covered: Bifrost cannot cap spending; the metered preference is advisory.
-Apply to .pi/bifrost.json? (adds models, default, rules, schemaVersion)
+Saved and active: .pi/bifrost.json (models, default, rules, schemaVersion)
 ```
 
 After a successful apply, state that the configuration is saved and active, or
@@ -262,8 +256,8 @@ it was opened.
   stays opt-in: ask first, say that it runs one primary probe per model, and pass
   `"probe":true` only after the user agrees.
 - Do not retry `apply` after a `stale` result with the same digests. Re-inspect,
-  re-check, and re-confirm with the user. A project with no configuration yet
+  re-check, and apply only if the request still authorizes the change. A project with no configuration yet
   can receive Bifrost's automatic first-use starter pools while you work, so a
-  proposal made before that save goes stale — re-run check and confirm again.
+  proposal made before that save goes stale — re-run check before applying.
 - Do not claim Bifrost controls a model that another orchestration extension
   pins explicitly.

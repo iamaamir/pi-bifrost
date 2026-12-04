@@ -29,11 +29,12 @@ below in hand.
 - **Depth is bounded before recursion.** A very deep patch must fail as input,
   not as a stack overflow.
 
-## Write eligibility and approval
+## Write eligibility and authorization
 
-- A check is not authorization to write. Apply must match the checked proposal and source, effective configuration, catalog and applicable classifier-runtime digests (or the corresponding checked proposal handle).
-- The complete exact proposal must fit the approval bound before opening the Pi TUI dialog. The user must explicitly Apply after the rendered sequential summary or exact-detail pages. Summary approval does not establish inspection of every value. Preserve resize invalidation and cancellation; RPC and headless apply are refused.
-- Revalidate guarded inputs and recompose the approved effective configuration after approval and before the write. Reject stale proposals. Distinguish a failed write from a completed write whose subsequent validation or reload fails; do not report an invalid configuration as activated.
+- An explicit user request to change configuration authorizes the agent to apply that scoped change; inspect, explain and recommend requests do not. This is workflow guidance, not runtime proof of user intent. Resolve unclear intent, layer or material consequences before writing.
+- A check is not authorization to write. Apply must match the checked proposal and source, effective configuration, catalog and applicable classifier-runtime digests (or the corresponding checked proposal handle). The proposal digest binds the serialized source and prospective effective configuration. Old outstanding handles and source-only digests are stale after this change; run check again. Apply requires no Bifrost-specific confirmation and works in TUI, RPC and headless hosts.
+- Revalidate guarded inputs and recompose the effective configuration before writing. Check cancellation immediately before the synchronous atomic replacement, the commit point. After that point report saved state honestly, including validation or reload failure. Atomic replacement is not compare-and-swap; an external edit between the final check and rename may be overwritten.
+- Live probes require separate informed consent, including resource and privacy consequences. Authentication inspection may refresh OAuth tokens.
 
 ## Reported paths
 
@@ -43,12 +44,11 @@ below in hand.
   be reported as one.
 - **Escaping for display is a presentation concern.** Display sites escape
   backslashes and control characters, which keeps each change on one line without
-  touching path identity. The approval dialog renders the path through JSON, so
-  the same path shows a different (also unambiguous) spelling there.
+  touching path identity.
 - **Arrays stay one entry at their own path.** Element-by-element entries would
   imply a merge that does not happen.
 - **`nestedChanges` is additive.** The top-level `changes` list keeps its field
-  contract because approval summaries and rule/pool summaries read it.
+  contract for existing consumers.
 
 ## Report budget
 
