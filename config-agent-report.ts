@@ -359,15 +359,21 @@ function renderApply(result: ConfigAgentApplyResult): string {
   if (result.routing) {
     const classifier = result.routing.classifier;
     lines.push(...economicModeLines(undefined, result.routing.economics, "", "Effective after write"));
-    lines.push(`active default tier: ${result.routing.defaultTier ?? "none"}; tiers: ${result.routing.tiers.map((tier) => tier.tier).join(", ") || "none"}`);
+    const tierLabel = result.reloaded && result.verified ? "active default tier" : "effective disk default tier";
+    lines.push(`${tierLabel}: ${result.routing.defaultTier ?? "none"}; tiers: ${result.routing.tiers.map((tier) => tier.tier).join(", ") || "none"}`);
     lines.push(`classifier runtime (loaded${classifier.configGeneration === undefined ? "" : ` generation ${classifier.configGeneration}`}): ${classifier.enabled ? "enabled" : "disabled"} (${classifier.source}); configured=${classifier.configuredEnabled ? "on" : "off"}; backend=${classifier.backend ?? "auto"}`);
     if (classifier.projected) lines.push(`classifier policy projection: runtime would be ${classifier.projected.enabled ? "enabled" : "disabled"} (${classifier.projected.source}); configured=${classifier.projected.configuredEnabled ? "on" : "off"}; backend=${classifier.projected.backend ?? "auto"}`);
     if (classifier.loadedConfigMatches === false) lines.push("loaded config differs from effective disk layers; the running extension did not activate them");
     if (classifier.runtimeStateIssue) lines.push(`runtime state invalid (${classifier.runtimeStateIssue}); classification stays paused despite session overrides until repair and reload`);
   }
-  for (const note of result.notes) lines.push(`note: ${note}`);
-  lines.push("----------------------------------");
-  return bounded(lines).join("\n");
+  const warnings = result.notes.filter((note) => note.startsWith("Warning: "));
+  const tail = [
+    ...result.notes.filter((note) => !note.startsWith("Warning: ")).map((note) => `note: ${note}`),
+    ...warnings.slice(0, MAX_WARNING_LINES).map((note) => `note: ${note}`),
+    ...(warnings.length > MAX_WARNING_LINES ? [`note: ${warnings.length - MAX_WARNING_LINES} more warning(s) omitted; inspect the structured result.`] : []),
+    "----------------------------------",
+  ];
+  return boundedWithTail(lines, tail).join("\n");
 }
 
 export function reportText(result: ConfigAgentToolResult): string {

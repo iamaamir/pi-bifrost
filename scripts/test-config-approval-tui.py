@@ -66,7 +66,8 @@ def run():
             wait(lambda _: result.exists(), "apply result")
             outcome = json.loads(result.read_text())
             status = outcome["result"]["status"]
-            screen = wait(lambda text: f"Config apply: {status}" in text, "result notice")
+            notice = "Config recovery" if label == "recovery" else "Config apply"
+            screen = wait(lambda text: f"{notice}: {status}" in text, "result notice")
             evidence = os.environ.get("BIFROST_TUI_EVIDENCE")
             if evidence:
                 Path(evidence).mkdir(parents=True, exist_ok=True)
@@ -86,7 +87,7 @@ def run():
             assert stale["result"]["status"] == "stale" and stale["result"]["applied"] is False
             assert stale["reloads"] == 0 and json.loads(source.read_text())["description"] == "external edit"
             source.write_text(json.dumps(original))
-            recovered = invoke("", "recovery")
+            recovered = invoke("recovery", "recovery")
             assert recovered["result"]["status"] == "ok" and recovered["reloads"] == 1
             ui.assert_no_network_violations(home)
             print("PASS: pinned Pi TUI applies without confirmation and rejects stale proposal")

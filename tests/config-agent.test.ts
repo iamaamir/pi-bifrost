@@ -3251,15 +3251,62 @@ describe("apply requires matching digests and proves the result", () => {
   it("reports a saved-but-not-activated configuration honestly", async () => {
     const harness = freshHarness({ reload: false });
     try {
+      harness.writeFile(".pi/bifrost.json", { default: "legacy", models: { legacy: ["gamma/review"] } });
       const { details } = await checkedCandidate(harness, { candidate });
-      const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(details, { candidate })));
+      const result = await harness.run(applyParams(details, { candidate }));
+      const applied = detailsOf<ConfigAgentApplyResult>(result);
       assert.equal(applied.status, "reload_failed");
-      assert.equal(applied.applied, true, "the approved file is on disk");
+      assert.equal(applied.applied, true);
       assert.equal(applied.reloaded, false);
-      assert.ok(applied.notes.some((note) => /\/bifrost reload/.test(note)));
+      assert.match(contentOf(result), /effective disk default tier: fast/);
+      assert.doesNotMatch(contentOf(result), /active default tier: fast/);
+      assert.match(contentOf(result), /saved, but Bifrost did not activate it.*\/bifrost reload/);
+      assert.equal(JSON.parse(harness.readFile(".pi/bifrost.json")!).default, "fast");
     } finally {
       harness.cleanup();
     }
+  });
+
+  it("reports invalid post-write disk state without claiming activation", async () => {
+    const harness = freshHarness({ write: (path, text) => {
+      const value = JSON.parse(text);
+      value.categoryStrategies = { missing: "first" };
+      writeFileSync(path, `${JSON.stringify(value)}\n`);
+    } });
+    try {
+      harness.writeFile(".pi/bifrost.json", { default: "legacy", models: { legacy: ["gamma/review"] } });
+      const { details } = await checkedCandidate(harness, { candidate });
+      const result = await harness.run(applyParams(details, { candidate }));
+      const applied = detailsOf<ConfigAgentApplyResult>(result);
+      assert.equal(applied.status, "blocked");
+      assert.equal(applied.applied, true);
+      assert.equal(applied.reloaded, false);
+      assert.equal(harness.reloadCalls(), 0);
+      assert.match(contentOf(result), /effective disk default tier: fast/);
+      assert.doesNotMatch(contentOf(result), /active default tier: fast/);
+      assert.match(contentOf(result), /Repair the reported issue and run \/bifrost reload/);
+      assert.equal(JSON.parse(harness.readFile(".pi/bifrost.json")!).default, "fast");
+    } finally { harness.cleanup(); }
+  });
+
+  it("protects recovery, economics and warning omission in bounded apply reports", async () => {
+    const available = Array.from({ length: 150 }, (_, index) => makeModel(`dead${index}`, "model"));
+    const harness = freshHarness({ available, reload: false, providerAuthResult: () => new Error("invalid sign-in") });
+    try {
+      const models = Object.fromEntries(available.map((model, index) => [`tier${index}`, [`${model.provider}/${model.id}`]]));
+      const value = { schemaVersion: 2, default: "tier0", models, economics: { mode: "observe", scopes: {}, sources: [], admission: [] } };
+      const { details } = await checkedCandidate(harness, { candidate: value });
+      const result = await harness.run(applyParams(details, { candidate: value }));
+      const applied = detailsOf<ConfigAgentApplyResult>(result);
+      const report = contentOf(result);
+      assert.equal(applied.status, "reload_failed");
+      const warningCount = applied.notes.filter((note) => note.startsWith("Warning: ")).length;
+      assert.ok(warningCount > 120);
+      assert.match(report, /saved, but Bifrost did not activate it.*\/bifrost reload/);
+      assert.match(report, /Saving and reload do not confirm acceptance of authored economic observations/);
+      assert.ok(report.includes(`${warningCount - 12} more warning(s) omitted; inspect the structured result.`));
+      assert.ok(report.split("\n").length <= 120);
+    } finally { harness.cleanup(); }
   });
 
   it("applies the first configuration to an absent source using the rendered digest", async () => {

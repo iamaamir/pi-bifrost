@@ -37,7 +37,8 @@ export default function (pi: ExtensionAPI) {
         ...(details.guards.classifierRuntimeDigest ? { classifierRuntimeDigest: details.guards.classifierRuntimeDigest } : {}),
       }, undefined, undefined, toolContext);
       writeFileSync(join(ctx.cwd, "approval-result.json"), JSON.stringify({ result: applied.details, reloads }));
-      ctx.ui.notify(`Config apply: ${applied.details.status}`, applied.details.status === "ok" ? "info" : "warning");
+      const label = args.trim() === "recovery" ? "Config recovery" : "Config apply";
+      ctx.ui.notify(`${label}: ${applied.details.status}`, applied.details.status === "ok" ? "info" : "warning");
     },
   });
 }

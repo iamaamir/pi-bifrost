@@ -2065,6 +2065,12 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
   const runtimeAfterWrite = input.classifierRuntime?.(afterWrite.config);
   const issues = issuesOf(afterWrite.config, afterWrite.diagnostics, afterWrite.warnings, runtimeAfterWrite);
   const errors = issues.filter((issue) => issue.severity === "error");
+  const warnings = [...checked.issues, ...(input.checkedIssues ?? [])]
+    .filter((issue) => issue.severity === "warning")
+    .map((issue) => `Warning: ${issue.message}`);
+  const economicsNote = afterWrite.config.economics
+    ? ["Saving and reload do not confirm acceptance of authored economic observations. Run /bifrost inspect to check reconciliation diagnostics and source freshness, then preview the effect; prior accepted facts may remain active."]
+    : [];
   if (errors.length > 0) {
     // The atomic write already replaced the file; report the real state rather
     // than claiming success. Validation ran before the write, so this means an
@@ -2076,7 +2082,7 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
       reason: `the file was written but the effective configuration is now invalid: ${errors[0]!.message}`,
       effectiveConfig: afterWrite.config as unknown as Record<string, unknown>,
       routing: routingSummary(afterWrite.config, cwd, runtimeAfterWrite),
-      notes: ["Repair the reported issue and run /bifrost reload; Bifrost did not activate the invalid configuration."],
+      notes: ["Repair the reported issue and run /bifrost reload; Bifrost did not activate the invalid configuration.", ...warnings, ...economicsNote],
     };
   }
 
@@ -2089,10 +2095,7 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
   const notes = reloaded
     ? ["Bifrost reloaded the saved configuration."]
     : ["The configuration is saved, but Bifrost did not activate it. Run /bifrost reload and report any errors."];
-  for (const issue of [...checked.issues, ...(input.checkedIssues ?? [])]) {
-    if (issue.severity === "warning") notes.push(`Warning: ${issue.message}`);
-  }
-  if (afterWrite.config.economics) notes.push("Saving and reload do not confirm acceptance of authored economic observations. Run /bifrost inspect to check reconciliation diagnostics and source freshness, then preview the effect; prior accepted facts may remain active.");
+  notes.push(...warnings, ...economicsNote);
   return {
     ...withCheck,
     status: reloaded ? "ok" : "reload_failed",

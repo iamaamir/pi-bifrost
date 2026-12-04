@@ -61,5 +61,6 @@ below in hand.
   `MAX_PROBE_FAILURE_LINES`). Without them a candidate that warns on every model
   grows the tail without limit, which is how the marker/budget bug appeared.
 - **Every truncation is visible.** Each capped list prints how many entries were
-  omitted. Use the complete structured result (`details.nestedChanges`,
-  `details.issues`, `details.liveProbe`) rather than the truncated display. Do not add a detail list that can grow unbounded.
+  omitted. Apply reports protect recovery and Economics notes ahead of a capped
+  warning list. Use the complete structured result (`details.nestedChanges`,
+  `details.issues`, `details.liveProbe`, `details.notes`) rather than the truncated display. Do not add a detail list that can grow unbounded.
