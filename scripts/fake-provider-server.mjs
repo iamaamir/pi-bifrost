@@ -194,8 +194,15 @@ function codexAllowanceFixture(request, response) {
   const chunks = [];
   request.on("data", chunk => chunks.push(chunk));
   request.on("end", () => {
-    const raw = Buffer.concat(chunks);
-    const payload = JSON.parse((request.headers["content-encoding"] === "zstd" ? zstdDecompressSync(raw) : raw).toString());
+    let payload;
+    try {
+      const raw = Buffer.concat(chunks);
+      payload = JSON.parse((request.headers["content-encoding"] === "zstd" ? zstdDecompressSync(raw) : raw).toString());
+      if (typeof payload?.model !== "string") throw new Error("Missing model");
+    } catch {
+      json(response, 400, { error: "Invalid Codex fixture request" });
+      return;
+    }
     const model = payload.model;
     const attempt = (attempts.get(model) ?? 0) + 1;
     attempts.set(model, attempt);
