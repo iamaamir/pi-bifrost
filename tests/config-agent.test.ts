@@ -1982,7 +1982,7 @@ describe("preview is offline, deterministic, and non-mutating", () => {
     const harness = freshHarness({ now: () => 1500, available: [makeModel("p", "premium"), makeModel("q", "standard")] });
     const warnings = [
       "A Dimout rule requires authoritative allowance facts. Pi cannot supply them from configuration. Use declared for user-supplied facts.",
-      "A Dimout rule has no alternative that can match its tier and is outside its allowance scope. Check the tier's models and list an alternative outside that scope.",
+      "A Dimout rule has no usable alternative in its tier. Check the tier's models and allowance scope; set allowSameScope only for an intended same-scope preference.",
     ];
     try {
       const params = { candidate };

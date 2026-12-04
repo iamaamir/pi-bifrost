@@ -123,6 +123,11 @@ function assessWindow(input: Pick<PressureInput, "policy" | "snapshot" | "now">,
     fact.oldestObservedAt + (rule.maxAgeMs ?? 8.64e15) + 1) };
 }
 
+/** Scope membership permits a preference only; hard eligibility stays with the resolver. */
+export function allowsAlternativeScope(match: ReturnType<typeof matchScope>, allowSameScope?: boolean): boolean {
+  return match === false || (match === true && allowSameScope === true);
+}
+
 function scanPool(candidates: readonly DispatchScope[], rule: Rule, scope: EconomicScope) {
   const allowed = new Set(rule.alternatives);
   const modelKeys: string[] = [];
@@ -130,7 +135,7 @@ function scanPool(candidates: readonly DispatchScope[], rule: Rule, scope: Econo
   for (const candidate of candidates) {
     const match = matchScope(scope, candidate, host);
     if (match === true) pressured = true;
-    if ((match === false || (match === true && rule.allowSameScope === true)) && allowed.delete(candidate.model)) modelKeys.push(candidate.model);
+    if (allowsAlternativeScope(match, rule.allowSameScope) && allowed.delete(candidate.model)) modelKeys.push(candidate.model);
   }
   return { pressured, modelKeys };
 }

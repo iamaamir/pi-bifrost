@@ -54,8 +54,8 @@ function validAuthority(value: unknown): value is EconomicSource["authority"] {
   return value === "estimated" || value === "declared" || value === "authoritative";
 }
 
-function ruleRecord(raw: unknown): raw is Record<string, unknown> {
-  return record(raw) && Object.keys(raw).every((key) => [
+function ruleRecord(raw: unknown): raw is Record<string, unknown> & { allowSameScope?: boolean } {
+  return record(raw) && (raw.allowSameScope === undefined || typeof raw.allowSameScope === "boolean") && Object.keys(raw).every((key) => [
     "scopeRef", "windowId", "alternatives", "allowSameScope", "remainingRatioAtOrBelow", "minimumAuthority", "maxAgeMs",
   ].includes(key));
 }
@@ -69,9 +69,8 @@ function normalizeRule(raw: unknown, scopes: EconomicEvidencePolicy["scopes"]): 
   const { scopeRef, windowId, alternatives, allowSameScope, remainingRatioAtOrBelow = 0.25, minimumAuthority = "declared", maxAgeMs } = raw;
   if (!boundedId(scopeRef, MAX_SCOPE_ALIASES) || !Object.hasOwn(scopes ?? {}, scopeRef) || !validWindowId(windowId)) return;
   const keys = normalizeAlternatives(alternatives);
-  if (allowSameScope !== undefined && typeof allowSameScope !== "boolean") return;
   if (!keys || !validThreshold(remainingRatioAtOrBelow) || !validAuthority(minimumAuthority) || !validMaxAge(maxAgeMs)) return;
-  return Object.freeze({ scopeRef, windowId, alternatives: keys, ...(allowSameScope === undefined ? {} : { allowSameScope }), remainingRatioAtOrBelow, minimumAuthority, maxAgeMs });
+  return Object.freeze({ scopeRef, windowId, alternatives: keys, allowSameScope, remainingRatioAtOrBelow, minimumAuthority, maxAgeMs });
 }
 
 function normalizeActivation(raw: Record<string, unknown>, inherited: ReservePolicy["mode"]): Pick<DimoutPolicy, "enabled" | "mode" | "modeSource"> | undefined {

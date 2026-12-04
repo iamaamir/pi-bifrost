@@ -12,6 +12,7 @@ import { emptyEconomicSnapshot, publishEconomicObservation, type EconomicSignal,
 import { inspectEconomicComposition, type ComposedEconomicConfig } from "./economic-composition.ts";
 import { publishEconomicEvidence } from "./modules/economics/publication.ts";
 import { matchScope, type EconomicScope } from "./modules/economics/scope.ts";
+import { allowsAlternativeScope } from "./modules/dimout/projection.ts";
 import { SUPPORTED_SCHEMA_VERSIONS, schemaVersionAtLeast } from "./schema-version.ts";
 import { mergeRoutingScope, routingScopeConflicts, type RoutingScope } from "./routing-scope.ts";
 import { ALL_STRATEGIES } from "./modules/strategies/selection.ts";
@@ -585,7 +586,7 @@ function hasPossibleDimoutAlternative(pool: unknown, alternatives: readonly stri
       find: (provider, id) => models.find((model) => model.provider === provider && model.id === id),
     },
   }, pool);
-  return allowSameScope === true ? candidates.length > 0 : candidates.some((model) => matchScope(scope, { model: modelKey(model), provider: model.provider }, { accountDispatch: false }) === false);
+  return candidates.some((model) => allowsAlternativeScope(matchScope(scope, { model: modelKey(model), provider: model.provider }, { accountDispatch: false }), allowSameScope));
 }
 
 /**
