@@ -23,7 +23,7 @@ from contextlib import ExitStack, closing, suppress
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -539,7 +539,7 @@ def fake_stats(port: int) -> FakeStats:
         payload = json.loads(response.read())
     if not isinstance(payload, dict):
         raise ValueError("fake provider stats returned a non-object")
-    return payload
+    return cast(FakeStats, payload)
 
 
 def set_generation_gate(port: int, action: str, model: str) -> None:
@@ -1409,10 +1409,11 @@ def capture(
             provider, model = "fake", "config-consent"
         check_cancel(cancel)
         launch_pending = True
-        launch_options = {"extension": extension} if automatic_allowance else {}
+        launch_options: dict[str, Any] = {"extension": extension} if automatic_allowance else {}
         if name in ("classifier-select-provider", "classifier-clear-pin", "classifier-search", "classifier-search-empty"):
             launch_options["classifier_fixture"] = True
-        capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size, fake_port=fake_port, **launch_options)
+        capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size,
+                           fake_port=fake_port, **launch_options)
         launch_pending = False
         if not capture.owned:
             raise RuntimeError("capture session anchor did not own its process group")
