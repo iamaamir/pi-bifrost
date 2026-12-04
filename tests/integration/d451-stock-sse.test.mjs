@@ -379,16 +379,28 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
     await f.session.prompt('physical next decision prefers alternative');
     assert.equal(f.requests.slice(beforePhysicalPreference).at(-1).body.model, 'alternative', 'physical policy prefers outside provider on next decision');
     await f.select('bifrost/auto');
+    policyConfig.strategy = 'first';
     policyConfig.models.quick = ['openai-codex/gpt-5.1-codex-mini', 'openai-codex/same-scope-alternative'];
-    policyConfig.economics.dimout.tiers.quick.alternatives = ['openai-codex/same-scope-alternative'];
-    policyConfig.economics.dimout.tiers.quick.allowSameScope = true;
-    writeFileSync(f.configPath, JSON.stringify(policyConfig));
-    await f.command('reload');
-    await f.session.prompt('seed same scope pressure');
-    assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['5h']);
-    const beforeSameScope = f.requests.length;
-    await f.session.prompt('prefer same scope alternative');
-    assert.equal(f.requests.slice(beforeSameScope).at(-1).body.model, 'same-scope-alternative');
+    const sameScopeRule = policyConfig.economics.dimout.tiers.quick;
+    sameScopeRule.alternatives = ['openai-codex/same-scope-alternative'];
+    for (const [mode, optIn, expected] of [
+        ['policy', undefined, 'gpt-5.1-codex-mini'],
+        ['policy', false, 'gpt-5.1-codex-mini'],
+        ['observe', true, 'gpt-5.1-codex-mini'],
+        ['policy', true, 'same-scope-alternative'],
+    ]) {
+        policyConfig.economics.mode = mode;
+        if (optIn === undefined) delete sameScopeRule.allowSameScope;
+        else sameScopeRule.allowSameScope = optIn;
+        writeFileSync(f.configPath, JSON.stringify(policyConfig));
+        await f.command('reload');
+        await f.session.prompt('seed same scope pressure ' + mode + ' ' + optIn);
+        assert.deepEqual((await f.inspect()).economics.dimout.rules[0].triggeringWindowIds, ['5h']);
+        const beforeSameScope = f.requests.length;
+        await f.session.prompt('route same scope ' + mode + ' ' + optIn);
+        assert.deepEqual(f.requests.slice(beforeSameScope).filter(x => x.kind === 'generation').map(x => x.body.model),
+            [expected], 'same-scope dispatch: ' + mode + ' opt-in=' + optIn);
+    }
     writeFileSync(f.configPath, unchangedConfig);
     await f.command('reload');
     f.setPolicy(() => ({}));
