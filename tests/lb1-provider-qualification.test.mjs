@@ -25,4 +25,14 @@ test("LB1 ordinary child-auto provider actual caller cancellation and fault qual
   assert.match(results[4].startupFailure, /exited before startup/u);
   assert.match(results[5].cleanupFailure, /must close before teardown/u);
   assert.ok(results.every(row => row.sentinelUnchanged && row.networkViolations === 0));
+  // Separate invocation: cancellation must fail the controller, not return success.
+  assert.throws(() => execFileSync("python3", [
+    join(root, "tests/fixtures/lb1-provider-qualification.py"), root, output, "--controller-only",
+  ], { cwd: root, encoding: "utf8", timeout: 25_000, stdio: ["ignore", "pipe", "pipe"] }),
+  (error) => error.status === 1 && /qualification controller cancelled/.test(error.stderr));
+  const cancellation = JSON.parse(readFileSync(join(artifacts, "lb1-controller-cancellation.json"), "utf8"));
+  assert.deepEqual(cancellation, {
+    signal: "SIGTERM", detachedProviderSettled: true, ownerSettled: true,
+    gateSettled: true, sentinelUnchanged: true, networkViolations: 0,
+  });
 });

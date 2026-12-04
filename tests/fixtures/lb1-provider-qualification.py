@@ -145,7 +145,7 @@ def stage(root, ref, mode):
     source = replace_once(source, f"    server = await {call};",
         f"    try {{ server = await {call}; }} catch (error) {{ {error_record} throw error; }}")
     barrier = '    writeFileSync(join(ROOT, "provider-ready.json"), JSON.stringify({owner: process.pid, pid: server.child.pid, port: server.port}));'
-    if mode in ("gate", "direct"):
+    if mode in ("gate", "direct", "controller"):
         barrier += '\n    await new Promise(resolve => setTimeout(resolve, 25_000));'
     source = replace_once(source, "    setFakePort(server.port);",
         "    setFakePort(server.port);\n" + barrier)
@@ -191,7 +191,7 @@ def control(label, ref, mode, expect_escape=False):
                     start_new_session=True)
                 check_cancel()
                 result = {"label": label, "source": ref, "mode": mode}
-                if mode in ("gate", "direct", "cleanup"):
+                if mode in ("gate", "direct", "cleanup", "controller"):
                     def ready_or_failure():
                         assert gate.poll() is None, f"gate exited before readiness: {gate.returncode}; see {log.name}"
                         return receipt(root / "provider-ready.json")
@@ -203,6 +203,12 @@ def control(label, ref, mode, expect_escape=False):
                     pgid = os.getpgid(pid)
                     assert listening(port) and not exited(provider_fd), "actual provider is not live"
                     result.update({"providerInGate": pgid == gate.pid, "ready": True})
+                    if mode == "controller":
+                        # Actual SIGTERM while the original detached provider is live.
+                        assert pgid == pid and sentinel.poll() is None
+                        os.kill(os.getpid(), signal.SIGTERM)
+                        check_cancel()
+                        raise AssertionError("controller admitted work after cancellation")
                     if mode == "cleanup":
                         error = until(lambda: receipt(root / "cleanup-error.json"), 15, "actual after hook did not report failure")
                         assert "fake provider must close before teardown completes" in error["message"], error
@@ -246,12 +252,29 @@ def control(label, ref, mode, expect_escape=False):
         finally:
             try:
                 cleanup(gate, sentinel)
+                if mode == "controller":
+                    assert cancelled and gate.poll() is not None
+                    assert exited(provider_fd) and not listening(port)
+                    assert exited(owner_fd)
+                    assert sentinel.poll() is None
+                    assert not children(os.getpid()) - {sentinel.pid}
+                    assert not (root / "network.log").exists() or not (root / "network.log").read_bytes()
+                    OUTPUT.with_name("lb1-controller-cancellation.json").write_text(json.dumps({
+                        "signal": "SIGTERM", "detachedProviderSettled": True,
+                        "ownerSettled": True, "gateSettled": True,
+                        "sentinelUnchanged": True, "networkViolations": 0
+                    }) + "\n")
             finally:
                 for fd in handles:
                     os.close(fd)
                 if sentinel.poll() is None:
                     sentinel.kill()
                 sentinel.wait(timeout=5)
+
+if "--controller-only" in sys.argv:
+    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    control("controller-cancellation", BASE, "controller")
+    raise AssertionError("controller cancellation unexpectedly returned")
 
 results = []
 OUTPUT.parent.mkdir(parents=True, exist_ok=True)
