@@ -5,11 +5,23 @@ import { pathToFileURL } from "node:url";
 import { codexHeaderNames, codexWindowIds, decodeCodexAllowanceHeaders } from "../protocols/codex.ts";
 import { settledUniqueResponse, type AllowanceCapability } from "./observer.ts";
 
+// Keep admission tied to the native SSE callback/settlement contract, not
+// a minimum version comparison. 1.8.0 preserves the 1.4.0 response and stream
+// event forwarding in the tagged provider and SDK sources. Native qualification
+// of the additional version is required before release.
+const reviewedSseVersions = new Set<unknown>(["1.4.0", "1.8.0"]);
+
+export function compatibleCodexPackageVersions(versions: readonly unknown[]): boolean {
+  const [host, core, ai] = versions;
+  return versions.length === 3 && reviewedSseVersions.has(host) && core === host && ai === host;
+}
+
 function packageRejection(): string | undefined {
   if (typeof nodeModule.findPackageJSON !== "function") return "allowance.unsupported_host_package_resolution";
   const owner = import.meta.resolve("@earendil-works/pi-coding-agent");
   const packages = ["pi-coding-agent", "pi-agent-core", "pi-ai"].map((name) => nodeModule.findPackageJSON(`@earendil-works/${name}`, owner));
-  if (!packages.every((path) => path && JSON.parse(readFileSync(path, "utf8")).version === "1.4.0")) return "allowance.unsupported_host_packages";
+  const versions = packages.map((path) => path && JSON.parse(readFileSync(path, "utf8")).version);
+  if (!compatibleCodexPackageVersions(versions)) return "allowance.unsupported_host_packages";
   const coreAI = nodeModule.findPackageJSON("@earendil-works/pi-ai", pathToFileURL(packages[1]!).href);
   if (!coreAI || realpathSync(coreAI) !== realpathSync(packages[2]!)) return "allowance.unsupported_host_packages";
 }

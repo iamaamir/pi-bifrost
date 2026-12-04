@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { ExtensionAPI, ExtensionContext, AfterProviderResponseEvent, ProviderStreamEvent, TurnEndEvent } from "@earendil-works/pi-coding-agent";
-import { codexAllowance } from "../modules/allowance-acquisition/pi/codex.ts";
+import { codexAllowance, compatibleCodexPackageVersions } from "../modules/allowance-acquisition/pi/codex.ts";
 import { createAllowanceObserver, settledUniqueResponse, type AllowanceCapability } from "../modules/allowance-acquisition/pi/observer.ts";
 import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence, runtimeAllowanceScopeBlocker, describeAllowanceScopes, recordAllowanceAttempt } from "../runtime-allowance-composition.ts";
 import { emptyEconomicSnapshot, retireRuntimeEconomicEvidence } from "../modules/economics/publication.ts";
@@ -175,4 +175,15 @@ it("retains the specific host rejection without accepting allowance evidence", (
   assert.deepEqual(collect(rejected, { "x-fixture-day": "0.2" }), { reason, provider: "fixture-beta" });
   const faulty = { ...fixtureCapability, hostRejection: () => { throw Error("private host detail"); } };
   assert.deepEqual(collect(faulty, { "x-fixture-day": "0.2" }), { reason: "allowance.observer_fault", provider: "fixture-beta" });
+});
+
+it("admits reviewed coherent Pi families without accepting mixed or unreviewed releases", () => {
+  for (const version of ["1.4.0", "1.8.0"]) {
+    assert.equal(compatibleCodexPackageVersions([version, version, version]), true);
+  }
+  for (const versions of [[], ["1.8.0", "1.8.0"], ["1.8.0", "1.4.0", "1.8.0"],
+    ["1.8.0", "1.8.0", undefined], ["1.4.0", "1.8.0", "1.4.0"],
+    ["1.9.0", "1.9.0", "1.9.0"], ["2.0.0", "2.0.0", "2.0.0"]]) {
+    assert.equal(compatibleCodexPackageVersions(versions), false);
+  }
 });

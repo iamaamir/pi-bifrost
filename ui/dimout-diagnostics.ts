@@ -5,7 +5,7 @@ const REASON_TEXT: Readonly<Record<string, string>> = {
   "allowance.unsupported_host": "Automatic acquisition is unsupported on this host. Ask your agent to configure manual allowance facts.",
   "allowance.unsupported_host_registry": "Pi and Bifrost use different model registry identities. Ask your agent to check the Pi installation.",
   "allowance.unsupported_host_package_resolution": "Pi package resolution is unavailable. Ask your agent to check the Node.js runtime.",
-  "allowance.unsupported_host_packages": "Pi requires matching 1.4.0 packages for automatic acquisition. Ask your agent to check the installation.",
+  "allowance.unsupported_host_packages": "Automatic acquisition requires a compatible, matching Pi package family. Ask your agent to check the installation.",
   "allowance.unsupported_host_settings": "Pi transport settings are unavailable. Ask your agent to check the Pi host.",
   "allowance.unsupported_host_transport": "Automatic allowance acquisition requires SSE transport. Ask your agent to check Pi transport settings.",
   "allowance.unsupported_binding": "Automatic acquisition is unsupported for this binding. Ask your agent to configure manual allowance facts.",

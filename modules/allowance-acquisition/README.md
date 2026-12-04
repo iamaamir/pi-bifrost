@@ -2,7 +2,7 @@
 
 This private Pi integration collects provider-reported allowance metadata from a settled foreground turn. A capability declares its provider, bounded header fields, known window inventory (or unknown coverage), host qualification, settlement proof and decoder. The capability never publishes or retains economic facts. The existing host composition registers eligible provider scopes, then Economics validates, owns local continuity, publishes independent windows and retires evidence. Dimout sees only Economics facts.
 
-Codex is the only production capability. The stock Pi 1.4.0 SSE proof requires the executing registry identity, coherent packages, mandatory unique successful response, matching persisted assistant turn and exact stock binding. Decode only the default provider allowance; named/model/account meters and unsupported hosts remain unavailable. A reset is a reported deadline, not a provider period sequence. No polling, credential acquisition, extra requests, config writes or transport replacement.
+Codex is the only production capability. The stock Pi SSE proof (qualified baseline 1.4.0; 1.8.0 source-reviewed candidate, native qualification pending) requires the executing registry identity, coherent packages, mandatory unique successful response, matching persisted assistant turn and exact stock binding. Decode only the default provider allowance; named/model/account meters and unsupported hosts remain unavailable. A reset is a reported deadline, not a provider period sequence. No polling, credential acquisition, extra requests, config writes or transport replacement.
 
 For example, a qualified response reports 75% used in the 300-minute default window. The decoder returns a remaining ratio of 0.25 and the reported deadline. Economics accepts the source only within authorized scope; Dimout independently decides pressure. A missing peer does not renew its age.
 
@@ -124,3 +124,7 @@ node --test --experimental-strip-types tests/allowance-acquisition.test.ts
 node --test --experimental-strip-types tests/integration/d451-stock-sse.test.mjs
 npm run typecheck
 ```
+
+### Additional host version qualification
+
+Pi 1.8.0 retains the SSE response callback before success/retry handling and the SDK's response and stream event forwarding from Pi 1.4.0 ([provider 1.4.0](https://github.com/earendil-works/pi/blob/v1.4.0/packages/ai/src/api/openai-codex-responses.ts#L429), [provider 1.8.0](https://github.com/earendil-works/pi/blob/v1.8.0/packages/ai/src/api/openai-codex-responses.ts#L433), [SDK 1.8.0](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/src/core/sdk.ts#L379)). Admission still requires the same registry identity, matching package versions, shared core AI installation, explicit SSE and settlement evidence. No arbitrary later release is admitted. Run the existing native D451 suite against a coherent 1.8.0 installation before claiming qualification. This does not change the pinned release baseline or transport contract.
