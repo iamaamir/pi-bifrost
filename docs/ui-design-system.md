@@ -37,7 +37,7 @@ Pair color with text or a visible state marker. Keep supporting sentences in the
 
 Use for a short result or preview that users can read without navigating. The panel contains a title, labeled rows or short paragraphs, and an optional message. Use a single theme-provided background with no outer frame. If the theme does not distinguish the background, keep the title and spacing sufficient to identify the panel.
 
-Keep the panel passive. Put a native Pi confirmation next to the preview for a simple consent decision. Preserve stronger approval contracts where required; do not replace the config-agent approval flow with a simple confirmation. If users need to browse or expand a substantial amount of information, use an interactive view instead.
+Keep the panel passive. Put a native Pi confirmation next to the preview for a simple consent decision. Preserve stronger approval contracts where required. If users need to browse or expand a substantial amount of information, use an interactive view instead.
 
 ### Interactive view
 
@@ -65,7 +65,7 @@ Show the effective value next to its source when the source matters. Keep other 
 
 Before asking for confirmation, show what will change, where it will change, and any important side effects. Show the same decision-critical facts in non-TUI confirmations. Do not put those facts only in a widget or in collapsed content. Cancel without applying the proposed change. Report success only after the action succeeds.
 
-For config-agent apply, the complete exact proposal must fit the approval bound. Preserve explicit Apply after rendered sequential summary or exact-detail pages, resize invalidation and cancellation (see [patch safety](config-agent-patch-safety.md)). Summary approval does not establish inspection of every value. RPC and headless hosts may inspect or check a proposal but cannot apply it.
+For config-agent apply, an explicit user request to change configuration authorizes the scoped change without a Bifrost-specific confirmation. Read-only requests do not authorize writes. Report the saved and active state across TUI, RPC and headless hosts (see [patch safety](config-agent-patch-safety.md)). Live probes retain separate informed consent.
 
 ### Recover from a problem
 

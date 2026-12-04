@@ -327,19 +327,12 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
       } finally { h.cleanup(); }
     });
   }
-  it("refuses config approval when runtime state file changes during confirmation", async () => {
+  it("rejects config apply when runtime state changes after check", async () => {
     const h = fixture({ defaultTier: "quick", classifierEnabled: true, initialRuntimeState: '{"classifierEnabled":false}' });
     try {
       const ctx = h.primary.ctx;
       (ctx as { hasUI: boolean }).hasUI = true;
       (ctx as { mode: string }).mode = "tui";
-      (ctx.ui as any).custom = async (factory: any) => {
-        let result: unknown;
-        const viewer = await factory({ terminal: { columns: 80, rows: 24 }, requestRender() {} }, {}, {}, (value: unknown) => { result = value; });
-        writeFileSync(join(h.cwd, ".pi", "bifrost-state.json"), "{}");
-        for (let i = 0; i < 1000 && result === undefined; i++) { viewer.render(80); viewer.handleInput("a"); if (result === undefined) viewer.handleInput("n"); }
-        return result;
-      };
       const tool = h.configTool();
       const patch = { classifier: { enabled: true, backend: "prompt" } };
       const run = (params: object) => tool.execute("test", params, undefined, undefined, ctx);
@@ -347,6 +340,7 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
       assert.equal(checked.status, "ok");
       const source = join(h.cwd, ".pi", "bifrost.json");
       assert.equal(existsSync(source), false);
+      writeFileSync(join(h.cwd, ".pi", "bifrost-state.json"), "{}");
       const result = (await run({ operation: "apply", patch, proposalDigest: checked.proposalDigest, ...checked.guards })).details;
       assert.equal(result.status, "stale");
       assert.equal(existsSync(source), false, "no project config was written");

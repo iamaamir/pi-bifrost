@@ -23,7 +23,7 @@ from contextlib import ExitStack, closing, suppress
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -539,7 +539,7 @@ def fake_stats(port: int) -> FakeStats:
         payload = json.loads(response.read())
     if not isinstance(payload, dict):
         raise ValueError("fake provider stats returned a non-object")
-    return payload
+    return cast(FakeStats, payload)
 
 
 def set_generation_gate(port: int, action: str, model: str) -> None:
@@ -1248,7 +1248,7 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, po
                 raise AssertionError("inactive rule presented pressure")
         if attempt == 4:
             allowance_capture_frame(log_path, size, "dimout-automatic-recovered",
-                ("Bifrost · Allowance pressure", "20% left · 5h", "Dimout did not change selection.", "preview protection for approval."), cancel)
+                ("Bifrost · Allowance pressure", "20% left · 5h", "Dimout did not change selection.", "preview protection."), cancel)
     # Same session, no reload. Real UI notify calls are recorded by the fixture
     # without replacing their native presentation.
     notices = [json.loads(line)["message"] for line in (workspace / "fixture-notices.jsonl").read_text().splitlines()]
@@ -1407,12 +1407,19 @@ def capture(
         provider, model = ("bifrost", "auto") if launch_auto or native_retry or name in ("allowance-recovery", "auto-large-pool") else ("fake", "healthy")
         if name == "probe-consent-narrow":
             provider, model = "fake", "config-consent"
+        config_renderer_cases = (
+            "config-agent-renderer", "config-agent-renderer-narrow",
+            "config-agent-renderer-expanded", "config-agent-renderer-failure",
+        )
+        if name in config_renderer_cases:
+            provider, model = "fake", "config-renderer-failure" if name == "config-agent-renderer-failure" else "config-renderer"
         check_cancel(cancel)
         launch_pending = True
-        launch_options = {"extension": extension} if automatic_allowance else {}
+        launch_options: dict[str, Any] = {"extension": extension} if automatic_allowance else {}
         if name in ("classifier-select-provider", "classifier-clear-pin", "classifier-search", "classifier-search-empty"):
             launch_options["classifier_fixture"] = True
-        capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size, fake_port=fake_port, **launch_options)
+        capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size,
+                           fake_port=fake_port, **launch_options)
         launch_pending = False
         if not capture.owned:
             raise RuntimeError("capture session anchor did not own its process group")
@@ -1466,6 +1473,9 @@ def capture(
         if name == "classifier-select-provider" and "No matching models" not in log_path.read_text(errors="ignore"):
             raise AssertionError("classifier search did not show its empty state before recovery")
 
+        if name in config_renderer_cases:
+            renderer_model = "config-renderer-failure" if name == "config-agent-renderer-failure" else "config-renderer"
+            wait_for_model_attempts(fake_port, attempts_before, (renderer_model,), cancel=cancel)
         if name == "classify":
             wait_for_model_attempts(
                 fake_port,
@@ -1657,7 +1667,8 @@ def capture(
         if name in ("dimout-observe", "dimout-observe-narrow", "dimout-any-window", "dimout-any-window-narrow"):
             visible = " ".join(" ".join(screen.lines()).split())
             allowance_label = "18% left · weekly" if name.startswith("dimout-any-window") else "20% left · day"
-            for required in ("Bifrost · Allowance pressure", allowance_label, "Alternatives (1): fake/classifier", "Dimout did not change selection.", "preview protection for approval."):
+            protection_label = "preview protection."
+            for required in ("Bifrost · Allowance pressure", allowance_label, "Alternatives (1): fake/classifier", "Dimout did not change selection.", protection_label):
                 if required not in visible:
                     raise AssertionError(f"Dimout observe widget lost {required!r}: {visible}")
             generated = [entry["model"] for entry in fake_stats(fake_port)["stats"][len(before["stats"]):]
@@ -1871,6 +1882,18 @@ def validate_capture_output(name: str) -> None:
             raise AssertionError(f"missing or empty capture output: {path}")
 
 
+def validate_config_renderer_capture(name: str) -> None:
+    text = (OUT / f"{name}.txt").read_text(errors="ignore")
+    if name == "config-agent-renderer-failure":
+        if "status: usage" not in text or "Nothing was written" not in text or "Apply did not complete" in text:
+            raise AssertionError("config-agent TUI did not preserve the complete isError tool report")
+    elif name.endswith("expanded"):
+        if "known but unavailable models" not in text or "available model inventory" not in text:
+            raise AssertionError("expanded config-agent TUI did not show detailed report content")
+    elif "Configuration inspected" not in text or "Default tier" not in text:
+        raise AssertionError("config-agent TUI did not render concise inspection summary")
+
+
 def validate_capture_assertions(name: str) -> None:
     if name == "startup":
         startup_text = (OUT / "startup.txt").read_text(errors="ignore")
@@ -1938,6 +1961,8 @@ def validate_capture_assertions(name: str) -> None:
         trace_text = (OUT / "preview-trace.txt").read_text(errors="ignore")
         if "route trace v1" not in trace_text:
             raise AssertionError("preview trace UI did not render the versioned route trace")
+    if name in ("config-agent-renderer", "config-agent-renderer-narrow", "config-agent-renderer-expanded", "config-agent-renderer-failure"):
+        validate_config_renderer_capture(name)
     if name == "validate":
         validate_text = (OUT / "validate.txt").read_text(errors="ignore")
         if "validation (loaded effective config)" not in validate_text:
@@ -2272,6 +2297,10 @@ def main() -> int:
             {"classifier": {"enabled": True, "backend": "typesafe", "fallback": "prompt", "model": "fake/classifier", "criteria": {"general": "Ordinary implementation work."}}},
             [], False, False, False, None, "{invalid json",
         ),
+        ("config-agent-renderer", True, [(1.0, "inspect configuration\r")], {"models": {"general": ["fake/config-renderer"]}, "categoryStrategies": {"general": "first"}}, ["config-renderer"], False, False, False, None, None, True),
+        ("config-agent-renderer-narrow", True, [(1.0, "inspect configuration\r")], {"models": {"general": ["fake/config-renderer"]}, "categoryStrategies": {"general": "first"}}, ["config-renderer"], False, False, False, None, None, True, (60, 24)),
+        ("config-agent-renderer-expanded", True, [(1.0, "inspect configuration\r"), (2.0, "\x0f"), (0.5, "\x1b[5~")], {"models": {"general": ["fake/config-renderer"]}, "categoryStrategies": {"general": "first"}}, ["config-renderer"], False, False, False, None, None, True, (60, 24)),
+        ("config-agent-renderer-failure", True, [(1.0, "apply with stale proposal\r")], {"models": {"general": ["fake/config-renderer-failure"]}, "categoryStrategies": {"general": "first"}}, ["config-renderer-failure"], False, False, False, None, None, True, (60, 24)),
         ("validate", True, [(0.5, "/bifrost validate\r")]),
         ("inspect", True, [(0.5, "/bifrost inspect\r")]),
         ("inspect-expanded", True, [(0.5, "/bifrost inspect\r"), (0.5, "\r")]),

@@ -16,6 +16,8 @@ from tui_server_process import server_port, stop_server
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('ui_smoke', ROOT / 'scripts/ui-smoke.py')
+if spec is None or spec.loader is None:
+    raise ImportError('could not load ui-smoke helper')
 ui = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = ui
 spec.loader.exec_module(ui)
@@ -44,7 +46,8 @@ with tempfile.TemporaryDirectory(prefix='bifrost-probe-cancel-') as tmp:
         env.update({'TERM': 'xterm-256color', 'PI_TUI_WRITE_LOG': str(log)})
         master, slave = pty.openpty()
         ui.set_winsize(master, 12, 48)
-        child = subprocess.Popen([ui.PI, '--approve', '--no-session', '--no-tools', '--model', 'fake/probe-slow', '-e', str(ROOT)], cwd=work, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        process = subprocess.Popen([ui.PI, '--approve', '--no-session', '--no-tools', '--model', 'fake/probe-slow', '-e', str(ROOT)], cwd=work, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        child = process
         os.close(slave)
         threading.Thread(target=ui.reader, args=(master, stop), daemon=True).start()
         def screen():
@@ -64,8 +67,8 @@ with tempfile.TemporaryDirectory(prefix='bifrost-probe-cancel-') as tmp:
                         (ui.OUT / f'{capture}.txt').write_text('\n'.join(rendered.lines()) + '\n')
                         rendered.draw(ui.OUT / f'{capture}.png')
                     return text
-                if child.poll() is not None:
-                    raise AssertionError(f'Pi exited {child.returncode}: {text}')
+                if process.poll() is not None:
+                    raise AssertionError(f'Pi exited {process.returncode}: {text}')
                 time.sleep(.05)
             raise AssertionError(f"Timeout waiting for {needle}: {' '.join(screen().lines())}")
         wait('Bifrost')

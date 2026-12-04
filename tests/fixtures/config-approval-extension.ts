@@ -1,4 +1,4 @@
-// Test-only command drives the production tool through real Pi's TUI context.
+// Test-only command exercises the production tool in Pi's TUI context.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,43 +8,37 @@ import { reportText } from "../../config-agent-report.ts";
 
 export default function (pi: ExtensionAPI) {
   pi.registerCommand("approval-case", {
-    description: "Exercise configuration approval without provider generation",
+    description: "Exercise configuration apply without provider generation",
     handler: async (args, ctx) => {
+      let reloads = 0;
       const tool = createBifrostConfigTool({
         extensionDir: fileURLToPath(new URL("../../", import.meta.url)),
         render: reportText,
-        // This regression tests review and persistence, not reload activation.
-        reload: () => true,
+        reload: () => { reloads++; return true; },
       });
       const toolContext: ExtensionToolContext = {
         ...ctx, tools: [], executeTool: async () => { throw new Error("Nested tools are not part of this fixture"); },
       };
-      const argument = args.trim();
-      const layered = argument === "layered";
-      const source = layered ? "workspace" : "project";
-      const configPath = join(ctx.cwd, source === "project" ? ".pi/bifrost.json" : "bifrost.json");
-      const current = JSON.parse(readFileSync(configPath, "utf8")) as { rules?: unknown[] };
-      const patch = argument === "classifier-on" ? { classifier: { enabled: true } }
-        : argument === "rules-reorder" ? { rules: [...(current.rules ?? [])].reverse() }
-          : layered ? { classifier: { enabled: false }, rules: [] } : {
-        schemaVersion: 2,
-        description: "x".repeat(6_000) + "HIDDEN_LAST_CHANGE",
-        classifier: { enabled: false },
-        models: { general: ["fake/healthy"], review: ["fake/healthy"] },
-        rules: [],
-        tierPolicies: { general: { fallbackTiers: [] } },
-      };
-      const checked = await tool.execute("check", { operation: "check", source, patch }, undefined, undefined, toolContext);
+      const patch = { description: "requested change" };
+      const checked = await tool.execute("check", { operation: "check", patch }, undefined, undefined, toolContext);
       const details = checked.details as ConfigAgentCheckResult;
       if (details.status !== "ok" || !details.guards || !details.proposalDigest) throw new Error(reportText(details));
+      const configPath = join(ctx.cwd, ".pi/bifrost.json");
+      if (args.trim() === "stale") {
+        const source = JSON.parse(readFileSync(configPath, "utf8"));
+        writeFileSync(configPath, `${JSON.stringify({ ...source, description: "external edit" }, null, 2)}\n`);
+      }
       const applied = await tool.execute("apply", {
-        operation: "apply", source, patch,
+        operation: "apply", patch,
         proposalDigest: details.proposalDigest,
         sourceDigest: details.guards.sourceDigest ?? "absent",
         effectiveDigest: details.guards.effectiveDigest,
         catalogDigest: details.guards.catalogDigest,
+        ...(details.guards.classifierRuntimeDigest ? { classifierRuntimeDigest: details.guards.classifierRuntimeDigest } : {}),
       }, undefined, undefined, toolContext);
-      writeFileSync(join(ctx.cwd, "approval-result.json"), JSON.stringify(applied.details));
+      writeFileSync(join(ctx.cwd, "approval-result.json"), JSON.stringify({ result: applied.details, reloads }));
+      const label = args.trim() === "recovery" ? "Config recovery" : "Config apply";
+      ctx.ui.notify(`${label}: ${applied.details.status}`, applied.details.status === "ok" ? "info" : "warning");
     },
   });
 }

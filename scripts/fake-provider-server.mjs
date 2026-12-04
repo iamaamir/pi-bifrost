@@ -75,6 +75,28 @@ const CONSENT_POOL = [
  * A model turn that calls the shipped `bifrost_config` tool with an opt-in live
  * probe, so the real Pi consent dialog renders in a TUI screen capture.
  */
+function bifrostConfigInspectSse(response) {
+  response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+  response.write(`data: ${JSON.stringify({ id: "fake-config-renderer", object: "chat.completion.chunk", choices: [{
+    index: 0,
+    delta: { tool_calls: [{ index: 0, id: "fixture-renderer-call", type: "function", function: { name: "bifrost_config", arguments: JSON.stringify({ operation: "inspect" }) } }] },
+    finish_reason: null,
+  }] })}\n\n`);
+  response.end(`data: ${JSON.stringify({ id: "fake-config-renderer", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`);
+}
+
+function bifrostConfigApplyFailureSse(response) {
+  response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+  response.write(`data: ${JSON.stringify({ id: "fake-config-apply-failure", object: "chat.completion.chunk", choices: [{
+    index: 0,
+    delta: { tool_calls: [{ index: 0, id: "fixture-apply-failure-call", type: "function", function: {
+      name: "bifrost_config", arguments: JSON.stringify({ operation: "apply", proposalHandle: "unknown-fixture-handle" }),
+    } }] },
+    finish_reason: null,
+  }] })}\n\n`);
+  response.end(`data: ${JSON.stringify({ id: "fake-config-apply-failure", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`);
+}
+
 function bifrostConfigCheckSse(response) {
   const args = {
     operation: "check",
@@ -139,6 +161,21 @@ function defaultGenerationReply(provider, prompt) {
   return provider === "fake-backup" && prompt === "native retry demonstration"
     ? "native recovery completed"
     : "healthy";
+}
+
+function defaultGenerationFixture(response, provider, prompt, model, payload) {
+  if (model === "config-renderer" || model === "config-renderer-failure") {
+    configRendererFixture(response, payload, model);
+    return;
+  }
+  sse(response, defaultGenerationReply(provider, prompt));
+}
+
+function configRendererFixture(response, payload, model) {
+  const hasToolResult = (payload.messages ?? []).some((message) => message.role === "tool");
+  if (hasToolResult) sse(response, "Inspection complete.");
+  else if (model === "config-renderer-failure") bifrostConfigApplyFailureSse(response);
+  else bifrostConfigInspectSse(response);
 }
 
 function simpleFixture(response, model, payload, generationAttempt) {
@@ -364,7 +401,7 @@ function handleFixtureRequest(request, response) {
       error: { message: "synthetic fixture model is registered but inaccessible" },
     });
     if (simpleFixture(response, model, payload, generationAttempt)) return;
-    return sse(response, defaultGenerationReply(provider, userMessages.at(-1)));
+    return defaultGenerationFixture(response, provider, userMessages.at(-1), model, payload);
   });
 }
 
