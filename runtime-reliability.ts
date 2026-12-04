@@ -192,3 +192,8 @@ export function providerAdmissionNotice(provider: string, error: unknown): strin
     : `Bifrost: provider ${provider} admission could not be confirmed; the turn was not sent.`;
   return `${reason} Run /bifrost inspect.`;
 }
+
+/** Describe only a block already established by the caller. */
+export function providerBlockState(view: { readonly openUntil?: number }): string {
+  return view.openUntil !== undefined ? "is paused" : "has an active recovery trial";
+}

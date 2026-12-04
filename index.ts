@@ -93,7 +93,7 @@ import { reportText } from "./config-agent-report.ts";
 import { setupDebug, debug, debugMeasure, isDebugEnabled, flushDebug } from "./debug.ts";
 import { parseInlineOverride } from "./inline-override.ts";
 import { BIFROST_AUTO_ID, BIFROST_AUTO_PROVIDER, isBifrostAuto, isVirtualModel } from "./virtual-model.ts";
-import { createDispatchOwnership, RuntimeReliabilityTracker, allowancePauseNotice, ProviderAdmissionBlocked, providerAdmissionNotice } from "./runtime-reliability.ts";
+import { createDispatchOwnership, RuntimeReliabilityTracker, allowancePauseNotice, ProviderAdmissionBlocked, providerAdmissionNotice, providerBlockState } from "./runtime-reliability.ts";
 import { VirtualOverride } from "./virtual-override.ts";
 import { createVirtualRoute, noModelError, poolProblem } from "./virtual-routing.ts";
 import { provesNativeRetryLineage, type RetryLineageFact } from "./failover.ts";
@@ -4853,7 +4853,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
               && state.config.reliability?.allowanceCooldownScope !== "model");
             if (paused.openUntil !== undefined || paused.trialActive) {
               return strictInputHandled(ctx, state, originalText, editorTextAtInput,
-                `Bifrost: provider ${ctx.model.provider} ${paused.openUntil !== undefined ? "is paused" : "has an active recovery trial"}; no configured route can handle this turn. Run /bifrost inspect.`);
+                `Bifrost: provider ${ctx.model.provider} ${providerBlockState(paused)}; no configured route can handle this turn. Run /bifrost inspect.`);
             }
           } catch {
             return strictInputHandled(ctx, state, originalText, editorTextAtInput,
