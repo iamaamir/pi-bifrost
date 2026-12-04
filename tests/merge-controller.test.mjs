@@ -317,7 +317,8 @@ for (const [name, mutate, pattern] of rejectionCases) {
 
 test("rejects candidate-owned receipt inside the candidate checkout", () => {
   const fixture = scaffold();
-  const inside = join(REPO_ROOT, "candidate-receipt.json");
+  mkdirSync(join(REPO_ROOT, "screenshots"), { recursive: true });
+  const inside = join(REPO_ROOT, "screenshots", "candidate-receipt.json");
   writeFileSync(inside, JSON.stringify(defaultReceipt()));
   cleanups.push(inside);
   const result = runController({ ...fixture, receiptPath: inside }, ["--apply"]);
@@ -327,7 +328,8 @@ test("rejects candidate-owned receipt inside the candidate checkout", () => {
 
 test("rejects symlink escaping into the candidate checkout", () => {
   const fixture = scaffold();
-  const inside = join(REPO_ROOT, "candidate-receipt.json");
+  mkdirSync(join(REPO_ROOT, "screenshots"), { recursive: true });
+  const inside = join(REPO_ROOT, "screenshots", "candidate-receipt.json");
   writeFileSync(inside, JSON.stringify(defaultReceipt()));
   cleanups.push(inside);
   const link = join(fixture.dir, "link-receipt.json");

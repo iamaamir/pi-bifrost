@@ -5,14 +5,13 @@ import { Container, Input, SelectList, Text, fuzzyFilter, type SelectItem, type 
 /** Present searchable items; return the selected value, or undefined on cancel. */
 export async function searchableSelect(
   ctx: ExtensionContext,
-  options: { title: string; warning: string; placeholder: string; noMatch: string; selectedLabel: string; items: SelectItem[] },
+  options: { title: string; noMatch: string; items: SelectItem[] },
 ): Promise<string | undefined> {
   return ctx.ui.custom<string | undefined>((tui, theme, keybindings, done) => {
     const container = new Container();
     container.addChild(new DynamicBorder((text) => theme.fg("border", text)));
     container.addChild(new Text(theme.fg("accent", theme.bold(options.title))));
-    container.addChild(new Text(theme.fg("warning", options.warning)));
-    const search = new Input({ placeholder: options.placeholder });
+    const search = new Input();
     container.addChild(search);
     const listContainer = new Container();
     container.addChild(listContainer);
@@ -21,7 +20,7 @@ export async function searchableSelect(
     const updateList = () => {
       const query = search.getValue();
       const matches = query ? fuzzyFilter(options.items, query, (item) => item.label) : options.items;
-      list = new SelectList(matches, Math.min(options.items.length, 10), {
+      list = new SelectList(matches.map(({ description: _description, ...item }) => item), Math.min(options.items.length, 10), {
         selectedPrefix: (text) => theme.fg("accent", text),
         selectedText: (text) => theme.fg("accent", text),
         description: (text) => theme.fg("muted", text),
@@ -35,18 +34,16 @@ export async function searchableSelect(
     };
     updateList();
     container.addChild(selectedDetail);
-    container.addChild(new Text(theme.fg("muted", "type to search · ↑↓ navigate · enter select · esc cancel")));
+    container.addChild(new Text(theme.fg("muted", "Enter select · Esc / Ctrl+C cancel")));
     container.addChild(new DynamicBorder((text) => theme.fg("border", text)));
     return {
       get focused() { return search.focused; },
       set focused(value: boolean) { search.focused = value; },
       render: (width: number) => {
         const selected = list.getSelectedItem();
-        selectedDetail.setText(
-          selected && selected.value && visibleWidth(selected.value) > width - 4
-            ? `${options.selectedLabel}: ${selected.value}`
-            : "",
-        );
+        const detail = options.items.find((item) => item.value === selected?.value)?.description ?? "";
+        const fullId = selected?.value && visibleWidth(selected.label) > width - 4 ? `\n${selected.value}` : "";
+        selectedDetail.setText(theme.fg("muted", detail + fullId));
         return container.render(width);
       },
       invalidate: () => container.invalidate(),

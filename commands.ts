@@ -4403,10 +4403,7 @@ async function selectPiNativeClassifierModel(
 ): Promise<string | undefined> {
   return searchableSelect(ctx, {
     title: "Select classifier model",
-    warning: "Auto-pick sends prompts to first available classifier; availability/order can change which provider receives them.",
-    placeholder: "Search classifier models",
     noMatch: "No matching models",
-    selectedLabel: "Selected model",
     items: models,
   });
 }
@@ -4483,8 +4480,13 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
       );
     }
     const options: SelectItem[] = [
-      { value: "", label: "Auto-pick", description: "Use first available classifier" },
-      ...(catalogModels ?? []).map((model) => ({ value: model, label: model })),
+      { value: "", label: "Auto-pick", description: "Auto-pick · Uses first model in Pi's catalog" },
+      ...(catalogModels ?? []).map((model) => {
+        const slash = model.indexOf("/");
+        const provider = model.slice(0, slash);
+        const id = model.slice(slash + 1);
+        return { value: model, label: `${id} [${provider}]`, description: `Model name: ${id}` };
+      }),
     ];
     const picked = await selectPiNativeClassifierModel(ctx, options);
     if (picked === undefined) return;
