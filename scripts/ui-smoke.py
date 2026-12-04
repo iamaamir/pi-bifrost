@@ -1198,7 +1198,10 @@ def allowance_capture_frame(log_path: Path, size: tuple[int, int], name: str, re
         check_cancel(cancel)
         screen = Screen(*size)
         screen.parse(log_path.read_text(errors="ignore"))
-        text = " ".join(" ".join(screen.lines()).split())
+        lines = screen.lines()
+        if "Bifrost inspect" in required:
+            lines = [line.split("│")[1] for line in lines if line.count("│") >= 2]
+        text = " ".join(" ".join(lines).split())
         if all(value in text for value in required) or time.monotonic() >= deadline:
             break
         pause(cancel, 0.1)
@@ -1275,15 +1278,16 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, po
     pause(cancel, 0.5)
     send(master, "jjjj\r", cancel=cancel)
     pause(cancel, 0.5)
-    first = allowance_capture_frame(log_path, size, "dimout-automatic-inspect", ("Bifrost inspect",), cancel)
+    allowance_capture_frame(log_path, size, "dimout-automatic-inspect",
+        ("Bifrost inspect", "general · pressure: Allowance pressure.", "Acquisition: No usable allowance metadata"), cancel)
     # Move from the Economics parent to Dimout, general, then quick.
     # Page Down jumps to the final diagnostic and clips the healthy row.
     for _ in range(3):
         send(master, "j", cancel=cancel)
         pause(cancel, 0.2)
     second = allowance_capture_frame(log_path, size, "dimout-automatic-inspect-scrolled",
-        ("Bifrost inspect", "quick · healthy", "Automatic acquisition is", "unsupported for this scope."), cancel)
-    assert_allowance_inspect_reasons(first + " " + second)
+        ("Bifrost inspect", "general · pressure", "quick · healthy", "unsupported for this scope."), cancel)
+    assert_allowance_inspect_reasons(second)
 
 
 def qualify_unsupported_allowance(master: int, log_path: Path, workspace: Path, port: int, size: tuple[int, int], cancel: threading.Event) -> None:

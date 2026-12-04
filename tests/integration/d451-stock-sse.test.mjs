@@ -156,10 +156,10 @@ async function fixture(t, settings = {}) {
 export default function(pi) { bifrost(pi); pi.on('agent_settled', () => console.log('D451_CLI_FACTS', d451Evidence()?.signals.length ?? 0)); }`);
             const cli = fileURLToPath(new URL('./cli.js', import.meta.resolve('@earendil-works/pi-coding-agent')));
             const guard = fileURLToPath(new URL('../../scripts/test-outbound-guard.cjs', import.meta.url));
-            const result = await cliRunner.runNode([cli, '--offline', '--no-extensions', '--no-mcp', '--no-skills', '--no-context-files',
+            const result = await cliRunner.runNode(['--require', guard, cli, '--offline', '--no-extensions', '--no-mcp', '--no-skills', '--no-context-files',
                 '--no-prompt-templates', '--no-tools', '--no-session', '--approve', '-e', observerPath,
                 '--model', 'openai-codex/gpt-5.1-codex-mini', '-p', 'installed CLI publication fixture'], {
-                cwd, env: { ...process.env, NODE_OPTIONS: `--require=${guard}` },
+                cwd, env: { ...process.env },
             });
             assert.equal(result.status, 0, result.stdout + result.stderr);
             assert.match(result.stdout + result.stderr, /D451_CLI_FACTS 1/, 'actual CLI extension loader publishes qualified evidence: ' + result.stderr);
@@ -270,6 +270,30 @@ async function assertUnsupported(f) {
 
 function evidence(f, op) { const hooks = f.hooks.slice(op.start, op.end); return { responses: hooks.filter(e => e.type === 'after_provider_response'), streams: hooks.filter(e => e.type === 'provider_stream_event'), sse: op.transport === 'sse', success: op.message.stopReason === 'stop' && op.persisted && op.message.api === 'openai-codex-responses' && op.message.provider === 'openai-codex' && op.message.model === 'gpt-5.1-codex-mini' }; }
 function accepts(e) { return e.sse && e.success && e.responses.length === 1 && e.responses[0].status === 200 && e.streams.length > 0 && e.streams.every(x => x.api === 'openai-codex-responses' && x.provider === 'openai-codex' && x.model === 'gpt-5.1-codex-mini'); }
+async function verifyMetadataMatrix(f, unchangedConfig) {
+    for (const [name, headers] of [
+        ['explicit-default-active', { 'x-codex-active-limit': 'codex' }],
+        ['same-duration-foreign-bucket', { 'x-codex-active-limit': 'codex_other', 'x-codex-other-primary-used-percent': '99', 'x-codex-other-primary-window-minutes': '300', 'x-codex-other-primary-reset-at': String(Math.floor(Date.now() / 1000) + 400) }],
+        ['unknown-active', { 'x-codex-active-limit': 'unknown-limit' }],
+        ['swapped-slots', { 'x-codex-primary-window-minutes': '10080', 'x-codex-secondary-used-percent': '80', 'x-codex-secondary-window-minutes': '300', 'x-codex-secondary-reset-at': String(Math.floor(Date.now() / 1000) + 400) }],
+        ['malformed-reset-valid-peer', { 'x-codex-primary-reset-at': 'invalid', 'x-codex-secondary-used-percent': '80', 'x-codex-secondary-window-minutes': '10080', 'x-codex-secondary-reset-at': String(Math.floor(Date.now() / 1000) + 500) }],
+    ]) {
+        await f.command('reload');
+        assert.equal((await f.inspect()).economics.sources.length, 0, 'metadata case starts without prior evidence');
+        const before = f.requests.length;
+        f.setPolicy(() => ({ headers }));
+        await f.session.prompt('metadata case ' + name);
+        const report = await f.inspect();
+        assert.equal(report.economics.sources.length, 1, 'valid default family registers source: ' + name);
+        const expected = name === 'malformed-reset-valid-peer' ? [['weekly', 20]]
+            : name === 'swapped-slots' ? [['5h', 20], ['weekly', 30]] : [['5h', 30]];
+        assert.deepEqual(f.windows.map(window => [window.id, Math.round(window.remaining * 100)]).sort(), expected, name);
+        assert.deepEqual(f.requests.slice(before).map(x => x.body.model), ['classifier', 'gpt-5.1-codex-mini'], 'metadata adds no inference or routing effect');
+        assert.equal(readFileSync(f.configPath, 'utf8'), unchangedConfig, 'observation never rewrites configuration');
+        console.log('DEFAULT_FAMILY', name);
+    }
+}
+
 it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and late operation', { timeout: 90000 }, async (t) => {
     const f = await fixture(t);
     if (unsupportedCase()) {
@@ -292,6 +316,8 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
         if (model !== 'physical')
             await f.select(model);
         const before = f.requests.length;
+        const used = model === 'physical' ? 70 : 60;
+        f.setPolicy(() => ({ headers: { 'x-codex-primary-used-percent': String(used) } }));
         await f.session.prompt('fixture prompt ' + model);
         const e = evidence(f, f.operations.at(-1));
         console.log('POSITIVE', model, JSON.stringify({ requests: f.requests.slice(before).map(x => ({ model: x.body.model, kind: x.kind })), responses: e.responses.length, streams: e.streams.length, success: e.success, accepted: accepts(e) }));
@@ -299,6 +325,7 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
         const report = await f.inspect();
         assert.equal(report.economics.sources.length, 1, 'qualified default family publishes through real host');
         assert.equal(report.economics.sources[0].periods[0].window, '5h', 'canonical Economics contains default family evidence');
+        assert.equal(Math.round(f.windows.find(x => x.id === '5h').remaining * 100), 100 - used, 'each dispatch publishes its own balance');
         assert.ok(f.snapshot.signals[0].observedAt <= e.responses[0].receivedAt, 'canonical freshness starts at response receipt, not settlement');
         assert.equal(report.economics.dimout.rules[0].triggeringWindowIds.length, 0, 'observe remains neutral above threshold');
         assert.equal(f.requests.slice(before).filter(x => x.body.model === 'classifier').length, 1, 'normal classifier succeeds once');
@@ -410,27 +437,7 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
         console.log('R2_RESET continuity conflict and fresh recovery');
     } finally { t.mock.timers.reset(); }
     await f.command('reload');
-    for (const [name, headers] of [
-        ['explicit-default-active', { 'x-codex-active-limit': 'codex' }],
-        ['same-duration-foreign-bucket', { 'x-codex-active-limit': 'codex_other', 'x-codex-other-primary-used-percent': '99', 'x-codex-other-primary-window-minutes': '300', 'x-codex-other-primary-reset-at': String(Math.floor(Date.now() / 1000) + 400) }],
-        ['unknown-active', { 'x-codex-active-limit': 'unknown-limit' }],
-        ['swapped-slots', { 'x-codex-primary-window-minutes': '10080', 'x-codex-secondary-used-percent': '80', 'x-codex-secondary-window-minutes': '300', 'x-codex-secondary-reset-at': String(Math.floor(Date.now() / 1000) + 400) }],
-        ['malformed-reset-valid-peer', { 'x-codex-primary-reset-at': 'invalid', 'x-codex-secondary-used-percent': '80', 'x-codex-secondary-window-minutes': '10080', 'x-codex-secondary-reset-at': String(Math.floor(Date.now() / 1000) + 500) }],
-    ]) {
-        await f.command('reload');
-        assert.equal((await f.inspect()).economics.sources.length, 0, 'metadata case starts without prior evidence');
-        const before = f.requests.length;
-        f.setPolicy(() => ({ headers }));
-        await f.session.prompt('metadata case ' + name);
-        const report = await f.inspect();
-        assert.equal(report.economics.sources.length, 1, 'valid default family registers source: ' + name);
-        const expected = name === 'malformed-reset-valid-peer' ? [['weekly', 20]]
-            : name === 'swapped-slots' ? [['5h', 20], ['weekly', 30]] : [['5h', 30]];
-        assert.deepEqual(f.windows.map(window => [window.id, Math.round(window.remaining * 100)]).sort(), expected, name);
-        assert.deepEqual(f.requests.slice(before).map(x => x.body.model), ['classifier', 'gpt-5.1-codex-mini'], 'metadata adds no inference or routing effect');
-        assert.equal(readFileSync(f.configPath, 'utf8'), unchangedConfig, 'observation never rewrites configuration');
-        console.log('DEFAULT_FAMILY', name);
-    }
+    await verifyMetadataMatrix(f, unchangedConfig);
     f.setPolicy(() => ({}));
     const beforeHooks = f.hooks.length, beforeRequests = f.requests.length;
     await f.session.compact();
@@ -553,9 +560,10 @@ it('D451 stock Codex SSE registered SDK: classifier, summary, substitution and l
     assert.equal(f.operations.at(-1).message.stopReason, 'stop');
     assert.equal((await f.inspect()).economics.diagnostics.find(x => x.code.startsWith('allowance.'))?.code, 'allowance.observer_fault', 'actual observer fault must fail neutral');
     f.setResponseFault(false);
-    f.setPolicy(() => ({}));
+    f.setPolicy(() => ({ headers: { 'x-codex-primary-used-percent': '65' } }));
     await f.session.prompt('fresh seed after observer fault');
     assert.equal((await f.inspect()).economics.sources.length, 1, 'fresh successful turn reestablishes source after observer fault');
+    assert.equal(Math.round(f.windows.find(x => x.id === '5h').remaining * 100), 35, 'first clean turn publishes a distinct fact');
     // Rejected installation preserves the old binding and does not manufacture a new epoch.
     const configBytes = readFileSync(f.configPath, 'utf8');
     let failedReloadRequest, releaseFailedReload;
