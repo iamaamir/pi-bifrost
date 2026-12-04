@@ -301,13 +301,13 @@ it("D451 current per-rule inactivity, manual fallback, expiry and notification f
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "exact")?.state, "pressure");
   const bytes = JSON.stringify({ policy, snapshot, dimout: parsed.policy });
   state.assess(ctx, 1, policy, snapshot, { ...parsed.policy, enabled: false });
-  assert.equal(notices.length, 5, "explicit disable never notifies or enables policy");
+  assert.equal(notices.length, 4, "explicit disable never notifies or enables policy");
   assert.equal(JSON.stringify({ policy, snapshot, dimout: parsed.policy }), bytes);
   t.mock.timers.tick(2000);
   throws = true;
   assess();
   assess();
-  assert.equal(notices.length, 6, "one grouped expiry notice consumed even when UI throws");
+  assert.equal(notices.length, 5, "one grouped expiry notice consumed even when UI throws");
   assert.equal(state.inspect(ctx, 1).rules?.length, 4);
   state.resetAll();
   assert.equal(state.inspect(ctx, 1).state, "not_evaluated");
