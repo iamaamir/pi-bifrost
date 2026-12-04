@@ -41,7 +41,7 @@ function fixture(mode) {
 const http = require("node:http");
 const { spawn } = require("node:child_process");
 const gate = process.argv[2];
-const active = gate === "typecheck" || gate === "test:integration";
+const active = gate === "typecheck" || gate === "test:integration" || gate === "test:ui";
 const server = http.createServer((req, res) => res.end("owned"));
 let pi;
 // Independent lifetime contains intentionally broken cancellation in fault runs.
@@ -55,10 +55,11 @@ server.listen(0, "127.0.0.1", () => {
     return server.close(() => process.exit(gate === "typecheck" ? 7 : 0));
   }
   if (!active) { ready(); return server.close(() => process.exit(0)); }
-  fs.mkdirSync("screenshots/home/agent", { recursive: true });
+  const home = "screenshots/home-" + gate.replaceAll(":", "-");
+  fs.mkdirSync(home + "/agent", { recursive: true });
   fs.writeFileSync("screenshots/" + gate.replaceAll(":", "-") + ".violations", "");
   pi = spawn(${JSON.stringify(join(project, "node_modules", ".bin", "pi"))}, ["--mode", "rpc", "--no-session"], {
-    env: { ...process.env, HOME: process.cwd() + "/screenshots/home", PI_CODING_AGENT_DIR: process.cwd() + "/screenshots/home/agent", PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", NODE_OPTIONS: ${JSON.stringify("--require=" + join(project, "scripts", "test-outbound-guard.cjs"))}, BIFROST_TEST_DENY_ALL: "1", BIFROST_TEST_ALLOWED_ORIGIN: "", BIFROST_TEST_ALLOW_LOOPBACK: "", BIFROST_TEST_NETWORK_VIOLATIONS: process.cwd() + "/screenshots/" + gate.replaceAll(":", "-") + ".violations" },
+    env: { ...process.env, HOME: process.cwd() + "/" + home, PI_CODING_AGENT_DIR: process.cwd() + "/" + home + "/agent", PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", NODE_OPTIONS: ${JSON.stringify("--require=" + join(project, "scripts", "test-outbound-guard.cjs"))}, BIFROST_TEST_DENY_ALL: "1", BIFROST_TEST_ALLOWED_ORIGIN: "", BIFROST_TEST_ALLOW_LOOPBACK: "", BIFROST_TEST_NETWORK_VIOLATIONS: process.cwd() + "/screenshots/" + gate.replaceAll(":", "-") + ".violations" },
     stdio: ["pipe", "pipe", "pipe"],
   });
   pi.stdout.on("data", (chunk) => { if (chunk.toString().includes('"id":"native-ready"')) ready(); });
@@ -105,8 +106,8 @@ for (const mode of ["SIGINT", "SIGTERM", "timeout", "failure"]) {
     const resources = [];
     try {
       if (mode !== "failure") {
-        const paths = ["typecheck", "test-integration"].map((id) => join(root, "screenshots", id + ".json"));
-        await until(() => paths.every(existsSync), "both real npm gates must start");
+        const paths = ["typecheck", "test-integration", "test-ui"].map((id) => join(root, "screenshots", id + ".json"));
+        await until(() => paths.every(existsSync), "all three real npm gates must start");
         for (const path of paths) {
           const resource = JSON.parse(readFileSync(path, "utf8"));
           resources.push({ ...resource, group: groupId(resource.pid) });
@@ -132,7 +133,7 @@ for (const mode of ["SIGINT", "SIGTERM", "timeout", "failure"]) {
       const typecheck = result.gates.find(({ id }) => id === "typecheck");
       if (mode.startsWith("SIG")) {
         assert.match(result.error, new RegExp(mode));
-        assert.deepEqual(readdirSync(join(root, "screenshots")).filter((name) => name.endsWith(".json")).sort(), ["test-integration.json", "typecheck.json"]);
+        assert.deepEqual(readdirSync(join(root, "screenshots")).filter((name) => name.endsWith(".json")).sort(), ["test-integration.json", "test-ui.json", "typecheck.json"]);
       } else {
         assert.equal(typecheck.exitCode, mode === "timeout" ? 124 : 7);
         if (mode === "failure") assert.match(readFileSync(join(root, typecheck.logPath), "utf8"), /NATIVE_GATE_FAILURE_DIAGNOSTIC/);

@@ -1156,6 +1156,23 @@ def wait_for_output(path: Path, timeout: float = 5.5, *, cancel: threading.Event
         pause(cancel, min(remaining, 0.1))
 
 
+def wait_for_session_ready(path: Path, size: tuple[int, int], *, cancel: threading.Event) -> None:
+    # The first Pi frame may precede extension session_start. Its footer is
+    # not sufficient: wait for Bifrost's session status before sending input.
+    deadline = time.monotonic() + 25.0
+    while True:
+        check_cancel(cancel)
+        if path.is_file():
+            screen = Screen(*size)
+            screen.parse(path.read_text(errors="ignore"))
+            if any("Bifrost ·" in line for line in screen.lines()):
+                return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Pi session did not become ready: {path}")
+        pause(cancel, min(remaining, 0.1))
+
+
 def wait_stable(path: Path, timeout: float = 8.0, stable_for: float = 0.6, *, cancel: threading.Event) -> None:
     last_size = -1
     last_change = time.monotonic()
@@ -1431,8 +1448,7 @@ def capture(
         reader_thread = threading.Thread(target=reader, args=(master, stop), daemon=True)
         reader_thread.start()
 
-        pause(cancel, 2.5)
-        wait_for_output(log_path, cancel=cancel)
+        wait_for_session_ready(log_path, size, cancel=cancel)
         if name == "dimout-automatic-recovery":
             qualify_automatic_allowance(master, log_path, workspace, fake_port, size, cancel)
         if name == "dimout-foreign-module-unsupported":
