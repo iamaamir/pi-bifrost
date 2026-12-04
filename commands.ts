@@ -20,12 +20,12 @@ import {
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   CONFIG_DIR_NAME,
-  DynamicBorder,
   ModelSelectorComponent,
   getAgentDir,
   type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
-import { Container, SelectList, Text, type SelectItem, visibleWidth } from "@earendil-works/pi-tui";
+import { type SelectItem } from "@earendil-works/pi-tui";
+import { searchableSelect } from "./ui/searchable-select.ts";
 import { createHash } from "node:crypto";
 import { initClassifierSummary, initSavePreviewLines, initSaveSummary, initSummaryPanel } from "./ui/init-save-summary.ts";
 import { classifierStatusPanel, type ClassifierBackendFacts, type ClassifierStatusFacts } from "./ui/classifier-status.ts";
@@ -4382,45 +4382,13 @@ async function selectPiNativeClassifierModel(
   ctx: ExtensionContext,
   models: SelectItem[],
 ): Promise<string | undefined> {
-  return ctx.ui.custom<string | undefined>((tui, theme, _keybindings, done) => {
-    const container = new Container();
-    container.addChild(new DynamicBorder((text) => theme.fg("border", text)));
-    container.addChild(new Text(theme.fg("accent", theme.bold("Select classifier model"))));
-    container.addChild(new Text(theme.fg(
-      "warning",
-      "Auto-pick sends prompts to first available classifier; availability/order can change which provider receives them.",
-    )));
-    const list = new SelectList(models, Math.min(models.length, 10), {
-      selectedPrefix: (text) => theme.fg("accent", text),
-      selectedText: (text) => theme.fg("accent", text),
-      description: (text) => theme.fg("muted", text),
-      scrollInfo: (text) => theme.fg("dim", text),
-      noMatch: (text) => theme.fg("warning", text),
-    });
-    const selectedDetail = new Text();
-    list.onSelectionChange = (item) => selectedDetail.setText(`Selected model: ${item.value}`);
-    list.onSelect = (item) => done(item.value);
-    list.onCancel = () => done(undefined);
-    container.addChild(list);
-    container.addChild(selectedDetail);
-    container.addChild(new Text(theme.fg("muted", "↑↓ navigate · enter select · esc cancel")));
-    container.addChild(new DynamicBorder((text) => theme.fg("border", text)));
-    return {
-      render: (width: number) => {
-        const selected = list.getSelectedItem();
-        selectedDetail.setText(
-          selected && selected.value && visibleWidth(selected.value) > width - 4
-            ? `Selected model: ${selected.value}`
-            : "",
-        );
-        return container.render(width);
-      },
-      invalidate: () => container.invalidate(),
-      handleInput(data: string) {
-        list.handleInput(data);
-        tui.requestRender();
-      },
-    };
+  return searchableSelect(ctx, {
+    title: "Select classifier model",
+    warning: "Auto-pick sends prompts to first available classifier; availability/order can change which provider receives them.",
+    placeholder: "Search classifier models",
+    noMatch: "No matching models",
+    selectedLabel: "Selected model",
+    items: models,
   });
 }
 

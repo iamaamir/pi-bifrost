@@ -1253,7 +1253,7 @@ def capture(
         check_cancel(cancel)
         launch_pending = True
         capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size, fake_port=fake_port,
-                           **({"classifier_fixture": True} if name in ("classifier-select-provider", "classifier-clear-pin") else {}))
+                           **({"classifier_fixture": True} if name in ("classifier-select-provider", "classifier-clear-pin", "classifier-search", "classifier-search-empty") else {}))
         launch_pending = False
         if not capture.owned:
             raise RuntimeError("capture session anchor did not own its process group")
@@ -1286,6 +1286,7 @@ def capture(
             pause(cancel, 1.5)
 
         if name in ("classifier-select-provider", "classifier-clear-pin"):
+            wait_for_model_attempts(fake_port, attempts_before, ("healthy",), cancel=cancel)
             saved = json.loads((workspace / ".pi" / "bifrost.json").read_text())
             classifier = saved["classifier"]
             if classifier.get("backend") != "pi-native":
@@ -1298,6 +1299,9 @@ def capture(
             calls = (workspace / "classifier-calls.txt").read_text().splitlines()
             if calls != [expected_model]:
                 raise AssertionError(f"classifier calls {calls!r}, expected {[expected_model]!r}")
+
+        if name == "classifier-select-provider" and "No matching models" not in log_path.read_text(errors="ignore"):
+            raise AssertionError("classifier search did not show its empty state before recovery")
 
         if name == "classify":
             wait_for_model_attempts(
@@ -1691,6 +1695,11 @@ def validate_capture_assertions(name: str) -> None:
         # the real signal: the 42-column endpoint only stays contiguous
         # when no renderer line wrapped it. Renderer width is asserted
         # in tests/classifier-status.test.ts, before terminal replay.
+    if name in ("classifier-search", "classifier-search-empty"):
+        picker_text = " ".join((OUT / f"{name}.txt").read_text(errors="ignore").split())
+        expected = "fixture-class-b/fixture-model" if name == "classifier-search" else "No matching models"
+        if expected not in picker_text or (name == "classifier-search" and "fixture-class-a/fixture-model" in picker_text):
+            raise AssertionError(f"classifier search showed the wrong results: {picker_text}")
     if name == "classifier-auto-pick-empty":
         picker_text = " ".join((OUT / "classifier-auto-pick-empty.txt").read_text(errors="ignore").split())
         if any(required not in picker_text for required in (
@@ -1970,11 +1979,13 @@ def main() -> int:
         ),
         ("dashboard", True, [(1.0, "/bifrost\r")]),
         ("classifier-select-provider", True,
-         [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r"), (0.5, "\x1b[B\x1b[B\r"), (0.5, "route this request\r")],
+         [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r"), (0.5, "zzzzzz"), (0.5, "\r"), (0.5, "\x15"), (0.5, "class-b"), (0.5, "\r"), (0.5, "route this request\r")],
          {"classifier": {"enabled": True, "backend": "prompt", "criteria": {"general": "General work"}}}, (), False, False, True),
         ("classifier-clear-pin", True,
          [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r"), (0.5, "\r"), (0.5, "route this request\r")],
          {"classifier": {"enabled": True, "backend": "pi-native", "piNative": {"model": "fixture-class-b/fixture-model"}, "criteria": {"general": "General work"}}}, (), False, False, True),
+        ("classifier-search", True, [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r"), (0.5, "class-b")]),
+        ("classifier-search-empty", True, [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r"), (0.5, "zzzzzz")]),
         ("classifier-picker", True, [(0.5, "/bifrost classifier\r")], {"classifier": {"enabled": False, "backend": "prompt"}}),
         ("classifier-auto-pick-empty", True, [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r")], {"classifier": {"enabled": False, "backend": "prompt"}}),
         (
