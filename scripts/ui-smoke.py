@@ -1250,6 +1250,8 @@ def capture(
         provider, model = ("bifrost", "auto") if launch_auto or native_retry or name in ("allowance-recovery", "auto-large-pool") else ("fake", "healthy")
         if name == "probe-consent-narrow":
             provider, model = "fake", "config-consent"
+        if name in ("config-agent-renderer", "config-agent-renderer-narrow", "config-agent-renderer-expanded"):
+            provider, model = "fake", "config-renderer"
         check_cancel(cancel)
         launch_pending = True
         capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size, fake_port=fake_port,
@@ -1303,6 +1305,8 @@ def capture(
         if name == "classifier-select-provider" and "No matching models" not in log_path.read_text(errors="ignore"):
             raise AssertionError("classifier search did not show its empty state before recovery")
 
+        if name in ("config-agent-renderer", "config-agent-renderer-narrow", "config-agent-renderer-expanded"):
+            wait_for_model_attempts(fake_port, attempts_before, ("config-renderer",), cancel=cancel)
         if name == "classify":
             wait_for_model_attempts(
                 fake_port,
@@ -1716,6 +1720,13 @@ def validate_capture_assertions(name: str) -> None:
         trace_text = (OUT / "preview-trace.txt").read_text(errors="ignore")
         if "route trace v1" not in trace_text:
             raise AssertionError("preview trace UI did not render the versioned route trace")
+    if name in ("config-agent-renderer", "config-agent-renderer-narrow", "config-agent-renderer-expanded"):
+        text = (OUT / f"{name}.txt").read_text(errors="ignore")
+        if name.endswith("expanded"):
+            if "known but unavailable models" not in text or "available model inventory" not in text:
+                raise AssertionError("expanded config-agent TUI did not show detailed report content")
+        elif "Configuration inspected" not in text or "Default tier" not in text:
+            raise AssertionError("config-agent TUI did not render concise inspection summary")
     if name == "validate":
         validate_text = (OUT / "validate.txt").read_text(errors="ignore")
         if "validation (loaded effective config)" not in validate_text:
@@ -2015,6 +2026,9 @@ def main() -> int:
             {"classifier": {"enabled": True, "backend": "typesafe", "fallback": "prompt", "model": "fake/classifier", "criteria": {"general": "Ordinary implementation work."}}},
             [], False, False, False, None, "{invalid json",
         ),
+        ("config-agent-renderer", True, [(1.0, "inspect configuration\r")], {"models": {"general": ["fake/config-renderer"]}, "categoryStrategies": {"general": "first"}}, ["config-renderer"], False, False, False, None, None, True),
+        ("config-agent-renderer-narrow", True, [(1.0, "inspect configuration\r")], {"models": {"general": ["fake/config-renderer"]}, "categoryStrategies": {"general": "first"}}, ["config-renderer"], False, False, False, None, None, True, (60, 24)),
+        ("config-agent-renderer-expanded", True, [(1.0, "inspect configuration\r"), (2.0, "\x0f"), (0.5, "\x1b[5~")], {"models": {"general": ["fake/config-renderer"]}, "categoryStrategies": {"general": "first"}}, ["config-renderer"], False, False, False, None, None, True, (60, 24)),
         ("validate", True, [(0.5, "/bifrost validate\r")]),
         ("inspect", True, [(0.5, "/bifrost inspect\r")]),
         ("inspect-expanded", True, [(0.5, "/bifrost inspect\r"), (0.5, "\r")]),
