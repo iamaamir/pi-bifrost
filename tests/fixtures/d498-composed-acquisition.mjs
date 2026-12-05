@@ -5,7 +5,7 @@ import { createRefresh } from './d498-active-refresh.mjs';
 import { readUsage } from './d498-active-http.mjs';
 import { codexWindows, kimiWindow } from './d498-active-protocols.mjs';
 import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence, retireDimoutRuntimeSources } from '../../runtime-allowance-composition.ts';
-import { emptyEconomicSnapshot, publishEconomicObservation, publishReportedAllowance } from '../../modules/economics/publication.ts';
+import { emptyEconomicSnapshot, publishEconomicEvidence, publishReportedAllowance } from '../../modules/economics/publication.ts';
 import { runtimeAllowanceBinding } from '../../modules/economics/immutability.ts';
 import { selectWindowFact } from '../../modules/economics/allowance-window-selection.ts';
 import { inspectDimoutConfig } from '../../modules/dimout/configuration.ts';
@@ -26,12 +26,12 @@ function createEconomics(now) {
     const tiers = Object.fromEntries(Object.keys(base.scopes).map(scopeRef => [scopeRef, { scopeRef, alternatives: ['other/alt'] }]));
     const parsed = inspectDimoutConfig({ tiers }, base);
     assert.ok(parsed.valid);
-    const manual = publishEconomicObservation(emptyEconomicSnapshot(), base, {
+    const manual = publishEconomicEvidence(emptyEconomicSnapshot(), base, {
         sourceId: 'manual', scopeRef: 'alias', billing: 'unknown', observedAt: now,
         expiresAt: now + 3_600_000, revision: 1,
         windows: [{ id: 'weekly', period: { id: 'manual-period', sequence: 1 }, unit: 'ratio', remaining: 0.8 }],
     });
-    assert.ok(manual.accepted);
+    assert.equal(manual.accepted, true, JSON.stringify(manual.diagnostics));
     return { policy: base, snapshot: manual.snapshot, dimout: parsed.policy };
 }
 
@@ -56,7 +56,7 @@ function applyResult(state, binding, result) {
     const { provider, expectedWindowIds, model } = binding;
     const policy = registerDimoutRuntimeSources(state.policy, state.dimout, { provider, expectedWindowIds });
     const next = publishDimoutRuntimeEvidence(state.snapshot, policy, { provider, model: provider + '/' + model }, result.windows, result.observedAt);
-    assert.ok(next.accepted);
+    assert.equal(next.accepted, true, JSON.stringify(next.diagnostics));
     Object.assign(state, { policy, snapshot: next.snapshot });
 }
 
