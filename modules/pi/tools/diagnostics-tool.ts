@@ -12,17 +12,18 @@ import { diagnosticReport, identifier, parseRequest, subjects, unavailable, type
 type DiagnosticState = Pick<BifrostState, "enabled" | "pinned" | "config" | "configGeneration" | "bootstrapModelsInMemory" |
   "legacyClassifierEnabled" | "classifierRuntimeStateIssue" | "reliabilityV2Store" | "reliabilityV2ConfigValid" |
   "reliabilityStore" | "providerCooldownStore" | "economicPolicy" | "economicSnapshot" | "dimoutPolicy" |
-  "economicPolicyValid" | "economicDiagnostics" | "isBootstrapSelectionActive">;
+  "economicPolicyValid" | "economicDiagnostics">;
 
 type Peeks = {
   signInEntry(ctx: ExtensionContext): { readonly at: number; readonly generation: number; readonly excluded: ReadonlySet<string> } | undefined;
   signInTtlMs: number;
+  bootstrapActive(ctx: ExtensionContext): boolean;
   classifierSession(ctx: ExtensionContext): { readonly sessionId?: string; readonly controller: { readonly signal: AbortSignal }; readonly override?: boolean } | undefined;
 };
 
 function exclusion(state: DiagnosticState, ctx: ExtensionContext, provider: string, now: number, peeks: Peeks): Evidence {
   const entry = peeks.signInEntry(ctx);
-  const current = !state.bootstrapModelsInMemory && !state.isBootstrapSelectionActive?.(ctx) && state.config.signInEligibility === "exclude"
+  const current = !state.bootstrapModelsInMemory && !peeks.bootstrapActive(ctx) && state.config.signInEligibility === "exclude"
     && entry?.generation === (state.configGeneration ?? 0) && now >= entry.at && now - entry.at < peeks.signInTtlMs;
   return current && entry.excluded.has(provider)
     ? { source: "cached_sign_in", status: "available", facts: { excluded: true, checkedAt: entry.at } }

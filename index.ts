@@ -3990,6 +3990,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     pi.registerTool(createDiagnosticsTool(state, {
       signInEntry: ctx => signInEligibilityBySession.get(ctx.sessionManager),
       signInTtlMs: SIGN_IN_ELIGIBILITY_TTL_MS,
+      bootstrapActive: ctx => autoBootstrapBySession.has(ctx.sessionManager),
       classifierSession: ctx => classifierSessions.get(ctx.sessionManager),
     }));
 
