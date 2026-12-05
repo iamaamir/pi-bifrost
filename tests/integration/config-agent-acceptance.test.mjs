@@ -675,6 +675,25 @@ describe("config agent sign-in evidence", { concurrency: 1, timeout: 180_000 }, 
   });
 });
 
+it("D498 fault control: signal-only retirement leaves invalid ordering state", { timeout: 180_000 }, async () => {
+  const testName = "D498 all-binding retirement clears ordering-only aliases before source revocation";
+  const proof = await runControlledFault({
+    root: ROOT,
+    testFile: "tests/runtime-allowance-composition.test.ts",
+    targetFile: "runtime-allowance-composition.ts",
+    testName,
+    expectedRed: testName,
+    mutation(source) {
+      const needle = "  return sources.reduce((next, source) => retireRuntimeEconomicEvidence(next, source), prior);";
+      assert.equal(source.split(needle).length, 2);
+      return source.replace(needle, "  return prior;");
+    },
+  });
+  assert.equal(proof.baseline.code, 0);
+  assert.notEqual(proof.red.code, 0);
+  assert.equal(proof.restored.code, 0);
+});
+
 it("fault control: ambiguous Dimout report turns the named assertion RED", { timeout: 180_000 }, async () => {
   const testName = "keeps Dimout alternative arrays distinguishable in agent text";
   const proof = await runControlledFault({
