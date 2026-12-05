@@ -1196,7 +1196,7 @@ def configure_codex_capture(workspace: Path, agent_dir: Path, port: int) -> Path
     models_path = agent_dir / "models.json"
     models = json.loads(models_path.read_text())
     models["providers"]["openai-codex"] = {
-        "baseUrl": "https://chatgpt.com", "api": "openai-codex-responses", "apiKey": token,
+        "baseUrl": "https://chatgpt.com/backend-api", "api": "openai-codex-responses", "apiKey": token,
         "models": [{"id": "gpt-5.1-codex-mini", "reasoning": False}],
     }
     models_path.write_text(json.dumps(models))

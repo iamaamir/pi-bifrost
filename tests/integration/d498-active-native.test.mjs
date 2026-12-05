@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO_ROOT, assertNoViolations, fixtureChildEnv, runOwnedNode } from '../fixtures/faux-harness.mjs';
 
-it('D498 native active acquisition uses real Pi host auth and production lifecycle without probing inference', { timeout: 90000 }, async (t) => {
+it('D498 native active acquisition and refresh recover through real Pi user turns without probing inference', { timeout: 90000 }, async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'd498-native-active-'));
   const violations = join(scratch, 'violations.log');
   writeFileSync(violations, '');
@@ -28,7 +28,7 @@ it('D498 native active acquisition uses real Pi host auth and production lifecyc
   assert.equal(result.closeObserved, true, 'fixture child close must be observed');
   cleanupSafe = true;
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /D498_NATIVE_ACTIVE physical\/Auto, two host-auth bindings, bounded GETs, canonical inspect, no inference probe/);
+  assert.match(result.stdout, /D498_NATIVE_ACTIVE two host-auth bindings, healthy\/pressure\/healthy, denial\/recovery, Retry-After, bounded demand, canonical inspect, no inference probe/);
   assertNoViolations(violations, 'native active acquisition made blocked external traffic');
   assert.equal(existsSync(violations) ? readFileSync(violations, 'utf8') : '', '');
 });

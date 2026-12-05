@@ -11,7 +11,7 @@ import {
 import { diagnostic } from "./validation-primitives.ts";
 
 export type ReportedAllowanceWindow = Pick<AllowanceWindow, "id" | "remaining"> & { readonly resetsAt: number };
-export const REPORTED_ALLOWANCE_MAX_AGE_MS = 120_000;
+const REPORTED_ALLOWANCE_MAX_AGE_MS = 120_000;
 
 /** Canonical local continuity and revisions, never provider billing-cycle identities. */
 export function publishReportedAllowance(

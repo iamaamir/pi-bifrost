@@ -7,6 +7,7 @@ export interface UsageProvider {
   readonly provider: string;
   readonly api: string;
   readonly origin: string;
+  readonly modelBaseUrl: string;
   readonly endpoint: string;
   readonly windowIds: readonly string[];
   requestHeaders(apiKey: string): Record<string, string> | undefined;
@@ -46,6 +47,7 @@ export const usageProviders: readonly UsageProvider[] = Object.freeze([
     provider: "openai-codex",
     api: "openai-codex-responses",
     origin: "https://chatgpt.com",
+    modelBaseUrl: "https://chatgpt.com/backend-api",
     endpoint: "https://chatgpt.com/backend-api/wham/usage",
     windowIds: codexWindowIds,
     requestHeaders(apiKey) {
@@ -58,6 +60,7 @@ export const usageProviders: readonly UsageProvider[] = Object.freeze([
     provider: "kimi-coding",
     api: "openai-completions",
     origin: "https://api.kimi.com",
+    modelBaseUrl: "https://api.kimi.com/coding/v1",
     endpoint: "https://api.kimi.com/coding/v1/usages",
     windowIds: kimiWindowIds,
     requestHeaders: (apiKey) => ({ authorization: `Bearer ${apiKey}` }),
@@ -91,7 +94,7 @@ export function configuredModelIds(provider: string, pools: readonly (readonly s
 
 function supportedModel(ctx: ExtensionContext, provider: UsageProvider, id: string) {
   const model = ctx.modelRegistry.find(provider.provider, id);
-  if (!model || model.api !== provider.api || model.baseUrl !== provider.origin) return;
+  if (!model || model.api !== provider.api || model.baseUrl !== provider.modelBaseUrl) return;
   if (ctx.modelRegistry.getRegisteredProviderConfig(provider.provider)
     || ctx.modelRegistry.getRegisteredNativeProvider(provider.provider)) return;
   return model;

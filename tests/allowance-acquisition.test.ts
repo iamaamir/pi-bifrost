@@ -15,7 +15,7 @@ const token = "e30." + Buffer.from(JSON.stringify({ "https://api.openai.com/auth
 it("binds active reads only to configured native provider models and one credential", async () => {
   const codex = usageProviders.find((item) => item.provider === "openai-codex")!;
   assert.deepEqual(configuredModelIds("openai-codex", [["other/x", "openai-codex/a", "openai-codex/b"]]), ["a", "b"]);
-  const models = new Map(["a", "b"].map((id) => [id, { provider: codex.provider, id, api: codex.api, baseUrl: codex.origin }]));
+  const models = new Map(["a", "b"].map((id) => [id, { provider: codex.provider, id, api: codex.api, baseUrl: codex.modelBaseUrl }]));
   const ctx = { modelRegistry: {
     find: (provider: string, id: string) => provider === codex.provider ? models.get(id) : undefined,
     getRegisteredProviderConfig: () => undefined,
