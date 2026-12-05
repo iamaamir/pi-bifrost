@@ -1,7 +1,7 @@
-import { publishReportedAllowance, type ReportedAllowanceWindow } from "./modules/economics/publication.ts";
+import { publishReportedAllowance, retireRuntimeEconomicEvidence, type ReportedAllowanceWindow } from "./modules/economics/publication.ts";
 import { matchScope, type DispatchScope } from "./modules/economics/scope.ts";
 import type { DimoutPolicy } from "./modules/dimout/configuration.ts";
-import { runtimeEconomicSource, isRuntimeEconomicSource, runtimeAllowanceBinding } from "./modules/economics/immutability.ts";
+import { runtimeEconomicSource, isRuntimeEconomicSource, runtimeAllowanceBinding, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
 import type { PublishObservationResult, EconomicSnapshot, EconomicSource, ReservePolicy, RuntimeAllowanceBinding, EconomicDiagnostic } from "./modules/economics/contracts.ts";
 import { validateEconomicEvidencePolicy } from "./modules/economics/policy-validation.ts";
 
@@ -39,6 +39,23 @@ export function publishDimoutRuntimeEvidence(
   }
   const accepted = next !== snapshot;
   return { accepted, code: accepted ? "observation_accepted" : "observation_invalid", snapshot: next, diagnostics: [] };
+}
+
+/** Revoke the current runtime sources and their ordering state, preserving authored facts. */
+export function retireDimoutRuntimeSources(policy: ReservePolicy | undefined, snapshot: EconomicSnapshot | undefined, provider?: string) {
+  const retired = new Set(policy?.sources.filter((source) => {
+    const binding = runtimeAllowanceBinding(source);
+    return binding !== undefined && (provider === undefined || binding.provider === provider);
+  }) ?? []);
+  let next = snapshot;
+  if (next) {
+    if (provider === undefined) next = retireRuntimeEconomicEvidence(next);
+    else for (const source of retired) next = retireRuntimeEconomicEvidence(next, source);
+  }
+  const current = policy && retired.size ? Object.freeze({ ...policy,
+    sources: policy.sources.filter((source) => !retired.has(source)) }) : policy;
+  for (const source of retired) retireRuntimeEconomicSource(source);
+  return { policy: current, snapshot: next };
 }
 
 function hasOtherEconomicConsumers(policy: ReservePolicy): boolean {

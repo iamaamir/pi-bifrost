@@ -13,6 +13,7 @@ import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence } from '../.
 import { emptyEconomicSnapshot } from '../../modules/economics/publication.ts';
 import { inspectDimoutConfig } from '../../modules/dimout/configuration.ts';
 import { assessDimoutRule } from '../../modules/dimout/projection.ts';
+import { verifyComposedAcquisition } from '../fixtures/d498-composed-acquisition.mjs';
 
 const token = account => 'e30.' + Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: account } })).toString('base64url') + '.fixture';
 const accountA = 'fixture-a', accountB = 'fixture-b';
@@ -28,6 +29,9 @@ function usagePayloads(now) {
 
 function serveUsage(req, res, seen, payloads) {
     seen.push({ method: req.method, path: req.url, key: req.headers.authorization });
+    if (req.url === '/wham/usage' && payloads.codexDenied) {
+        res.writeHead(401); res.end('{}'); return;
+    }
     switch (req.url) {
         case '/redirect': res.writeHead(302, { location: '/usages' }); res.end(); return;
         case '/oversize': res.end('x'.repeat(maxBytes + 1)); return;
@@ -212,4 +216,5 @@ it('D498 disposable qualification: native credential counterexample and controll
     const f = await fixture(t);
     await verifyNativeAuthority(f);
     await verifyUsageProtocols(f);
+    await verifyComposedAcquisition(f);
 });
