@@ -154,11 +154,11 @@ import {
   safeInteractiveDiagnosticPath,
   validateDiagnostics,
   type BifrostDiagnostic,
-  type InspectDiagnosticsReport,
+  type InspectReport,
   type ValidateDiagnosticsReport,
 } from "./diagnostics.ts";
 import type { EconomicDiagnostic, EconomicSnapshot, ReservePolicy } from "./economic-signals.ts";
-import { assessDimoutRule } from "./modules/dimout/projection.ts";
+import { inspectDimoutFields } from "./modules/dimout/diagnostics.ts";
 import { effectiveWindowStamp, isRuntimeEconomicSource, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
 import { reconcileComposedEconomics } from "./economic-composition.ts";
 import type { DimoutPolicy } from "./modules/dimout/configuration.ts";
@@ -190,7 +190,6 @@ import { getCostReportData } from "./cost-report.ts";
 import { formatCostText, showCostView } from "./ui/cost-view.ts";
 import { showInspectView } from "./ui/inspect-view.ts";
 import { dimoutRuleLine } from "./ui/dimout-diagnostics.ts";
-import { allowanceScopeReason } from "./runtime-allowance-composition.ts";
 
 // ── Mutable state shared across commands ────────────────────
 
@@ -3764,16 +3763,7 @@ function dimoutInspectLines(value?: EconomicInspectEvidence["dimout"]): string[]
 }
 
 export function dimoutInspectFields(dimout: DimoutPolicy | undefined, state: BifrostState, now: number, diagnostics: readonly EconomicDiagnostic[]): Pick<EconomicInspectEvidence, "dimout"> {
-  if (!dimout) return {};
-  const policy = state.economicPolicy, snapshot = state.economicSnapshot;
-  const rules = dimout.enabled && policy && snapshot ? Object.entries(dimout.tiers).map(([tier, rule]) => {
-    const fact = assessDimoutRule({ policy, snapshot, now }, rule);
-    const acquisitionReason = allowanceScopeReason(diagnostics, rule.scopeRef);
-    return { tier, scopeRef: rule.scopeRef, state: fact.state, reason: fact.reason,
-      ...(acquisitionReason ? { acquisitionReason } : {}), windowIds: fact.windowIds,
-      triggeringWindowIds: fact.pressured.map(({ fact }) => fact.window.id) };
-  }) : undefined;
-  return { dimout: { enabled: dimout.enabled, tierCount: Object.keys(dimout.tiers).length, mode: dimout.mode, modeSource: dimout.modeSource, ...(rules ? { rules } : {}) } };
+  return inspectDimoutFields(dimout, state.economicPolicy, state.economicSnapshot, now, diagnostics);
 }
 
 function inspectEconomicEvidence(state: BifrostState, now = Date.now()): EconomicInspectEvidence {
@@ -3933,11 +3923,7 @@ function classifierStatusFacts(state: BifrostState, ctx: ExtensionContext): Clas
 function renderDiagnosticLines(
   report:
     | ValidateDiagnosticsReport
-    | (InspectDiagnosticsReport & {
-        economics?: EconomicInspectEvidence;
-        reliabilityV2?: ReliabilityV2InspectEvidence;
-        affinity?: AffinityInspectEvidence;
-      }),
+    | InspectReport,
 ): string[] {
   const lines = [
     report.kind === "validation"

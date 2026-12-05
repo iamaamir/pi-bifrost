@@ -1,20 +1,13 @@
 import { safeInteractiveDiagnosticPath } from "../diagnostics.ts";
 import type {
   InspectDiagnosticsReport,
-  AffinityInspectEvidence,
-  EconomicInspectEvidence,
-  ReliabilityV2InspectEvidence,
+  InspectReport,
 } from "../diagnostics.ts";
 import type { ExpandableRow } from "./expandable-rows.ts";
 import { jsonTreeRow } from "./json-tree.ts";
 import { dimoutRuleLine } from "./dimout-diagnostics.ts";
 
-export type InspectReport = InspectDiagnosticsReport & {
-  economics?: EconomicInspectEvidence;
-  reliabilityV2?: ReliabilityV2InspectEvidence;
-  affinity?: AffinityInspectEvidence;
-  modelPoolSource?: "configured" | "session_catalog_in_memory";
-};
+export type { InspectReport } from "../diagnostics.ts";
 
 export function warningRows(report: InspectDiagnosticsReport): ExpandableRow[] {
   const warnings: ExpandableRow[] = report.diagnostics

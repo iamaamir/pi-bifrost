@@ -1,3 +1,4 @@
+import { unavailable, type Evidence } from "./modules/diagnostics/report.ts";
 import { resolveStoragePath, readJsonFile, writeJsonFile } from "./storage.ts";
 import { acquireReliabilitySourceFenceSync, releaseReliabilitySourceFence, reliabilitySourceFenceOwned, ReliabilitySourceFenceError } from "./reliability-v1-fence.ts";
 import { isNormalizedFailureObservation, type FailureObservation } from "./failure-observations.ts";
@@ -353,4 +354,10 @@ export function saveReliability(path: string, state: ReliabilityState): boolean 
       catch { console.error("[bifrost] reliability source lock ownership changed; the lock was left untouched."); }
     }
   }
+}
+
+export function modelV1Evidence(view: ReliabilityState, config: ReliabilityConfig | undefined, key: string, now: number): Evidence {
+  if ((view.models[key]?.failures?.length ?? 0) > 4096) return unavailable("model_v1", "input_limit");
+  const circuit = getCircuitState(view, key, now, config);
+  return { source: "model_v1", status: "available", facts: { paused: circuit.open, trialActive: circuit.trialActive, halfOpen: circuit.halfOpen, recentFailures: circuit.recentFailures } };
 }

@@ -1,3 +1,4 @@
+import type { Evidence } from "./modules/diagnostics/report.ts";
 /** Pure experimental reliability transitions. No filesystem or Pi runtime wiring. */
 
 import { isNormalizedFailureObservation, type CategoryEvidence, type FailureCategory, type FailureObservation, type FailureSource } from "./failure-observations.ts";
@@ -1283,4 +1284,12 @@ export function abandonReliabilityV2Dispatch(
   }, checked.config);
   if (cancelled.status !== "settled") return cancelled;
   return { ...cancelled, status: "abandoned" };
+}
+
+export function modelV2Evidence(snapshot: Readonly<ReliabilityV2State>, key: string, now: number): Evidence {
+  const scope = snapshot.scopes[modelScopeKey(key)];
+  return { source: "model_v2", status: "available", facts: { revision: snapshot.revision,
+    paused: (scope?.openUntil ?? 0) > now,
+    trialActive: !!scope?.lease && scope.lease.generation === scope.generation && scope.lease.expiresAt > now,
+    ...(scope?.openUntil === undefined ? {} : { openUntil: scope.openUntil }) } };
 }

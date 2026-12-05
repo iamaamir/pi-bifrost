@@ -1,3 +1,4 @@
+import type { Evidence } from "./modules/diagnostics/report.ts";
 export type AffinityTargetOrigin =
   | "automatic"
   | "explicit_tier"
@@ -199,4 +200,9 @@ export function observeAffinity(input: AffinityObservationInput): AffinityObserv
     baseStrategyComparison,
     ...(snapshot.includeSameProvider ? { sameProviderCandidateAvailable } : {}),
   });
+}
+
+export function affinityEvidence(mode: string, source: string): Evidence {
+  return { source: "affinity", status: mode === "off" ? "disabled" : "partial",
+    ...(mode === "off" ? {} : { reason: "anchor_not_collected" }), facts: { mode, modeSource: source } };
 }

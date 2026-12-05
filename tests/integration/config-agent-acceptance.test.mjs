@@ -32,6 +32,8 @@ let recoveryPhase = 0;
 let recoveryReports = [];
 let recoverySourcePath;
 let sourceAtStale;
+let diagnosticReports = [];
+let diagnosticSchema;
 
 const PATCH = {
   schemaVersion: 2,
@@ -169,6 +171,15 @@ function scriptedConfigResponse(response, messages, text) {
 // The scripted model: turn 1 checks, turn 2 previews representative prompts,
 // turn 3 copies the check digests into apply, and turn 4 ends with plain text.
 // The preview path is offline and must not trigger any provider request.
+function scriptedDiagnosticResponse(response, payload) {
+  diagnosticSchema = payload.tools?.find(tool => tool.function?.name === "bifrost_diagnostics")?.function;
+  const last = payload.messages?.at(-1);
+  if (last?.role === "tool" && typeof last.content === "string") diagnosticReports.push(JSON.parse(last.content));
+  const calls = [{ subject: "summary" }, { subject: "reliability", provider: "fake", model: "agentconfig" }, { subject: "classifier" }, { subject: "affinity" }, { subject: "inventory" }, { subject: "history" }, { subject: "economics", tier: "general" }];
+  const next = calls[diagnosticReports.length];
+  return next ? toolCallSse(response, "bifrost_diagnostics", next) : textSse(response, "diagnostics complete");
+}
+
 function startFakeProvider() {
   requests = [];
   probeRequests = 0;
@@ -188,6 +199,7 @@ function startFakeProvider() {
       const payload = JSON.parse(body || "{}");
       requests.push({ model: payload.model });
       const text = JSON.stringify(payload.messages ?? []);
+      if (text.includes("e2e-diagnostics-marker")) return scriptedDiagnosticResponse(response, payload);
       if (text.includes("dimout-live-inspect-marker")) return scriptedDimoutInspect(response, payload.messages, text);
       if (text.includes("e2e-config-recover-marker")) return scriptedRecoveryResponse(response, payload.messages);
       return scriptedConfigResponse(response, payload.messages, text);
@@ -383,8 +395,7 @@ async function jsonReport(preview, liveStderr, deadlineMs = 15_000) {
   return JSON.parse(line.slice("[bifrost-json] ".length));
 }
 
-async function assertDimoutInspect(port, model, parentMode = "observe") {
-  const env = fixture(port);
+function configureDimoutFixture(env, parentMode = "observe") {
   const configPath = join(env.work, ".pi", "bifrost.json");
   const now = Date.now();
   writeFileSync(configPath, JSON.stringify({
@@ -404,6 +415,11 @@ async function assertDimoutInspect(port, model, parentMode = "observe") {
   const registry = JSON.parse(readFileSync(modelsPath, "utf8"));
   registry.providers.fake.models.push({ ...registry.providers.fake.models[0], id: "relief" });
   writeFileSync(modelsPath, JSON.stringify(registry));
+}
+
+async function assertDimoutInspect(port, model, parentMode = "observe") {
+  const env = fixture(port);
+  configureDimoutFixture(env, parentMode);
   const rpc = startRpc({ ...env, port, model });
   const start = requests.length;
   try {
@@ -430,6 +446,51 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
   let port;
   before(async () => { port = await startFakeProvider(); });
   after(async () => { await new Promise((resolve) => server?.close(resolve)); });
+
+  it("exposes bounded current diagnostics through the registered Pi tool", async () => {
+    const env = fixture(port);
+    configureDimoutFixture(env);
+    const rpc = startRpc({ ...env, port });
+    const start = requests.length;
+    const configPath = join(env.work, ".pi", "bifrost.json");
+    const before = readFileSync(configPath, "utf8");
+    try {
+      diagnosticReports = [];
+      diagnosticSchema = undefined;
+      await rpc.userTurn("inspect current state e2e-diagnostics-marker");
+      assert.ok(diagnosticSchema?.parameters);
+      assert.equal(diagnosticReports.length, 7);
+      assert.deepEqual(diagnosticReports.map(report => report.subject), ["summary", "reliability", "classifier", "affinity", "inventory", "history", "economics"]);
+      assert.equal(diagnosticReports[0].evidence[0].facts.model, "fake/agentconfig");
+      assert.equal(diagnosticReports[1].provider, "fake");
+      assert.equal(diagnosticReports[1].evidence.find(entry => entry.source === "cached_sign_in")?.status, "unknown");
+      assert.equal(diagnosticReports[4].evidence[0].status, "unavailable");
+      assert.equal(diagnosticReports[5].evidence[0].status, "unknown");
+      assert.equal(diagnosticReports[6].tier, "general");
+      assert.equal(diagnosticReports[6].evidence[0].facts?.state, "pressure");
+      assert.equal(diagnosticReports[6].evidence[0].reason, "pressure_reached");
+      assert.ok(Number.isSafeInteger(diagnosticReports[6].generation));
+      assert.ok(diagnosticReports.every(report => Buffer.byteLength(JSON.stringify(report)) <= 16384));
+      const inspected = await jsonReport(await rpc.prompt("/bifrost inspect --json"), () => rpc.stderr);
+      assert.equal(inspected.kind, "inspection");
+      const rule = inspected.economics.dimout.rules.find(rule => rule.tier === "general");
+      assert.ok(rule, "human inspection must retain the exact-tier Dimout assessment");
+      assert.equal(rule.state, diagnosticReports[6].evidence[0].facts.state);
+      assert.equal(rule.reason, diagnosticReports[6].evidence[0].reason);
+      assert.equal(inspected.classifier.configuredEnabled, diagnosticReports[2].evidence[0].facts.configured);
+      assert.equal(inspected.affinity.mode, diagnosticReports[3].evidence[0].facts.mode);
+      assert.equal(inspected.affinity.source, diagnosticReports[3].evidence[0].facts.modeSource);
+      assert.equal(requests.length - start, 8);
+      assert.equal(readFileSync(configPath, "utf8"), before);
+      assert.equal((await rpc.close()).violations, "");
+      writeEvidence("diagnostics.json", { reports: diagnosticReports, inspected, schemaBytes: Buffer.byteLength(JSON.stringify(diagnosticSchema)), requests: requests.length - start });
+    } finally {
+      await rpc.close();
+      requests.splice(start);
+      rmSync(env.home, { recursive: true, force: true });
+      rmSync(env.work, { recursive: true, force: true });
+    }
+  });
 
   it("exposes the actual hidden Dimout observation to the agent without extra model selection", async () => {
     await assertDimoutInspect(port, "fake/agentconfig");
