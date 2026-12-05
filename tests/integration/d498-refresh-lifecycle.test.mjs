@@ -88,3 +88,17 @@ it('D498 refresh: actual deadline aborts once; uncancellable auth holds capacity
     assert.deepEqual(commits, [{ kind: 'unavailable' }, ok('K')]);
     assert.equal(owner.active, 0);
 });
+
+it('D498 refresh: elapsed deadline rejects completion before timer dispatch', async () => {
+    let now = 1000;
+    const owner = createRefresh(() => now, ['codex']);
+    const commits = [];
+    const result = await owner.demand('codex', true, async signal => {
+        assert.equal(signal.aborted, false);
+        now += 15000;
+        return { kind: 'ok', value: 'late' };
+    }, value => commits.push(value));
+    assert.equal(result, false);
+    assert.deepEqual(commits, [{ kind: 'unavailable' }]);
+    assert.equal(owner.active, 0);
+});
