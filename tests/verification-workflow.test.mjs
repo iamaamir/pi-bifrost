@@ -210,6 +210,15 @@ test("both acceptance jobs run the bounded journey pool at six workers", () => {
   }
 });
 
+test("both acceptance jobs pin the bounded integration test concurrency", () => {
+  for (const name of ["head-acceptance", "acceptance-merge"]) {
+    const block = jobs[name];
+    assert.ok(block, `${name} job must exist`);
+    assert.match(block, /BIFROST_ACCEPTANCE_INTEGRATION_CONCURRENCY: "4"/u,
+      `${name} must use the measured integration file concurrency`);
+  }
+});
+
 test("the proposed-merge base identity comes from the immutable merge commit", () => {
   const block = jobs["acceptance-merge"];
   assert.ok(block, "acceptance-merge job must exist");
