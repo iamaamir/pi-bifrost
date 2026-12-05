@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createActiveAllowanceAcquisition, type ActiveAllowanceResult } from "../modules/allowance-acquisition/pi/acquisition.ts";
 import { configuredModelIds, resolveUsageBinding, usageProviders } from "../modules/allowance-acquisition/pi/providers.ts";
 import { decodeCodexUsage } from "../modules/allowance-acquisition/protocols/codex.ts";
 import { decodeKimiUsage } from "../modules/allowance-acquisition/protocols/kimi.ts";
@@ -59,4 +60,24 @@ it("publishes provider-specific reported windows through Economics without guess
   assert.equal(second.accepted, true);
   assert.equal(assessDimoutRule({ policy, snapshot: second.snapshot, now }, parsed.policy.tiers.kimi!).state, "pressure");
   assert.deepEqual(decodeKimiUsage({ ...kimiPayload, usages: { limit_7d: { used_ratio: 0, reset_time: new Date(reset * 1000).toISOString() } } }, now), []);
+});
+
+it("D498 loss of native binding denies authority rather than retaining fresh facts as malformed metadata", async () => {
+  const provider = usageProviders[0]!;
+  const ctx = { modelRegistry: {
+    find: () => undefined,
+  } } as unknown as ExtensionContext;
+  const owner = createActiveAllowanceAcquisition([provider]);
+  try {
+    const result = await new Promise<ActiveAllowanceResult>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("missing acquisition outcome")), 1000);
+      owner.demand(ctx, { provider, modelIds: ["missing"] }, () => true, (outcome) => {
+        clearTimeout(timer);
+        resolve(outcome);
+      });
+    });
+    assert.deepEqual(result, { kind: "denied", provider: provider.provider });
+  } finally {
+    owner.retire();
+  }
 });

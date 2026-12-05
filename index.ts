@@ -63,7 +63,7 @@ import {
 } from "./routing.ts";
 import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
 import { reconcileComposedEconomics } from "./economic-composition.ts";
-import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence, describeAllowanceScopes, recordAllowanceAttempt, allowanceScopeReason, retireDimoutRuntimeSources } from "./runtime-allowance-composition.ts";
+import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence, describeAllowanceScopes, recordAllowanceAttempt, allowanceScopeReason, retireDimoutRuntimeSources, runtimeAllowanceScopeBlocker } from "./runtime-allowance-composition.ts";
 import { emptyEconomicSnapshot, evaluateReserves, hasHardEconomicAdmission } from "./economic-signals.ts";
 import { effectiveWindowStamp, isRuntimeEconomicSignal, isRuntimeEconomicSource, runtimeAllowanceBinding } from "./modules/economics/immutability.ts";
 import { ReliabilityStore } from "./reliability-store.ts";
@@ -1130,6 +1130,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
 
   const dimoutObservations = createDimoutObservations();
   const allowanceAcquisition = createActiveAllowanceAcquisition(usageProviders);
+  const supportsUsageProvider = (provider: string) => usageProviders.some((item) => item.provider === provider);
   function allowanceBindings(): ActiveAllowanceBinding[] {
     if (!state.dimoutPolicy?.enabled || !state.economicPolicy || !state.economicPolicyValid) return [];
     const pools = new Map<string, string[][]>();
@@ -1137,6 +1138,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       const scope = state.economicPolicy.scopes[rule.scopeRef];
       const models = state.config.models?.[tier];
       if (scope?.kind !== "provider" || !Array.isArray(models)) continue;
+      if (runtimeAllowanceScopeBlocker(state.economicPolicy, rule.scopeRef, supportsUsageProvider)) continue;
       const list = pools.get(scope.provider) ?? [];
       list.push(models);
       pools.set(scope.provider, list);
@@ -1228,8 +1230,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   state.getAllowanceDiagnostics = () => {
     const diagnostics = state.economicDiagnostics ?? [];
     if (!state.economicPolicy || !state.dimoutPolicy?.enabled) return diagnostics;
-    const supported = (provider: string) => usageProviders.some((item) => item.provider === provider);
-    return describeAllowanceScopes(state.economicPolicy, state.dimoutPolicy, diagnostics, supported);
+    return describeAllowanceScopes(state.economicPolicy, state.dimoutPolicy, diagnostics, supportsUsageProvider);
   };
   function assessAllowanceRules(ctx: ExtensionContext): void {
     try {

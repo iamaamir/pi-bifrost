@@ -26,9 +26,10 @@ export function createActiveAllowanceAcquisition(providers: readonly UsageProvid
 
   async function read(ctx: ExtensionContext, binding: ActiveAllowanceBinding, signal: AbortSignal): Promise<UsageReadResult> {
     const auth = await resolveUsageBinding(ctx, binding.provider, binding.modelIds);
-    if (!auth || signal.aborted) return { kind: "invalid" };
+    if (signal.aborted) return { kind: "unavailable" };
+    if (!auth) return { kind: "denied" };
     const headers = binding.provider.requestHeaders(auth.apiKey);
-    if (!headers) return { kind: "invalid" };
+    if (!headers) return { kind: "denied" };
     const requestSignal = ctx.signal ? AbortSignal.any([signal, ctx.signal]) : signal;
     const response = await readUsage(binding.provider.endpoint, binding.provider.origin, headers, requestSignal);
     if (response.kind !== "ok") return response;

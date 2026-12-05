@@ -519,7 +519,8 @@ function verifyDimoutSetup(setup, before) {
   assert.doesNotMatch(setup.preview, /Invalid router snapshot data/i);
   assert.equal(setup.beforeApply, before, "check and preview must not write configuration");
   assert.match(setup.apply, /status: ok[\s\S]*applied: true; reloaded: true; verified: true/);
-  assert.match(setup.inspect, /Loaded: Economics: observe; reserves: not configured; billing: not configured; Dimout: observe \(inherited\)/);
+  const mode = setup.patch.economics.mode;
+  assert.ok(setup.inspect.includes(`Loaded: Economics: ${mode}; reserves: not configured; billing: not configured; Dimout: ${mode} (inherited)`));
   const saved = JSON.parse(setup.afterApply);
   assert.deepEqual(saved, { ...JSON.parse(before), ...setup.patch }, "preserve existing config and omit manual facts or transport overrides");
   assert.equal(readFileSync(setup.path, "utf8"), setup.afterApply, "inspection must not write configuration");
@@ -653,6 +654,34 @@ async function verifyManualFallbackAndRestore(rpc) {
     restoredSaved: JSON.parse(dimoutSetup.afterApply) };
 }
 
+
+async function verifyPolicySetup(rpc) {
+  const automatic = dimoutSetup.patch;
+  const policy = { economics: { ...automatic.economics, mode: "policy" } };
+  const start = await applySetupChange(rpc, policy, 200, "Enable automatic policy mode");
+  const report = await inspectAcquiredSetup(rpc);
+  assert.deepEqual(usageRequests.slice(start), ["/backend-api/wham/usage"]);
+  assert.equal(JSON.parse(dimoutSetup.afterApply).economics.mode, "policy");
+  return report.economics;
+}
+
+async function verifySetupRestart(env, port) {
+  const start = usageRequests.length, generationStart = requests.length;
+  const saved = readFileSync(dimoutSetup.path, "utf8");
+  const rpc = startRpc({ ...env, port, extension: join(env.work, "fixture-extension.ts") });
+  try {
+    const report = await inspectAcquiredSetup(rpc);
+    assert.equal(report.economics.sources.length, 1);
+    assert.deepEqual(usageRequests.slice(start), ["/backend-api/wham/usage"], "restart must acquire fresh evidence, not persist runtime facts");
+    assert.equal(requests.length, generationStart, "restart and inspection must not probe inference");
+    assert.equal(readFileSync(dimoutSetup.path, "utf8"), saved);
+    const closed = await rpc.close();
+    assert.equal(closed.code, 0, rpc.stderr);
+    assert.equal(closed.violations, "");
+    return report.economics;
+  } finally { await rpc.close(); }
+}
+
 async function assertSupportedDimoutSetup(port) {
   const env = fixture(port);
   dimoutSetup = prepareSupportedDimoutSetup(env, port);
@@ -680,14 +709,16 @@ async function assertSupportedDimoutSetup(port) {
       apply: dimoutSetup.apply, inspect: dimoutSetup.inspect,
       before: JSON.parse(before), saved: JSON.parse(dimoutSetup.afterApply), economics: report.economics };
     const recovery = await verifyManualFallbackAndRestore(rpc);
+    const policy = await verifyPolicySetup(rpc);
     assert.equal(probeRequests, probesBefore);
     assert.equal(readFileSync(settingsPath, "utf8"), settingsBefore);
     assert.equal(readFileSync(dimoutSetup.path, "utf8"), dimoutSetup.afterApply);
     const closed = await rpc.close();
     assert.equal(closed.code, 0, rpc.stderr);
     assert.equal(closed.violations, "");
+    const restart = await verifySetupRestart(env, port);
     writeEvidence("d498-supported-setup.json", {
-      ...initial, recovery,
+      ...initial, recovery, policy, restart,
       usageRequests: usageRequests.slice(getStart), generationRequests: requests.slice(start),
     });
   } finally {

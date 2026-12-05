@@ -14,7 +14,8 @@ process.env.HOME = join(scratch, 'home');
 process.env.PI_CODING_AGENT_DIR = agentDir;
 mkdirSync(agentDir, { recursive: true });
 const account = 'fixture-account';
-const token = 'e30.' + Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: account } })).toString('base64url') + '.fixture';
+const tokenFor = accountId => 'e30.' + Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: accountId } })).toString('base64url') + '.fixture';
+const token = tokenFor(account);
 const gets = [], posts = [];
 const realNow = Date.now;
 const realMonotonic = performance.now.bind(performance);
@@ -23,14 +24,14 @@ Date.now = () => realNow() + clockOffset;
 Object.defineProperty(performance, 'now', { configurable: true, value: () => realMonotonic() + clockOffset });
 const reset = Math.floor(Date.now() / 1000) + 3600;
 const weeklyReset = reset + 604800;
-const codexUsage = { used: 10, status: 200, resetAt: reset, fault: undefined, hold: false, heldClosed: false };
+const codexUsage = { account, used: 10, status: 200, resetAt: reset, fault: undefined, hold: false, heldClosed: false, sparse: false };
 const codexPath = '/backend-api/wham/usage';
 const kimiPath = '/coding/v1/usages';
 
 function codexPayload() {
-  return { account_id: account, rate_limit: {
+  return { account_id: codexUsage.account, rate_limit: {
     primary_window: { used_percent: codexUsage.used, limit_window_seconds: 18000, reset_at: codexUsage.resetAt },
-    secondary_window: { used_percent: 10, limit_window_seconds: 604800, reset_at: weeklyReset },
+    ...(codexUsage.sparse ? {} : { secondary_window: { used_percent: 10, limit_window_seconds: 604800, reset_at: weeklyReset } }),
   } };
 }
 function holdResponse(res, partialBody = false) {
@@ -311,6 +312,61 @@ async function verifyObservePolicyAndLifecycle(session, model) {
   assert.equal(posts.at(-1), '/v1/chat/completions');
 }
 
+
+async function verifySparsePeerJourney(session) {
+  codexUsage.sparse = true;
+  codexUsage.used = 90;
+  advance(121_000);
+  const codexReads = countUsage(codexPath), kimiReads = countUsage(kimiPath);
+  const partial = await assertRefresh(session, 'sparse provider update', 'pressure', 'pressure',
+    codexReads + 1, kimiReads + 1);
+  const periods = codexSource(partial).periods;
+  assert.equal(periods.find(period => period.window === '5h')?.applicability, 'current');
+  assert.notEqual(periods.find(period => period.window === 'weekly')?.applicability, 'current',
+    'a sparse reply must not refresh the omitted peer');
+  codexUsage.sparse = false;
+  codexUsage.used = 10;
+  advance(31_000);
+  const restored = await assertRefresh(session, 'restore missing peer', 'healthy', 'pressure',
+    codexReads + 2, kimiReads + 1);
+  assert.equal(codexSource(restored).periods.find(period => period.window === 'weekly')?.applicability, 'current');
+}
+
+async function verifyMixedConsumerJourney(session) {
+  const before = gets.length;
+  await reloadEconomics(economics => { economics.preference = { billingClass: 'subscription' }; });
+  const report = await inspectRules();
+  assert.equal(report.sources.length, 0, 'mixed consumers cannot receive runtime allowance facts');
+  assert.equal(codexAcquisitionReason(report), 'allowance.scope_mixed_consumers');
+  await turn(session, 'mixed consumer remains neutral');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(gets.length, before, 'known mixed-consumer configuration must not request usage');
+  await reloadEconomics(economics => { delete economics.preference; });
+  await waitForRules('healthy', 'pressure');
+}
+
+async function verifyHostReloadBindingJourney(session) {
+  codexUsage.heldClosed = false;
+  codexUsage.hold = true;
+  const heldReads = countUsage(codexPath);
+  advance(121_000);
+  await turn(session, 'held read before native host reload');
+  await waitUntil(() => countUsage(codexPath) === heldReads + 1, 'old account GET started');
+  const nextAccount = 'fixture-replacement';
+  const nextToken = tokenFor(nextAccount);
+  await runtime.setRuntimeApiKey('openai-codex', nextToken);
+  Object.assign(codexUsage, { account: nextAccount, used: 10, hold: false });
+  await session.reload();
+  await waitUntil(() => codexUsage.heldClosed, 'native host reload closes old account connection');
+  await turn(session, 'fresh account after native reload');
+  await waitForRules('healthy', 'pressure');
+  const last = gets.filter(item => item.path === codexPath).at(-1);
+  assert.equal(last.account, nextAccount, 'replacement account must be queried');
+  assert.equal(last.authorization === `Bearer ${nextToken}`, true);
+  await turn(session, 'healthy replacement account has no old pressure');
+  assert.notEqual(posts.at(-1), '/v1/chat/completions');
+}
+
 let session;
 try {
   const model = runtime.getModel('openai-codex', 'gpt-5.1-codex-mini');
@@ -329,11 +385,14 @@ try {
   assert.equal(economics.sources.length, 2);
   await verifyRefreshJourney(session);
   await verifyFailureAndResetJourney(session);
+  await verifySparsePeerJourney(session);
+  await verifyMixedConsumerJourney(session);
   await verifyObservePolicyAndLifecycle(session, model);
+  await verifyHostReloadBindingJourney(session);
   const before = gets.length;
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(gets.length, before, 'no background polling');
-  console.log('D498_NATIVE_ACTIVE two host-auth bindings, healthy/pressure/healthy, denial/recovery, Retry-After, bounded demand, canonical inspect, no inference probe, observe/policy dispatch, pin, held-read disable/re-enable');
+  console.log('D498_NATIVE_ACTIVE two host-auth bindings, healthy/pressure/healthy, denial/recovery, Retry-After, bounded demand, canonical inspect, no inference probe, observe/policy dispatch, pin, held-read disable/re-enable, sparse peers, mixed consumers, native host reload binding');
 } finally {
   try { await session?.dispose(); } finally {
     server.closeAllConnections();
