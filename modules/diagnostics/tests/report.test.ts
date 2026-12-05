@@ -27,3 +27,24 @@ test("report preserves exact requested scope and rejects unsafe reason fields", 
   assert.equal(result.model, "demo");
   assert.equal(result.evidence[0]?.reason, "output_limit");
 });
+
+test("generic report projects only bounded scope and declared evidence fields", () => {
+  const entry = { source: "example", status: "available" as const, facts: { ready: true }, privateData: "/private/secret" };
+  const result = diagnosticReport({ area: "example", target: "demo" }, 100, 2, [entry]);
+  assert.equal(result.area, "example");
+  assert.equal(result.evidence[0]?.facts?.ready, true);
+  assert.equal(JSON.stringify(result).includes("private"), false);
+  const oversized = diagnosticReport({ area: "x".repeat(17000) }, 100, 2, [entry]);
+  assert.equal(oversized.evidence[0]?.reason, "scope_limit");
+  assert.ok(Buffer.byteLength(JSON.stringify(oversized)) <= 16384);
+});
+
+test("report remains bounded when individually valid records exceed the byte limit", () => {
+  const evidence = Array.from({ length: 32 }, () => ({
+    source: "source", status: "available" as const,
+    facts: { first: "x".repeat(256), second: "y".repeat(256) },
+  }));
+  const result = diagnosticReport({ area: "example" }, 100, 2, evidence);
+  assert.equal(result.evidence[0]?.reason, "output_limit");
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 16384);
+});

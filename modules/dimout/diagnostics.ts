@@ -7,7 +7,7 @@ import { allowanceScopeReason } from "../economics/allowance-diagnostics.ts";
 type Rule = DimoutPolicy["tiers"][string];
 
 /** Shared observed facts; this does not grant routing authority. */
-export function inspectDimoutRule(policy: ReservePolicy, snapshot: EconomicSnapshot, tier: string, rule: Rule, now: number, diagnostics: readonly EconomicDiagnostic[]) {
+function inspectDimoutRule(policy: ReservePolicy, snapshot: EconomicSnapshot, tier: string, rule: Rule, now: number, diagnostics: readonly EconomicDiagnostic[]) {
   const fact = assessDimoutRule({ policy, snapshot, now }, rule);
   const acquisitionReason = allowanceScopeReason(diagnostics, rule.scopeRef);
   return { tier, scopeRef: rule.scopeRef, state: fact.state, reason: fact.reason,
