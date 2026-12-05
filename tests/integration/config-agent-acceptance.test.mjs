@@ -471,10 +471,19 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
       assert.equal(diagnosticReports[6].evidence[0].reason, "pressure_reached");
       assert.ok(Number.isSafeInteger(diagnosticReports[6].generation));
       assert.ok(diagnosticReports.every(report => Buffer.byteLength(JSON.stringify(report)) <= 16384));
+      const inspected = await jsonReport(await rpc.prompt("/bifrost inspect --json"), () => rpc.stderr);
+      assert.equal(inspected.kind, "inspection");
+      const rule = inspected.economics.dimout.rules.find(rule => rule.tier === "general");
+      assert.ok(rule, "human inspection must retain the exact-tier Dimout assessment");
+      assert.equal(rule.state, diagnosticReports[6].evidence[0].facts.state);
+      assert.equal(rule.reason, diagnosticReports[6].evidence[0].reason);
+      assert.equal(inspected.classifier.configuredEnabled, diagnosticReports[2].evidence[0].facts.configured);
+      assert.equal(inspected.affinity.mode, diagnosticReports[3].evidence[0].facts.mode);
+      assert.equal(inspected.affinity.source, diagnosticReports[3].evidence[0].facts.modeSource);
       assert.equal(requests.length - start, 8);
       assert.equal(readFileSync(configPath, "utf8"), before);
       assert.equal((await rpc.close()).violations, "");
-      writeEvidence("diagnostics.json", { reports: diagnosticReports, schemaBytes: Buffer.byteLength(JSON.stringify(diagnosticSchema)), requests: requests.length - start });
+      writeEvidence("diagnostics.json", { reports: diagnosticReports, inspected, schemaBytes: Buffer.byteLength(JSON.stringify(diagnosticSchema)), requests: requests.length - start });
     } finally {
       await rpc.close();
       requests.splice(start);
