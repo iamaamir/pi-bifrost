@@ -4,10 +4,15 @@ import { Type } from "@earendil-works/pi-ai";
 import type { BifrostState } from "../../../commands.ts";
 import { isBifrostAuto } from "../../../virtual-model.ts";
 import { resolvePiAffinityMode } from "../../../affinity.ts";
-import { getCircuitState } from "../../../reliability.ts";
-import { modelScopeKey } from "../../../reliability-v2.ts";
+import { authorityEvidence, classifierEvidence, affinityEvidence, modelV1Evidence, modelV2Evidence, providerEvidence } from "../../diagnostics/current-state.ts";
+import { providerCooldownView } from "../../../provider-cooldowns.ts";
 import { inspectDimoutRule } from "../../diagnostics/dimout.ts";
 import { diagnosticReport, identifier, parseRequest, subjects, unavailable, type Evidence, type Request } from "../../../modules/diagnostics/report.ts";
+
+type DiagnosticState = Pick<BifrostState, "enabled" | "pinned" | "config" | "configGeneration" | "bootstrapModelsInMemory" |
+  "legacyClassifierEnabled" | "classifierRuntimeStateIssue" | "reliabilityV2Store" | "reliabilityV2ConfigValid" |
+  "reliabilityStore" | "providerCooldownStore" | "economicPolicy" | "economicSnapshot" | "dimoutPolicy" |
+  "economicPolicyValid" | "economicDiagnostics" | "isBootstrapSelectionActive">;
 
 type Peeks = {
   signInEntry(ctx: ExtensionContext): { readonly at: number; readonly generation: number; readonly excluded: ReadonlySet<string> } | undefined;
@@ -15,63 +20,63 @@ type Peeks = {
   classifierSession(ctx: ExtensionContext): { readonly sessionId?: string; readonly controller: { readonly signal: AbortSignal }; readonly override?: boolean } | undefined;
 };
 
-function exclusion(state: BifrostState, ctx: ExtensionContext, provider: string, now: number, peeks: Peeks): Evidence {
+function exclusion(state: DiagnosticState, ctx: ExtensionContext, provider: string, now: number, peeks: Peeks): Evidence {
   const entry = peeks.signInEntry(ctx);
-  const current = !state.bootstrapModelsInMemory && state.config.signInEligibility === "exclude"
-    && entry?.generation === (state.configGeneration ?? 0) && now - entry.at < peeks.signInTtlMs;
+  const current = !state.bootstrapModelsInMemory && !state.isBootstrapSelectionActive?.(ctx) && state.config.signInEligibility === "exclude"
+    && entry?.generation === (state.configGeneration ?? 0) && now >= entry.at && now - entry.at < peeks.signInTtlMs;
   return current && entry.excluded.has(provider)
     ? { source: "cached_sign_in", status: "available", facts: { excluded: true, checkedAt: entry.at } }
     : { source: "cached_sign_in", status: "unknown" };
 }
 
-function classifier(state: BifrostState, ctx: ExtensionContext, peeks: Peeks): Evidence {
+function classifier(state: DiagnosticState, ctx: ExtensionContext, peeks: Peeks): Evidence {
   const session = peeks.classifierSession(ctx);
   const configured = state.config.classifier?.enabled !== false;
-  if (!session || session.controller.signal.aborted || session.sessionId !== ctx.sessionManager.getSessionId()) {
-    return { source: "classifier", status: "partial", facts: { configured } };
+  if (!session || session.controller.signal.aborted || !session.sessionId || session.sessionId !== ctx.sessionManager.getSessionId()) {
+    return classifierEvidence(configured);
   }
   const effective = resolveClassifierEnablement(configured, state.legacyClassifierEnabled, session.override, state.classifierRuntimeStateIssue);
-  return { source: "classifier", status: "partial", reason: "backend_not_observed", facts: { configured, enabled: effective.enabled, enablementSource: effective.source } };
+  return classifierEvidence(configured, effective);
 }
 
-function authority(state: BifrostState, ctx: ExtensionContext): Evidence {
-  const model = ctx.model;
-  return { source: "runtime", status: model ? "available" : "partial", facts: {
-    enabled: state.enabled, pinned: state.pinned,
-    mode: !state.enabled ? "off" : state.pinned ? "pinned" : isBifrostAuto(model) ? "auto" : model ? "physical" : "unknown",
-    ...(identifier(model?.provider) && identifier(model?.id) && identifier(model.provider + "/" + model.id) ? { model: model.provider + "/" + model.id } : {}),
-  } };
+function authority(state: DiagnosticState, ctx: ExtensionContext): Evidence {
+  return authorityEvidence(state.enabled, state.pinned, isBifrostAuto(ctx.model), ctx.model);
 }
 
-function modelCircuit(state: BifrostState, key: string, now: number): Evidence {
-  const source = state.config.reliability?.stateVersion === 2 ? "model_v2" : "model_v1";
+function modelCircuit(state: DiagnosticState, key: string, now: number): Evidence {
   try {
-    if (source === "model_v2") {
-      if (!state.reliabilityV2Store || state.reliabilityV2ConfigValid === false) return unavailable(source);
-      const snapshot = state.reliabilityV2Store.readSnapshot();
-      const scope = snapshot.scopes[modelScopeKey(key)];
-      return { source, status: "available", facts: { revision: snapshot.revision,
-        paused: (scope?.openUntil ?? 0) > now,
-        trialActive: !!scope?.lease && scope.lease.generation === scope.generation && scope.lease.expiresAt > now,
-        ...(scope?.openUntil === undefined ? {} : { openUntil: scope.openUntil }) } };
-    }
-    const view = state.reliabilityStore.getState();
-    if ((view.models[key]?.failures?.length ?? 0) > 4096) return unavailable(source, "input_limit");
-    const circuit = getCircuitState(view, key, now, state.config.reliability);
-    return { source, status: "available", facts: { paused: circuit.open, trialActive: circuit.trialActive, halfOpen: circuit.halfOpen, recentFailures: circuit.recentFailures } };
-  } catch { return unavailable(source); }
+    return modelV1Evidence(state.reliabilityStore.getState(), state.config.reliability, key, now);
+  } catch { return unavailable("model_v1"); }
 }
 
-function providerCircuit(state: BifrostState, provider: string, now: number): Evidence {
+function providerCircuit(state: DiagnosticState, provider: string, now: number): Evidence {
   try {
     if (!state.providerCooldownStore) return unavailable("provider_cooldown");
-    const view = state.providerCooldownStore.read(provider, state.config.reliability?.cooldownOnAllowanceExhausted !== false && state.config.reliability?.allowanceCooldownScope !== "model", now);
-    return { source: "provider_cooldown", status: "available", facts: { paused: view.openUntil !== undefined, trialActive: view.trialActive, recoveryPending: view.recoveryPending,
-      ...(view.openUntil === undefined ? {} : { openUntil: view.openUntil }) } };
+    return providerEvidence(state.providerCooldownStore.read(provider, usagePause(state), now));
   } catch { return unavailable("provider_cooldown"); }
 }
 
-function economics(state: BifrostState, tier: string, now: number): Evidence {
+function usagePause(state: DiagnosticState): boolean {
+  return state.config.reliability?.cooldownOnAllowanceExhausted !== false && state.config.reliability?.allowanceCooldownScope !== "model";
+}
+
+function v2Circuits(state: DiagnosticState, provider: string, model: string, now: number, signal?: AbortSignal): Evidence[] {
+  const store = state.reliabilityV2Store;
+  if (!store || state.reliabilityV2ConfigValid === false) return [unavailable("model_v2"), providerCircuit(state, provider, now)];
+  let snapshot;
+  try { snapshot = store.readSnapshot(); }
+  catch {
+    return [unavailable("model_v2"), state.providerCooldownStore?.store === store ? unavailable("provider_cooldown") : providerCircuit(state, provider, now)];
+  }
+  const evidence = [modelV2Evidence(snapshot, provider + "/" + model, now)];
+  if (signal?.aborted) return evidence;
+  if (state.providerCooldownStore?.store !== store) return [...evidence, providerCircuit(state, provider, now)];
+  try { evidence.push(providerEvidence(providerCooldownView(snapshot, provider, usagePause(state), now))); }
+  catch { evidence.push(unavailable("provider_cooldown")); }
+  return evidence;
+}
+
+function economics(state: DiagnosticState, tier: string, now: number): Evidence {
   const source = "economics";
   const { economicPolicy: policy, economicSnapshot: snapshot, dimoutPolicy: dimout } = state;
   if (state.economicPolicyValid === false) return unavailable(source, "invalid_policy");
@@ -88,20 +93,22 @@ function economics(state: BifrostState, tier: string, now: number): Evidence {
       ...(acquisition && identifier(acquisition) ? { acquisition } : {}) } };
 }
 
-function collect(state: BifrostState, ctx: ExtensionContext, request: Request, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {
+function collect(state: DiagnosticState, ctx: ExtensionContext, request: Request, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {
   switch (request.subject) {
     case "summary": return [authority(state, ctx)];
     case "classifier": return [classifier(state, ctx, peeks)];
     case "economics": return [economics(state, request.tier!, now)];
     case "affinity": {
       const mode = resolvePiAffinityMode(state.config.affinity?.mode, isBifrostAuto(ctx.model) && state.enabled && !state.pinned ? "auto" : "physical");
-      return [{ source: "affinity", status: mode.mode === "off" ? "disabled" : "partial", reason: "anchor_not_collected", facts: { mode: mode.mode, modeSource: mode.source } }];
+      return [affinityEvidence(mode.mode, mode.source)];
     }
     case "inventory": return [unavailable("inventory", "bounded_host_read_unavailable")];
     case "history": return [{ source: "history", status: "unknown", reason: "historical_cause_not_retained" }];
     case "reliability": {
       if (state.config.reliability?.enabled === false) return [{ source: "reliability", status: "disabled" }];
       const evidence = [exclusion(state, ctx, request.provider!, now, peeks)];
+      if (signal?.aborted) return evidence;
+      if (request.model && state.config.reliability?.stateVersion === 2) return [...evidence, ...v2Circuits(state, request.provider!, request.model, now, signal)];
       if (request.model) evidence.push(modelCircuit(state, request.provider + "/" + request.model, now));
       if (!signal?.aborted) evidence.push(providerCircuit(state, request.provider!, now));
       return evidence;
@@ -109,7 +116,7 @@ function collect(state: BifrostState, ctx: ExtensionContext, request: Request, n
   }
 }
 
-export function createDiagnosticsTool(state: BifrostState, peeks: Peeks) {
+export function createDiagnosticsTool(state: DiagnosticState, peeks: Peeks) {
   return {
     name: "bifrost_diagnostics", label: "Bifrost diagnostics",
     description: "Read current Bifrost evidence without changing routing or configuration. Use one subject; reliability needs provider and optional model ID, economics needs tier. Unknown or unavailable facts do not prove eligibility. Use bifrost_config for configuration changes.",
