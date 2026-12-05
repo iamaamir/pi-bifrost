@@ -417,3 +417,24 @@ it("D498 retires only the registered source and its ordering state", () => {
   assert.deepEqual(next.snapshot.signals.find((item) => item.sourceId === "peer"), live.signals.find((item) => item.sourceId === "peer"));
   assert.deepEqual(next.snapshot.watermarks.filter((item) => item.sourceId === "api"), manual.watermarks);
 });
+
+it("D498 retires registered ordering-only state without withdrawing authored evidence", () => {
+  const f = sparseFixture();
+  const manual = publishEconomicObservation(emptyEconomicSnapshot(), f.current, signal()).snapshot;
+  const report = { id: "5h", remaining: 0.1, resetsAt: 200_000 };
+  const first = publishReportedAllowance(manual, f.current, f.source, [report], 1000);
+  assert.equal(first.accepted, true);
+  // A snapshot may validly retain watermarks without a corresponding signal.
+  const orderingOnly = { ...first.snapshot, signals: manual.signals };
+  assert.equal(validateEconomicEvidenceSnapshot(orderingOnly, f.current, 1001).valid, true);
+  assert.equal(retireRuntimeEconomicEvidence(orderingOnly, { ...f.source }), orderingOnly);
+  const retired = retireRuntimeEconomicEvidence(orderingOnly, f.source);
+  retireRuntimeEconomicSource(f.source);
+  assert.deepEqual(retired.signals, manual.signals);
+  assert.deepEqual(retired.watermarks, manual.watermarks);
+  const replacement = sparseFixture().source;
+  const current = { ...f.current, sources: [f.current.sources[0]!, replacement] };
+  const renewed = publishReportedAllowance(retired, current, replacement, [{ ...report, resetsAt: 300_000 }], 1001);
+  assert.equal(renewed.accepted, true);
+  assert.equal(renewed.snapshot.signals.find(item => item.sourceId === "runtime")?.revision, 1);
+});

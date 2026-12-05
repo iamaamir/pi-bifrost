@@ -470,9 +470,14 @@ function prepareDimoutSetup(env) {
     models: [{ ...registry.providers.fake.models[0], id: "relief" }],
   };
   writeFileSync(modelsPath, JSON.stringify(registry));
+  const settingsPath = join(env.home, ".pi", "agent", "settings.json");
+  const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+  writeFileSync(settingsPath, JSON.stringify({ ...settings, enabledModels: ["fake/*", "relief/*"] }));
+  const path = join(env.work, ".pi", "bifrost.json");
+  writeFileSync(path, JSON.stringify({ schemaVersion: 2, ...JSON.parse(readFileSync(path, "utf8")) }));
   return {
     phase: 0,
-    path: join(env.work, ".pi", "bifrost.json"),
+    path,
     patch: {
       models: { general: ["fake/agentconfig", "relief/relief"] },
       economics: {

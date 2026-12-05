@@ -274,16 +274,31 @@ function matchesRuntimeBinding(source: EconomicSource, policy: EconomicEvidenceP
     && (!ids || observation.windows.every((window) => ids.includes(window.id)));
 }
 
+type EvidenceBinding = Pick<EconomicSignal, "sourceId" | "scopeRef">;
+
+function removeRetiredEvidence(snapshot: EconomicSnapshot, matches: (item: EvidenceBinding) => boolean): EconomicSnapshot {
+  const signals = snapshot.signals.filter((signal) => !matches(signal));
+  const watermarks = snapshot.watermarks.filter((item) => !matches(item));
+  if (signals.length === snapshot.signals.length && watermarks.length === snapshot.watermarks.length) return snapshot;
+  return deepFreeze({ revision: snapshot.revision + 1,
+    signals: signals.map(cloneEconomicSignal),
+    watermarks: watermarks.map((item) => ({ ...item })),
+  });
+}
+
+function retireRegisteredEvidence(snapshot: EconomicSnapshot, source: EconomicSource): EconomicSnapshot {
+  if (!isRuntimeEconomicSource(source)) return snapshot;
+  const matches = (item: EvidenceBinding) => item.sourceId === source.id && item.scopeRef === source.scopeRef;
+  const signal = snapshot.signals.find(matches);
+  if (signal && !isRuntimeEconomicSignal(signal)) return snapshot;
+  return removeRetiredEvidence(snapshot, matches);
+}
+
 /** Canonical retirement also drops ordering state; manual/quarantine state is untouched. */
 export function retireRuntimeEconomicEvidence(snapshot: EconomicSnapshot, source?: EconomicSource): EconomicSnapshot {
-  if (source && !isRuntimeEconomicSource(source)) return snapshot;
-  const ids = new Set(snapshot.signals.filter(isRuntimeEconomicSignal)
-    .filter((signal) => !source || signal.sourceId === source.id).map((signal) => signal.sourceId));
-  if (!ids.size) return snapshot;
-  return deepFreeze({ revision: snapshot.revision + 1,
-    signals: snapshot.signals.filter((signal) => !ids.has(signal.sourceId)).map(cloneEconomicSignal),
-    watermarks: snapshot.watermarks.filter((item) => !ids.has(item.sourceId)).map((item) => ({ ...item })),
-  });
+  if (source) return retireRegisteredEvidence(snapshot, source);
+  const ids = new Set(snapshot.signals.filter(isRuntimeEconomicSignal).map((signal) => signal.sourceId));
+  return removeRetiredEvidence(snapshot, (item) => ids.has(item.sourceId));
 }
 
 function conflictStillLatched(watermark: AcceptedEconomicWindowWatermark | undefined, window: AllowanceWindow, observedAt: number): boolean {
