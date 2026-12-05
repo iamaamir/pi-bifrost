@@ -30,10 +30,9 @@ function copyMutableTrees(root, scratch, targetFile) {
   const top = targetFile.split("/")[0];
   const trees = new Set(["tests", ...targetFile.includes("/") ? [top] : []]);
   for (const tree of trees) cpSync(join(root, tree), join(scratch, tree), { recursive: true });
-  for (const entry of readdirSync(root)) {
-    if (trees.has(entry) || entry === top) continue;
-    symlinkSync(join(root, entry), join(scratch, entry));
-  }
+  const excluded = new Set([...trees, top]);
+  const shared = readdirSync(root).filter(entry => !excluded.has(entry));
+  for (const entry of shared) symlinkSync(join(root, entry), join(scratch, entry));
 }
 
 function createScratch(root, targetFile) {
