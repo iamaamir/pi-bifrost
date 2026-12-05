@@ -79,9 +79,13 @@ gate against a fixture and assert its exit code. `check:complexity` is its own
 script; `--repo <path>` points it at another repository and `--target <rev>`
 names the revision to compare against.
 
-`npm run lint` runs Oxlint 1.94.0 with the default rules. It reads source files,
-tests, and scripts. It does not read types. Warnings do not stop CI. Broken
-syntax and a bad configuration stop CI. No rule is set to error.
+`npm run lint` runs Oxlint 1.94.0 with the configured rules. It reads source
+files, tests, and scripts. It does not read types. The `eslint/no-undef` rule
+reports undeclared names in JavaScript (`.js`, `.mjs`, and `.cjs`) as errors.
+Node.js files use the Node.js environment; `docs/site.js` and
+`docs/terminal-demo.js` use the browser environment instead. The other rule
+severities are unchanged. Warnings do not stop CI. Errors, broken syntax,
+and a bad configuration stop CI.
 
 GitHub shows ten annotations for one step. The step summary lists all warnings
 and errors by rule. An annotation is not a review comment. You cannot reply to it.

@@ -26,17 +26,19 @@ function append(current, chunk) {
   return current.length >= MAX_CAPTURE ? current : current + chunk.slice(0, MAX_CAPTURE - current.length);
 }
 
-function createScratch(root, targetFile) {
-  const scratch = mkdtempSync(join(tmpdir(), "bifrost-g08-fault-"));
+function copyMutableTrees(root, scratch, targetFile) {
   const top = targetFile.split("/")[0];
+  const trees = new Set(["tests", ...targetFile.includes("/") ? [top] : []]);
+  for (const tree of trees) cpSync(join(root, tree), join(scratch, tree), { recursive: true });
   for (const entry of readdirSync(root)) {
-    if (entry === "tests" || entry === top) continue;
+    if (trees.has(entry) || entry === top) continue;
     symlinkSync(join(root, entry), join(scratch, entry));
   }
-  cpSync(join(root, "tests"), join(scratch, "tests"), { recursive: true });
-  if (targetFile.includes("/") && top !== "tests") {
-    cpSync(join(root, top), join(scratch, top), { recursive: true });
-  }
+}
+
+function createScratch(root, targetFile) {
+  const scratch = mkdtempSync(join(tmpdir(), "bifrost-g08-fault-"));
+  copyMutableTrees(root, scratch, targetFile);
   mkdirSync(dirname(join(scratch, targetFile)), { recursive: true });
   writeFileSync(join(scratch, targetFile), readFileSync(join(root, targetFile)));
   return scratch;

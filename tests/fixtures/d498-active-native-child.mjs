@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { zstdDecompressSync } from 'node:zlib';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -85,10 +86,14 @@ function serveGeneration(req, res) {
 }
 const server = createServer((req, res) => {
   if (req.method === 'GET') return serveUsage(req, res);
-  let body = '';
-  req.on('data', chunk => { body += chunk; });
+  const chunks = [];
+  req.on('data', chunk => { chunks.push(chunk); });
   req.on('end', () => {
-    postModels.push(JSON.parse(body).model);
+    const bytes = Buffer.concat(chunks);
+    const encoding = req.headers['content-encoding'];
+    assert.ok(encoding === undefined || encoding === 'identity' || encoding === 'zstd');
+    const body = encoding === 'zstd' ? zstdDecompressSync(bytes, { maxOutputLength: 1_048_576 }) : bytes;
+    postModels.push(JSON.parse(body.toString('utf8')).model);
     serveGeneration(req, res);
   });
 });

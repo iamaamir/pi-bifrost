@@ -699,10 +699,13 @@ async function waitForSetup(predicate, message) {
 async function verifySessionReplacement(rpc) {
   const start = usageRequests.length;
   Object.assign(dimoutSetup, { holdUsage: true, heldClosed: 0 });
-  await rpc.request({ type: "new_session" });
-  await waitForSetup(() => usageRequests.length === start + 1, "new session starts one held usage read");
+  const replacement = await rpc.request({ type: "new_session" });
+  assert.equal(replacement.response.data?.cancelled, false, "Pi must actually replace the session");
+  await waitForSetup(() => usageRequests.length > start, "new session starts a held usage read; " + rpc.stderr);
+  assert.equal(usageRequests.length, start + 1, "one held read before replacement");
   dimoutSetup.holdUsage = false;
-  await rpc.request({ type: "new_session" });
+  const next = await rpc.request({ type: "new_session" });
+  assert.equal(next.response.data?.cancelled, false);
   await waitForSetup(() => dimoutSetup.heldClosed === 1, "session replacement closes old usage read");
   const report = await inspectAcquiredSetup(rpc);
   assert.deepEqual(usageRequests.slice(start), Array(2).fill("/backend-api/wham/usage"));
