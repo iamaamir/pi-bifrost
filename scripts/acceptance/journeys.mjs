@@ -567,7 +567,7 @@ export async function runJourneys({ root, artifactDir, options = {} }) {
     if (options.shouldStop?.()) {
       for (const pending of journeys.slice(index)) {
         cases.push({ id: pending.id, requirements: pending.requirements, boundary: pending.boundary, status: "blocked", required: true,
-          attempts: [], exclusions: [], artifacts: [], detail: "Not run after the acceptance runner received an interrupt." });
+          attempts: [], exclusions: [], artifacts: [], detail: options.stopDetail ?? "Not run after the acceptance runner received an interrupt." });
       }
       return { cases };
     }

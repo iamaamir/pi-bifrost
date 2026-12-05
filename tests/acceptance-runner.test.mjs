@@ -499,6 +499,22 @@ describe("acceptance runner boundary", () => {
     assert.deepEqual(cases[0].artifacts, ["acceptance/gates/integration.log", "acceptance/gates/test-integration/network-violations.log"]);
   });
 
+  it("reports an unstarted release gate as blocked without execution evidence", () => {
+    const directory = mkdtempSync(join(tmpdir(), "bifrost-blocked-gate-"));
+    temporary.push(directory);
+    const cases = buildGateEvidenceCases({
+      verification: { gates: [{ id: "unit", script: "test", exitCode: null, blocked: "typecheck failed; see its log." }] },
+      root: directory,
+      artifactDir: join(directory, "acceptance"),
+    });
+    assert.equal(cases[0].status, "blocked");
+    assert.equal(cases[0].required, true);
+    assert.deepEqual(cases[0].attempts, []);
+    assert.deepEqual(cases[0].artifacts, []);
+    assert.match(cases[0].detail, /typecheck failed/u);
+    assert.equal(existsSync(join(directory, "acceptance")), false);
+  });
+
   it("checks required case artifacts and blocks when the real artifact is absent", () => {
     const directory = mkdtempSync(join(tmpdir(), "bifrost-acceptance-artifact-"));
     temporary.push(directory);
