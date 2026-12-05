@@ -1,3 +1,5 @@
 # Diagnostics
 
-The report boundary accepts a single bounded subject and explicit evidence from a host adapter. It has no Pi dependencies, storage or routing authority. The Pi adapter registers `bifrost_diagnostics`; existing human inspect and configuration contracts remain separate. For example `{ "subject": "summary" }` requests current runtime authority, not historical routing reasons. Missing sources remain unavailable or unknown. Run `node --test --experimental-strip-types modules/diagnostics/tests/report.test.ts`. Extend subjects through explicit evidence and test their consumer behavior. #466 defines delivery scope.
+The core composes bounded reports from explicit, domain-owned evidence. It has no subject dispatch, Pi, domain, UI, storage or routing dependency. The Pi adapter owns subject validation and collection; domain owners project their existing facts. Missing sources remain unavailable or unknown. The report is not an eligibility decision. For example, the Pi adapter accepts `{"subject":"summary"}` and supplies current runtime authority evidence. Other consumers may compose their own bounded scopes without modifying the report core.
+
+Verify with `node --test --experimental-strip-types modules/diagnostics/tests/report.test.ts` and `npm run check:arch`. #466 defines the supported source admission and delivery scope.

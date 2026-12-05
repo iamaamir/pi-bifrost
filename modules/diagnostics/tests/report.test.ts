@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { diagnosticReport, parseRequest, unavailable } from "../report.ts";
+import { diagnosticReport, unavailable } from "../report.ts";
+import { parseRequest } from "../../pi/tools/diagnostics-request.ts";
 
 test("diagnostics accepts only bounded exact selectors", () => {
   assert.deepEqual(parseRequest({})?.subject, "summary");

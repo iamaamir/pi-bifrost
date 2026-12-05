@@ -1,3 +1,4 @@
+import { identifier, type Evidence } from "./modules/diagnostics/report.ts";
 import type { ModelSelectSource } from "@earendil-works/pi-coding-agent";
 import { lstatSync, readFileSync } from "node:fs";
 import { resolveStoragePath, readJsonFile, writeJsonFile } from "./storage.ts";
@@ -178,4 +179,19 @@ export function saveRuntimeState(path: string, state: PersistedModeState): boole
     console.error(`[bifrost] failed to save runtime state: ${err}`);
     return false;
   }
+}
+
+export function authorityEvidence(enabled: boolean, pinned: boolean, auto: boolean, model?: { provider: string; id: string }): Evidence {
+  const key = model && model.provider + "/" + model.id;
+  const mode = !enabled ? "off" : pinned ? "pinned" : auto ? "auto" : model ? "physical" : "unknown";
+  const known = identifier(key);
+  return { source: "runtime", status: known ? "available" : "partial",
+    ...(!known ? { reason: "model_identity_unavailable" } : {}),
+    facts: { enabled, pinned, mode, ...(known ? { model: key } : {}) } };
+}
+
+export function classifierEvidence(configured: boolean, effective?: ClassifierEnablement): Evidence {
+  if (!effective) return { source: "classifier", status: "partial", reason: "session_not_observed", facts: { configured } };
+  return { source: "classifier", status: "partial", reason: "backend_not_observed",
+    facts: { configured, enabled: effective.enabled, enablementSource: effective.source } };
 }

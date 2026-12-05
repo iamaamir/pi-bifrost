@@ -33,6 +33,13 @@ module.exports = {
   },
   forbidden: [
     {
+      name: "diagnostics-core-independent",
+      severity: "error",
+      comment: "Generic report composition must not depend on domains or host adapters.",
+      from: { path: "^modules/diagnostics/(?!tests/)" },
+      to: { pathNot: "^modules/diagnostics/(?!tests/)" },
+    },
+    {
       name: "no-circular",
       severity: "error",
       comment:

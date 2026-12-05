@@ -1,3 +1,4 @@
+import type { Evidence } from "./modules/diagnostics/report.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { modelScopeKey, type ReliabilityV2LeaseReference, type ReliabilityV2State } from "./reliability-v2.ts";
 import { ReliabilityV2Store, ReliabilityV2StoreError } from "./reliability-v2-store.ts";
@@ -286,4 +287,9 @@ export function projectProviderCooldownsForRouting(
     };
   }
   return { version: 1, models: projected };
+}
+
+export function providerEvidence(view: ProviderCooldownView): Evidence {
+  return { source: "provider_cooldown", status: "available", facts: { paused: view.openUntil !== undefined, trialActive: view.trialActive, recoveryPending: view.recoveryPending,
+    ...(view.openUntil === undefined ? {} : { openUntil: view.openUntil }) } };
 }

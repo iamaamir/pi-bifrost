@@ -1,4 +1,4 @@
-import { inspectDimoutFields } from "./modules/diagnostics/dimout.ts";
+import { inspectDimoutFields } from "./modules/dimout/diagnostics.ts";
 import { createDiagnosticsTool } from "./modules/pi/tools/diagnostics-tool.ts";
 import { registerBifrostNotices } from "./ui/notice.ts";
 import { createDimoutObservations } from "./runtime-dimout-observation.ts";

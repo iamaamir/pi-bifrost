@@ -158,7 +158,7 @@ import {
   type ValidateDiagnosticsReport,
 } from "./diagnostics.ts";
 import type { EconomicDiagnostic, EconomicSnapshot, ReservePolicy } from "./economic-signals.ts";
-import { inspectDimoutFields } from "./modules/diagnostics/dimout.ts";
+import { inspectDimoutFields } from "./modules/dimout/diagnostics.ts";
 import { effectiveWindowStamp, isRuntimeEconomicSource, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
 import { reconcileComposedEconomics } from "./economic-composition.ts";
 import type { DimoutPolicy } from "./modules/dimout/configuration.ts";

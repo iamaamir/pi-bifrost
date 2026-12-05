@@ -1,13 +1,15 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { resolveClassifierEnablement } from "../../../runtime-state.ts";
+import { authorityEvidence, classifierEvidence, resolveClassifierEnablement } from "../../../runtime-state.ts";
 import { Type } from "@earendil-works/pi-ai";
 import type { BifrostState } from "../../../commands.ts";
 import { isBifrostAuto } from "../../../virtual-model.ts";
-import { resolvePiAffinityMode } from "../../../affinity.ts";
-import { authorityEvidence, classifierEvidence, affinityEvidence, modelV1Evidence, modelV2Evidence, providerEvidence } from "../../diagnostics/current-state.ts";
-import { providerCooldownView } from "../../../provider-cooldowns.ts";
-import { inspectDimoutRule } from "../../diagnostics/dimout.ts";
-import { diagnosticReport, identifier, parseRequest, subjects, unavailable, type Evidence, type Request } from "../../../modules/diagnostics/report.ts";
+import { affinityEvidence, resolvePiAffinityMode } from "../../../affinity.ts";
+import { modelV1Evidence } from "../../../reliability.ts";
+import { modelV2Evidence } from "../../../reliability-v2.ts";
+import { providerCooldownView, providerEvidence } from "../../../provider-cooldowns.ts";
+import { inspectDimoutRule } from "../../dimout/diagnostics.ts";
+import { diagnosticReport, identifier, unavailable, type Evidence } from "../../diagnostics/report.ts";
+import { parseRequest, subjects, type Request } from "./diagnostics-request.ts";
 
 type DiagnosticState = Pick<BifrostState, "enabled" | "pinned" | "config" | "configGeneration" | "bootstrapModelsInMemory" |
   "legacyClassifierEnabled" | "classifierRuntimeStateIssue" | "reliabilityV2Store" | "reliabilityV2ConfigValid" |
@@ -77,6 +79,11 @@ function v2Circuits(state: DiagnosticState, provider: string, model: string, now
   return evidence;
 }
 
+function economicInputWithinBounds(policy: NonNullable<DiagnosticState["economicPolicy"]>, snapshot: NonNullable<DiagnosticState["economicSnapshot"]>, diagnostics: NonNullable<DiagnosticState["economicDiagnostics"]>, scopeRef: string): boolean {
+  return policy.sources.length <= 256 && snapshot.signals.length <= 256 && diagnostics.length <= 256 &&
+    snapshot.signals.every(signal => signal.windows.length <= 32) && (policy.sourceOrder?.[scopeRef]?.length ?? 0) <= 256;
+}
+
 function economics(state: DiagnosticState, tier: string, now: number): Evidence {
   const source = "economics";
   const { economicPolicy: policy, economicSnapshot: snapshot, dimoutPolicy: dimout } = state;
@@ -85,13 +92,27 @@ function economics(state: DiagnosticState, tier: string, now: number): Evidence 
   const rule = Object.hasOwn(dimout.tiers, tier) ? dimout.tiers[tier] : undefined;
   if (!rule || !policy || !snapshot) return unavailable(source, "missing_rule_or_evidence");
   const diagnostics = state.economicDiagnostics ?? [];
-  if (policy.sources.length > 256 || snapshot.signals.length > 256 || diagnostics.length > 256 ||
-      snapshot.signals.some(signal => signal.windows.length > 32) || (policy.sourceOrder?.[rule.scopeRef]?.length ?? 0) > 256) return unavailable(source, "input_limit");
+  if (!economicInputWithinBounds(policy, snapshot, diagnostics, rule.scopeRef)) return unavailable(source, "input_limit");
   const fact = inspectDimoutRule(policy, snapshot, tier, rule, now, diagnostics);
   const acquisition = fact.acquisitionReason;
   return { source, status: fact.state === "incomplete" ? "partial" : "available", reason: fact.reason,
     facts: { state: fact.state, mode: dimout.mode, revision: snapshot.revision, validUntil: fact.validUntil,
       ...(acquisition && identifier(acquisition) ? { acquisition } : {}) } };
+}
+
+function reliability(state: DiagnosticState, ctx: ExtensionContext, request: Request, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {
+  if (state.config.reliability?.enabled === false) return [{ source: "reliability", status: "disabled" }];
+  const evidence = [exclusion(state, ctx, request.provider!, now, peeks)];
+  if (signal?.aborted) return evidence;
+  if (request.model && state.config.reliability?.stateVersion === 2) return [...evidence, ...v2Circuits(state, request.provider!, request.model, now, signal)];
+  if (request.model) evidence.push(modelCircuit(state, request.provider + "/" + request.model, now));
+  if (!signal?.aborted) evidence.push(providerCircuit(state, request.provider!, now));
+  return evidence;
+}
+
+function affinity(state: DiagnosticState, ctx: ExtensionContext): Evidence {
+  const mode = resolvePiAffinityMode(state.config.affinity?.mode, isBifrostAuto(ctx.model) && state.enabled && !state.pinned ? "auto" : "physical");
+  return affinityEvidence(mode.mode, mode.source);
 }
 
 function collect(state: DiagnosticState, ctx: ExtensionContext, request: Request, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {
@@ -100,19 +121,12 @@ function collect(state: DiagnosticState, ctx: ExtensionContext, request: Request
     case "classifier": return [classifier(state, ctx, peeks)];
     case "economics": return [economics(state, request.tier!, now)];
     case "affinity": {
-      const mode = resolvePiAffinityMode(state.config.affinity?.mode, isBifrostAuto(ctx.model) && state.enabled && !state.pinned ? "auto" : "physical");
-      return [affinityEvidence(mode.mode, mode.source)];
+      return [affinity(state, ctx)];
     }
     case "inventory": return [unavailable("inventory", "bounded_host_read_unavailable")];
     case "history": return [{ source: "history", status: "unknown", reason: "historical_cause_not_retained" }];
     case "reliability": {
-      if (state.config.reliability?.enabled === false) return [{ source: "reliability", status: "disabled" }];
-      const evidence = [exclusion(state, ctx, request.provider!, now, peeks)];
-      if (signal?.aborted) return evidence;
-      if (request.model && state.config.reliability?.stateVersion === 2) return [...evidence, ...v2Circuits(state, request.provider!, request.model, now, signal)];
-      if (request.model) evidence.push(modelCircuit(state, request.provider + "/" + request.model, now));
-      if (!signal?.aborted) evidence.push(providerCircuit(state, request.provider!, now));
-      return evidence;
+      return reliability(state, ctx, request, now, peeks, signal);
     }
   }
 }

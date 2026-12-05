@@ -1,8 +1,7 @@
-import type { EconomicInspectEvidence } from "../../diagnostics.ts";
 import type { EconomicDiagnostic, EconomicSnapshot, ReservePolicy } from "../economics/contracts.ts";
-import type { DimoutPolicy } from "../dimout/configuration.ts";
-import { assessDimoutRule } from "../dimout/projection.ts";
-import { allowanceScopeReason } from "../../runtime-allowance-composition.ts";
+import type { DimoutPolicy } from "./configuration.ts";
+import { assessDimoutRule } from "./projection.ts";
+import { allowanceScopeReason } from "../economics/allowance-diagnostics.ts";
 
 type Rule = DimoutPolicy["tiers"][string];
 
@@ -16,7 +15,7 @@ export function inspectDimoutRule(policy: ReservePolicy, snapshot: EconomicSnaps
 }
 
 /** Legacy inspection keeps its existing wire shape and collection contract. */
-export function inspectDimoutFields(dimout: DimoutPolicy | undefined, policy: ReservePolicy | undefined, snapshot: EconomicSnapshot | undefined, now: number, diagnostics: readonly EconomicDiagnostic[]): Pick<EconomicInspectEvidence, "dimout"> {
+export function inspectDimoutFields(dimout: DimoutPolicy | undefined, policy: ReservePolicy | undefined, snapshot: EconomicSnapshot | undefined, now: number, diagnostics: readonly EconomicDiagnostic[]) {
   if (!dimout) return {};
   const rules = dimout.enabled && policy && snapshot ? Object.entries(dimout.tiers).map(([tier, rule]) => {
     const { validUntil: _deadline, ...fields } = inspectDimoutRule(policy, snapshot, tier, rule, now, diagnostics);

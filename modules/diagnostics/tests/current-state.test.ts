@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { authorityEvidence, classifierEvidence, affinityEvidence, modelV1Evidence, modelV2Evidence, providerEvidence } from "../current-state.ts";
+import { authorityEvidence, classifierEvidence } from "../../../runtime-state.ts";
+import { affinityEvidence } from "../../../affinity.ts";
+import { modelV1Evidence } from "../../../reliability.ts";
+import { modelV2Evidence } from "../../../reliability-v2.ts";
+import { providerEvidence } from "../../../provider-cooldowns.ts";
 
 test("structural projections preserve unknowns and do not grant eligibility", () => {
   assert.equal(authorityEvidence(true, false, false).status, "partial");
