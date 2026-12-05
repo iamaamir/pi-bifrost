@@ -3987,23 +3987,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     });
     pi.registerTool({ ...configTool, renderResult: renderConfigAgentResult });
     pi.registerTool(createDiagnosticsTool(state, {
-      exclusion: (ctx, provider, now) => {
-        const entry = signInEligibilityBySession.get(ctx.sessionManager);
-        const current = !state.bootstrapModelsInMemory && state.config.signInEligibility === "exclude"
-          && entry?.generation === (state.configGeneration ?? 0) && now - entry.at < SIGN_IN_ELIGIBILITY_TTL_MS;
-        return current && entry.excluded.has(provider)
-          ? { source: "cached_sign_in", status: "available", facts: { excluded: true, checkedAt: entry.at } }
-          : { source: "cached_sign_in", status: "unknown" };
-      },
-      classifier: (ctx) => {
-        const session = classifierSessions.get(ctx.sessionManager);
-        const configured = state.config.classifier?.enabled !== false;
-        if (!session || session.controller.signal.aborted || session.sessionId !== ctx.sessionManager.getSessionId()) {
-          return { source: "classifier", status: "partial", facts: { configured } };
-        }
-        const effective = resolveClassifierEnablement(configured, state.legacyClassifierEnabled, session.override, state.classifierRuntimeStateIssue);
-        return { source: "classifier", status: "partial", reason: "backend_not_observed", facts: { configured, enabled: effective.enabled, enablementSource: effective.source } };
-      },
+      signInEntry: ctx => signInEligibilityBySession.get(ctx.sessionManager),
+      signInTtlMs: SIGN_IN_ELIGIBILITY_TTL_MS,
+      classifierSession: ctx => classifierSessions.get(ctx.sessionManager),
     }));
 
   }

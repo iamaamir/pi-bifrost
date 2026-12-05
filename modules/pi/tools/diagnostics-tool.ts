@@ -1,4 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { resolveClassifierEnablement } from "../../../runtime-state.ts";
 import { Type } from "@earendil-works/pi-ai";
 import type { BifrostState } from "../../../commands.ts";
 import { isBifrostAuto } from "../../../virtual-model.ts";
@@ -10,9 +11,29 @@ import { allowanceScopeReason } from "../../../runtime-allowance-composition.ts"
 import { diagnosticReport, identifier, parseRequest, subjects, unavailable, type Evidence, type Request } from "../../../modules/diagnostics/report.ts";
 
 type Peeks = {
-  exclusion(ctx: ExtensionContext, provider: string, now: number): Evidence;
-  classifier(ctx: ExtensionContext): Evidence;
+  signInEntry(ctx: ExtensionContext): { readonly at: number; readonly generation: number; readonly excluded: ReadonlySet<string> } | undefined;
+  signInTtlMs: number;
+  classifierSession(ctx: ExtensionContext): { readonly sessionId?: string; readonly controller: { readonly signal: AbortSignal }; readonly override?: boolean } | undefined;
 };
+
+function exclusion(state: BifrostState, ctx: ExtensionContext, provider: string, now: number, peeks: Peeks): Evidence {
+  const entry = peeks.signInEntry(ctx);
+  const current = !state.bootstrapModelsInMemory && state.config.signInEligibility === "exclude"
+    && entry?.generation === (state.configGeneration ?? 0) && now - entry.at < peeks.signInTtlMs;
+  return current && entry.excluded.has(provider)
+    ? { source: "cached_sign_in", status: "available", facts: { excluded: true, checkedAt: entry.at } }
+    : { source: "cached_sign_in", status: "unknown" };
+}
+
+function classifier(state: BifrostState, ctx: ExtensionContext, peeks: Peeks): Evidence {
+  const session = peeks.classifierSession(ctx);
+  const configured = state.config.classifier?.enabled !== false;
+  if (!session || session.controller.signal.aborted || session.sessionId !== ctx.sessionManager.getSessionId()) {
+    return { source: "classifier", status: "partial", facts: { configured } };
+  }
+  const effective = resolveClassifierEnablement(configured, state.legacyClassifierEnabled, session.override, state.classifierRuntimeStateIssue);
+  return { source: "classifier", status: "partial", reason: "backend_not_observed", facts: { configured, enabled: effective.enabled, enablementSource: effective.source } };
+}
 
 function authority(state: BifrostState, ctx: ExtensionContext): Evidence {
   const model = ctx.model;
@@ -71,7 +92,7 @@ function economics(state: BifrostState, tier: string, now: number): Evidence {
 function collect(state: BifrostState, ctx: ExtensionContext, request: Request, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {
   switch (request.subject) {
     case "summary": return [authority(state, ctx)];
-    case "classifier": return [peeks.classifier(ctx)];
+    case "classifier": return [classifier(state, ctx, peeks)];
     case "economics": return [economics(state, request.tier!, now)];
     case "affinity": {
       const mode = resolvePiAffinityMode(state.config.affinity?.mode, isBifrostAuto(ctx.model) && state.enabled && !state.pinned ? "auto" : "physical");
@@ -81,7 +102,7 @@ function collect(state: BifrostState, ctx: ExtensionContext, request: Request, n
     case "history": return [{ source: "history", status: "unknown", reason: "historical_cause_not_retained" }];
     case "reliability": {
       if (state.config.reliability?.enabled === false) return [{ source: "reliability", status: "disabled" }];
-      const evidence = [peeks.exclusion(ctx, request.provider!, now)];
+      const evidence = [exclusion(state, ctx, request.provider!, now, peeks)];
       if (request.model) evidence.push(modelCircuit(state, request.provider + "/" + request.model, now));
       if (!signal?.aborted) evidence.push(providerCircuit(state, request.provider!, now));
       return evidence;
