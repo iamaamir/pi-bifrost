@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createServer } from "node:http";
-import { gateDirectory, gitTruth, installedToolVersions, integrationConcurrency, matchNamedTestEvent, parseArgs, sourceFingerprint, summarizeCases } from "../scripts/acceptance/core.mjs";
-import { buildGateEvidenceCases, NODE_TEST_GATES, nodeTestArgs, runChild, supportingTestCase, terminateProcessGroup, validateProposedMergeManifest, verificationGateEnvironment, writeNodeTestEventsArtifact } from "../scripts/acceptance.mjs";
+import { gateDirectory, gitTruth, installedToolVersions, matchNamedTestEvent, parseArgs, sourceFingerprint, summarizeCases } from "../scripts/acceptance/core.mjs";
+import { buildGateEvidenceCases, runChild, supportingTestCase, terminateProcessGroup, validateProposedMergeManifest, verificationGateEnvironment, writeNodeTestEventsArtifact } from "../scripts/acceptance.mjs";
 import { REQUIRED_GATES } from "../scripts/verify-release.mjs";
 import { fixtureGitEnv, withFixtureEnv } from "./fixtures/git-env.mjs";
 
@@ -334,10 +334,9 @@ describe("acceptance runner boundary", () => {
     const directory = mkdtempSync(join(tmpdir(), "bifrost-acceptance-env-"));
     temporary.push(directory);
     try {
-      const { env, violationPath } = verificationGateEnvironment({ root: process.cwd(), artifactDir: directory, script: "test:integration", sourceEnv: { ...process.env, GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: "/fixture/push.json", GITHUB_TOKEN: "ambient-token-fixture", BIFROST_ACCEPTANCE_INTEGRATION_CONCURRENCY: "4" } });
+      const { env, violationPath } = verificationGateEnvironment({ root: process.cwd(), artifactDir: directory, script: "test:integration", sourceEnv: { ...process.env, GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: "/fixture/push.json", GITHUB_TOKEN: "ambient-token-fixture" } });
       assert.equal(env.GITHUB_EVENT_NAME, "push");
       assert.equal(env.GITHUB_EVENT_PATH, "/fixture/push.json");
-      assert.equal(env.BIFROST_ACCEPTANCE_INTEGRATION_CONCURRENCY, "4");
       assert.equal(env.GITHUB_TOKEN, undefined);
       assert.equal(env.OPENAI_API_KEY, undefined);
       assert.equal(env.HOME, join(directory, "gates", "test-integration", "home"));
@@ -350,26 +349,6 @@ describe("acceptance runner boundary", () => {
       if (previous === undefined) delete process.env.OPENAI_API_KEY;
       else process.env.OPENAI_API_KEY = previous;
     }
-  });
-
-  it("accepts only a bounded integration test concurrency", () => {
-    assert.equal(integrationConcurrency({}), undefined);
-    assert.equal(integrationConcurrency({ BIFROST_ACCEPTANCE_INTEGRATION_CONCURRENCY: "" }), undefined);
-    assert.equal(integrationConcurrency({ BIFROST_ACCEPTANCE_INTEGRATION_CONCURRENCY: "4" }), 4);
-    for (const value of ["0", "7", "four", "2.5"]) {
-      assert.throws(() => integrationConcurrency({ BIFROST_ACCEPTANCE_INTEGRATION_CONCURRENCY: value }), /between 1 and 6/u);
-    }
-  });
-
-  it("passes the bounded concurrency only to the real integration gate argv", () => {
-    const gate = NODE_TEST_GATES.get("test:integration");
-    assert.ok(gate, "the acceptance integration gate must exist");
-    const reporterPath = "/fixture/test-event-reporter.mjs";
-    const args = nodeTestArgs({ gate, reporterPath, concurrency: 4 });
-    assert.equal(args.filter((arg) => arg === "--test-concurrency=4").length, 1);
-    assert.equal(args.at(-1), "tests/integration/*.test.mjs");
-    const defaults = nodeTestArgs({ gate, reporterPath });
-    assert.equal(defaults.some((arg) => arg.startsWith("--test-concurrency=")), false);
   });
 
   it("allows only loopback requests and records an attempted external request", async () => {

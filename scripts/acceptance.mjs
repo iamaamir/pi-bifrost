@@ -5,7 +5,7 @@ import { StringDecoder } from "node:string_decoder";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
-import { gateDirectory, git, gitTruth, installedToolVersions, integrationConcurrency, matchNamedTestEvent, parseArgs, processGroupExists, sourceFingerprint, summarizeCases, terminateProcessGroup, verificationGateEnvironment } from "./acceptance/core.mjs";
+import { gateDirectory, git, gitTruth, installedToolVersions, matchNamedTestEvent, parseArgs, processGroupExists, sourceFingerprint, summarizeCases, terminateProcessGroup, verificationGateEnvironment } from "./acceptance/core.mjs";
 import { exportCiReportIfConfigured } from "./ci-report.mjs";
 export { processGroupExists, terminateProcessGroup, verificationGateEnvironment };
 
@@ -25,13 +25,12 @@ export const NODE_TEST_GATES = new Map([
 
 /** Exact argv for a structured-reporting unit gate; shared with its test so the
  *  suite exercises the executor's real selection rather than a copy of it. */
-export function nodeTestArgs({ gate, reporterPath, concurrency }) {
+export function nodeTestArgs({ gate, reporterPath }) {
   return [
     "--test",
     "--experimental-strip-types",
     `--test-reporter=${reporterPath}`,
     ...(gate.pattern ? [`--test-name-pattern=${gate.pattern}`] : []),
-    ...(concurrency === undefined ? [] : [`--test-concurrency=${concurrency}`]),
     ...gate.paths,
   ];
 }
@@ -332,11 +331,7 @@ async function executeVerificationGate({ root, script, testEvents, artifactDir }
   }
   const reporterPath = join(root, "scripts", "acceptance", "test-event-reporter.mjs");
   let malformedEvent = false;
-  const result = await runChild(process.execPath, nodeTestArgs({
-    gate: testGate,
-    reporterPath,
-    concurrency: script === "test:integration" ? integrationConcurrency(gateEnvironment.env) : undefined,
-  }), {
+  const result = await runChild(process.execPath, nodeTestArgs({ gate: testGate, reporterPath }), {
     cwd: root,
     env: gateEnvironment.env,
     onStdoutLine(line) {

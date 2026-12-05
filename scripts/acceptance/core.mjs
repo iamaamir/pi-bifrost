@@ -218,17 +218,6 @@ export async function terminateProcessGroup(child, {
   return !isGroupAlive(groupId);
 }
 
-/** Bounded file-level concurrency for the real integration `node --test` gate. */
-export function integrationConcurrency(sourceEnv = process.env) {
-  const raw = sourceEnv.BIFROST_ACCEPTANCE_INTEGRATION_CONCURRENCY;
-  if (raw === undefined || raw.trim() === "") return undefined;
-  const count = Number(raw);
-  if (!Number.isInteger(count) || count < 1 || count > 6) {
-    throw new Error(`BIFROST_ACCEPTANCE_INTEGRATION_CONCURRENCY must be an integer between 1 and 6, got ${raw}`);
-  }
-  return count;
-}
-
 export function verificationGateEnvironment({ root, artifactDir, script, sourceEnv = process.env }) {
   const gateRoot = gateDirectory(artifactDir, script);
   const home = join(gateRoot, "home");
@@ -248,9 +237,9 @@ export function verificationGateEnvironment({ root, artifactDir, script, sourceE
     BIFROST_TEST_NETWORK_VIOLATIONS: violationPath,
     NODE_OPTIONS: `--require=${join(root, "scripts", "test-outbound-guard.cjs")}`,
   };
-  // These knobs only vary how many isolated processes the UI and integration
-  // gates start; they cannot weaken the fence or change what is asserted.
-  for (const key of ["TMPDIR", "LANG", "TERM", "GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "BIFROST_UI_SHARDS", "BIFROST_ACCEPTANCE_INTEGRATION_CONCURRENCY"]) {
+  // BIFROST_UI_SHARDS only varies how many isolated capture processes the UI
+  // gate starts; it cannot weaken the fence or change what is asserted.
+  for (const key of ["TMPDIR", "LANG", "TERM", "GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "BIFROST_UI_SHARDS"]) {
     if (sourceEnv[key] !== undefined) env[key] = sourceEnv[key];
   }
   return { env, violationPath };
