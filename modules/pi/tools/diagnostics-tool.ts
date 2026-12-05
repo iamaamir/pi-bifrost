@@ -7,8 +7,8 @@ import { affinityEvidence, resolvePiAffinityMode } from "../../../affinity.ts";
 import { modelV1Evidence } from "../../../reliability.ts";
 import { modelV2Evidence } from "../../../reliability-v2.ts";
 import { providerCooldownView, providerEvidence } from "../../../provider-cooldowns.ts";
-import { inspectDimoutRule } from "../../dimout/diagnostics.ts";
-import { diagnosticReport, identifier, unavailable, type Evidence } from "../../diagnostics/report.ts";
+import { dimoutEvidence } from "../../dimout/diagnostics.ts";
+import { diagnosticReport, unavailable, type Evidence } from "../../diagnostics/report.ts";
 import { parseRequest, subjects, type Request } from "./diagnostics-request.ts";
 
 type DiagnosticState = Pick<BifrostState, "enabled" | "pinned" | "config" | "configGeneration" | "bootstrapModelsInMemory" |
@@ -55,7 +55,8 @@ function modelCircuit(state: DiagnosticState, key: string, now: number): Evidenc
 function providerCircuit(state: DiagnosticState, provider: string, now: number): Evidence {
   try {
     if (!state.providerCooldownStore) return unavailable("provider_cooldown");
-    return providerEvidence(state.providerCooldownStore.read(provider, usagePause(state), now));
+    const snapshot = state.providerCooldownStore.store.readSnapshot();
+    return providerEvidence(providerCooldownView(snapshot, provider, usagePause(state), now), snapshot.revision);
   } catch { return unavailable("provider_cooldown"); }
 }
 
@@ -63,25 +64,30 @@ function usagePause(state: DiagnosticState): boolean {
   return state.config.reliability?.cooldownOnAllowanceExhausted !== false && state.config.reliability?.allowanceCooldownScope !== "model";
 }
 
-function v2Circuits(state: DiagnosticState, provider: string, model: string, now: number, signal?: AbortSignal): Evidence[] {
-  const store = state.reliabilityV2Store;
-  if (!store || state.reliabilityV2ConfigValid === false) return [unavailable("model_v2"), providerCircuit(state, provider, now)];
-  let snapshot;
-  try { snapshot = store.readSnapshot(); }
-  catch {
-    return [unavailable("model_v2"), state.providerCooldownStore?.store === store ? unavailable("provider_cooldown") : providerCircuit(state, provider, now)];
-  }
-  const evidence = [modelV2Evidence(snapshot, provider + "/" + model, now)];
-  if (signal?.aborted) return evidence;
-  if (state.providerCooldownStore?.store !== store) return [...evidence, providerCircuit(state, provider, now)];
-  try { evidence.push(providerEvidence(providerCooldownView(snapshot, provider, usagePause(state), now))); }
-  catch { evidence.push(unavailable("provider_cooldown")); }
-  return evidence;
+function sharedProviderEvidence(state: DiagnosticState, provider: string, now: number, snapshot: ReturnType<NonNullable<DiagnosticState["reliabilityV2Store"]>["readSnapshot"]>): Evidence {
+  try { return providerEvidence(providerCooldownView(snapshot, provider, usagePause(state), now), snapshot.revision); }
+  catch { return unavailable("provider_cooldown"); }
 }
 
-function economicInputWithinBounds(policy: NonNullable<DiagnosticState["economicPolicy"]>, snapshot: NonNullable<DiagnosticState["economicSnapshot"]>, diagnostics: NonNullable<DiagnosticState["economicDiagnostics"]>, scopeRef: string): boolean {
-  return policy.sources.length <= 256 && snapshot.signals.length <= 256 && diagnostics.length <= 256 &&
-    snapshot.signals.every(signal => signal.windows.length <= 32) && (policy.sourceOrder?.[scopeRef]?.length ?? 0) <= 256;
+function providerAfterV2Failure(state: DiagnosticState, provider: string, now: number, signal?: AbortSignal): Evidence {
+  const store = state.reliabilityV2Store;
+  const providerStore = state.providerCooldownStore?.store;
+  if (signal?.aborted || (store && providerStore?.path === store.path)) return unavailable("provider_cooldown");
+  return providerCircuit(state, provider, now);
+}
+
+function v2Circuits(state: DiagnosticState, provider: string, model: string, now: number, signal?: AbortSignal): Evidence[] {
+  const store = state.reliabilityV2Store;
+  if (!store || state.reliabilityV2ConfigValid === false) return [unavailable("model_v2"), providerAfterV2Failure(state, provider, now, signal)];
+  let snapshot;
+  try { snapshot = store.readSnapshot(); }
+  catch { return [unavailable("model_v2"), providerAfterV2Failure(state, provider, now, signal)]; }
+  const evidence = [modelV2Evidence(snapshot, provider + "/" + model, now)];
+  if (signal?.aborted) return evidence;
+  const providerStore = state.providerCooldownStore?.store;
+  if (providerStore === store) return [...evidence, sharedProviderEvidence(state, provider, now, snapshot)];
+  if (providerStore?.path === store.path) return [...evidence, unavailable("provider_cooldown", "store_identity_uncertain")];
+  return [...evidence, providerCircuit(state, provider, now)];
 }
 
 function economics(state: DiagnosticState, tier: string, now: number): Evidence {
@@ -91,13 +97,7 @@ function economics(state: DiagnosticState, tier: string, now: number): Evidence 
   if (!dimout?.enabled) return { source, status: "disabled" };
   const rule = Object.hasOwn(dimout.tiers, tier) ? dimout.tiers[tier] : undefined;
   if (!rule || !policy || !snapshot) return unavailable(source, "missing_rule_or_evidence");
-  const diagnostics = state.economicDiagnostics ?? [];
-  if (!economicInputWithinBounds(policy, snapshot, diagnostics, rule.scopeRef)) return unavailable(source, "input_limit");
-  const fact = inspectDimoutRule(policy, snapshot, tier, rule, now, diagnostics);
-  const acquisition = fact.acquisitionReason;
-  return { source, status: fact.state === "incomplete" ? "partial" : "available", reason: fact.reason,
-    facts: { state: fact.state, mode: dimout.mode, revision: snapshot.revision, validUntil: fact.validUntil,
-      ...(acquisition && identifier(acquisition) ? { acquisition } : {}) } };
+  return dimoutEvidence(dimout, policy, snapshot, tier, rule, now, state.economicDiagnostics ?? []);
 }
 
 function reliability(state: DiagnosticState, ctx: ExtensionContext, request: Request, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {
@@ -141,11 +141,11 @@ export function createDiagnosticsTool(state: DiagnosticState, peeks: Peeks) {
     async execute(_id: string, params: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: ExtensionContext) {
       const request = parseRequest(params);
       if (!request) return { content: [{ type: "text" as const, text: "Invalid diagnostic subject or selectors." }], details: {}, isError: true };
-      const now = Date.now(), generation = state.configGeneration;
+      const now = Date.now(), generation = state.configGeneration ?? 0;
       let evidence: Evidence[];
       try { evidence = signal?.aborted ? [unavailable("request", "cancelled")] : collect(state, ctx, request, now, peeks, signal); }
       catch { evidence = [unavailable("request")]; }
-      if (signal?.aborted || generation !== state.configGeneration) evidence = [unavailable("request", signal?.aborted ? "cancelled" : "scope_changed")];
+      if (signal?.aborted || generation !== (state.configGeneration ?? 0)) evidence = [unavailable("request", signal?.aborted ? "cancelled" : "scope_changed")];
       const report = diagnosticReport(request, now, generation, evidence);
       return { content: [{ type: "text" as const, text: JSON.stringify(report) }], details: report };
     },

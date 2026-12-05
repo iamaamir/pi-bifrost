@@ -175,7 +175,7 @@ function scriptedDiagnosticResponse(response, payload) {
   diagnosticSchema = payload.tools?.find(tool => tool.function?.name === "bifrost_diagnostics")?.function;
   const last = payload.messages?.at(-1);
   if (last?.role === "tool" && typeof last.content === "string") diagnosticReports.push(JSON.parse(last.content));
-  const calls = [{ subject: "summary" }, { subject: "reliability", provider: "fake", model: "agentconfig" }, { subject: "classifier" }, { subject: "affinity" }, { subject: "inventory" }, { subject: "history" }];
+  const calls = [{ subject: "summary" }, { subject: "reliability", provider: "fake", model: "agentconfig" }, { subject: "classifier" }, { subject: "affinity" }, { subject: "inventory" }, { subject: "history" }, { subject: "economics", tier: "general" }];
   const next = calls[diagnosticReports.length];
   return next ? toolCallSse(response, "bifrost_diagnostics", next) : textSse(response, "diagnostics complete");
 }
@@ -395,8 +395,7 @@ async function jsonReport(preview, liveStderr, deadlineMs = 15_000) {
   return JSON.parse(line.slice("[bifrost-json] ".length));
 }
 
-async function assertDimoutInspect(port, model, parentMode = "observe") {
-  const env = fixture(port);
+function configureDimoutFixture(env, parentMode = "observe") {
   const configPath = join(env.work, ".pi", "bifrost.json");
   const now = Date.now();
   writeFileSync(configPath, JSON.stringify({
@@ -416,6 +415,11 @@ async function assertDimoutInspect(port, model, parentMode = "observe") {
   const registry = JSON.parse(readFileSync(modelsPath, "utf8"));
   registry.providers.fake.models.push({ ...registry.providers.fake.models[0], id: "relief" });
   writeFileSync(modelsPath, JSON.stringify(registry));
+}
+
+async function assertDimoutInspect(port, model, parentMode = "observe") {
+  const env = fixture(port);
+  configureDimoutFixture(env, parentMode);
   const rpc = startRpc({ ...env, port, model });
   const start = requests.length;
   try {
@@ -445,6 +449,7 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
 
   it("exposes bounded current diagnostics through the registered Pi tool", async () => {
     const env = fixture(port);
+    configureDimoutFixture(env);
     const rpc = startRpc({ ...env, port });
     const start = requests.length;
     const configPath = join(env.work, ".pi", "bifrost.json");
@@ -454,15 +459,19 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
       diagnosticSchema = undefined;
       await rpc.userTurn("inspect current state e2e-diagnostics-marker");
       assert.ok(diagnosticSchema?.parameters);
-      assert.equal(diagnosticReports.length, 6);
-      assert.deepEqual(diagnosticReports.map(report => report.subject), ["summary", "reliability", "classifier", "affinity", "inventory", "history"]);
+      assert.equal(diagnosticReports.length, 7);
+      assert.deepEqual(diagnosticReports.map(report => report.subject), ["summary", "reliability", "classifier", "affinity", "inventory", "history", "economics"]);
       assert.equal(diagnosticReports[0].evidence[0].facts.model, "fake/agentconfig");
       assert.equal(diagnosticReports[1].provider, "fake");
       assert.equal(diagnosticReports[1].evidence.find(entry => entry.source === "cached_sign_in")?.status, "unknown");
       assert.equal(diagnosticReports[4].evidence[0].status, "unavailable");
       assert.equal(diagnosticReports[5].evidence[0].status, "unknown");
+      assert.equal(diagnosticReports[6].tier, "general");
+      assert.equal(diagnosticReports[6].evidence[0].facts?.state, "pressure");
+      assert.equal(diagnosticReports[6].evidence[0].reason, "pressure_reached");
+      assert.ok(Number.isSafeInteger(diagnosticReports[6].generation));
       assert.ok(diagnosticReports.every(report => Buffer.byteLength(JSON.stringify(report)) <= 16384));
-      assert.equal(requests.length - start, 7);
+      assert.equal(requests.length - start, 8);
       assert.equal(readFileSync(configPath, "utf8"), before);
       assert.equal((await rpc.close()).violations, "");
       writeEvidence("diagnostics.json", { reports: diagnosticReports, schemaBytes: Buffer.byteLength(JSON.stringify(diagnosticSchema)), requests: requests.length - start });

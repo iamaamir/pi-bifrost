@@ -181,9 +181,16 @@ export function saveRuntimeState(path: string, state: PersistedModeState): boole
   }
 }
 
+function diagnosticAuthorityMode(enabled: boolean, pinned: boolean, auto: boolean, hasModel: boolean): string {
+  if (!enabled) return "off";
+  if (pinned) return "pinned";
+  if (auto) return "auto";
+  return hasModel ? "physical" : "unknown";
+}
+
 export function authorityEvidence(enabled: boolean, pinned: boolean, auto: boolean, model?: { provider: string; id: string }): Evidence {
   const key = model && model.provider + "/" + model.id;
-  const mode = !enabled ? "off" : pinned ? "pinned" : auto ? "auto" : model ? "physical" : "unknown";
+  const mode = diagnosticAuthorityMode(enabled, pinned, auto, model !== undefined);
   const known = identifier(key);
   return { source: "runtime", status: known ? "available" : "partial",
     ...(!known ? { reason: "model_identity_unavailable" } : {}),

@@ -289,7 +289,8 @@ export function projectProviderCooldownsForRouting(
   return { version: 1, models: projected };
 }
 
-export function providerEvidence(view: ProviderCooldownView): Evidence {
+export function providerEvidence(view: ProviderCooldownView, revision?: number): Evidence {
   return { source: "provider_cooldown", status: "available", facts: { paused: view.openUntil !== undefined, trialActive: view.trialActive, recoveryPending: view.recoveryPending,
+    ...(revision === undefined ? {} : { revision }),
     ...(view.openUntil === undefined ? {} : { openUntil: view.openUntil }) } };
 }
