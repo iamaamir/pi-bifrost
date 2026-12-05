@@ -68,7 +68,7 @@ import { emptyEconomicSnapshot, evaluateReserves, hasHardEconomicAdmission } fro
 import { effectiveWindowStamp, isRuntimeEconomicSignal, isRuntimeEconomicSource, runtimeAllowanceBinding } from "./modules/economics/immutability.ts";
 import { ReliabilityStore } from "./reliability-store.ts";
 import type { ReliabilityV2Store } from "./reliability-v2-store.ts";
-import { getCircuitState, hasActiveAllowanceCooldown } from "./reliability.ts";
+import { getCircuitState, hasActiveAllowanceCooldown, nativeFailoverEnabled } from "./reliability.ts";
 import { projectReliabilityV2ForRouting } from "./reliability-v2-routing.ts";
 import { projectProviderCooldownsForRouting, type ProviderTrialClaim } from "./provider-cooldowns.ts";
 import { hasExplicit429StatusText, normalizeFailureObservation, providerPauseIntent, runtimeAllowanceEvidence, type ProviderPauseIntent } from "./failure-observations.ts";
@@ -747,7 +747,6 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   const providerTrialSessionRefs = new Set<WeakRef<object>>();
   const providerTrialSessionRefBySession = new WeakMap<object, WeakRef<object>>();
   const autoRouteProofsBySession = new WeakMap<object, AutoRouteProof[]>();
-  const failoverAdvisedTurns = new WeakSet<object>();
   interface AutoBootstrapRecord {
     promise: Promise<boolean>;
     readonly originalConfig: BifrostConfig;
@@ -3075,8 +3074,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     });
   }
 
-  function nativeRetryProof(ctx: ExtensionContext, request: ModelRouteRequest, boundary: AutoUserBoundary, advisory = false): AutoRouteProof | undefined {
-    if (!advisory && state.config.reliability?.failover !== true) return undefined;
+  function nativeRetryProof(ctx: ExtensionContext, request: ModelRouteRequest, boundary: AutoUserBoundary): AutoRouteProof | undefined {
+    if (!nativeFailoverEnabled(state.config.reliability)) return undefined;
     if (request.reason !== "retry" || !request.failed || isVirtualModel(request.failed.model)) return undefined;
     const failedKey = modelKey(request.failed.model);
     const proof = uniqueV1RouteProof(ctx, boundary, failedKey);
@@ -3085,18 +3084,6 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     if (allowanceRetryAttemptBySession.has(ctx.sessionManager)) return undefined;
     const facts = nativeRetryFacts(ctx, request, boundary);
     return facts && provesNativeRetryLineage(facts, proof.attemptedModels) ? proof : undefined;
-  }
-
-  function adviseNativeFailover(ctx: ExtensionContext, request: ModelRouteRequest): void {
-    // Feature discovery only. Never settle, resolve or change retry authority here.
-    try {
-      const boundary = findAutoUserBoundary(ctx, request);
-      if (!boundary || failoverAdvisedTurns.has(boundary.message) || !nativeRetryProof(ctx, request, boundary, true)) return;
-      failoverAdvisedTurns.add(boundary.message);
-      log(ctx, "Bifrost: Automatic retry with another model is disabled by default.\nAsk your agent to enable it in Bifrost.", "warning");
-    } catch {
-      // Advisory inspection or notification failure must not affect Pi's retry.
-    }
   }
 
   async function settleNativeFailure(ctx: ExtensionContext, proof: AutoRouteProof, receipt: AutoDispatchReceipt | undefined): Promise<boolean> {
@@ -3317,7 +3304,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             rejectionCategory = "receipt_invalid";
             throw new Error("Bifrost reliability v2 receipt is no longer valid; the continuation was not sent.");
           }
-          if (request.reason !== "retry" || state.config.reliability?.failover !== true) dispatchReceipt.outcome = undefined;
+          if (request.reason !== "retry" || !nativeFailoverEnabled(state.config.reliability)) dispatchReceipt.outcome = undefined;
         }
       }
 
@@ -3517,11 +3504,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       const route = createVirtualRoute({
         overrides: overrideFor(ctx),
         retryAlternate: async (currentRequest) => {
-          if (state.config.reliability?.enabled === false) return undefined;
-          if (state.config.reliability?.failover !== true) {
-            adviseNativeFailover(ctx, currentRequest);
-            return undefined;
-          }
+          if (!nativeFailoverEnabled(state.config.reliability)) return undefined;
           const boundary = autoBoundary ?? findAutoUserBoundary(ctx, currentRequest);
           const proof = boundary && nativeRetryProof(ctx, currentRequest, boundary);
           if (!boundary || !proof) { if (dispatchReceipt) dispatchReceipt.outcome = undefined; return undefined; }

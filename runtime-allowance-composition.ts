@@ -48,8 +48,8 @@ function matchesRetirement(source: EconomicSource, provider: string | undefined)
 
 function retireEvidence(snapshot: EconomicSnapshot | undefined, sources: readonly EconomicSource[], provider: string | undefined): EconomicSnapshot | undefined {
   if (!snapshot) return undefined;
-  if (provider === undefined) return retireRuntimeEconomicEvidence(snapshot);
-  return sources.reduce((next, source) => retireRuntimeEconomicEvidence(next, source), snapshot);
+  const prior = provider === undefined ? retireRuntimeEconomicEvidence(snapshot) : snapshot;
+  return sources.reduce((next, source) => retireRuntimeEconomicEvidence(next, source), prior);
 }
 
 /** Revoke the current runtime sources and their ordering state, preserving authored facts. */

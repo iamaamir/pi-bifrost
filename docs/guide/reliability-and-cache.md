@@ -38,14 +38,14 @@ Usage and billing pauses last for `cooldownMinutes`, which defaults to 60. Set `
 
 ### Auto recovery options
 
-Bifrost has two separate opt-in recovery settings. Both require Auto routing and enabled reliability.
+Bifrost has two separate recovery settings. Both require Auto routing and enabled reliability.
 
 | Setting | When another model can be selected |
 | --- | --- |
-| `reliability.failover` (default `false`, draft) | Within a Pi-owned retry, when Pi has retries enabled and a retry remains, the failed attempt has no output or side effects, the turn remains unchanged, failure settlement is confirmed, and an eligible alternate exists. Bifrost does not schedule or extend Pi retries. |
+| `reliability.failover` (default `true`) | Within a Pi-owned retry, when Pi has retries enabled and a retry remains, the failed attempt has no output or side effects, the turn remains unchanged, failure settlement is confirmed, and an eligible alternate exists. Bifrost does not schedule or extend Pi retries. |
 | `reliability.retryOnAllowanceExhausted` | Once after Pi retries finish, for an explicit usage or billing rejection that meets the allowance recovery conditions below. |
 
-Both preserve explicit model and tier boundaries and reject changed-model recovery after partial output or tool activity. Native failover excludes models already attempted in the turn and does not stack terminal allowance recovery. Turning native failover off does not disable Pi's own retries or separately enabled terminal allowance recovery. Native failover is not approved for release. See [ADR 0030](../adr/0030-native-auto-failover.md).
+Both preserve explicit model and tier boundaries and reject changed-model recovery after partial output or tool activity. Native failover excludes models already attempted in the turn and does not stack terminal allowance recovery. When native failover is enabled (including when the setting is omitted), a proven native retry stops without another request if no eligible alternate exists. Set `reliability.failover: false` to retain Pi's same-model retry behavior, subject to existing admission checks. This does not disable separately enabled terminal allowance recovery. See [ADR 0030](../adr/0030-native-auto-failover.md).
 
 For terminal allowance recovery, an explicit usage or billing rejection can trigger one attempt on another configured model only when `retryOnAllowanceExhausted` is `true`. The pause applies first. Pi must prove that every failed response was empty and came from the same model. Pi must also omit its earlier failed responses from the next request. The turn must have no tool calls, tool results, queued work, or other activity.
 

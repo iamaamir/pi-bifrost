@@ -19,7 +19,7 @@ import { errorMessage, makeModel, makeRegistry } from "./helpers.ts";
 // The pinned-Pi integration suite separately establishes the host callback shape.
 type NativeProjection = "exact" | "wrongOmission" | "partialOutput" | "compaction" | "toolHistory";
 
-async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<void>, stateVersion: 1 | 2 = 2, projection: NativeProjection = "exact", failureText = "temporary retryable failure", reserveExpiresAt?: number, failover = true) {
+async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<void>, stateVersion: 1 | 2 = 2, projection: NativeProjection = "exact", failureText = "temporary retryable failure", reserveExpiresAt?: number, failover?: boolean) {
   const cwd = mkdtempSync(join(tmpdir(), "bifrost-native-runtime-"));
   const previousCwd = process.cwd();
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -496,30 +496,19 @@ for (const projection of ["wrongOmission", "partialOutput", "compaction", "toolH
 const failoverAdvisory = "Bifrost: Automatic retry with another model is disabled by default.\nAsk your agent to enable it in Bifrost.";
 
 for (const mode of [1, 2] as const) {
-  test(`native V${mode} disabled failover advises once without selecting an alternate`, async () => {
+  test(`native V${mode} disabled failover does not select an alternate or emit the discovery advisory`, async () => {
     await withNativeRetry(async ({ retry, b, setNotify }) => {
       const notices: string[] = [];
       setNotify(message => { notices.push(message); });
       assert.notEqual((await retry()).model, b);
-      assert.equal(notices.filter(message => message === failoverAdvisory).length, 1);
+      assert.equal(notices.filter(message => message === failoverAdvisory).length, 0);
       await retry().catch(() => undefined);
-      assert.equal(notices.filter(message => message === failoverAdvisory).length, 1);
+      assert.equal(notices.filter(message => message === failoverAdvisory).length, 0);
     }, mode, "exact", undefined, undefined, false);
   });
 }
 
-for (const projection of ["wrongOmission", "partialOutput", "compaction", "toolHistory"] as const) {
-  test(`disabled failover does not advise for ${projection}`, async () => {
-    await withNativeRetry(async ({ retry, setNotify }) => {
-      const notices: string[] = [];
-      setNotify(message => { notices.push(message); });
-      await retry().catch(() => undefined);
-      assert.ok(!notices.includes(failoverAdvisory));
-    }, 1, projection, undefined, undefined, false);
-  });
-}
-
-test("enabled native failover does not advise", async () => {
+test("default native failover does not advise", async () => {
   await withNativeRetry(async ({ retry, b, setNotify }) => {
     const notices: string[] = [];
     setNotify(message => { notices.push(message); });

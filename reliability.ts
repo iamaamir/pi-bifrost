@@ -52,11 +52,16 @@ export const DEFAULT_RELIABILITY: Required<Omit<ReliabilityConfig, "path" | "sta
   cooldownOnAllowanceExhausted: true,
   allowanceCooldownScope: "provider",
   retryOnAllowanceExhausted: false,
-  failover: false,
+  failover: true,
   failureThreshold: 3,
   windowMinutes: 5,
   cooldownMinutes: 60,
 };
+
+/** Native model substitution is enabled unless reliability or failover is disabled. */
+export function nativeFailoverEnabled(config?: ReliabilityConfig): boolean {
+  return (config?.enabled ?? DEFAULT_RELIABILITY.enabled) && (config?.failover ?? DEFAULT_RELIABILITY.failover);
+}
 
 export function resolveReliabilityConfig(config?: ReliabilityConfig): Required<Omit<ReliabilityConfig, "path" | "stateVersion" | "observations">> & Pick<ReliabilityConfig, "path"> {
   return {
