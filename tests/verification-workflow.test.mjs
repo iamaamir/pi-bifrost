@@ -17,6 +17,7 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
 const workflow = readFileSync(new URL("../.github/workflows/verification.yml", import.meta.url), "utf8");
+const staticWorkflow = readFileSync(new URL("../.github/workflows/static-analysis.yml", import.meta.url), "utf8");
 const campaignWorkflow = readFileSync(new URL("../.github/workflows/campaign.yml", import.meta.url), "utf8");
 const compatibilityWorkflow = readFileSync(new URL("../.github/workflows/pi-compatibility.yml", import.meta.url), "utf8");
 const ciReportSource = readFileSync(new URL("../scripts/ci-report.mjs", import.meta.url), "utf8");
@@ -99,7 +100,7 @@ test("release-gates requires every PR stage and allows only non-applicable skips
   const block = jobs["release-gates"];
   assert.ok(block, "release-gates job must exist");
   assert.equal(jobCondition(block), "${{ !cancelled() }}");
-  assert.match(block, /^ {4}needs: \[head-acceptance, acceptance-merge, crap-trend, complexity, finalize-report\]$/mu);
+  assert.match(block, /^ {4}needs: \[head-acceptance, acceptance-merge, crap-trend, complexity, static-analysis, finalize-report\]$/mu);
   assert.doesNotMatch(workflow, /evidence-preflight|evidence-rebind|change-evidence\.json|release-evidence\.json/u);
   releaseGateBudget(workflow);
 
@@ -113,8 +114,8 @@ test("release-gates requires every PR stage and allows only non-applicable skips
   const runBlock = block.match(/      - name: Require release stages for this event to succeed\n[\s\S]*?        run: \|\n((?:          .*\n)+)/u)?.[1];
   assert.ok(runBlock, "release-gates must keep its event-aware stage check");
   const script = runBlock.split("\n").filter(Boolean).map((line) => line.slice(10)).join("\n") + "\n";
-  const run = (eventName, merge, report, complexity = "success") => spawnSync("bash", ["-e"], { input: script, encoding: "utf8", env: {
-    ...process.env, GITHUB_EVENT_NAME: eventName, HEAD_RESULT: "success", CRAP_RESULT: "success",
+  const run = (eventName, merge, report, complexity = "success", staticResult = "success", head = "success", crap = "success") => spawnSync("bash", ["-e"], { input: script, encoding: "utf8", env: {
+    ...process.env, GITHUB_EVENT_NAME: eventName, HEAD_RESULT: head, CRAP_RESULT: crap, STATIC_RESULT: staticResult,
     COMPLEXITY_RESULT: complexity, MERGE_RESULT: merge, REPORT_RESULT: report,
   } });
   assert.equal(run("pull_request", "success", "success").status, 0);
@@ -123,6 +124,12 @@ test("release-gates requires every PR stage and allows only non-applicable skips
   assert.notEqual(run("pull_request", "skipped", "success").status, 0, "a skipped proposed-merge check must fail PR release-gates");
   assert.equal(run("push", "skipped", "skipped").status, 0, "merge/report skips are non-applicable on pushes");
   assert.notEqual(run("push", "failure", "skipped").status, 0, "a failed non-applicable stage must still fail");
+
+  assert.notEqual(run("pull_request", "skipped", "success", "failure", "success", "skipped", "skipped").status, 0);
+  assert.notEqual(run("pull_request", "skipped", "success", "success", "failure", "skipped", "skipped").status, 0);
+  assert.notEqual(run("pull_request", "success", "success", "success", "skipped").status, 0);
+  assert.notEqual(run("push", "skipped", "skipped", "success", "cancelled").status, 0);
+  assert.equal(run("schedule", "skipped", "skipped", "success", "skipped").status, 0);
 
   // Seven release gates, checked against both declaring modules.
   assert.deepEqual(requiredGatesFrom(ciReportSource), [
@@ -169,7 +176,7 @@ test("exactly one release-gates job exists per run", () => {
 test("the proposed-merge acceptance runs beside release-gates", () => {
   const block = jobs["acceptance-merge"];
   assert.ok(block, "acceptance-merge job must exist");
-  assert.equal(jobCondition(block), "${{ !cancelled() && github.event_name == 'pull_request' }}");
+  assert.equal(jobCondition(block), "${{ !cancelled() && github.event_name == 'pull_request' && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}");
   assert.match(block, /ref: \$\{\{ github\.sha \}\}/u, "the merge job must check out the immutable event SHA");
   assert.match(block, /BIFROST_PROPOSED_MERGE_SHA: \$\{\{ github\.sha \}\}/u);
   assert.match(block, /BIFROST_PROPOSED_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/u);
@@ -202,6 +209,30 @@ test("the proposed-merge acceptance runs beside release-gates", () => {
     "the merge checkout must not regress to the mutable PR ref");
 });
 
+function assertAdmission(source) {
+  const blocks = jobBlocks(source);
+  for (const id of ["head-acceptance", "acceptance-merge", "crap-trend"]) {
+    assert.match(blocks[id], /^ {4}needs: \[complexity, static-analysis\]$/mu);
+    const expected = id === "acceptance-merge"
+      ? "${{ !cancelled() && github.event_name == 'pull_request' && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}"
+      : "${{ !cancelled() && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}";
+    assert.equal(jobCondition(blocks[id]), expected);
+  }
+}
+
+test("expensive jobs require successful same-run prerequisites", () => {
+  assertAdmission(workflow);
+  assert.match(jobs["static-analysis"], /uses: \.\/\.github\/workflows\/static-analysis\.yml/u);
+  assert.match(staticWorkflow, /^ {2}workflow_call:$/mu);
+  assert.doesNotMatch(staticWorkflow, /^ {2}(pull_request|push):/mu);
+  const fault = workflow.replace("needs: [complexity, static-analysis]", "needs: [complexity]");
+  assert.notEqual(fault, workflow);
+  assert.throws(() => assertAdmission(fault));
+  const bypass = workflow.replace("needs.complexity.result == 'success'", "needs.complexity.result != 'success'");
+  assert.notEqual(bypass, workflow);
+  assert.throws(() => assertAdmission(bypass));
+});
+
 test("the CRAP trend refresh runs beside the gates", () => {
   const block = jobs["crap-trend"];
   assert.ok(block, "crap-trend job must exist");
@@ -214,8 +245,8 @@ test("finalize-report joins the parallel evidence into the candidate report", ()
   const block = jobs["finalize-report"];
   assert.ok(block, "finalize-report job must exist");
   assert.equal(jobCondition(block), "${{ !cancelled() && github.event_name == 'pull_request' }}");
-  assert.match(block, /^ {4}needs: \[head-acceptance, acceptance-merge, crap-trend\]$/mu);
-  assert.match(block, /RELEASE_RESULT: \$\{\{ needs\.head-acceptance\.result == 'success' && needs\.acceptance-merge\.result == 'success' && needs\.crap-trend\.result == 'success' && 'success' \|\| 'failure' \}\}/u);
+  assert.match(block, /^ {4}needs: \[head-acceptance, acceptance-merge, crap-trend, complexity, static-analysis\]$/mu);
+  assert.match(block, /RELEASE_RESULT: \$\{\{ needs\.head-acceptance\.result == 'success' && needs\.acceptance-merge\.result == 'success' && needs\.crap-trend\.result == 'success' && needs\.complexity\.result == 'success' && needs\.static-analysis\.result == 'success' && 'success' \|\| 'failure' \}\}/u);
   assert.match(block, /name: head-report-data-\$\{\{ github\.event\.pull_request\.head\.sha \}\}-run-\$\{\{ github\.run_id \}\}-attempt-\$\{\{ github\.run_attempt \}\}/u);
   assert.match(block, /name: crap-history-\$\{\{ github\.event\.pull_request\.head\.sha \}\}-run-\$\{\{ github\.run_id \}\}-attempt-\$\{\{ github\.run_attempt \}\}/u);
   assert.match(block, /name: acceptance-report-\$\{\{ github\.event\.pull_request\.head\.sha \}\}-run-\$\{\{ github\.run_id \}\}-attempt-\$\{\{ github\.run_attempt \}\}/u);
@@ -231,7 +262,7 @@ test("finalize-report joins the parallel evidence into the candidate report", ()
 });
 
 test("campaign jobs never run on ordinary PR, push, or default manual dispatch", () => {
-  assert.deepEqual(Object.keys(jobs), ["head-acceptance", "acceptance-merge", "crap-trend", "complexity", "finalize-report", "release-gates", "campaign", "pi-compatibility"]);
+  assert.deepEqual(Object.keys(jobs), ["static-analysis", "head-acceptance", "acceptance-merge", "crap-trend", "complexity", "finalize-report", "release-gates", "campaign", "pi-compatibility"]);
   const cases = [
     ["pull_request", {}],
     ["push", {}],
