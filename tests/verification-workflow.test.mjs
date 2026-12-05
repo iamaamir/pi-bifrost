@@ -201,6 +201,15 @@ test("the proposed-merge acceptance runs beside release-gates", () => {
     "the merge checkout must not regress to the mutable PR ref");
 });
 
+test("both acceptance jobs run the bounded journey pool at six workers", () => {
+  for (const name of ["head-acceptance", "acceptance-merge"]) {
+    const block = jobs[name];
+    assert.ok(block, `${name} job must exist`);
+    assert.match(block, /BIFROST_ACCEPTANCE_JOURNEY_WORKERS: "6"/u,
+      `${name} must use the bounded pool width measured for the acceptance tail`);
+  }
+});
+
 test("the proposed-merge base identity comes from the immutable merge commit", () => {
   const block = jobs["acceptance-merge"];
   assert.ok(block, "acceptance-merge job must exist");
