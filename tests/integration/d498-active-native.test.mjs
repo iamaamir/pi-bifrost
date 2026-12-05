@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runControlledFault } from '../fixtures/controlled-source-fault.mjs';
 import { REPO_ROOT, assertNoViolations, fixtureChildEnv, runOwnedNode } from '../fixtures/faux-harness.mjs';
 
 async function verifyNativeJourney(t, transport) {
@@ -44,5 +45,23 @@ it('D498 native active acquisition and refresh recover through real Pi user turn
 for (const transport of ['auto', 'websocket', 'websocket-cached']) {
   it('D498 native allowance acquisition with actual ' + transport + ' transport', { timeout: 150_000 }, async t => {
     await verifyNativeJourney(t, transport);
+  });
+}
+
+for (const [testFile, targetFile, testName, needle, replacement] of [
+  ['tests/allowance-acquisition.test.ts', 'modules/allowance-acquisition/pi/providers.ts',
+    'D498 foreign account response cannot establish allowance evidence',
+    'payload.account_id !== account) return "denied";', 'payload.account_id !== account) return [];'],
+  ['tests/integration/d498-refresh-lifecycle.test.mjs', 'modules/allowance-acquisition/refresh.ts',
+    'D498 refresh: retired unresolved work stays bounded and other providers proceed',
+    'if (slot.retired || slot.completed) return false;', 'if (slot.completed) return false;'],
+]) {
+  it('D498 fault sensitivity: ' + testName, { timeout: 150_000 }, async () => {
+    await runControlledFault({ root: REPO_ROOT, testFile, targetFile, testName, expectedRed: testName,
+      mutation(source) {
+        assert.equal(source.split(needle).length, 2);
+        return source.replace(needle, replacement);
+      },
+    });
   });
 }

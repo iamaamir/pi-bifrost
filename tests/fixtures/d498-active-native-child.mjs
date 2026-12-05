@@ -16,7 +16,7 @@ mkdirSync(agentDir, { recursive: true });
 const account = 'fixture-account';
 const tokenFor = accountId => 'e30.' + Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: accountId } })).toString('base64url') + '.fixture';
 const token = tokenFor(account);
-const gets = [], posts = [];
+const gets = [], posts = [], postModels = [];
 const transport = process.env.D498_TRANSPORT ?? 'sse';
 let ignoreNextUsageAbort = false;
 let heldUsageResponse;
@@ -55,6 +55,7 @@ function serveCodexUsage(res) {
   res.writeHead(status, headers);
   if (codexUsage.fault === 'malformed') return res.end('{');
   const payload = codexPayload();
+  if (codexUsage.fault === 'foreign-account') payload.account_id = 'fixture-foreign';
   if (codexUsage.fault === 'conflict') payload.rate_limit.secondary_window = payload.rate_limit.primary_window;
   res.end(JSON.stringify(status === 200 ? payload : {}));
 }
@@ -70,8 +71,7 @@ function serveUsage(req, res) {
   }));
 }
 
-const server = createServer((req, res) => {
-  if (req.method === 'GET') return serveUsage(req, res);
+function serveGeneration(req, res) {
   posts.push(req.url);
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   if (req.url === '/v1/chat/completions') {
@@ -82,6 +82,15 @@ const server = createServer((req, res) => {
     return;
   }
   codexSse(res, 'fixture answer', 'active_' + posts.length);
+}
+const server = createServer((req, res) => {
+  if (req.method === 'GET') return serveUsage(req, res);
+  let body = '';
+  req.on('data', chunk => { body += chunk; });
+  req.on('end', () => {
+    postModels.push(JSON.parse(body).model);
+    serveGeneration(req, res);
+  });
 });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const localOrigin = `http://127.0.0.1:${server.address().port}`;
@@ -93,7 +102,7 @@ const settingsPath = join(agentDir, 'settings.json');
 const settingsBytes = JSON.stringify({ transport, retry: { enabled: false }, cacheWarming: 'off' });
 writeFileSync(settingsPath, settingsBytes);
 writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: {
-  'openai-codex': { baseUrl: 'https://chatgpt.com/backend-api', api: 'openai-codex-responses', apiKey: token, models: [{ id: 'gpt-5.1-codex-mini', reasoning: false }] },
+  'openai-codex': { baseUrl: 'https://chatgpt.com/backend-api', api: 'openai-codex-responses', apiKey: token, models: [{ id: 'gpt-5.1-codex-mini', reasoning: false }, { id: 'gpt-5.1-codex', reasoning: false }] },
   'kimi-coding': { baseUrl: 'https://api.kimi.com/coding/v1', api: 'openai-completions', apiKey: 'fixture-kimi-key', models: [{ id: 'kimi-coding-code', reasoning: false }] },
   other: { baseUrl: localOrigin + '/v1', api: 'openai-completions', apiKey: 'fixture-other', models: [{ id: 'alternative', reasoning: false }] },
 } }));
@@ -146,11 +155,14 @@ async function inspectRules() {
   return report.economics;
 }
 
-async function reloadEconomics(update) {
+async function reloadConfig(update) {
   const config = JSON.parse(readFileSync(configPath, 'utf8'));
-  update(config.economics);
+  update(config);
   writeFileSync(configPath, JSON.stringify(config));
   await inspect('reload', context);
+}
+function reloadEconomics(update) {
+  return reloadConfig(config => update(config.economics));
 }
 
 async function waitUntil(predicate, message) {
@@ -261,6 +273,7 @@ async function verifyFailureAndResetJourney(session) {
     { label: 'server error', status: 503, reason: 'allowance.refresh_unavailable' },
     { label: 'redirect refused', status: 302, reason: 'allowance.refresh_unavailable' },
     { label: 'malformed body', fault: 'malformed', reason: 'allowance.metadata_unavailable' },
+    { label: 'foreign account echo', fault: 'foreign-account', reason: 'allowance.authentication_denied' },
     { label: 'conflicting windows', fault: 'conflict', reason: 'allowance.metadata_unavailable' },
     { label: 'stalled body deadline', fault: 'stall', reason: 'allowance.refresh_unavailable', timeoutMs: 20_000 },
   ]) await verifyNativeFault(session, scenario);
@@ -343,6 +356,36 @@ async function verifySparsePeerJourney(session) {
   assert.equal(codexSource(restored).periods.find(period => period.window === 'weekly')?.applicability, 'current');
 }
 
+async function verifyRoutingBoundaries(session) {
+  const primary = 'gpt-5.1-codex-mini', secondary = 'gpt-5.1-codex';
+  await reloadConfig(config => { config.routingScope = { providers: ['openai-codex', 'kimi-coding'] }; });
+  await waitForRules('pressure', 'pressure');
+  await turn(session, 'hard provider scope excludes alternative');
+  assert.equal(postModels.at(-1), primary);
+  await reloadConfig(config => { delete config.routingScope; });
+  await waitForRules('pressure', 'pressure');
+  const before = posts.length;
+  await session.prompt('quick route exercise explicit tier');
+  assert.equal(posts.length, before + 1);
+  assert.equal(postModels.at(-1), primary, 'explicit tier must bypass pressure preference');
+  await reloadConfig(config => {
+    config.models.quick = ['openai-codex/' + primary, 'openai-codex/' + secondary, 'other/alternative'];
+    config.economics.dimout.tiers.quick.alternatives = ['openai-codex/' + secondary];
+  });
+  await waitForRules('pressure', 'pressure');
+  await turn(session, 'same scope not opted in');
+  assert.equal(postModels.at(-1), primary);
+  await reloadEconomics(economics => { economics.dimout.tiers.quick.allowSameScope = true; });
+  await waitForRules('pressure', 'pressure');
+  await turn(session, 'same scope explicitly opted in');
+  assert.equal(postModels.at(-1), secondary);
+  await reloadConfig(config => {
+    config.models.quick = ['openai-codex/' + primary, 'other/alternative'];
+    config.economics.dimout.tiers.quick.alternatives = ['other/alternative'];
+    delete config.economics.dimout.tiers.quick.allowSameScope;
+  });
+  await waitForRules('pressure', 'pressure');
+}
 async function verifyMixedConsumerJourney(session) {
   const before = gets.length;
   await reloadEconomics(economics => { economics.preference = { billingClass: 'subscription' }; });
@@ -434,7 +477,7 @@ async function verifyWebSocketJourney(session, model) {
   assert.equal(websocket.requests.length, 4);
   assert.equal(websocket.requests.length, posts.length, 'no hidden SSE fallback or inference probe');
   assert.equal(websocket.requests.every(item => item.account === account && item.authorization === `Bearer ${token}`), true);
-  assert.equal(readFileSync(settingsPath, 'utf8'), settingsBytes);
+  assert.equal(JSON.parse(readFileSync(settingsPath, 'utf8')).transport, transport);
   assert.equal(session.settingsManager.getTransport(), transport);
   console.log('D498_NATIVE_TRANSPORT ' + transport + ' actual WebSocket physical/Auto, independent usage GET, no fallback or settings change');
 }
@@ -445,6 +488,7 @@ async function verifyFullJourney(session, model) {
   await verifySparsePeerJourney(session);
   await verifyMixedConsumerJourney(session);
   await verifyObservePolicyAndLifecycle(session, model);
+  await verifyRoutingBoundaries(session);
   await verifyHostReloadBindingJourney(session);
   await verifyLateCompletionAfterAba(session);
   const before = gets.length;

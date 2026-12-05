@@ -11,7 +11,7 @@ export interface UsageProvider {
   readonly endpoint: string;
   readonly windowIds: readonly string[];
   requestHeaders(apiKey: string): Record<string, string> | undefined;
-  decode(payload: unknown, observedAt: number, apiKey?: string): readonly ReportedAllowanceWindow[];
+  decode(payload: unknown, observedAt: number, apiKey?: string): readonly ReportedAllowanceWindow[] | "denied";
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -37,9 +37,11 @@ function codexAccount(apiKey: string): string | undefined {
   return typeof account === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(account) ? account : undefined;
 }
 
-function decodeCodex(payload: unknown, observedAt: number, apiKey?: string): readonly ReportedAllowanceWindow[] {
+function decodeCodex(payload: unknown, observedAt: number, apiKey?: string): readonly ReportedAllowanceWindow[] | "denied" {
   const account = apiKey && codexAccount(apiKey);
-  return account ? decodeCodexUsage(payload, observedAt, account) : [];
+  if (!account) return "denied";
+  if (record(payload) && typeof payload.account_id === "string" && payload.account_id !== account) return "denied";
+  return decodeCodexUsage(payload, observedAt, account);
 }
 
 export const usageProviders: readonly UsageProvider[] = Object.freeze([

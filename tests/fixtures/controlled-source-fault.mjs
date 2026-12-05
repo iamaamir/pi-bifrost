@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
+  cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -28,11 +28,15 @@ function append(current, chunk) {
 
 function createScratch(root, targetFile) {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-g08-fault-"));
+  const top = targetFile.split("/")[0];
   for (const entry of readdirSync(root)) {
-    if (entry === "tests" || entry === targetFile) continue;
+    if (entry === "tests" || entry === top) continue;
     symlinkSync(join(root, entry), join(scratch, entry));
   }
   cpSync(join(root, "tests"), join(scratch, "tests"), { recursive: true });
+  if (targetFile.includes("/") && top !== "tests") {
+    cpSync(join(root, top), join(scratch, top), { recursive: true });
+  }
   mkdirSync(dirname(join(scratch, targetFile)), { recursive: true });
   writeFileSync(join(scratch, targetFile), readFileSync(join(root, targetFile)));
   return scratch;
@@ -110,7 +114,9 @@ export async function runControlledFault({ root, testFile, targetFile, testName,
 
     const mutated = mutation(pristine.toString("utf8"));
     assert.notEqual(sha256(mutated), sha256(pristine), "the controlled mutation must change the target source");
+    assert.notEqual(realpathSync(targetPath), realpathSync(join(root, targetFile)), "mutation must target an independent copy");
     writeFileSync(targetPath, mutated);
+    assert.equal(sha256(readFileSync(join(root, targetFile))), sha256(pristine), "original must remain pristine during mutation");
     const redRun = await runNamed({ scratch, testFile, testName });
     assert.notEqual(redRun.code, 0, `mutated source must turn the named assertion RED:\n${redRun.stdout}\n${redRun.stderr}`);
     assert.match(`${redRun.stdout}\n${redRun.stderr}`, /AssertionError/u, "the controlled fault must fail a named assertion, not startup or syntax");

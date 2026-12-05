@@ -81,3 +81,13 @@ it("D498 loss of native binding denies authority rather than retaining fresh fac
     owner.retire();
   }
 });
+
+it("D498 foreign account response cannot establish allowance evidence", () => {
+  const now = Date.now();
+  const payload = { account_id: "foreign", rate_limit: { primary_window: {
+    used_percent: 90, limit_window_seconds: 18_000, reset_at: Math.floor(now / 1000) + 3600,
+  } } };
+  assert.deepEqual(decodeCodexUsage(payload, now, "fixture-account"), []);
+  assert.equal(usageProviders[0]!.decode(payload, now, token), "denied");
+  assert.deepEqual(usageProviders[0]!.decode({ rate_limit: payload.rate_limit }, now, token), []);
+});

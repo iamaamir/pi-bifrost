@@ -34,6 +34,7 @@ export function createActiveAllowanceAcquisition(providers: readonly UsageProvid
     const response = await readUsage(binding.provider.endpoint, binding.provider.origin, headers, requestSignal);
     if (response.kind !== "ok") return response;
     const windows = binding.provider.decode(response.payload, response.receivedAt, auth.apiKey);
+    if (windows === "denied") return { kind: "denied" };
     if (!windows.length || windows.length > 4) return { kind: "invalid" };
     return { kind: "ok", payload: windows, receivedAt: response.receivedAt };
   }
