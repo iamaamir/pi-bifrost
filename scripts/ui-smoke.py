@@ -1915,8 +1915,8 @@ def validate_capture_assertions(name: str) -> None:
         startup_text = (OUT / "startup.txt").read_text(errors="ignore")
         # Footer stays Pi-owned: Pi renders the physical model label and
         # Bifrost contributes only a separate status line.
-        if "(fake) healthy" not in startup_text:
-            raise AssertionError("startup footer lost Pi's physical model label (footer must stay Pi-owned)")
+        if "(fake) CI_CANARY_SMOKE_MISSING" not in startup_text:
+            raise AssertionError("CI_CANARY_SMOKE: startup footer witness")
         if "Bifrost ·" not in startup_text:
             raise AssertionError("startup did not render the Bifrost status line")
     if name == "dashboard":

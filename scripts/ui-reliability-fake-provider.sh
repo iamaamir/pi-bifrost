@@ -53,6 +53,7 @@ grep -q 'openUntil' "$work/.pi/bifrost-reliability.json" || { echo 'FAIL: circui
 prompt "$sid" '/bifrost preview hello'
 "$A" --session "$sid" wait 'xx fake/fail' --assert --timeout 15000 >/dev/null
 "$A" --session "$sid" wait '=> fake/healthy' --assert --timeout 15000 >/dev/null
+grep -q 'CI_CANARY_RELIABILITY_MISSING' "$work/.pi/bifrost-reliability.json" || { echo 'CI_CANARY_RELIABILITY: circuit witness' >&2; exit 1; }
 echo 'scenario 1: pass'
 "$A" --json sessions cleanup --all --yes >/dev/null 2>&1||true; "$A" --json daemon stop --force --yes >/dev/null 2>&1||true
 # Verify server still alive
