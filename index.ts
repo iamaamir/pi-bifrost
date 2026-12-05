@@ -1,3 +1,4 @@
+import { inspectDimoutFields } from "./modules/diagnostics/dimout.ts";
 import { createDiagnosticsTool } from "./modules/pi/tools/diagnostics-tool.ts";
 import { registerBifrostNotices } from "./ui/notice.ts";
 import { createDimoutObservations } from "./runtime-dimout-observation.ts";
@@ -88,7 +89,7 @@ import {
   type AutoDispatchReceipt,
 } from "./runtime-reliability-v2.ts";
 import { loadRuntimeState, resolveClassifierEnablement, runtimeStatePath, saveRuntimeState, isPassiveModelSelection, createSelfSelectTracker } from "./runtime-state.ts";
-import { createCommandRouter, getBifrostCommandCompletions, reloadBifrostConfig, runBifrostCommand, dimoutInspectFields, log, uiBusy, uiDone, syncBifrostModeStatus, clearBifrostWidgets, type BifrostState } from "./commands.ts";
+import { createCommandRouter, getBifrostCommandCompletions, reloadBifrostConfig, runBifrostCommand, log, uiBusy, uiDone, syncBifrostModeStatus, clearBifrostWidgets, type BifrostState } from "./commands.ts";
 import { configAgentConfigDigest, createBifrostConfigTool, resolveProviderAuth, summarizeEconomicConfig } from "./config-agent.ts";
 import { reportText } from "./config-agent-report.ts";
 import { renderConfigAgentResult } from "./config-agent-renderer.ts";
@@ -3911,7 +3912,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       reload: (ctx) => reloadBifrostConfig(state, ctx),
       dimoutObservation: (ctx) => {
         const diagnostics = state.getAllowanceDiagnostics?.() ?? [];
-        const { dimout } = dimoutInspectFields(state.dimoutPolicy, state, Date.now(), diagnostics);
+        const { dimout } = inspectDimoutFields(state.dimoutPolicy, state.economicPolicy, state.economicSnapshot, Date.now(), diagnostics);
         return { ...dimoutObservations.inspect(ctx, state.configGeneration ?? 0), rules: dimout?.rules };
       },
       loadedEconomics: () => state.economicPolicyValid === false

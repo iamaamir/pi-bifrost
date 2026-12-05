@@ -24,10 +24,20 @@ export function parseRequest(value: unknown): Request | undefined {
   return { subject: subject as Subject, provider: raw.provider as string | undefined, model: raw.model as string | undefined, tier: raw.tier as string | undefined };
 }
 export function diagnosticReport(request: Request, observedAt: number, generation: number | undefined, evidence: readonly Evidence[]) {
-  const report = { version: 1, subject: request.subject, observedAt, generation, evidence };
+  const report = { version: 1, subject: request.subject, provider: request.provider, model: request.model, tier: request.tier, observedAt, generation, evidence };
   if (evidence.length > 32) return { ...report, evidence: [unavailable("report", "record_limit")] };
-  const safe = evidence.every(entry => Object.entries(entry.facts ?? {}).every(([key, value]) =>
-    identifier(key) && (typeof value === "string" ? identifier(value) : typeof value === "boolean" || Number.isFinite(value))));
-  if (!safe || JSON.stringify(report).length > 16_384) return { ...report, evidence: [unavailable("report", "output_limit")] };
+  const safe = evidence.every(entry => validEvidence(entry));
+  if (!safe || new TextEncoder().encode(JSON.stringify(report)).byteLength > 16_384) return { ...report, evidence: [unavailable("report", "output_limit")] };
   return report;
+}
+
+function validEvidence(entry: Evidence): boolean {
+  if (!identifier(entry.source) || (entry.reason !== undefined && !identifier(entry.reason))) return false;
+  const facts = Object.entries(entry.facts ?? {});
+  if (facts.length > 32) return false;
+  return facts.every(([key, value]) => identifier(key) && validFact(value));
+}
+
+function validFact(value: Fact): boolean {
+  return typeof value === "string" ? identifier(value) : typeof value === "boolean" || Number.isFinite(value);
 }

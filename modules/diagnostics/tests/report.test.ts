@@ -18,3 +18,11 @@ test("rejects unbounded report records", () => {
   const result = diagnosticReport(request, 100, 2, Array.from({ length: 33 }, () => unavailable("source")));
   assert.equal(result.evidence[0]?.reason, "record_limit");
 });
+
+test("report preserves exact requested scope and rejects unsafe reason fields", () => {
+  const request = parseRequest({ subject: "reliability", provider: "fake", model: "demo" })!;
+  const result = diagnosticReport(request, 100, 2, [unavailable("model_v1", "bad reason with private data")]);
+  assert.equal(result.provider, "fake");
+  assert.equal(result.model, "demo");
+  assert.equal(result.evidence[0]?.reason, "output_limit");
+});

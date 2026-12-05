@@ -6,8 +6,7 @@ import { isBifrostAuto } from "../../../virtual-model.ts";
 import { resolvePiAffinityMode } from "../../../affinity.ts";
 import { getCircuitState } from "../../../reliability.ts";
 import { modelScopeKey } from "../../../reliability-v2.ts";
-import { assessDimoutRule } from "../../../modules/dimout/projection.ts";
-import { allowanceScopeReason } from "../../../runtime-allowance-composition.ts";
+import { inspectDimoutRule } from "../../diagnostics/dimout.ts";
 import { diagnosticReport, identifier, parseRequest, subjects, unavailable, type Evidence, type Request } from "../../../modules/diagnostics/report.ts";
 
 type Peeks = {
@@ -40,7 +39,7 @@ function authority(state: BifrostState, ctx: ExtensionContext): Evidence {
   return { source: "runtime", status: model ? "available" : "partial", facts: {
     enabled: state.enabled, pinned: state.pinned,
     mode: !state.enabled ? "off" : state.pinned ? "pinned" : isBifrostAuto(model) ? "auto" : model ? "physical" : "unknown",
-    ...(identifier(model?.provider) && identifier(model?.id) ? { model: model.provider + "/" + model.id } : {}),
+    ...(identifier(model?.provider) && identifier(model?.id) && identifier(model.provider + "/" + model.id) ? { model: model.provider + "/" + model.id } : {}),
   } };
 }
 
@@ -82,8 +81,8 @@ function economics(state: BifrostState, tier: string, now: number): Evidence {
   const diagnostics = state.economicDiagnostics ?? [];
   if (policy.sources.length > 256 || snapshot.signals.length > 256 || diagnostics.length > 256 ||
       snapshot.signals.some(signal => signal.windows.length > 32) || (policy.sourceOrder?.[rule.scopeRef]?.length ?? 0) > 256) return unavailable(source, "input_limit");
-  const fact = assessDimoutRule({ policy, snapshot, now }, rule);
-  const acquisition = allowanceScopeReason(diagnostics, rule.scopeRef);
+  const fact = inspectDimoutRule(policy, snapshot, tier, rule, now, diagnostics);
+  const acquisition = fact.acquisitionReason;
   return { source, status: fact.state === "incomplete" ? "partial" : "available", reason: fact.reason,
     facts: { state: fact.state, mode: dimout.mode, revision: snapshot.revision, validUntil: fact.validUntil,
       ...(acquisition && identifier(acquisition) ? { acquisition } : {}) } };
