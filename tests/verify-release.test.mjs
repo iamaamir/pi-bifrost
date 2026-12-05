@@ -58,7 +58,7 @@ test("a failed gate fails the result without source drift", async () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("three lanes preserve gate dependencies and complete failure diagnostics in manifest order", async () => {
+test("three lanes preserve gate dependencies and complete successful diagnostics in manifest order", async () => {
   const root = repository();
   const calls = [];
   const finished = new Set();
@@ -68,7 +68,7 @@ test("three lanes preserve gate dependencies and complete failure diagnostics in
     calls.push(script);
     await pending.get(script).promise;
     finished.add(script);
-    return { status: script === "typecheck" ? 3 : 0, stdout: "", stderr: "" };
+    return { status: 0, stdout: "", stderr: "" };
   } });
   try {
     await waitForGateCondition(() => calls.length >= 3, "three lane starters must enter");
@@ -83,7 +83,7 @@ test("three lanes preserve gate dependencies and complete failure diagnostics in
     await waitForGateCondition(() => calls.includes("test:ui:reliability"), "reliability follows UI");
     ["build:router", "test:ui:reliability", "test:integration"].forEach(release);
     const result = await run;
-    assert.equal(result.exitCode, 1);
+    assert.equal(result.exitCode, 0);
     assert.deepEqual(new Set(calls.slice(0, 3)), new Set(["typecheck", "test:integration", "test:ui"]), "three lane starters enter before the next gate");
     assert.deepEqual(calls.filter((script) => ["typecheck", "test", "build:router"].includes(script)), [
       "typecheck", "test", "build:router",
@@ -92,11 +92,78 @@ test("three lanes preserve gate dependencies and complete failure diagnostics in
     assert.deepEqual([...calls].sort(), Object.keys(scripts).sort(), "each gate executes exactly once");
     assert.equal(finished.size, Object.keys(scripts).length);
     assert.deepEqual(result.gates.map(({ id, exitCode }) => [id, exitCode]), [
-      ["preflight", 0], ["unit", 0], ["typecheck", 3], ["router-build", 0],
+      ["preflight", 0], ["unit", 0], ["typecheck", 0], ["router-build", 0],
       ["pinned-pi-integration", 0], ["pinned-pi-ui", 0], ["pinned-pi-reliability-ui", 0],
     ]);
   } finally {
     Object.keys(scripts).forEach(release);
+    await run;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("first mandatory failure blocks pending gates and waits for active lanes", async () => {
+  const root = repository();
+  const calls = [];
+  const failure = Promise.withResolvers();
+  const active = Promise.withResolvers();
+  let settled = false;
+  const run = verify(root, { execute: async ({ script }) => {
+    calls.push(script);
+    if (script === "typecheck") { await failure.promise; return { status: 3, stdout: "", stderr: "first failure" }; }
+    await active.promise;
+    return { status: 0, stdout: "", stderr: "" };
+  } }).then((result) => { settled = true; return result; });
+  try {
+    await waitForGateCondition(() => calls.length >= 3, "all lane starters enter");
+    failure.resolve();
+    await waitForGateCondition(() => {
+      const dir = join(root, "screenshots", "verification");
+      return readdirSync(dir).some((name) => existsSync(join(dir, name, "logs", "typecheck.log")));
+    }, "first failure recorded");
+    assert.equal(settled, false);
+    active.resolve();
+    const result = await run;
+    assert.equal(result.exitCode, 1);
+    assert.match(result.error, /typecheck failed/u);
+    assert.deepEqual(calls.sort(), ["test:integration", "test:ui", "typecheck"]);
+    assert.deepEqual(result.gates.filter((gate) => gate.blocked).map((gate) => gate.id), ["unit", "router-build", "pinned-pi-reliability-ui"]);
+    assert.ok(result.gates.filter((gate) => gate.blocked).every((gate) => gate.exitCode === null && !gate.logPath));
+  } finally {
+    failure.resolve();
+    active.resolve();
+    await run;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("independent lane failure preserves first reason after later failures", async () => {
+  const root = repository();
+  const calls = [];
+  const first = Promise.withResolvers();
+  const others = Promise.withResolvers();
+  const run = verify(root, { execute: async ({ script }) => {
+    calls.push(script);
+    await (script === "test:integration" ? first.promise : others.promise);
+    return { status: 7, stdout: "", stderr: script };
+  } });
+  try {
+    await waitForGateCondition(() => calls.length === 3, "all starters enter");
+    first.resolve();
+    await waitForGateCondition(() => {
+      const dir = join(root, "screenshots", "verification");
+      return readdirSync(dir).some((name) => existsSync(join(dir, name, "logs", "pinned-pi-integration.log")));
+    }, "first failure recorded");
+    others.resolve();
+    const result = await run;
+    assert.match(result.error, /^pinned-pi-integration failed/u);
+    assert.equal(result.exitCode, 1);
+    assert.equal(calls.length, 3);
+    assert.equal(result.gates.filter((gate) => gate.exitCode === 7).length, 3);
+    assert.equal(result.gates.filter((gate) => gate.blocked).length, 3);
+  } finally {
+    first.resolve();
+    others.resolve();
     await run;
     rmSync(root, { recursive: true, force: true });
   }
@@ -170,7 +237,7 @@ async function assertRejectedParentCount(root, fixture, eventSha) {
   const result = await verify(root, { proposedMerge: { ...fixture, eventSha } });
   assert.equal(result.exitCode, 1);
   assert.equal(result.proposedMerge.status, "failed");
-  assert.equal(result.gates.length, 1);
+  assert.equal(result.gates.length, REQUIRED_GATES.length + 1);
   assert.equal(result.gates[0].id, "preflight");
   assert.equal(result.gates[0].exitCode, 1);
 }
@@ -203,7 +270,7 @@ test("proposed-merge qualification fails closed on wrong revision, parents, or a
       const result = await verify(root, { proposedMerge, execute: async () => { executed = true; return { status: 0, stdout: "ok", stderr: "" }; } });
       assert.equal(result.exitCode, 1);
       assert.equal(result.proposedMerge.status, "failed");
-      assert.equal(result.gates.length, 1);
+      assert.equal(result.gates.length, REQUIRED_GATES.length + 1);
       assert.equal(result.gates[0].id, "preflight");
       assert.equal(result.gates[0].exitCode, 1);
       assert.equal(executed, false);

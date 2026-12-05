@@ -89,6 +89,24 @@ async function assertResourcesStopped(resources) {
   }
 }
 
+function assertFailureAdmission(result, mode) {
+  for (const id of ["unit", "router-build"]) {
+    const gate = result.gates.find((row) => row.id === id);
+    assert.equal(gate.exitCode, null, "failed typecheck must block its dependent gates");
+    assert.ok(gate.blocked);
+    assert.equal(gate.logPath, undefined);
+  }
+  // Independent UI can finish before typecheck fails; its successor is
+  // legitimate only if admitted before that failure. Timeout peers fail too.
+  const reliability = result.gates.find(({ id }) => id === "pinned-pi-reliability-ui");
+  if (mode === "timeout") {
+    assert.equal(reliability.exitCode, null);
+    assert.ok(reliability.blocked);
+  } else {
+    assert.ok(reliability.exitCode === 0 || (reliability.exitCode === null && reliability.blocked));
+  }
+}
+
 for (const mode of ["SIGINT", "SIGTERM", "timeout", "failure"]) {
   test(`native npm default verifier: ${mode} settles resources and preserves foreign sentinel`, { skip: process.platform === "win32", timeout: 45_000 }, async () => {
     const root = fixture(mode);
@@ -137,7 +155,7 @@ for (const mode of ["SIGINT", "SIGTERM", "timeout", "failure"]) {
       } else {
         assert.equal(typecheck.exitCode, mode === "timeout" ? 124 : 7);
         if (mode === "failure") assert.match(readFileSync(join(root, typecheck.logPath), "utf8"), /NATIVE_GATE_FAILURE_DIAGNOSTIC/);
-        assert.equal(result.gates.find(({ id }) => id === "pinned-pi-reliability-ui").exitCode, 0, "ordinary failure/timeout must retain later gates");
+        assertFailureAdmission(result, mode);
       }
     } finally {
       child.kill("SIGKILL");
