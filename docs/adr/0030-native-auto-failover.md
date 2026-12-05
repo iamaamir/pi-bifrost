@@ -2,7 +2,7 @@
 
 ## Status
 
-**Accepted for the narrow native Auto path; release qualification pending.** Owner-delegated adjudication is recorded in [#230](https://github.com/iamaamir/pi-bifrost/issues/230#issuecomment-7201144139). This decision adds a separate opt-in exception to the no-replay rule. [ADR 0023](0023-bounded-allowance-recovery.md) retains the terminal allowance contract; [ADR 0024](0024-provider-usage-and-rate-pauses.md) retains provider pause ownership. Acceptance of this decision is not permission to merge, enable by default, or extend recovery beyond its proof. The release still requires current compatibility, safety evidence and independent review.
+**Accepted for the narrow native Auto path; release qualification pending.** Owner-delegated adjudication is recorded in [#230](https://github.com/iamaamir/pi-bifrost/issues/230#issuecomment-7201144139). This decision adds a separate configurable exception to the no-replay rule. [ADR 0023](0023-bounded-allowance-recovery.md) retains the terminal allowance contract; [ADR 0024](0024-provider-usage-and-rate-pauses.md) retains provider pause ownership. Acceptance of this decision is not permission to merge or extend recovery beyond its proof. The release still requires current compatibility, safety evidence and independent review.
 
 ## Context
 
@@ -10,7 +10,7 @@ The research at [816281e](https://github.com/iamaamir/pi-bifrost/commit/816281e4
 
 ## Decision
 
-- Auto only; opt-in `reliability.failover` (default false). Physical, pinned, explicit model bindings and resolve-only APIs retain their existing semantics.
+- Auto only; `reliability.failover` defaults to true. Explicit false or disabled reliability takes precedence. Physical, pinned, explicit model bindings and resolve-only APIs retain their existing semantics.
 - Use Pi's native failed-generation retry opportunity; do not initiate, schedule, sleep for, or extend retries. Require exact persisted failed attempt, empty output, exact omission and unchanged authorized user boundary. Reject compaction, partial output, cancelled, local and unproven attempts. Preserve same-model host behavior when failover is off.
 - Preserve original route intent, tier and fallback boundaries; do not rerun classification or consume overrides. An explicit tier may recover only within its originally selected requested tier. Never revive a failed or excluded model via affinity or sticky degradation. The attempted physical identities are scoped to the original user boundary; frozen routing authority and normal eligibility bound candidate changes. No independent configurable retry count. The host budget, exact original user boundary and finite eligible identities bound model changes; a later user turn is a separate authority.
 - Confirm old model and provider settlement through existing owners before new admission; never mutate receipt identity. For a proven native retry, consume the exact failed entry's qualified deferred inferred rate evidence through the existing short-pause owner before choosing an alternate. Stop if persistence or authority cannot be confirmed; do not promote contradictory, stale or unqualified diagnostics. Revalidate authority and cancellation after asynchronous effects; cleanup only owned resources. A failed write or rejected admission stops without alternate dispatch. V1/V2, provider pauses and provider/model leases remain owned by their existing components. Use the attributable failure evidence and action-authority boundaries delivered in [PR #362](https://github.com/iamaamir/pi-bifrost/pull/362) for [#349](https://github.com/iamaamir/pi-bifrost/issues/349). That change merged at `b55a9f5`; its compatibility deferral does not waive this decision's verification requirements.
@@ -18,13 +18,7 @@ The research at [816281e](https://github.com/iamaamir/pi-bifrost/commit/816281e4
 - Preserve existing terminal allowance behavior and its explicit setting under ADR 0023. No expansion of terminal continuation or combined extra retries; do not remove proof/ownership machinery without parity and an approved retirement contract.
 - The internal `failover.ts` is a small host-neutral decision boundary; the Pi adapter proves lineage and the existing owners perform effects. No new effectful SDK API, parallel resolver, persistence, classifier or retry engine.
 
-## Proposed amendment — default-on native failover
-
-Owner-approved direction; independent challenge pending.
-
-- Enable `reliability.failover` by default. Explicit `false` or disabled reliability takes precedence.
-- Remove the feature-discovery advisory (#488). Retain factual failure and recovery notices.
-- Preserve all existing retry safety contracts. Pi retains retry authority; ADR 0023 remains unchanged.
+- No feature-discovery advisory (#488). Retain factual failure and recovery notices. Default change approved in [#502](https://github.com/iamaamir/pi-bifrost/pull/502).
 
 ## Verification and release
 

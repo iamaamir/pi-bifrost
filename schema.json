@@ -387,8 +387,8 @@
         },
         "failover": {
           "type": "boolean",
-          "description": "Disabled by default. Allow Auto to choose another eligible model during a proven empty native Pi retry. Pi retains retry scheduling; previously attempted models are excluded for this user turn.",
-          "default": false
+          "description": "Enabled by default. Set false to disable Auto model substitution during a proven empty native Pi retry. Pi retains retry scheduling; previously attempted models are excluded for this user turn.",
+          "default": true
         },
         "stateVersion": {
           "type": "integer",

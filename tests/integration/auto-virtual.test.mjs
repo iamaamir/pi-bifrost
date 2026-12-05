@@ -393,6 +393,7 @@ function installAutoSafetyConfig({ home, work, port, models, quick, general, hea
     reliability: {
       ...(stateVersion === 2 ? { stateVersion: 2 } : {}),
       retryOnAllowanceExhausted: true,
+      failover: false,
       failureThreshold: 1,
       windowMinutes: 10,
       cooldownMinutes: 1,
@@ -447,20 +448,20 @@ it("rejects a pre-recorded network guard violation without an uncaught close err
   }
 });
 
-function nativeAdvisoryGenerations(first, scenario) {
+function nativeFailoverGenerations(first, scenario) {
   const failed = `fake/${first}`;
-  if (scenario === "enabled") return [failed, "backup/healthy"];
+  if (scenario === "enabled" || scenario === "default") return [failed, "backup/healthy"];
   return Array(scenario === "disabled" ? 3 : 1).fill(failed);
 }
 
-function registerNativeAdvisoryCases(getPort) {
+function registerNativeDefaultCases(getPort) {
   for (const stateVersion of [1, 2]) {
-    for (const scenario of ["disabled", "enabled", "host-retry-off"]) {
-      it(`native failover advisory v${stateVersion}: ${scenario}`, async () => {
+    for (const scenario of ["disabled", "enabled", "default", "host-retry-off"]) {
+      it(`native failover policy v${stateVersion}: ${scenario}`, async () => {
         const home = mkdtempSync(join(tmpdir(), "bifrost-advisory-home-"));
         const work = mkdtempSync(join(tmpdir(), "bifrost-advisory-work-"));
         const first = "tpm-request-too-large";
-        const enabled = scenario === "enabled";
+        const failover = scenario === "disabled" ? false : scenario === "enabled" ? true : undefined;
         const hostRetry = scenario !== "host-retry-off";
         try {
           writeFixture({ home, work, port: getPort(),
@@ -469,7 +470,7 @@ function registerNativeAdvisoryCases(getPort) {
               ...(stateVersion === 2 ? { schemaVersion: 2 } : {}),
               enabled: true, default: "quick", strategy: "first",
               classifier: { enabled: false }, models: { quick: [`fake/${first}`, "backup/healthy"] },
-              reliability: { stateVersion, failover: enabled, failureThreshold: 20, retryOnAllowanceExhausted: false },
+              reliability: { stateVersion, failover, failureThreshold: 20, retryOnAllowanceExhausted: false },
             },
           });
           writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({
@@ -483,11 +484,11 @@ function registerNativeAdvisoryCases(getPort) {
             await rpc.userTurn("synthetic native retry advisory");
             const after = await fakeStats(getPort());
             const generations = after.stats.slice(before.stats.length).filter(entry => entry.kind === "generation");
-            const expected = nativeAdvisoryGenerations(first, scenario);
+            const expected = nativeFailoverGenerations(first, scenario);
             assert.deepEqual(generations.map(entry => `${entry.provider}/${entry.model}`), expected);
             const notices = rpc.records.slice(start).filter(entry => entry.type === "extension_ui_request"
               && entry.method === "notify" && entry.message === "Bifrost: Automatic retry with another model is disabled by default.\nAsk your agent to enable it in Bifrost.");
-            assert.equal(notices.length, scenario === "disabled" ? 1 : 0);
+            assert.equal(notices.length, 0);
             assertNoNetworkViolations(home);
           } finally { await rpc.close(); }
         } finally {
@@ -870,7 +871,7 @@ describe("auto virtual production path", { timeout: 240_000, concurrency: 1 }, (
     } finally { rmSync(home, { recursive: true, force: true }); rmSync(work, { recursive: true, force: true }); }
   });
 
-  registerNativeAdvisoryCases(() => server.port);
+  registerNativeDefaultCases(() => server.port);
 
   it("does not replay a failed Auto turn after the provider emitted output", async () => {
     const home = mkdtempSync(join(tmpdir(), "bifrost-partial-output-home-"));
