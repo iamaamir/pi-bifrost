@@ -377,7 +377,7 @@ function writeNativePolicyFixture(home, work, port, mode, scenario) {
     schemaVersion: 2,
     enabled: true, default: "quick", strategy: "first", classifier: { enabled: false },
     models: tiers, rules, tierPolicies, affinity,
-    reliability: { enabled: true, failureThreshold: 3, failover: scenario.failover ?? true, retryOnAllowanceExhausted: scenario.retryOnAllowanceExhausted ?? false,
+    reliability: { enabled: true, failureThreshold: 3, failover: scenario.failover, retryOnAllowanceExhausted: scenario.retryOnAllowanceExhausted ?? false,
       stateVersion: v2 ? 2 : 1 },
   };
   writeFixture({ home, work, port, models, bifrost,
@@ -553,7 +553,7 @@ function registerNativeFailoverCases(getPort) {
           models: { quick: ["fake/tpm-request-too-large", "fake-backup/healthy"] },
           reliability: {
             enabled: true, failureThreshold: 3, windowMinutes: 5, cooldownMinutes: 60,
-            allowanceCooldownScope: "provider", retryOnAllowanceExhausted: true,
+            allowanceCooldownScope: "provider", retryOnAllowanceExhausted: true, failover: false,
             ...(mode === "v2" ? { stateVersion: 2 } : {}),
           },
         };
@@ -1626,7 +1626,7 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
           enabled: true, default: "quick", strategy: "first", categoryStrategies: { quick: "first" }, classifier: { enabled: false },
           models: { quick: ["fake/usage-exhausted", "fake/healthy"] },
           reliability: {
-            enabled: true, failureThreshold: 3, windowMinutes: 5, cooldownMinutes: 60,
+            enabled: true, failureThreshold: 3, windowMinutes: 5, cooldownMinutes: 60, failover: false,
             ...(mode === "v2" ? { stateVersion: 2 } : {}),
           },
         };
@@ -2196,7 +2196,7 @@ describe("pinned Pi reliability v2 Auto path", { timeout: 360_000, concurrency: 
       const result = await prepareV2AndRun({
         home, work, port: server.port,
         models: [{ id: "fail-then-ok", reasoning: false }],
-        config: { ...v2Config({ classifier: { enabled: false } }), models: { quick: ["fake/fail-then-ok"] }, debug: { enabled: true, path: ".pi/bifrost-debug.jsonl" } },
+        config: { ...v2Config({ classifier: { enabled: false } }), reliability: { ...v2Config().reliability, failover: false }, models: { quick: ["fake/fail-then-ok"] }, debug: { enabled: true, path: ".pi/bifrost-debug.jsonl" } },
         retry: { enabled: true, maxRetries: 1, baseDelayMs: 1, provider: { maxRetries: 0 } },
         messages: ["secret-lifecycle-prompt-sentinel"],
       });
