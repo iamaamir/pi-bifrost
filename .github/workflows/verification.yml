@@ -50,6 +50,14 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # The UI smoke captures and the post-gate Pi journeys dominate this job's
+    # wall clock. Both are mutually independent work items (own workspace,
+    # provider port and output names), so the worker counts below change elapsed
+    # time only. scripts/ui-smoke.py and scripts/acceptance/journeys.mjs own the
+    # splits.
+    env:
+      BIFROST_UI_SHARDS: "4"
+      BIFROST_ACCEPTANCE_JOURNEY_WORKERS: "4"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -129,6 +137,9 @@ jobs:
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      BIFROST_UI_SHARDS: "4"
+      BIFROST_ACCEPTANCE_JOURNEY_WORKERS: "4"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -295,13 +306,13 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha }}
-      # The render step imports ci-report.mjs -> crap-report.mjs -> typescript.
+      # The render step imports ci-report.mjs, whose dependencies are node
+      # builtins and crap-history.mjs only, so this job needs no dependency
+      # install and no npm cache restore.
       # v7.1.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
       - name: Download head report data
         if: always()
         continue-on-error: true
