@@ -172,7 +172,6 @@ test("the proposed-merge acceptance runs beside release-gates", () => {
   assert.equal(jobCondition(block), "${{ !cancelled() && github.event_name == 'pull_request' }}");
   assert.match(block, /ref: \$\{\{ github\.sha \}\}/u, "the merge job must check out the immutable event SHA");
   assert.match(block, /BIFROST_PROPOSED_MERGE_SHA: \$\{\{ github\.sha \}\}/u);
-  assert.match(block, /BIFROST_PROPOSED_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/u);
   assert.match(block, /BIFROST_PROPOSED_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/u);
   assert.match(block, /id: merge-acceptance\n/u);
   assert.match(block, /run: npm run acceptance:deterministic -- --proposed-merge\n/u);
@@ -200,6 +199,25 @@ test("the proposed-merge acceptance runs beside release-gates", () => {
     "the fault must rewrite the checkout to the mutable PR ref");
   assert.throws(() => assert.ok(mutableCheckout.includes("ref: ${{ github.sha }}")),
     "the merge checkout must not regress to the mutable PR ref");
+});
+
+test("both acceptance jobs run the bounded journey pool at six workers", () => {
+  for (const name of ["head-acceptance", "acceptance-merge"]) {
+    const block = jobs[name];
+    assert.ok(block, `${name} job must exist`);
+    assert.match(block, /BIFROST_ACCEPTANCE_JOURNEY_WORKERS: "6"/u,
+      `${name} must use the bounded pool width measured for the acceptance tail`);
+  }
+});
+
+test("the proposed-merge base identity comes from the immutable merge commit", () => {
+  const block = jobs["acceptance-merge"];
+  assert.ok(block, "acceptance-merge job must exist");
+  assert.doesNotMatch(block, /BIFROST_PROPOSED_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/u,
+    "the PR base SHA is frozen at creation and goes stale when the base branch advances");
+  assert.match(block, /- name: Resolve proposed-merge base identity/u);
+  assert.match(block, /gh api "repos\/\$\{\{ github\.repository \}\}\/git\/commits\/\$\{\{ github\.sha \}\}" --jq '\.parents\[0\]\.sha'/u);
+  assert.match(block, /echo "BIFROST_PROPOSED_BASE_SHA=\$base_sha" >> "\$GITHUB_ENV"/u);
 });
 
 test("the CRAP trend refresh runs beside the gates", () => {

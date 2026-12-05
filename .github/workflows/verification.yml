@@ -50,6 +50,14 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # The UI smoke captures and the post-gate Pi journeys dominate this job's
+    # wall clock. Both are mutually independent work items (own workspace,
+    # provider port and output names), so the worker counts below change elapsed
+    # time only. scripts/ui-smoke.py and scripts/acceptance/journeys.mjs own the
+    # splits.
+    env:
+      BIFROST_UI_SHARDS: "6"
+      BIFROST_ACCEPTANCE_JOURNEY_WORKERS: "6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -129,6 +137,9 @@ jobs:
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      BIFROST_UI_SHARDS: "6"
+      BIFROST_ACCEPTANCE_JOURNEY_WORKERS: "6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -146,11 +157,19 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install Pillow==12.3.0
       - run: npm ci
+      # The PR base SHA is frozen when the PR opens and goes stale when main
+      # advances; the immutable merge commit is the authoritative base parent.
+      - name: Resolve proposed-merge base identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base_sha=$(gh api "repos/${{ github.repository }}/git/commits/${{ github.sha }}" --jq '.parents[0].sha')
+          test -n "$base_sha"
+          echo "BIFROST_PROPOSED_BASE_SHA=$base_sha" >> "$GITHUB_ENV"
       - name: Run acceptance on the proposed merge
         id: merge-acceptance
         env:
           BIFROST_PROPOSED_MERGE_SHA: ${{ github.sha }}
-          BIFROST_PROPOSED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BIFROST_PROPOSED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: npm run acceptance:deterministic -- --proposed-merge
       - name: Upload merge failure logs
@@ -295,13 +314,13 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha }}
-      # The render step imports ci-report.mjs -> crap-report.mjs -> typescript.
+      # The render step imports ci-report.mjs, whose dependencies are node
+      # builtins and crap-history.mjs only, so this job needs no dependency
+      # install and no npm cache restore.
       # v7.1.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
       - name: Download head report data
         if: always()
         continue-on-error: true

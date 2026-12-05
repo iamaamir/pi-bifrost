@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isSessionActiveInListing, runJourneyChild, runJourneys, stripTuiControlSequences, summarizeJourney, summarizeTuiEvidence } from "../scripts/acceptance/journeys.mjs";
+import { isSessionActiveInListing, journeyWorkers, runJourneyChild, runJourneys, stripTuiControlSequences, summarizeJourney, summarizeTuiEvidence } from "../scripts/acceptance/journeys.mjs";
 
 describe("acceptance journey result classification", () => {
   const title = "the required real Pi journey";
@@ -170,6 +170,32 @@ describe("acceptance journey result classification", () => {
       assert.ok(blocked.cases.every((row) => row.status === "blocked" && row.detail === "Not run after release verification failed."));
       assert.equal(existsSync(join(directory, "artifacts")), false);
     } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps journey concurrency opt-in and bounded", () => {
+    assert.equal(journeyWorkers({}), 1);
+    assert.equal(journeyWorkers({ BIFROST_ACCEPTANCE_JOURNEY_WORKERS: "" }), 1);
+    assert.equal(journeyWorkers({ BIFROST_ACCEPTANCE_JOURNEY_WORKERS: "4" }), 4);
+    for (const value of ["0", "7", "1.5", "four", "-1"]) {
+      assert.throws(() => journeyWorkers({ BIFROST_ACCEPTANCE_JOURNEY_WORKERS: value }),
+        /BIFROST_ACCEPTANCE_JOURNEY_WORKERS must be an integer between 1 and 6/u);
+    }
+  });
+
+  it("blocks every row without starting a child when a concurrent pool is cancelled", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "bifrost-journey-pool-cancelled-"));
+    const previous = process.env.BIFROST_ACCEPTANCE_JOURNEY_WORKERS;
+    process.env.BIFROST_ACCEPTANCE_JOURNEY_WORKERS = "4";
+    try {
+      const result = await runJourneys({ root: directory, artifactDir: join(directory, "artifacts"), options: { shouldStop: () => true } });
+      assert.ok(result.cases.length > 1);
+      assert.ok(result.cases.every((row) => row.status === "blocked"));
+      assert.equal(existsSync(join(directory, "artifacts")), false, "a cancelled pool must not create or spawn a journey");
+    } finally {
+      if (previous === undefined) delete process.env.BIFROST_ACCEPTANCE_JOURNEY_WORKERS;
+      else process.env.BIFROST_ACCEPTANCE_JOURNEY_WORKERS = previous;
       rmSync(directory, { recursive: true, force: true });
     }
   });

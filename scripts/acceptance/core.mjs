@@ -237,7 +237,9 @@ export function verificationGateEnvironment({ root, artifactDir, script, sourceE
     BIFROST_TEST_NETWORK_VIOLATIONS: violationPath,
     NODE_OPTIONS: `--require=${join(root, "scripts", "test-outbound-guard.cjs")}`,
   };
-  for (const key of ["TMPDIR", "LANG", "TERM", "GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH"]) {
+  // BIFROST_UI_SHARDS only varies how many isolated capture processes the UI
+  // gate starts; it cannot weaken the fence or change what is asserted.
+  for (const key of ["TMPDIR", "LANG", "TERM", "GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "BIFROST_UI_SHARDS"]) {
     if (sourceEnv[key] !== undefined) env[key] = sourceEnv[key];
   }
   return { env, violationPath };
