@@ -2,19 +2,26 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { prepareCodexAllowanceHost } from "./codex-allowance-host.mjs";
 
-const [workspace, origin] = process.argv.slice(2);
-assert.ok(workspace && /^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
-const host = prepareCodexAllowanceHost(workspace, origin);
+const [workspace, origin, repository] = process.argv.slice(2);
+assert.ok(workspace && /^http:\/\/127\.0\.0\.1:\d+$/.test(origin) && repository);
+const extension = pathToFileURL(join(repository, "index.ts")).href;
 const source = `
-import bifrost from ${JSON.stringify(pathToFileURL(host).href)};
-import { codexAllowance } from ${JSON.stringify(pathToFileURL(join(workspace, "runtime-codex-allowance.ts")).href)};
-import { ModelRegistry, VERSION } from "@earendil-works/pi-coding-agent";
+import bifrost from ${JSON.stringify(extension)};
+const originalFetch = globalThis.fetch;
+const usageOrigin = "https://chatgpt.com";
+const localOrigin = ${JSON.stringify(origin)};
+globalThis.fetch = (input, init) => {
+  const requestUrl = input instanceof URL ? input.href : typeof input === "string" ? input : input.url;
+  const url = new URL(requestUrl);
+  if (url.origin === usageOrigin && url.pathname === "/backend-api/wham/usage") {
+    appendFileSync(join(${JSON.stringify(workspace)}, "fixture-usage.jsonl"), JSON.stringify({ method: init?.method ?? "GET", path: url.pathname }) + "\\n");
+  }
+  return originalFetch(url.origin === usageOrigin ? new URL(url.pathname + url.search, localOrigin) : input, init);
+};
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const workspace = ${JSON.stringify(workspace)};
-
 export default function(pi) {
   let inspect;
   bifrost({
@@ -40,25 +47,8 @@ export default function(pi) {
       }));
     },
   });
-  let recorded = false;
-  pi.on("turn_start", (_event, ctx) => {
-    if (recorded) return;
-    recorded = true;
-    const proof = {
-      sameRegistryClass: ctx.modelRegistry instanceof ModelRegistry,
-      version: VERSION,
-      transport: pi.getSettings().transport,
-      qualified: false,
-    };
-    try {
-      proof.qualified = codexAllowance.supportsHost(pi, ctx);
-    } catch (error) {
-      proof.error = String(error);
-    }
-    writeFileSync(join(workspace, "fixture-host.json"), JSON.stringify(proof));
-  });
   pi.registerCommand("fixture-inspect", {
-    description: "Fixture-only read of the current session's real command",
+    description: "Fixture-only inspect read",
     handler: async (_args, ctx) => {
       const old = console.error;
       const lines = [];
@@ -75,8 +65,4 @@ export default function(pi) {
   });
 }
 `;
-// Pi loads TypeScript through its virtual-module resolver. A native ESM
-// entrypoint is retained solely as a different-module negative control.
-for (const suffix of ["ts", "mjs"]) {
-  writeFileSync(join(workspace, "fixture-extension." + suffix), source);
-}
+writeFileSync(join(workspace, "fixture-extension.ts"), source);

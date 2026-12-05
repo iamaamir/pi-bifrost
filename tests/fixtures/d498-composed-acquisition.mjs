@@ -1,9 +1,10 @@
-// Disposable native-registry → HTTP → refresh → Economics → Dimout composition.
+// Controlled auth-to-publication composition using production acquisition modules.
 // This is not the shipped Pi lifecycle or live provider qualification.
 import assert from 'node:assert/strict';
-import { createRefresh } from './d498-active-refresh.mjs';
-import { readUsage } from './d498-active-http.mjs';
-import { codexWindows, kimiWindow } from './d498-active-protocols.mjs';
+import { createAllowanceRefresh } from '../../modules/allowance-acquisition/refresh.ts';
+import { readUsage } from '../../modules/allowance-acquisition/http.ts';
+import { decodeCodexUsage } from '../../modules/allowance-acquisition/protocols/codex.ts';
+import { decodeKimiUsage } from '../../modules/allowance-acquisition/protocols/kimi.ts';
 import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence, retireDimoutRuntimeSources } from '../../runtime-allowance-composition.ts';
 import { emptyEconomicSnapshot, publishEconomicEvidence, publishReportedAllowance } from '../../modules/economics/publication.ts';
 import { runtimeAllowanceBinding } from '../../modules/economics/immutability.ts';
@@ -11,8 +12,10 @@ import { selectWindowFact } from '../../modules/economics/allowance-window-selec
 import { inspectDimoutConfig } from '../../modules/dimout/configuration.ts';
 import { projectDimout } from '../../modules/dimout/projection.ts';
 
-const codex = { provider: 'openai-codex', model: 'fixture', path: '/wham/usage', decode: codexWindows, expectedWindowIds: ['5h', 'weekly'] };
-const kimi = { provider: 'kimi-coding', model: 'fixture-kimi', path: '/usages', decode: kimiWindow };
+const codexAccount = 'fixture-a';
+const codex = { provider: 'openai-codex', model: 'fixture', path: '/wham/usage',
+    decode: (payload, observedAt) => decodeCodexUsage(payload, observedAt, codexAccount), expectedWindowIds: ['5h', 'weekly'] };
+const kimi = { provider: 'kimi-coding', model: 'fixture-kimi', path: '/usages', decode: decodeKimiUsage };
 
 function createEconomics(now) {
     const base = { mode: 'policy', admission: [],
@@ -43,8 +46,8 @@ async function readProvider(f, binding, signal) {
     signal.throwIfAborted();
     const result = await readUsage(f.origin + binding.path, f.origin, { Authorization: 'Bearer ' + auth.apiKey }, signal);
     if (result.kind !== 'ok') return result;
-    const windows = binding.decode(result.payload, result.observedAt);
-    return windows.length ? { kind: 'ok', windows, observedAt: result.observedAt } : { kind: 'invalid' };
+    const windows = binding.decode(result.payload, result.receivedAt);
+    return windows.length ? { kind: 'ok', payload: windows, receivedAt: result.receivedAt } : { kind: 'invalid' };
 }
 
 function applyResult(state, binding, result) {
@@ -55,7 +58,7 @@ function applyResult(state, binding, result) {
     if (result.kind !== 'ok') return;
     const { provider, expectedWindowIds, model } = binding;
     const policy = registerDimoutRuntimeSources(state.policy, state.dimout, { provider, expectedWindowIds });
-    const next = publishDimoutRuntimeEvidence(state.snapshot, policy, { provider, model: provider + '/' + model }, result.windows, result.observedAt);
+    const next = publishDimoutRuntimeEvidence(state.snapshot, policy, { provider, model: provider + '/' + model }, result.payload, result.receivedAt);
     assert.equal(next.accepted, true, JSON.stringify(next.diagnostics));
     Object.assign(state, { policy, snapshot: next.snapshot });
 }
@@ -90,7 +93,7 @@ function verifyRetirement(state, prior, retired) {
 export async function verifyComposedAcquisition(f) {
     let monotonic = 0;
     const state = createEconomics(Date.now());
-    const refresh = createRefresh(() => monotonic, [codex.provider, kimi.provider]);
+    const refresh = createAllowanceRefresh(() => monotonic, [codex.provider, kimi.provider]);
     const demand = (binding, needed = true) => refresh.demand(binding.provider, needed,
         signal => readProvider(f, binding, signal), result => applyResult(state, binding, result));
     const before = f.seen.length;

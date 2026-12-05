@@ -246,12 +246,7 @@ function codexAllowanceFixture(request, response) {
     const entry = { provider: "openai-codex", model, attempt, kind: "generation", completed: false };
     stats.push(entry);
     response.on("finish", () => { entry.completed = true; });
-    const headers = attempt === 3 ? {
-      "x-codex-primary-used-percent": "80",
-      "x-codex-primary-window-minutes": "300",
-      "x-codex-primary-reset-at": String(Math.floor(Date.now() / 1000) + 300),
-    } : {};
-    response.writeHead(200, { "content-type": "text/event-stream", ...headers });
+    response.writeHead(200, { "content-type": "text/event-stream" });
     codexSse(response, "fixture allowance answer " + attempt, "resp_" + attempt);
   });
 }
@@ -406,7 +401,13 @@ function handleFixtureRequest(request, response) {
 }
 
 const server = http.createServer((request, response) => {
-  if (request.method === "POST" && ["/codex/responses", "/responses"].includes(request.url)) return codexAllowanceFixture(request, response);
+  if (request.method === "GET" && request.url === "/backend-api/wham/usage") {
+    const reset = Math.floor(Date.now() / 1000) + 3600;
+    return json(response, 200, { account_id: "fixture-account", rate_limit: {
+      primary_window: { used_percent: 80, limit_window_seconds: 18000, reset_at: reset },
+    } });
+  }
+  if (request.method === "POST" && ["/backend-api/codex/responses", "/codex/responses", "/responses"].includes(request.url)) return codexAllowanceFixture(request, response);
   return handleFixtureRequest(request, response);
 });
 

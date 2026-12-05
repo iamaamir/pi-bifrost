@@ -1,17 +1,17 @@
-// D498 candidate controls; no production admission or provider authority.
+// D498 lifecycle controls for the production refresh owner.
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { createRefresh } from '../fixtures/d498-active-refresh.mjs';
+import { createAllowanceRefresh } from '../../modules/allowance-acquisition/refresh.ts';
 
 function deferred() {
     let resolve;
     const promise = new Promise(yes => { resolve = yes; });
     return { promise, resolve };
 }
-const ok = value => ({ kind: 'ok', value });
+const ok = (value, receivedAt = 1000) => ({ kind: 'ok', payload: value, receivedAt });
 
 it('D498 refresh: retired unresolved work stays bounded and other providers proceed', async () => {
-    const owner = createRefresh(() => 1000, ['codex', 'kimi', 'other']);
+    const owner = createAllowanceRefresh(() => 1000, ['codex', 'kimi', 'other']);
     const first = deferred(), next = deferred(), other = deferred();
     const commits = [], signals = [];
     const read = task => signal => { signals.push(signal); return task.promise; };
@@ -42,7 +42,7 @@ it('D498 refresh: retired unresolved work stays bounded and other providers proc
 
 it('D498 refresh: demand-only spacing, server backoff, denial and recovery', async () => {
     let now = 1000, requests = 0;
-    const owner = createRefresh(() => now, ['codex', 'kimi']);
+    const owner = createAllowanceRefresh(() => now, ['codex', 'kimi']);
     const commits = [];
     const commit = result => commits.push(result);
     const read = result => async () => { requests++; return result; };
@@ -73,7 +73,7 @@ it('D498 refresh: demand-only spacing, server backoff, denial and recovery', asy
 it('D498 refresh: actual deadline aborts once; uncancellable auth holds capacity', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     let now = 1000, signal;
-    const owner = createRefresh(() => now, ['codex', 'kimi']);
+    const owner = createAllowanceRefresh(() => now, ['codex', 'kimi']);
     const pending = deferred(), commits = [];
     const a = owner.demand('codex', true, abort => { signal = abort; return pending.promise; }, value => commits.push(value));
     now += 15000;
@@ -91,12 +91,12 @@ it('D498 refresh: actual deadline aborts once; uncancellable auth holds capacity
 
 it('D498 refresh: elapsed deadline rejects completion before timer dispatch', async () => {
     let now = 1000;
-    const owner = createRefresh(() => now, ['codex']);
+    const owner = createAllowanceRefresh(() => now, ['codex']);
     const commits = [];
     const result = await owner.demand('codex', true, async signal => {
         assert.equal(signal.aborted, false);
         now += 15000;
-        return { kind: 'ok', value: 'late' };
+        return { kind: 'ok', payload: 'late', receivedAt: now };
     }, value => commits.push(value));
     assert.equal(result, false);
     assert.deepEqual(commits, [{ kind: 'unavailable' }]);

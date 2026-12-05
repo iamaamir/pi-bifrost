@@ -1,4 +1,4 @@
-// Disposable #498 research witness. Not a production adapter or live provider proof.
+// Controlled candidate integration; exercises production readers, decoders and Economics composition, not live provider qualification.
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { createServer } from 'node:http';
@@ -7,8 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
 import { codexSse } from '../fixtures/codex-allowance-host.mjs';
-import { readUsage } from '../fixtures/d498-active-http.mjs';
-import { codexWindows, kimiWindow } from '../fixtures/d498-active-protocols.mjs';
+import { readUsage } from '../../modules/allowance-acquisition/http.ts';
+import { decodeCodexUsage } from '../../modules/allowance-acquisition/protocols/codex.ts';
+import { decodeKimiUsage as kimiWindow } from '../../modules/allowance-acquisition/protocols/kimi.ts';
 import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence } from '../../runtime-allowance-composition.ts';
 import { emptyEconomicSnapshot } from '../../modules/economics/publication.ts';
 import { inspectDimoutConfig } from '../../modules/dimout/configuration.ts';
@@ -19,9 +20,11 @@ const token = account => 'e30.' + Buffer.from(JSON.stringify({ 'https://api.open
 const accountA = 'fixture-a', accountB = 'fixture-b';
 const maxBytes = 64 * 1024;
 
+const codexWindows = (payload, observedAt) => decodeCodexUsage(payload, observedAt, accountA);
+
 function usagePayloads(now) {
     const reset = Math.floor(now / 1000) + 3600;
-    const codex = { rate_limit: { primary_window: { used_percent: 90, limit_window_seconds: 18000, reset_at: reset } } };
+    const codex = { account_id: accountA, rate_limit: { primary_window: { used_percent: 90, limit_window_seconds: 18000, reset_at: reset } } };
     const kimi = { usage: { used: '90', limit: '100', resetTime: new Date(reset * 1000).toISOString() },
         usages: { limit_7d: { used_ratio: 0.9, reset_time: new Date(reset * 1000).toISOString() } } };
     return { codex, kimi, reset };
@@ -182,8 +185,8 @@ async function verifyUsageProtocols(f) {
     assert.equal(codexResult.kind, 'ok');
     assert.equal(kimiResult.kind, 'ok');
     const c = codexResult.payload, k = kimiResult.payload;
-    assert.deepEqual(codexWindows(c, now), [{ id: '5h', remaining: 0.1, resetsAt: payloads.reset * 1000 }]);
-    assert.deepEqual(kimiWindow(k, now), [{ id: 'weekly', remaining: 0.1, resetsAt: payloads.reset * 1000 }]);
+    assert.deepEqual(codexWindows(c, codexResult.receivedAt), [{ id: '5h', remaining: 0.1, resetsAt: payloads.reset * 1000 }]);
+    assert.deepEqual(kimiWindow(k, kimiResult.receivedAt), [{ id: 'weekly', remaining: 0.1, resetsAt: payloads.reset * 1000 }]);
     const conflict = structuredClone(k);
     conflict.usages.limit_7d.used_ratio = 0;
     assert.deepEqual(kimiWindow(conflict, now), []);
