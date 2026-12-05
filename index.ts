@@ -63,9 +63,7 @@ import {
 } from "./routing.ts";
 import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
 import { reconcileComposedEconomics } from "./economic-composition.ts";
-import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence, describeAllowanceScopes, recordAllowanceAttempt, allowanceScopeReason } from "./runtime-allowance-composition.ts";
-import { retireRuntimeEconomicEvidence } from "./modules/economics/publication.ts";
-import { isRuntimeEconomicSource, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
+import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence, describeAllowanceScopes, recordAllowanceAttempt, allowanceScopeReason, retireDimoutRuntimeSources } from "./runtime-allowance-composition.ts";
 import { emptyEconomicSnapshot, evaluateReserves, hasHardEconomicAdmission } from "./economic-signals.ts";
 import { ReliabilityStore } from "./reliability-store.ts";
 import type { ReliabilityV2Store } from "./reliability-v2-store.ts";
@@ -1135,12 +1133,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   catch { allowanceDiagnostic("allowance.observer_fault"); }
   function retireAllowanceBinding(): void {
     allowanceObserver?.retire();
-    const retired = new Set(state.economicPolicy?.sources.filter(isRuntimeEconomicSource) ?? []);
-    for (const source of retired) retireRuntimeEconomicSource(source);
+    const retired = retireDimoutRuntimeSources(state.economicPolicy, state.economicSnapshot);
+    state.economicPolicy = retired.policy;
+    state.economicSnapshot = retired.snapshot;
     state.economicDiagnostics = state.economicDiagnostics?.filter((item) => !item.code.startsWith("allowance."));
-    if (state.economicSnapshot) state.economicSnapshot = retireRuntimeEconomicEvidence(state.economicSnapshot);
-    if (state.economicPolicy && retired.size) state.economicPolicy = Object.freeze({ ...state.economicPolicy,
-      sources: state.economicPolicy.sources.filter((source) => !retired.has(source)) });
     if (!allowanceObserver) allowanceDiagnostic("allowance.observer_fault");
   }
   state.getAllowanceDiagnostics = () => {
