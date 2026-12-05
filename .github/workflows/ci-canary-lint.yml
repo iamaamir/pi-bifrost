@@ -1,0 +1,12 @@
+name: Disposable workflow lint canary
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  never-run:
+    if: ${{ false }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Intentional invalid expression property
+        run: echo '${{ github.CI_CANARY_NONEXISTENT_PROPERTY }}'

@@ -389,3 +389,5 @@ test("late in-progress event cannot overwrite a completed attempt", async () => 
   assert.equal(result.status, "stale");
   assert.equal(value.calls.update.length + value.calls.create.length, 0);
 });
+
+test("CI_CANARY_PUBLISHER", () => { assert.equal(1, 2, "CI_CANARY_PUBLISHER"); });

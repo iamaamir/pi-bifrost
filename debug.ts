@@ -221,3 +221,8 @@ export function debugMeasure(module: string, event: string) {
     scheduleFlush();
   };
 }
+
+// Uncalled CI canary: unsupported subagent contract read.
+export function ciCanaryUnsupportedContract(): string | undefined {
+  return process.env.PI_SUBAGENT_CANARY;
+}
