@@ -137,6 +137,38 @@ test("first mandatory failure blocks pending gates and waits for active lanes", 
   }
 });
 
+test("independent lane failure preserves first reason after later failures", async () => {
+  const root = repository();
+  const calls = [];
+  const first = Promise.withResolvers();
+  const others = Promise.withResolvers();
+  const run = verify(root, { execute: async ({ script }) => {
+    calls.push(script);
+    await (script === "test:integration" ? first.promise : others.promise);
+    return { status: 7, stdout: "", stderr: script };
+  } });
+  try {
+    await waitForGateCondition(() => calls.length === 3, "all starters enter");
+    first.resolve();
+    await waitForGateCondition(() => {
+      const dir = join(root, "screenshots", "verification");
+      return readdirSync(dir).some((name) => existsSync(join(dir, name, "logs", "pinned-pi-integration.log")));
+    }, "first failure recorded");
+    others.resolve();
+    const result = await run;
+    assert.match(result.error, /^pinned-pi-integration failed/u);
+    assert.equal(result.exitCode, 1);
+    assert.equal(calls.length, 3);
+    assert.equal(result.gates.filter((gate) => gate.exitCode === 7).length, 3);
+    assert.equal(result.gates.filter((gate) => gate.blocked).length, 3);
+  } finally {
+    first.resolve();
+    others.resolve();
+    await run;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("source drift alone fails an otherwise passing verification", async () => {
   const root = repository();
   try {
