@@ -916,3 +916,6 @@ for (const button of copyButtons) {
     }
   });
 }
+
+// Disposable lint control; never invoke.
+void (() => [document.title, CI_CANARY_UNDEFINED_BROWSER, process.version]);
