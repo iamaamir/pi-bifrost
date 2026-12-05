@@ -23,6 +23,8 @@ const OUTBOUND_GUARD = join(ROOT, "scripts", "test-outbound-guard.cjs");
 let server;
 let requests;
 let probeRequests;
+let usageRequests;
+let dimoutSetup;
 let scripted;
 let lastApplyReport;
 let lastCheckReport;
@@ -107,6 +109,38 @@ function scriptedDimoutInspect(response, messages, text) {
   return toolCallSse(response, "bifrost_config", { operation: "inspect" });
 }
 
+function scriptedDimoutSetup(response, messages) {
+  const setup = dimoutSetup;
+  const latest = (messages ?? []).map((message) => message.content).reverse()
+    .find((content) => typeof content === "string" && content.includes("--- bifrost")) ?? "";
+  const proposal = { source: "project", patch: setup.patch };
+  switch (setup.phase++) {
+    case 0: return toolCallSse(response, "bifrost_config", { operation: "check", ...proposal });
+    case 1:
+      setup.check = latest;
+      return toolCallSse(response, "bifrost_config", { operation: "preview", ...proposal, prompts: ["ordinary user task"] });
+    case 2:
+      setup.preview = latest;
+      setup.beforeApply = readFileSync(setup.path, "utf8");
+      return toolCallSse(response, "bifrost_config", { operation: "apply", ...proposal, ...digestsFromTranscript(setup.check) });
+    case 3:
+      setup.apply = latest;
+      setup.afterApply = readFileSync(setup.path, "utf8");
+      return toolCallSse(response, "bifrost_config", { operation: "inspect" });
+    default:
+      setup.inspect = latest;
+      return textSse(response, "allowance protection configured");
+  }
+}
+
+function routeScriptedResponse(response, messages) {
+  const text = JSON.stringify(messages ?? []);
+  if (text.includes("d498-setup-marker")) return scriptedDimoutSetup(response, messages);
+  if (text.includes("dimout-live-inspect-marker")) return scriptedDimoutInspect(response, messages, text);
+  if (text.includes("e2e-config-recover-marker")) return scriptedRecoveryResponse(response, messages);
+  return scriptedConfigResponse(response, messages, text);
+}
+
 function scriptedRecoveryResponse(response, messages) {
   const latest = (messages ?? []).map((message) => message.content).reverse()
     .find((content) => typeof content === "string" && content.includes("--- bifrost")) ?? "";
@@ -172,6 +206,7 @@ function scriptedConfigResponse(response, messages, text) {
 function startFakeProvider() {
   requests = [];
   probeRequests = 0;
+  usageRequests = [];
   scripted = [];
   lastApplyReport = undefined;
   lastCheckReport = undefined;
@@ -181,16 +216,14 @@ function startFakeProvider() {
     if (request.method === "GET" && request.url === "/v1/models") {
       return json(response, 200, { object: "list", data: [{ id: "agentconfig", object: "model" }] });
     }
+    if (request.method === "GET") usageRequests.push(request.url);
     if (request.method !== "POST" || request.url !== "/v1/chat/completions") return json(response, 404, {});
     let body = "";
     request.on("data", (chunk) => { body += chunk; });
     request.on("end", () => {
       const payload = JSON.parse(body || "{}");
       requests.push({ model: payload.model });
-      const text = JSON.stringify(payload.messages ?? []);
-      if (text.includes("dimout-live-inspect-marker")) return scriptedDimoutInspect(response, payload.messages, text);
-      if (text.includes("e2e-config-recover-marker")) return scriptedRecoveryResponse(response, payload.messages);
-      return scriptedConfigResponse(response, payload.messages, text);
+      return routeScriptedResponse(response, payload.messages);
     });
   });
   return new Promise((resolve, reject) => {
@@ -426,10 +459,86 @@ async function assertDimoutInspect(port, model, parentMode = "observe") {
   }
 }
 
+// D498 negative-control journey: a real tool-driven setup on an existing
+// installation, with an unsupported provider. No synthetic allowance facts.
+// Positive acquisition on the actual supported provider path is a separate gate.
+function prepareDimoutSetup(env) {
+  const modelsPath = join(env.home, ".pi", "agent", "models.json");
+  const registry = JSON.parse(readFileSync(modelsPath, "utf8"));
+  registry.providers.relief = {
+    ...registry.providers.fake,
+    models: [{ ...registry.providers.fake.models[0], id: "relief" }],
+  };
+  writeFileSync(modelsPath, JSON.stringify(registry));
+  return {
+    phase: 0,
+    path: join(env.work, ".pi", "bifrost.json"),
+    patch: {
+      models: { general: ["fake/agentconfig", "relief/relief"] },
+      economics: {
+        mode: "observe", scopes: { quota: { kind: "provider", provider: "fake" } },
+        sources: [], admission: [],
+        dimout: { tiers: { general: { scopeRef: "quota", alternatives: ["relief/relief"] } } },
+      },
+    },
+  };
+}
+
+function verifyDimoutSetup(setup, before) {
+  assert.equal(setup.phase, 5, "check → preview → apply → inspect → final");
+  assert.match(setup.check, /--- bifrost candidate check ---/);
+  assert.match(setup.check, /status: ok/);
+  assert.match(setup.preview, /--- bifrost candidate preview \(offline\) ---/);
+  assert.match(setup.preview, /status: ok/);
+  assert.doesNotMatch(setup.preview, /Invalid router snapshot data/i);
+  assert.equal(setup.beforeApply, before, "check and preview must not write configuration");
+  assert.match(setup.apply, /status: ok[\s\S]*applied: true; reloaded: true; verified: true/);
+  assert.match(setup.inspect, /Loaded: Economics: observe; reserves: not configured; billing: not configured; Dimout: observe \(inherited\)/);
+  const saved = JSON.parse(setup.afterApply);
+  assert.deepEqual(saved, { ...JSON.parse(before), ...setup.patch }, "preserve existing config and omit manual facts or transport overrides");
+  assert.equal(readFileSync(setup.path, "utf8"), setup.afterApply, "inspection must not write configuration");
+}
+
+async function assertDimoutSetup(port) {
+  const env = fixture(port);
+  dimoutSetup = prepareDimoutSetup(env);
+  const before = readFileSync(dimoutSetup.path, "utf8");
+  const start = requests.length, getStart = usageRequests.length;
+  const probesBefore = probeRequests;
+  const rpc = startRpc({ ...env, port });
+  try {
+    await rpc.userTurn("Enable automatic allowance protection d498-setup-marker");
+    verifyDimoutSetup(dimoutSetup, before);
+    assert.deepEqual(requests.slice(start).map(({ model }) => model), Array(5).fill("agentconfig"));
+    assert.equal(probeRequests, probesBefore, "no inference probe");
+    assert.deepEqual(usageRequests.slice(getStart), [], "unsupported provider must not receive usage GETs");
+    assert.equal(rpc.records.some(row => row.type === "extension_ui_request" && row.method === "setWidget" && row.key === "bifrost-dimout"), false);
+    const closed = await rpc.close();
+    assert.equal(closed.code, 0, rpc.stderr);
+    assert.equal(closed.violations, "");
+    writeEvidence("d498-unsupported-setup.json", {
+      check: dimoutSetup.check, preview: dimoutSetup.preview, apply: dimoutSetup.apply, inspect: dimoutSetup.inspect,
+      before: JSON.parse(before), saved: JSON.parse(dimoutSetup.afterApply),
+      generationRequests: requests.slice(start), usageRequests: usageRequests.slice(getStart),
+    });
+  } finally {
+    await rpc.close();
+    requests.splice(start);
+    usageRequests.splice(getStart);
+    dimoutSetup = undefined;
+    rmSync(env.home, { recursive: true, force: true });
+    rmSync(env.work, { recursive: true, force: true });
+  }
+}
+
 describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }, () => {
   let port;
   before(async () => { port = await startFakeProvider(); });
   after(async () => { await new Promise((resolve) => server?.close(resolve)); });
+
+  it("D498 config-agent enables automatic Dimout and remains neutral on unsupported binding", async () => {
+    await assertDimoutSetup(port);
+  });
 
   it("exposes the actual hidden Dimout observation to the agent without extra model selection", async () => {
     await assertDimoutInspect(port, "fake/agentconfig");
