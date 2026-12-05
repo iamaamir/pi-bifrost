@@ -18,6 +18,32 @@ The research at [816281e](https://github.com/iamaamir/pi-bifrost/commit/816281e4
 - Preserve existing terminal allowance behavior and its explicit setting under ADR 0023. No expansion of terminal continuation or combined extra retries; do not remove proof/ownership machinery without parity and an approved retirement contract.
 - The internal `failover.ts` is a small host-neutral decision boundary; the Pi adapter proves lineage and the existing owners perform effects. No new effectful SDK API, parallel resolver, persistence, classifier or retry engine.
 
+## Proposed amendment — default-on native failover
+
+**Owner direction accepted; independent challenge pending.** This proposal changes the activation default only. It does not amend the active runtime contract until qualification and approval.
+
+Native failover has progressed through explicit configuration, advisory discovery (#488 / PR #491), and bounded automation (PR #360). The owner now requests default-on behavior and removal of the feature-discovery advisory. The old advisory cannot help when Pi does not initiate an eligible retry.
+
+| Effective configuration | Native failover |
+| --- | --- |
+| `reliability.failover` omitted | Enabled |
+| `reliability.failover: true` | Enabled |
+| `reliability.failover: false` | Disabled |
+| Reliability explicitly disabled | Disabled |
+
+Preserve existing explicit settings; do not rewrite configuration files or add migration policy. Evaluate the same effective activation rule at all three current adapter gates (proof, receipt handling and alternate selection). Remove the advisory-only proof bypass, advisory function and per-turn advisory state. Do not replace the advisory with a terminal-failure notification. Existing factual recovery/failure notices remain.
+
+All existing ADR 0030 proof, settlement, admission, economic, pin, explicit binding, tier, affinity, cancellation, attempt and host-budget boundaries remain mandatory. Pi owns retry initiation and scheduling. A rate-limit category alone does not authorize a retry. ADR 0023's terminal allowance recovery is unchanged. No new setting, retry mechanism, tool, provider integration or SDK behavior.
+
+### Qualification of the amendment
+
+- Demonstrate omitted and explicit true settings have identical native behavior in V1 and V2. Explicit false and reliability disabled preserve the existing host-owned behavior and do not switch models.
+- Exercise actual registered Pi retries with omitted setting, including retryable rate limits and ordinary retryable failures. Verify exact generation sequences, no extra host requests and existing retry budgets. Verify no alternate request when Pi does not retry.
+- Preserve negative controls for physical/pinned/explicit model bindings, partial output, tools, cancellation, compaction, stale authority, settlement failure, admission failure, exhausted candidates and non-stacking of terminal allowance recovery. Reuse valid unchanged evidence, but qualify changed default paths and explicit opt-out.
+- Verify no old discovery advisory with omitted, true or false settings, including repeated or terminal failures. Preserve factual recovery notices, content-free output and native UI readability.
+- Reconcile the accepted ADR, AGENTS.md, configuration types/default documentation, examples, skills, user guides and affected tests; retain historical evidence as historical. Check all call sites and supported Pi versions.
+- Obtain independent Crux adjudication before runtime implementation; final Axiom and applicable Prism review, revision-bound evidence and all existing verification gates before merge.
+
 ## Verification and release
 
 The registered-adapter delivery evidence at [`0a5e98c`](https://github.com/iamaamir/pi-bifrost/commit/0a5e98c9f54f7edfe3adcf4399d2e1e9a882a965) establishes the following tested boundaries:
