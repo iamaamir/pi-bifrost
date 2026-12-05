@@ -12,7 +12,7 @@
  * is the enforcement point; `npm run check:arch:json` produces the raw graph.
  */
 const HOST_ADAPTERS = "^(index|commands|ux-status|result-viewer|probe)\\.ts$";
-const ADAPTER_OWNERS = "^(index|commands)\\.ts$";
+const ADAPTER_OWNERS = "^(?:(index|commands)\\.ts$|modules/pi/tools/)";
 // Capability production files join the shipped-root protections. The reserved
 // `tests/` subtree stays a test location and never becomes production.
 const PRODUCTION_ROOTS = "^(?:[^/]+|ui/[^/]+|modules/(?!.*(?:^|/)tests/).+)\\.ts$";
@@ -57,13 +57,13 @@ module.exports = {
       comment:
         "The resolve-only API must not reach event wiring, commands, status UI, probe transport, or result rendering.",
       from: { path: "^router\\.ts$" },
-      to: { path: `(?:${HOST_ADAPTERS}|^ui/)` },
+      to: { path: `(?:${HOST_ADAPTERS}|^ui/|^modules/pi/)` },
     },
     {
       name: "host-ui-imports-only-from-adapter-entry",
       severity: "error",
       comment:
-        "Status, result, probe, and command modules are Pi adapter layer. Only index.ts (wiring) and commands.ts (command handlers) may import them; policy modules must not depend on host UI.",
+        "Status, result, probe, and command modules are Pi adapter layer. Only Pi adapter owners may import them; policy modules must not depend on host UI.",
       from: { pathNot: ADAPTER_OWNERS },
       to: { path: HOST_ADAPTERS },
     },
