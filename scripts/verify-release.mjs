@@ -15,11 +15,12 @@ export const REQUIRED_GATES = [
   ["pinned-pi-ui", "test:ui"],
   ["pinned-pi-reliability-ui", "test:ui:reliability"],
 ];
-// Run typecheck first for early failure feedback. Keep the two existing lanes
-// and their exact partition of REQUIRED_GATES; manifest order is independent.
+// Unit reads the root package inventory before router-build writes it.
+// Keep the UI suites sequential; manifest order is independent of lane order.
 const GATE_LANES = [
-  ["typecheck", "unit", "router-build", "pinned-pi-ui", "pinned-pi-reliability-ui"],
+  ["typecheck", "unit", "router-build"],
   ["pinned-pi-integration"],
+  ["pinned-pi-ui", "pinned-pi-reliability-ui"],
 ];
 const MAX_LOG_BYTES = 256 * 1024;
 const MAX_STREAM_BYTES = (MAX_LOG_BYTES - 64) / 2;

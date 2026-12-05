@@ -58,24 +58,48 @@ test("a failed gate fails the result without source drift", async () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("typecheck runs before unit while a failure retains every gate in manifest order", async () => {
+test("three lanes preserve gate dependencies and complete failure diagnostics in manifest order", async () => {
   const root = repository();
   const calls = [];
+  const finished = new Set();
+  const pending = new Map(Object.keys(scripts).map((script) => [script, Promise.withResolvers()]));
+  const release = (script) => pending.get(script).resolve();
+  const run = verify(root, { execute: async ({ script }) => {
+    calls.push(script);
+    await pending.get(script).promise;
+    finished.add(script);
+    return { status: script === "typecheck" ? 3 : 0, stdout: "", stderr: "" };
+  } });
   try {
-    const result = await verify(root, { execute: async ({ script }) => {
-      calls.push(script);
-      return { status: script === "typecheck" ? 3 : 0, stdout: "", stderr: "" };
-    } });
+    await waitForGateCondition(() => calls.length >= 3, "three lane starters must enter");
+    assert.deepEqual(new Set(calls), new Set(["typecheck", "test:integration", "test:ui"]));
+    release("typecheck");
+    await waitForGateCondition(() => calls.includes("test"), "unit follows typecheck");
+    assert.equal(calls.includes("build:router"), false, "build waits for unit settlement");
+    assert.equal(calls.includes("test:ui:reliability"), false, "reliability waits for UI settlement");
+    release("test");
+    await waitForGateCondition(() => calls.includes("build:router"), "build follows unit");
+    release("test:ui");
+    await waitForGateCondition(() => calls.includes("test:ui:reliability"), "reliability follows UI");
+    ["build:router", "test:ui:reliability", "test:integration"].forEach(release);
+    const result = await run;
     assert.equal(result.exitCode, 1);
-    assert.deepEqual(calls.filter((script) => script !== "test:integration"), [
-      "typecheck", "test", "build:router", "test:ui", "test:ui:reliability",
-    ]);
-    assert.equal(calls.filter((script) => script === "test:integration").length, 1);
+    assert.deepEqual(new Set(calls.slice(0, 3)), new Set(["typecheck", "test:integration", "test:ui"]), "three lane starters enter before the next gate");
+    assert.deepEqual(calls.filter((script) => ["typecheck", "test", "build:router"].includes(script)), [
+      "typecheck", "test", "build:router",
+    ], "typecheck and unit precede root build");
+    assert.deepEqual(calls.filter((script) => ["test:ui", "test:ui:reliability"].includes(script)), ["test:ui", "test:ui:reliability"], "UI suites remain sequential");
+    assert.deepEqual([...calls].sort(), Object.keys(scripts).sort(), "each gate executes exactly once");
+    assert.equal(finished.size, Object.keys(scripts).length);
     assert.deepEqual(result.gates.map(({ id, exitCode }) => [id, exitCode]), [
       ["preflight", 0], ["unit", 0], ["typecheck", 3], ["router-build", 0],
       ["pinned-pi-integration", 0], ["pinned-pi-ui", 0], ["pinned-pi-reliability-ui", 0],
     ]);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    Object.keys(scripts).forEach(release);
+    await run;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("source drift alone fails an otherwise passing verification", async () => {
@@ -344,7 +368,7 @@ for (const name of ["SIGINT", "SIGTERM"]) {
     const root = repository();
     const bin = installCancellationFixture(root);
     const shots = join(root, "screenshots");
-    const initial = ["typecheck", "test-integration"].map((gate) => join(shots, gate + ".pid"));
+    const initial = ["typecheck", "test-integration", "test-ui"].map((gate) => join(shots, gate + ".pid"));
     const child = spawn(process.execPath, [join(root, "scripts", "verify-release.mjs")], {
       cwd: root, env: { ...fixtureGitEnv(), PATH: bin + delimiter + process.env.PATH, PI_BIN: join(bin, "pi"), AGENT_TUI_BIN: join(bin, "pi") },
       stdio: "ignore",
@@ -352,9 +376,9 @@ for (const name of ["SIGINT", "SIGTERM"]) {
     const closed = once(child, "close");
     let pids = [];
     try {
-      await waitForGateCondition(() => initial.every(existsSync), "both gate leaders must be ready");
+      await waitForGateCondition(() => initial.every(existsSync), "all three gate leaders must be ready");
       pids = initial.map((file) => Number(readFileSync(file, "utf8")));
-      assert.ok(pids.every((pid) => pid > 0 && processGroupExists(pid)), "both owned gate groups must be active");
+      assert.ok(pids.every((pid) => pid > 0 && processGroupExists(pid)), "all three owned gate groups must be active");
       child.kill(name);
       await waitForGateCondition(() => child.exitCode !== null, "verifier must stop after cancellation");
       const [code, childSignal] = await closed;
@@ -362,7 +386,7 @@ for (const name of ["SIGINT", "SIGTERM"]) {
       assert.equal(code, 1);
       assert.ok(pids.every((pid) => !processGroupExists(pid)), "cancelled gate groups must settle before verifier exit");
       const admitted = readdirSync(shots).filter((file) => file.endsWith(".pid")).sort();
-      assert.deepEqual(admitted, ["test-integration.pid", "typecheck.pid"], "no gate may start after cancellation");
+      assert.deepEqual(admitted, ["test-integration.pid", "test-ui.pid", "typecheck.pid"], "no gate may start after cancellation");
       const manifests = join(shots, "verification");
       const manifest = JSON.parse(readFileSync(join(manifests, readdirSync(manifests)[0], "result.json"), "utf8"));
       assert.equal(manifest.exitCode, 1);
