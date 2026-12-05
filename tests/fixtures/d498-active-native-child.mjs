@@ -157,7 +157,7 @@ async function verifyRefreshJourney(session) {
   codexUsage.status = 401;
   advance(121_000);
   const denied = await assertRefresh(session, 'provider rejects credentials', 'inactive', 'pressure', 4, 4);
-  assert.equal(denied.sources.some(source => source.scopeRef === 'quota'), false, 'denial must retire source registration');
+  assert.equal(denied.sources.some(source => source.scope === 'quota'), false, 'denial must retire source registration');
   await assertRefresh(session, 'no immediate retry', 'inactive', 'pressure', 4, 4);
   codexUsage.status = 200;
   advance(121_000);
