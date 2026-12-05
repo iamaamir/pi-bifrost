@@ -506,7 +506,8 @@ let session;
 try {
   const model = runtime.getModel('openai-codex', 'gpt-5.1-codex-mini');
   ({ session } = await createAgentSession({ cwd, agentDir, modelRuntime: runtime, model, noTools: 'all', resourceLoader: loader }));
-  await session.bindExtensions({ mode: 'print' });
+  // Native hosts bind an error listener; Pi uses host bindings to resume reload lifecycle.
+  await session.bindExtensions({ mode: 'print', onError(error) { throw new Error(error.error); } });
   await session.setModel(runtime.getModel('bifrost', 'auto'));
   await assertRefresh(session, 'first native turn', 'healthy', 'pressure', 1, 1);
   const codex = gets.find((item) => item.path === codexPath);

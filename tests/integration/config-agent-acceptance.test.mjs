@@ -945,6 +945,25 @@ describe("config agent sign-in evidence", { concurrency: 1, timeout: 180_000 }, 
   });
 });
 
+it("D498 fault control: duplicate native activation cancels startup acquisition", { timeout: 180_000 }, async () => {
+  const testName = "D498 signed-in setup, declared fallback and automatic restoration through the real agent tool";
+  const proof = await runControlledFault({
+    root: ROOT,
+    testFile: "tests/integration/config-agent-acceptance.test.mjs",
+    targetFile: "index.ts",
+    testName,
+    expectedRed: "new session starts a held usage read",
+    mutation(source) {
+      const needle = "const activateAllowance = allowanceSession !== ctx.sessionManager;";
+      assert.equal(source.split(needle).length, 2);
+      return source.replace(needle, "const activateAllowance = true;");
+    },
+  });
+  assert.equal(proof.baseline.code, 0);
+  assert.notEqual(proof.red.code, 0);
+  assert.equal(proof.restored.code, 0);
+});
+
 it("D498 fault control: signal-only retirement leaves invalid ordering state", { timeout: 180_000 }, async () => {
   const testName = "D498 all-binding retirement clears ordering-only aliases before source revocation";
   const proof = await runControlledFault({

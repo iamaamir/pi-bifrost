@@ -1130,6 +1130,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
 
   const dimoutObservations = createDimoutObservations();
   const allowanceAcquisition = createActiveAllowanceAcquisition(usageProviders);
+  let allowanceSession: ExtensionContext["sessionManager"] | undefined;
   const supportsUsageProvider = (provider: string) => usageProviders.some((item) => item.provider === provider);
   function allowanceBindings(): ActiveAllowanceBinding[] {
     if (!state.dimoutPolicy?.enabled || !state.economicPolicy || !state.economicPolicyValid) return [];
@@ -4050,7 +4051,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_start", async (_event, ctx) => {
-    retireAllowanceBinding();
+    // Native RPC can bind the same replacement twice; do not cancel its startup read.
+    const activateAllowance = allowanceSession !== ctx.sessionManager;
+    allowanceSession = ctx.sessionManager;
+    if (activateAllowance) retireAllowanceBinding();
     dimoutObservations.reset(ctx.sessionManager);
     dimoutInputs.delete(ctx.sessionManager);
     pendingInferredRateBySession.delete(ctx.sessionManager);
@@ -4091,7 +4095,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       && currentBranch.length === branchLength && currentBranch.at(-1)?.id === branchHeadId) {
       startAutoBootstrap(ctx);
     }
-    startAllowanceAcquisition(ctx, true);
+    if (activateAllowance) startAllowanceAcquisition(ctx, true);
   });
 
   pi.on("session_before_tree", async (_event, ctx) => {
@@ -4112,6 +4116,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    allowanceSession = undefined;
     retireAllowanceBinding();
     dimoutObservations.reset(ctx.sessionManager);
     pendingInferredRateBySession.delete(ctx.sessionManager);
