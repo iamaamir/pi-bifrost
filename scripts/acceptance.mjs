@@ -551,7 +551,7 @@ async function runDeterministic({ root, artifactDir, options }) {
   let journeys;
   try {
     ({ runJourneys: journeys } = await import("./acceptance/journeys.mjs"));
-    const result = await journeys({ root, artifactDir, options: { shouldStop: () => Boolean(receivedSignal) } });
+    const result = await journeys({ root, artifactDir, options: { shouldStop: () => Boolean(receivedSignal) || verification.exitCode !== 0, stopDetail: verification.exitCode !== 0 ? "Not run after release verification failed." : undefined } });
     cases.push(...result.cases);
   } catch (error) {
     cases.push({
@@ -593,6 +593,7 @@ export function supportingTestCase({ target, testEvents, artifactDir, root, even
 
 export function buildGateEvidenceCases({ verification, root, artifactDir, terminalCaptures = [] }) {
   return verification.gates.map((gate) => {
+    if (gate.blocked) return { id: "gate:" + gate.id, requirements: ["R16"], boundary: "release-verification-gate", status: "blocked", required: true, attempts: [], exclusions: [], artifacts: [], detail: gate.blocked };
     const sourceLog = join(root, gate.logPath);
     let artifact = null;
     try {

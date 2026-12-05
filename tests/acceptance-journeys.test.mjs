@@ -164,6 +164,11 @@ describe("acceptance journey result classification", () => {
       assert.ok(result.cases.every((row) => row.status === "blocked"));
       assert.equal(existsSync(join(directory, "artifacts")), false, "cancellation before the first row must not create or spawn a journey");
       assert.ok(result.cases.some((row) => row.id === "first-use-prefers-verified-sibling"));
+      const blocked = await runJourneys({ root: directory, artifactDir: join(directory, "artifacts"),
+        options: { shouldStop: () => true, stopDetail: "Not run after release verification failed." } });
+      assert.deepEqual(blocked.cases.map((row) => row.id), result.cases.map((row) => row.id));
+      assert.ok(blocked.cases.every((row) => row.status === "blocked" && row.detail === "Not run after release verification failed."));
+      assert.equal(existsSync(join(directory, "artifacts")), false);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

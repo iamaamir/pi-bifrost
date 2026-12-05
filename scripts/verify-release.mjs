@@ -301,7 +301,12 @@ export async function runVerification({
     await Promise.all(GATE_LANES.map(async (lane) => {
       for (const id of lane) {
         const { script, index } = gates.get(id);
-        if (!(await record(id, script, index))) error = `${id} failed; see its log.`;
+        if (error || signal?.aborted) break;
+        try {
+          if (!(await record(id, script, index))) error ??= `${id} failed; see its log.`;
+        } catch (cause) {
+          error ??= cause instanceof Error ? cause.message : String(cause);
+        }
       }
     }));
   } catch (cause) {
@@ -309,6 +314,11 @@ export async function runVerification({
   }
 
   error = verificationError(signal, error);
+  // Account for unstarted gates without inventing an execution result.
+  const recorded = new Set(results.map(({ id }) => id));
+  for (const [index, [id, script]] of REQUIRED_GATES.entries()) {
+    if (!recorded.has(id)) results.push({ index, id, script, exitCode: null, blocked: error ?? "Gate did not execute." });
+  }
   const sourceHashAtEnd = sourceHash(root);
   const headShaAtEnd = git(root, ["rev-parse", "HEAD"]);
   const workingTreeCleanAtEnd = workingTreeClean(root);
