@@ -1,7 +1,7 @@
 import { registerBifrostNotices } from "./ui/notice.ts";
 import { createDimoutObservations } from "./runtime-dimout-observation.ts";
-import { createAllowanceObserver } from "./modules/allowance-acquisition/pi/observer.ts";
-import { codexAllowance } from "./modules/allowance-acquisition/pi/codex.ts";
+import { createActiveAllowanceAcquisition, type ActiveAllowanceBinding, type ActiveAllowanceResult } from "./modules/allowance-acquisition/pi/acquisition.ts";
+import { configuredModelIds, usageProviders } from "./modules/allowance-acquisition/pi/providers.ts";
 import type { ExtensionAPI, ExtensionContext, TurnEndEvent, AgentBeforeSettleEvent, SessionMessageEntry, ModelRouteRequest, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
@@ -63,10 +63,9 @@ import {
 } from "./routing.ts";
 import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
 import { reconcileComposedEconomics } from "./economic-composition.ts";
-import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence, describeAllowanceScopes, recordAllowanceAttempt, allowanceScopeReason } from "./runtime-allowance-composition.ts";
-import { retireRuntimeEconomicEvidence } from "./modules/economics/publication.ts";
-import { isRuntimeEconomicSource, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
+import { registerDimoutRuntimeSources, publishDimoutRuntimeEvidence, describeAllowanceScopes, recordAllowanceAttempt, allowanceScopeReason, retireDimoutRuntimeSources, runtimeAllowanceScopeBlocker } from "./runtime-allowance-composition.ts";
 import { emptyEconomicSnapshot, evaluateReserves, hasHardEconomicAdmission } from "./economic-signals.ts";
+import { effectiveWindowStamp, isRuntimeEconomicSignal, isRuntimeEconomicSource, runtimeAllowanceBinding } from "./modules/economics/immutability.ts";
 import { ReliabilityStore } from "./reliability-store.ts";
 import type { ReliabilityV2Store } from "./reliability-v2-store.ts";
 import { getCircuitState, hasActiveAllowanceCooldown, nativeFailoverEnabled } from "./reliability.ts";
@@ -1130,23 +1129,109 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   };
 
   const dimoutObservations = createDimoutObservations();
-  let allowanceObserver: ReturnType<typeof createAllowanceObserver> | undefined;
-  try { allowanceObserver = createAllowanceObserver(pi, [codexAllowance]); }
-  catch { allowanceDiagnostic("allowance.observer_fault"); }
-  function retireAllowanceBinding(): void {
-    allowanceObserver?.retire();
-    const retired = new Set(state.economicPolicy?.sources.filter(isRuntimeEconomicSource) ?? []);
-    for (const source of retired) retireRuntimeEconomicSource(source);
-    state.economicDiagnostics = state.economicDiagnostics?.filter((item) => !item.code.startsWith("allowance."));
-    if (state.economicSnapshot) state.economicSnapshot = retireRuntimeEconomicEvidence(state.economicSnapshot);
-    if (state.economicPolicy && retired.size) state.economicPolicy = Object.freeze({ ...state.economicPolicy,
-      sources: state.economicPolicy.sources.filter((source) => !retired.has(source)) });
-    if (!allowanceObserver) allowanceDiagnostic("allowance.observer_fault");
+  const allowanceAcquisition = createActiveAllowanceAcquisition(usageProviders);
+  let allowanceSession: ExtensionContext["sessionManager"] | undefined;
+  const supportsUsageProvider = (provider: string) => usageProviders.some((item) => item.provider === provider);
+  function allowanceBindings(): ActiveAllowanceBinding[] {
+    if (!state.dimoutPolicy?.enabled || !state.economicPolicy || !state.economicPolicyValid) return [];
+    const pools = new Map<string, string[][]>();
+    for (const [tier, rule] of Object.entries(state.dimoutPolicy.tiers)) {
+      const scope = state.economicPolicy.scopes[rule.scopeRef];
+      const models = state.config.models?.[tier];
+      if (scope?.kind !== "provider" || !Array.isArray(models)) continue;
+      if (runtimeAllowanceScopeBlocker(state.economicPolicy, rule.scopeRef, supportsUsageProvider)) continue;
+      const list = pools.get(scope.provider) ?? [];
+      list.push(models);
+      pools.set(scope.provider, list);
+    }
+    return usageProviders.flatMap((provider) => {
+      const modelIds = configuredModelIds(provider.provider, pools.get(provider.provider) ?? []);
+      return modelIds.length ? [{ provider, modelIds }] : [];
+    });
+  }
+  function hasFreshAllowance(binding: ActiveAllowanceBinding): boolean {
+    if (!state.economicPolicy || !state.economicSnapshot || !state.dimoutPolicy) return false;
+    const now = Date.now();
+    for (const rule of Object.values(state.dimoutPolicy.tiers)) {
+      const scope = state.economicPolicy.scopes[rule.scopeRef];
+      if (scope?.kind !== "provider" || scope.provider !== binding.provider.provider) continue;
+      const sources = state.economicPolicy.sources.filter((source) => source.scopeRef === rule.scopeRef
+        && isRuntimeEconomicSource(source) && runtimeAllowanceBinding(source)?.provider === binding.provider.provider);
+      if (!sources.length) return false;
+      const sourceIds = new Set(sources.map((source) => source.id));
+      const expected = rule.windowId ? [rule.windowId] : binding.provider.windowIds;
+      for (const windowId of expected) {
+        const fresh = state.economicSnapshot.signals.some((signal) => {
+          if (!sourceIds.has(signal.sourceId) || signal.scopeRef !== rule.scopeRef || !isRuntimeEconomicSignal(signal)) return false;
+          const window = signal.windows.find((item) => item.id === windowId);
+          if (!window) return false;
+          const stamp = effectiveWindowStamp(signal, window);
+          return stamp.observedAt <= now && stamp.expiresAt > now && (window.resetsAt === undefined || window.resetsAt > now);
+        });
+        if (!fresh) return false;
+      }
+    }
+    return true;
+  }
+  function commitAllowance(ctx: ExtensionContext, result: ActiveAllowanceResult): void {
+    try {
+      if (result.kind === "denied") {
+        retireAllowanceFacts(result.provider);
+        allowanceDiagnostic("allowance.authentication_denied", result.provider);
+      } else if (result.kind !== "ok" || !result.windows?.length || result.observedAt === undefined) {
+        allowanceDiagnostic(result.kind === "invalid" ? "allowance.metadata_unavailable" : "allowance.refresh_unavailable", result.provider);
+      } else if (state.economicSnapshot && state.economicPolicy && state.dimoutPolicy) {
+        const binding = usageProviders.find((item) => item.provider === result.provider);
+        if (!binding) return;
+        const policy = registerDimoutRuntimeSources(state.economicPolicy, state.dimoutPolicy,
+          { provider: binding.provider, expectedWindowIds: binding.windowIds });
+        if (!policy) return;
+        const publication = publishDimoutRuntimeEvidence(state.economicSnapshot, policy,
+          { provider: result.provider, model: `${result.provider}/usage` }, result.windows, result.observedAt);
+        if (publication.accepted) {
+          state.economicPolicy = policy;
+          state.economicSnapshot = publication.snapshot;
+          allowanceDiagnostic(undefined, result.provider);
+        } else allowanceDiagnostic("allowance.publication_unavailable", result.provider);
+      }
+      assessAllowanceRules(ctx);
+    } catch { allowanceDiagnostic("allowance.acquisition_unavailable", result.provider); }
+  }
+  function startAllowanceAcquisition(ctx: ExtensionContext, force = false): void {
+    if (process.env.PI_SUBAGENT_CHILD === "1" || !state.enabled || state.config.enabled === false
+      || state.pinned || !state.dimoutPolicy?.enabled) return;
+    const config = state.config;
+    const generation = state.configGeneration ?? 0;
+    let sessionId: string;
+    try { sessionId = ctx.sessionManager.getSessionId(); } catch { return; }
+    for (const binding of allowanceBindings()) {
+      if (!force && hasFreshAllowance(binding)) continue;
+      allowanceAcquisition.demand(ctx, binding, () => {
+        try {
+          return state.config === config && (state.configGeneration ?? 0) === generation
+            && ctx.sessionManager.getSessionId() === sessionId && !ctx.signal?.aborted
+            && process.env.PI_SUBAGENT_CHILD !== "1" && state.enabled && state.config.enabled !== false
+            && !state.pinned && state.dimoutPolicy?.enabled === true;
+        } catch { return false; }
+      }, (result) => commitAllowance(ctx, result));
+    }
+  }
+  function retireAllowanceFacts(provider?: string): void {
+    const retired = retireDimoutRuntimeSources(state.economicPolicy, state.economicSnapshot, provider);
+    state.economicPolicy = retired.policy;
+    state.economicSnapshot = retired.snapshot;
+    state.economicDiagnostics = provider === undefined
+      ? state.economicDiagnostics?.filter((item) => !item.code.startsWith("allowance."))
+      : recordAllowanceAttempt(state.economicPolicy, state.dimoutPolicy, state.economicDiagnostics ?? [], undefined, provider);
+  }
+  function retireAllowanceBinding(provider?: string): void {
+    allowanceAcquisition.retire(provider);
+    retireAllowanceFacts(provider);
   }
   state.getAllowanceDiagnostics = () => {
     const diagnostics = state.economicDiagnostics ?? [];
     if (!state.economicPolicy || !state.dimoutPolicy?.enabled) return diagnostics;
-    return describeAllowanceScopes(state.economicPolicy, state.dimoutPolicy, diagnostics, allowanceObserver?.supportsProvider);
+    return describeAllowanceScopes(state.economicPolicy, state.dimoutPolicy, diagnostics, supportsUsageProvider);
   };
   function assessAllowanceRules(ctx: ExtensionContext): void {
     try {
@@ -1160,39 +1245,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     state.economicDiagnostics = recordAllowanceAttempt(state.economicPolicy, state.dimoutPolicy, state.economicDiagnostics ?? [], code, provider);
   }
 
-  pi.on("turn_start", (event, ctx) => {
+  pi.on("turn_start", (_event, ctx) => {
     if (!state.dimoutPolicy?.enabled || !state.enabled || state.pinned) return;
-    allowanceObserver?.start(ctx, event.turnIndex, state.config, state.configGeneration ?? 0);
+    startAllowanceAcquisition(ctx);
     assessAllowanceRules(ctx);
-  });
-  pi.on("after_provider_response", (event, ctx) => allowanceObserver?.response(event, ctx));
-  pi.on("provider_stream_event", (event, ctx) => allowanceObserver?.stream(event, ctx));
-  pi.on("turn_end", (event, ctx) => {
-    const observation = allowanceObserver?.finish(event, ctx, state.config, state.configGeneration ?? 0);
-    if (!observation || !state.dimoutPolicy?.enabled) return;
-    try {
-      if ("reason" in observation) {
-        allowanceDiagnostic(observation.reason, observation.provider);
-        assessAllowanceRules(ctx);
-        return;
-      }
-      if (!observation.windows.length) {
-        allowanceDiagnostic("allowance.metadata_unavailable", observation.binding.provider);
-        assessAllowanceRules(ctx);
-        return;
-      }
-      if (!state.economicSnapshot || !state.economicPolicy) return;
-      const policy = registerDimoutRuntimeSources(state.economicPolicy, state.dimoutPolicy, observation.binding);
-      if (!policy) return;
-      const result = publishDimoutRuntimeEvidence(state.economicSnapshot, policy,
-        observation.dispatch, observation.windows, observation.observedAt);
-      if (result.accepted) {
-        state.economicPolicy = policy;
-        state.economicSnapshot = result.snapshot;
-        allowanceDiagnostic(undefined, observation.binding.provider);
-      } else allowanceDiagnostic("allowance.publication_unavailable", observation.binding.provider);
-      assessAllowanceRules(ctx);
-    } catch { allowanceDiagnostic("allowance.observer_fault"); }
   });
 
   state.onConfigInstalled = (nextConfig, previousConfig, validatedReload = false, ctx) => {
@@ -1249,6 +1305,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     }
     affinityStore = usesRuntimeAffinity(nextConfig) ? createRuntimeAffinityStore() : undefined;
     pendingAffinityBySession = new WeakMap();
+    if (ctx) startAllowanceAcquisition(ctx, true);
   };
 
   state.onManualControl = (session, action) => {
@@ -3994,7 +4051,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_start", async (_event, ctx) => {
-    retireAllowanceBinding();
+    // Native RPC can bind the same replacement twice; do not cancel its startup read.
+    const activateAllowance = allowanceSession !== ctx.sessionManager;
+    allowanceSession = ctx.sessionManager;
+    if (activateAllowance) retireAllowanceBinding();
     dimoutObservations.reset(ctx.sessionManager);
     dimoutInputs.delete(ctx.sessionManager);
     pendingInferredRateBySession.delete(ctx.sessionManager);
@@ -4035,6 +4095,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       && currentBranch.length === branchLength && currentBranch.at(-1)?.id === branchHeadId) {
       startAutoBootstrap(ctx);
     }
+    if (activateAllowance) startAllowanceAcquisition(ctx, true);
   });
 
   pi.on("session_before_tree", async (_event, ctx) => {
@@ -4055,6 +4116,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    allowanceSession = undefined;
     retireAllowanceBinding();
     dimoutObservations.reset(ctx.sessionManager);
     pendingInferredRateBySession.delete(ctx.sessionManager);

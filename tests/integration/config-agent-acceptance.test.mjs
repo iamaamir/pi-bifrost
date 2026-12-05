@@ -6,7 +6,7 @@
 // No outbound network beyond the local fixture. Live providers and credentials
 // are excluded; the outbound guard fences everything else off.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { after, before, describe, it } from "node:test";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -23,6 +23,8 @@ const OUTBOUND_GUARD = join(ROOT, "scripts", "test-outbound-guard.cjs");
 let server;
 let requests;
 let probeRequests;
+let usageRequests;
+let dimoutSetup;
 let scripted;
 let lastApplyReport;
 let lastCheckReport;
@@ -107,6 +109,42 @@ function scriptedDimoutInspect(response, messages, text) {
   return toolCallSse(response, "bifrost_config", { operation: "inspect" });
 }
 
+function scriptedDimoutSetup(response, messages) {
+  const setup = dimoutSetup;
+  const latest = (messages ?? []).map((message) => message.content).reverse()
+    .find((content) => typeof content === "string" && content.includes("--- bifrost")) ?? "";
+  const proposal = { source: "project", patch: setup.patch };
+  switch (setup.phase++) {
+    case 0: return toolCallSse(response, "bifrost_config", { operation: "inspect" });
+    case 1:
+      setup.initialInspect = latest;
+      return toolCallSse(response, "bifrost_config", { operation: "check", ...proposal });
+    case 2:
+      setup.check = latest;
+      return toolCallSse(response, "bifrost_config", { operation: "preview", ...proposal, prompts: ["ordinary user task"] });
+    case 3:
+      setup.preview = latest;
+      setup.beforeApply = readFileSync(setup.path, "utf8");
+      setup.usageBeforeApply = usageRequests.length;
+      return toolCallSse(response, "bifrost_config", { operation: "apply", ...proposal, ...digestsFromTranscript(setup.check) });
+    case 4:
+      setup.apply = latest;
+      setup.afterApply = readFileSync(setup.path, "utf8");
+      return toolCallSse(response, "bifrost_config", { operation: "inspect" });
+    default:
+      setup.inspect = latest;
+      return textSse(response, "allowance protection configured");
+  }
+}
+
+function routeScriptedResponse(response, messages) {
+  const text = JSON.stringify(messages ?? []);
+  if (text.includes("d498-setup-marker")) return scriptedDimoutSetup(response, messages);
+  if (text.includes("dimout-live-inspect-marker")) return scriptedDimoutInspect(response, messages, text);
+  if (text.includes("e2e-config-recover-marker")) return scriptedRecoveryResponse(response, messages);
+  return scriptedConfigResponse(response, messages, text);
+}
+
 function scriptedRecoveryResponse(response, messages) {
   const latest = (messages ?? []).map((message) => message.content).reverse()
     .find((content) => typeof content === "string" && content.includes("--- bifrost")) ?? "";
@@ -169,28 +207,64 @@ function scriptedConfigResponse(response, messages, text) {
 // The scripted model: turn 1 checks, turn 2 previews representative prompts,
 // turn 3 copies the check digests into apply, and turn 4 ends with plain text.
 // The preview path is offline and must not trigger any provider request.
+function serveSetupGet(request, response) {
+  if (request.url === "/v1/models") {
+    return json(response, 200, { object: "list", data: [{ id: "agentconfig", object: "model" }] });
+  }
+  usageRequests.push(request.url);
+  if (request.url !== "/backend-api/wham/usage" || !dimoutSetup?.credential) return json(response, 404, {});
+  const auth = dimoutSetup.credential;
+  if (dimoutSetup.holdUsage) {
+    response.once("close", () => { dimoutSetup.heldClosed++; });
+    return;
+  }
+  dimoutSetup.authVerified = request.headers.authorization === `Bearer ${auth.access}`
+    && request.headers["chatgpt-account-id"] === auth.accountId;
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  return json(response, dimoutSetup.authVerified ? (dimoutSetup.usageStatus ?? 200) : 403, {
+    account_id: auth.accountId,
+    rate_limit: {
+      primary_window: { used_percent: 80, limit_window_seconds: 18000, reset_at: reset },
+      secondary_window: { used_percent: 20, limit_window_seconds: 604800, reset_at: reset + 86400 },
+    },
+  });
+}
+
+function serveHostRefresh(request, response) {
+  let body = "";
+  request.on("data", chunk => { body += chunk; });
+  request.on("end", () => {
+    const setup = dimoutSetup;
+    const expired = setup?.credential;
+    const params = new URLSearchParams(body);
+    if (!setup?.refreshExpected || params.get("grant_type") !== "refresh_token"
+      || params.get("refresh_token") !== expired?.refresh) return json(response, 401, {});
+    setup.refreshRequests++;
+    const access = expired.access.split(".").slice(0, 2).join(".") + ".refreshed";
+    setup.credential = { ...expired, access, refresh: "fixture-refresh-replacement", expires: Date.now() + 3600_000 };
+    return json(response, 200, { access_token: access, refresh_token: setup.credential.refresh, expires_in: 3600 });
+  });
+}
+
 function startFakeProvider() {
   requests = [];
   probeRequests = 0;
+  usageRequests = [];
   scripted = [];
   lastApplyReport = undefined;
   lastCheckReport = undefined;
   lastPreviewReport = undefined;
   server = createServer((request, response) => {
     response.on("error", () => {});
-    if (request.method === "GET" && request.url === "/v1/models") {
-      return json(response, 200, { object: "list", data: [{ id: "agentconfig", object: "model" }] });
-    }
+    if (request.method === "GET") return serveSetupGet(request, response);
+    if (request.method === "POST" && request.url === "/oauth/token") return serveHostRefresh(request, response);
     if (request.method !== "POST" || request.url !== "/v1/chat/completions") return json(response, 404, {});
     let body = "";
     request.on("data", (chunk) => { body += chunk; });
     request.on("end", () => {
       const payload = JSON.parse(body || "{}");
       requests.push({ model: payload.model });
-      const text = JSON.stringify(payload.messages ?? []);
-      if (text.includes("dimout-live-inspect-marker")) return scriptedDimoutInspect(response, payload.messages, text);
-      if (text.includes("e2e-config-recover-marker")) return scriptedRecoveryResponse(response, payload.messages);
-      return scriptedConfigResponse(response, payload.messages, text);
+      return routeScriptedResponse(response, payload.messages);
     });
   });
   return new Promise((resolve, reject) => {
@@ -239,9 +313,9 @@ function piEnvironment(home, port) {
   };
 }
 
-function startRpc({ home, work, port, timeoutMs = 60_000, model = "fake/agentconfig" }) {
+function startRpc({ home, work, port, timeoutMs = 60_000, model = "fake/agentconfig", extension = EXTENSION }) {
   // Tools stay enabled: the scripted model must be able to call bifrost_config.
-  const child = spawn(PI, ["-e", EXTENSION, "--approve", "--mode", "rpc", "--no-session", "--model", model], {
+  const child = spawn(PI, ["-e", extension, "--approve", "--mode", "rpc", "--no-session", "--model", model], {
     cwd: work,
     stdio: ["pipe", "pipe", "pipe"],
     env: piEnvironment(home, port),
@@ -287,12 +361,13 @@ function startRpc({ home, work, port, timeoutMs = 60_000, model = "fake/agentcon
     });
   }
 
-  async function prompt(message) {
+  async function request(command) {
+    const message = JSON.stringify(command);
     const id = `config-agent-e2e-${records.length}-${Date.now()}`;
     const start = records.length;
     const stderrStart = stderr.length;
     const deadline = Date.now() + timeoutMs;
-    child.stdin.write(`${JSON.stringify({ id, type: "prompt", message })}\n`);
+    child.stdin.write(`${JSON.stringify({ id, ...command })}\n`);
     let index = start;
     while (Date.now() < deadline) {
       while (index < records.length) {
@@ -310,6 +385,8 @@ function startRpc({ home, work, port, timeoutMs = 60_000, model = "fake/agentcon
     }
     throw new Error(`Pi RPC timed out on ${message}\n${stderr}`);
   }
+
+  function prompt(message) { return request({ type: "prompt", message }); }
 
   async function userTurn(message) {
     const start = records.length;
@@ -350,6 +427,7 @@ function startRpc({ home, work, port, timeoutMs = 60_000, model = "fake/agentcon
 
   return {
     prompt,
+    request,
     userTurn,
     close,
     get records() { return records; },
@@ -426,10 +504,316 @@ async function assertDimoutInspect(port, model, parentMode = "observe") {
   }
 }
 
+// D498 negative-control journey: a real tool-driven setup on an existing
+// installation, with an unsupported provider. No synthetic allowance facts.
+// Positive acquisition on the actual supported provider path is a separate gate.
+function prepareDimoutSetup(env) {
+  const modelsPath = join(env.home, ".pi", "agent", "models.json");
+  const registry = JSON.parse(readFileSync(modelsPath, "utf8"));
+  registry.providers.relief = {
+    ...registry.providers.fake,
+    models: [{ ...registry.providers.fake.models[0], id: "relief" }],
+  };
+  writeFileSync(modelsPath, JSON.stringify(registry));
+  const settingsPath = join(env.home, ".pi", "agent", "settings.json");
+  const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+  writeFileSync(settingsPath, JSON.stringify({ ...settings, enabledModels: ["fake/*", "relief/*"] }));
+  const path = join(env.work, ".pi", "bifrost.json");
+  writeFileSync(path, JSON.stringify({ schemaVersion: 2, ...JSON.parse(readFileSync(path, "utf8")) }));
+  return {
+    phase: 0,
+    path,
+    patch: {
+      models: { general: ["fake/agentconfig", "relief/relief"] },
+      economics: {
+        mode: "observe", scopes: { quota: { kind: "provider", provider: "fake" } },
+        sources: [], admission: [],
+        dimout: { tiers: { general: { scopeRef: "quota", alternatives: ["relief/relief"] } } },
+      },
+    },
+  };
+}
+
+function verifyDimoutSetup(setup, before) {
+  assert.equal(setup.phase, 6, "inspect → check → preview → apply → inspect → final");
+  assert.match(setup.initialInspect, /--- bifrost configuration ---/);
+  assert.match(setup.check, /--- bifrost candidate check ---/);
+  assert.match(setup.check, /status: ok/);
+  assert.match(setup.preview, /--- bifrost candidate preview \(offline\) ---/);
+  assert.match(setup.preview, /status: ok/);
+  assert.doesNotMatch(setup.preview, /Invalid router snapshot data/i);
+  assert.equal(setup.beforeApply, before, "check and preview must not write configuration");
+  assert.match(setup.apply, /status: ok[\s\S]*applied: true; reloaded: true; verified: true/);
+  const mode = setup.patch.economics.mode;
+  assert.ok(setup.inspect.includes(`Loaded: Economics: ${mode}; reserves: not configured; billing: not configured; Dimout: ${mode} (inherited)`));
+  const saved = JSON.parse(setup.afterApply);
+  assert.deepEqual(saved, { ...JSON.parse(before), ...setup.patch }, "preserve existing config and omit manual facts or transport overrides");
+  assert.equal(readFileSync(setup.path, "utf8"), setup.afterApply, "inspection must not write configuration");
+}
+
+async function assertDimoutSetup(port) {
+  const env = fixture(port);
+  dimoutSetup = prepareDimoutSetup(env);
+  const before = readFileSync(dimoutSetup.path, "utf8");
+  const start = requests.length, getStart = usageRequests.length;
+  const probesBefore = probeRequests;
+  const rpc = startRpc({ ...env, port });
+  try {
+    await rpc.userTurn("Enable automatic allowance protection d498-setup-marker");
+    verifyDimoutSetup(dimoutSetup, before);
+    assert.deepEqual(requests.slice(start).map(({ model }) => model), Array(6).fill("agentconfig"));
+    assert.equal(probeRequests, probesBefore, "no inference probe");
+    assert.deepEqual(usageRequests.slice(getStart), [], "unsupported provider must not receive usage GETs");
+    assert.equal(rpc.records.some(row => row.type === "extension_ui_request" && row.method === "setWidget" && row.key === "bifrost-dimout"), false);
+    const closed = await rpc.close();
+    assert.equal(closed.code, 0, rpc.stderr);
+    assert.equal(closed.violations, "");
+    writeEvidence("d498-unsupported-setup.json", {
+      check: dimoutSetup.check, preview: dimoutSetup.preview, apply: dimoutSetup.apply, inspect: dimoutSetup.inspect,
+      before: JSON.parse(before), saved: JSON.parse(dimoutSetup.afterApply),
+      generationRequests: requests.slice(start), usageRequests: usageRequests.slice(getStart),
+    });
+  } finally {
+    await rpc.close();
+    requests.splice(start);
+    usageRequests.splice(getStart);
+    dimoutSetup = undefined;
+    rmSync(env.home, { recursive: true, force: true });
+    rmSync(env.work, { recursive: true, force: true });
+  }
+}
+
+// J498-01 positive control: a stock provider's stored OAuth is resolved by Pi.
+// The existing native capture wrapper redirects only the fixed provider origin
+// to the guarded loopback server. The production tool and acquisition remain real.
+function prepareSupportedDimoutSetup(env, port) {
+  const agent = join(env.home, ".pi", "agent");
+  const modelsPath = join(agent, "models.json");
+  const registry = JSON.parse(readFileSync(modelsPath, "utf8"));
+  registry.providers["openai-codex"] = {
+    baseUrl: "https://chatgpt.com/backend-api", api: "openai-codex-responses",
+    models: [{ id: "gpt-5.1-codex-mini", reasoning: false }],
+  };
+  writeFileSync(modelsPath, JSON.stringify(registry));
+  const accountId = "fixture-signed-in";
+  const access = "e30." + Buffer.from(JSON.stringify({
+    "https://api.openai.com/auth": { chatgpt_account_id: accountId },
+  })).toString("base64url") + ".fixture";
+  const credential = { type: "oauth", accountId, access, refresh: "fixture-refresh", expires: Date.now() + 3600_000 };
+  writeFileSync(join(agent, "auth.json"), JSON.stringify({ "openai-codex": credential }));
+  const settingsPath = join(agent, "settings.json");
+  const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+  writeFileSync(settingsPath, JSON.stringify({ ...settings, enabledModels: ["fake/*", "openai-codex/*"] }));
+  const path = join(env.work, ".pi", "bifrost.json");
+  const existing = { schemaVersion: 2, ...JSON.parse(readFileSync(path, "utf8")),
+    models: { general: ["fake/agentconfig", "openai-codex/gpt-5.1-codex-mini"] } };
+  writeFileSync(path, JSON.stringify(existing));
+  execFileSync(process.execPath, [join(ROOT, "tests/fixtures/codex-allowance-tui.mjs"),
+    env.work, `http://127.0.0.1:${port}`, ROOT], { timeout: 20_000 });
+  return { phase: 0, path, credential,
+    patch: { economics: { mode: "observe", scopes: { quota: { kind: "provider", provider: "openai-codex" } },
+      sources: [], admission: [], dimout: { tiers: { general: { scopeRef: "quota", alternatives: ["fake/agentconfig"] } } } } },
+  };
+}
+
+async function inspectAcquiredSetup(rpc, accepted = () => true) {
+  const deadline = Date.now() + 5000;
+  let report;
+  do {
+    const offset = rpc.stderr.length;
+    const result = await rpc.prompt("/bifrost inspect --json");
+    report = await jsonReport(result, () => rpc.stderr.slice(offset));
+    if (report.economics?.dimout?.rules?.some(rule => rule.scopeRef === "quota" && rule.state === "pressure") && accepted(report.economics)) return report;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  } while (Date.now() < deadline);
+  assert.fail("actual acquisition did not establish pressure: " + JSON.stringify(report?.economics));
+}
+
+// Exercise the existing configuration workflow, not a manual edit or injected
+// runtime observation. The server's denial and recovery are real HTTP results.
+function manualFallbackPatch(automatic) {
+  const now = Date.now();
+  return {
+    economics: { ...automatic.economics,
+      sources: [{ id: "manual", scopeRef: "quota", authority: "declared" }],
+      observations: [{ sourceId: "manual", scopeRef: "quota", billing: "subscription",
+        observedAt: now - 1, expiresAt: now + 600_000, revision: 1,
+        windows: [
+          { id: "5h", period: { id: "manual-5h", sequence: 1 }, unit: "ratio", remaining: 0.2 },
+          { id: "weekly", period: { id: "manual-week", sequence: 1 }, unit: "ratio", remaining: 0.8 },
+        ] }],
+    },
+  };
+}
+
+async function applySetupChange(rpc, patch, status, prompt) {
+  const before = readFileSync(dimoutSetup.path, "utf8");
+  const generationStart = requests.length, usageStart = usageRequests.length;
+  Object.assign(dimoutSetup, { phase: 0, patch, usageStatus: status, authVerified: false });
+  await rpc.userTurn(prompt + " d498-setup-marker");
+  verifyDimoutSetup(dimoutSetup, before);
+  assert.equal(dimoutSetup.usageBeforeApply, usageStart, "check and preview cannot initiate acquisition");
+  assert.deepEqual(requests.slice(generationStart).map(({ model }) => model), Array(6).fill("agentconfig"));
+  return usageStart;
+}
+
+async function verifyManualFallbackAndRestore(rpc) {
+  const automatic = dimoutSetup.patch;
+  const manual = manualFallbackPatch(automatic);
+  const fallbackStart = await applySetupChange(rpc, manual, 401, "Configure declared allowance facts after authentication denial");
+  const fallback = await inspectAcquiredSetup(rpc, economics =>
+    economics.sources.length === 1 && economics.sources[0].source === "manual"
+      && economics.sources[0].freshness === "current"
+      && economics.dimout.rules.some(rule => rule.acquisitionReason === "allowance.authentication_denied"));
+  assert.deepEqual(usageRequests.slice(fallbackStart), ["/backend-api/wham/usage"], "denial must not retry during inspection");
+  const fallbackSaved = JSON.parse(dimoutSetup.afterApply);
+  const restoredPatch = { economics: { ...automatic.economics, observations: [] } };
+  const restoreStart = await applySetupChange(rpc, restoredPatch, 200, "Restore automatic allowance protection");
+  const restored = await inspectAcquiredSetup(rpc, economics =>
+    economics.sources.length === 1 && economics.sources[0].source !== "manual"
+      && economics.sources[0].scope === "quota" && economics.sources[0].freshness === "current");
+  assert.deepEqual(usageRequests.slice(restoreStart), ["/backend-api/wham/usage"]);
+  assert.equal(dimoutSetup.authVerified, true);
+  assert.deepEqual(JSON.parse(dimoutSetup.afterApply).economics.observations, []);
+  return { fallback: fallback.economics, fallbackSaved, restored: restored.economics,
+    restoredSaved: JSON.parse(dimoutSetup.afterApply) };
+}
+
+
+async function verifyPolicySetup(rpc) {
+  const automatic = dimoutSetup.patch;
+  const policy = { economics: { ...automatic.economics, mode: "policy" } };
+  const start = await applySetupChange(rpc, policy, 200, "Enable automatic policy mode");
+  const report = await inspectAcquiredSetup(rpc);
+  assert.deepEqual(usageRequests.slice(start), ["/backend-api/wham/usage"]);
+  assert.equal(JSON.parse(dimoutSetup.afterApply).economics.mode, "policy");
+  return report.economics;
+}
+
+async function waitForSetup(predicate, message) {
+  const deadline = Date.now() + 5000;
+  while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(predicate(), message);
+}
+
+async function verifySessionReplacement(rpc) {
+  const start = usageRequests.length;
+  Object.assign(dimoutSetup, { holdUsage: true, heldClosed: 0 });
+  const replacement = await rpc.request({ type: "new_session" });
+  assert.equal(replacement.response.data?.cancelled, false, "Pi must actually replace the session");
+  await waitForSetup(() => usageRequests.length > start, "new session starts a held usage read; " + rpc.stderr);
+  assert.equal(usageRequests.length, start + 1, "one held read before replacement");
+  dimoutSetup.holdUsage = false;
+  const next = await rpc.request({ type: "new_session" });
+  assert.equal(next.response.data?.cancelled, false);
+  await waitForSetup(() => dimoutSetup.heldClosed === 1, "session replacement closes old usage read");
+  const report = await inspectAcquiredSetup(rpc);
+  assert.deepEqual(usageRequests.slice(start), Array(2).fill("/backend-api/wham/usage"));
+  assert.equal(report.economics.sources.length, 1);
+  return report.economics;
+}
+
+async function verifyCloseWithPendingRead(rpc) {
+  const start = usageRequests.length;
+  Object.assign(dimoutSetup, { holdUsage: true, heldClosed: 0 });
+  await rpc.request({ type: "new_session" });
+  await waitForSetup(() => usageRequests.length === start + 1, "pending usage request started before host close");
+  const closed = await rpc.close();
+  await waitForSetup(() => dimoutSetup.heldClosed === 1, "host close closes pending connection");
+  assert.equal(closed.code, 0, rpc.stderr);
+  assert.equal(closed.violations, "");
+  assert.equal(usageRequests.length, start + 1, "closed host cannot initiate another request");
+  dimoutSetup.holdUsage = false;
+}
+
+async function verifySetupRestart(env, port) {
+  const start = usageRequests.length, generationStart = requests.length;
+  const saved = readFileSync(dimoutSetup.path, "utf8");
+  const authPath = join(env.home, ".pi", "agent", "auth.json");
+  const expired = { ...dimoutSetup.credential, expires: Date.now() - 1000 };
+  Object.assign(dimoutSetup, { credential: expired, refreshExpected: true, refreshRequests: 0 });
+  writeFileSync(authPath, JSON.stringify({ "openai-codex": expired }));
+  const rpc = startRpc({ ...env, port, extension: join(env.work, "fixture-extension.ts") });
+  try {
+    const report = await inspectAcquiredSetup(rpc);
+    assert.equal(report.economics.sources.length, 1);
+    assert.deepEqual(usageRequests.slice(start), ["/backend-api/wham/usage"], "restart must acquire fresh evidence, not persist runtime facts");
+    assert.equal(dimoutSetup.refreshRequests, 1, "Pi must refresh the expired OAuth credential exactly once");
+    const stored = JSON.parse(readFileSync(authPath, "utf8"))["openai-codex"];
+    assert.equal(stored.access === dimoutSetup.credential.access, true);
+    assert.equal(stored.refresh === dimoutSetup.credential.refresh, true);
+    assert.ok(stored.expires > Date.now(), "Pi owns the persisted refresh");
+    assert.equal(dimoutSetup.authVerified, true, "usage request must use the refreshed native credential");
+    dimoutSetup.refreshExpected = false;
+    const replacement = await verifySessionReplacement(rpc);
+    await verifyCloseWithPendingRead(rpc);
+    assert.equal(requests.length, generationStart, "restart, replacement and inspection must not probe inference");
+    assert.equal(readFileSync(dimoutSetup.path, "utf8"), saved);
+    return { restart: report.economics, replacement, nativeRefreshes: dimoutSetup.refreshRequests };
+  } finally { await rpc.close(); }
+}
+
+async function assertSupportedDimoutSetup(port) {
+  const env = fixture(port);
+  dimoutSetup = prepareSupportedDimoutSetup(env, port);
+  const before = readFileSync(dimoutSetup.path, "utf8");
+  const settingsPath = join(env.home, ".pi", "agent", "settings.json");
+  const settingsBefore = readFileSync(settingsPath, "utf8");
+  const start = requests.length, getStart = usageRequests.length;
+  const probesBefore = probeRequests;
+  const rpc = startRpc({ ...env, port, extension: join(env.work, "fixture-extension.ts") });
+  try {
+    await rpc.userTurn("Enable automatic allowance protection d498-setup-marker");
+    verifyDimoutSetup(dimoutSetup, before);
+    assert.equal(dimoutSetup.usageBeforeApply, getStart, "unconfigured startup, check and preview must not acquire");
+    const report = await inspectAcquiredSetup(rpc);
+    assert.equal(dimoutSetup.authVerified, true, "Pi stored OAuth must authorize the usage request");
+    assert.deepEqual(usageRequests.slice(getStart), ["/backend-api/wham/usage"]);
+    assert.deepEqual(requests.slice(start).map(({ model }) => model), Array(6).fill("agentconfig"));
+    assert.equal(probeRequests, probesBefore);
+    assert.equal(readFileSync(settingsPath, "utf8"), settingsBefore, "setup cannot alter transport or Pi settings");
+    assert.equal(readFileSync(dimoutSetup.path, "utf8"), dimoutSetup.afterApply);
+    const source = report.economics.sources.find(item => item.scope === "quota");
+    assert.equal(source?.freshness, "current");
+    assert.deepEqual(source.periods.map(period => period.window).sort(), ["5h", "weekly"]);
+    const initial = { check: dimoutSetup.check, preview: dimoutSetup.preview,
+      apply: dimoutSetup.apply, inspect: dimoutSetup.inspect,
+      before: JSON.parse(before), saved: JSON.parse(dimoutSetup.afterApply), economics: report.economics };
+    const recovery = await verifyManualFallbackAndRestore(rpc);
+    const policy = await verifyPolicySetup(rpc);
+    assert.equal(probeRequests, probesBefore);
+    assert.equal(readFileSync(settingsPath, "utf8"), settingsBefore);
+    assert.equal(readFileSync(dimoutSetup.path, "utf8"), dimoutSetup.afterApply);
+    const closed = await rpc.close();
+    assert.equal(closed.code, 0, rpc.stderr);
+    assert.equal(closed.violations, "");
+    const restart = await verifySetupRestart(env, port);
+    writeEvidence("d498-supported-setup.json", {
+      ...initial, recovery, policy, restart,
+      usageRequests: usageRequests.slice(getStart), generationRequests: requests.slice(start),
+    });
+  } finally {
+    await rpc.close();
+    requests.splice(start);
+    usageRequests.splice(getStart);
+    dimoutSetup = undefined;
+    rmSync(env.home, { recursive: true, force: true });
+    rmSync(env.work, { recursive: true, force: true });
+  }
+}
+
 describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }, () => {
   let port;
   before(async () => { port = await startFakeProvider(); });
   after(async () => { await new Promise((resolve) => server?.close(resolve)); });
+
+  it("D498 config-agent enables automatic Dimout and remains neutral on unsupported binding", async () => {
+    await assertDimoutSetup(port);
+  });
+
+  it("D498 signed-in setup, declared fallback and automatic restoration through the real agent tool", async () => {
+    await assertSupportedDimoutSetup(port);
+  });
 
   it("exposes the actual hidden Dimout observation to the agent without extra model selection", async () => {
     await assertDimoutInspect(port, "fake/agentconfig");
@@ -559,6 +943,44 @@ describe("config agent sign-in evidence", { concurrency: 1, timeout: 180_000 }, 
     assert.notEqual(proof.red.code, 0);
     assert.equal(proof.restored.code, 0);
   });
+});
+
+it("D498 fault control: duplicate native activation cancels startup acquisition", { timeout: 180_000 }, async () => {
+  const testName = "D498 signed-in setup, declared fallback and automatic restoration through the real agent tool";
+  const proof = await runControlledFault({
+    root: ROOT,
+    testFile: "tests/integration/config-agent-acceptance.test.mjs",
+    targetFile: "index.ts",
+    testName,
+    expectedRed: "new session starts a held usage read",
+    mutation(source) {
+      const needle = "const activateAllowance = allowanceSession !== ctx.sessionManager;";
+      assert.equal(source.split(needle).length, 2);
+      return source.replace(needle, "const activateAllowance = true;");
+    },
+  });
+  assert.equal(proof.baseline.code, 0);
+  assert.notEqual(proof.red.code, 0);
+  assert.equal(proof.restored.code, 0);
+});
+
+it("D498 fault control: signal-only retirement leaves invalid ordering state", { timeout: 180_000 }, async () => {
+  const testName = "D498 all-binding retirement clears ordering-only aliases before source revocation";
+  const proof = await runControlledFault({
+    root: ROOT,
+    testFile: "tests/runtime-allowance-composition.test.ts",
+    targetFile: "runtime-allowance-composition.ts",
+    testName,
+    expectedRed: testName,
+    mutation(source) {
+      const needle = "  return sources.reduce((next, source) => retireRuntimeEconomicEvidence(next, source), prior);";
+      assert.equal(source.split(needle).length, 2);
+      return source.replace(needle, "  return prior;");
+    },
+  });
+  assert.equal(proof.baseline.code, 0);
+  assert.notEqual(proof.red.code, 0);
+  assert.equal(proof.restored.code, 0);
 });
 
 it("fault control: ambiguous Dimout report turns the named assertion RED", { timeout: 180_000 }, async () => {
