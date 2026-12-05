@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO_ROOT, assertNoViolations, fixtureChildEnv, runOwnedNode } from '../fixtures/faux-harness.mjs';
 
-it('D498 native active acquisition and refresh recover through real Pi user turns without probing inference', { timeout: 150_000 }, async (t) => {
+async function verifyNativeJourney(t, transport) {
   const scratch = mkdtempSync(join(tmpdir(), 'd498-native-active-'));
   const violations = join(scratch, 'violations.log');
   writeFileSync(violations, '');
@@ -17,6 +17,7 @@ it('D498 native active acquisition and refresh recover through real Pi user turn
   const env = fixtureChildEnv({ scratch, violations, extra: {
     D498_SCRATCH: scratch,
     D498_REPO: REPO_ROOT,
+    D498_TRANSPORT: transport,
     BIFROST_TEST_ALLOW_LOOPBACK: '1',
     PI_OFFLINE: '1',
     PI_SKIP_VERSION_CHECK: '1',
@@ -28,7 +29,20 @@ it('D498 native active acquisition and refresh recover through real Pi user turn
   assert.equal(result.closeObserved, true, 'fixture child close must be observed');
   cleanupSafe = true;
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /D498_NATIVE_ACTIVE two host-auth bindings, healthy\/pressure\/healthy, denial\/recovery, Retry-After, bounded demand, canonical inspect, no inference probe, observe\/policy dispatch, pin, held-read disable\/re-enable, sparse peers, mixed consumers, native host reload binding, late ABA completion/);
+  if (transport === 'sse') {
+    assert.match(result.stdout, /D498_NATIVE_ACTIVE two host-auth bindings, healthy\/pressure\/healthy, denial\/recovery, Retry-After, bounded demand, canonical inspect, no inference probe, observe\/policy dispatch, pin, held-read disable\/re-enable, sparse peers, mixed consumers, native host reload binding, late ABA completion/);
+  } else {
+    assert.ok(result.stdout.includes('D498_NATIVE_TRANSPORT ' + transport + ' actual WebSocket physical/Auto, independent usage GET, no fallback or settings change'), result.stdout);
+  }
   assertNoViolations(violations, 'native active acquisition made blocked external traffic');
   assert.equal(existsSync(violations) ? readFileSync(violations, 'utf8') : '', '');
+}
+
+it('D498 native active acquisition and refresh recover through real Pi user turns without probing inference', { timeout: 150_000 }, async t => {
+  await verifyNativeJourney(t, 'sse');
 });
+for (const transport of ['auto', 'websocket', 'websocket-cached']) {
+  it('D498 native allowance acquisition with actual ' + transport + ' transport', { timeout: 150_000 }, async t => {
+    await verifyNativeJourney(t, transport);
+  });
+}

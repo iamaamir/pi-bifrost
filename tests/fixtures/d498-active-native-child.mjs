@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { codexSse } from './codex-allowance-host.mjs';
+import { codexSse, attachCodexSocketFixture } from './codex-allowance-host.mjs';
 
 const scratch = process.env.D498_SCRATCH;
 assert.ok(scratch);
@@ -17,6 +17,7 @@ const account = 'fixture-account';
 const tokenFor = accountId => 'e30.' + Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: accountId } })).toString('base64url') + '.fixture';
 const token = tokenFor(account);
 const gets = [], posts = [];
+const transport = process.env.D498_TRANSPORT ?? 'sse';
 let ignoreNextUsageAbort = false;
 let heldUsageResponse;
 const realNow = Date.now;
@@ -85,9 +86,12 @@ const server = createServer((req, res) => {
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const localOrigin = `http://127.0.0.1:${server.address().port}`;
 process.env.BIFROST_TEST_ALLOWED_ORIGIN = localOrigin;
+const websocket = transport === 'sse' ? undefined : attachCodexSocketFixture(server, localOrigin, path => posts.push(path));
 process.chdir(cwd);
 writeFileSync(join(agentDir, 'auth.json'), '{}');
-writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ transport: 'sse', retry: { enabled: false }, cacheWarming: 'off' }));
+const settingsPath = join(agentDir, 'settings.json');
+const settingsBytes = JSON.stringify({ transport, retry: { enabled: false }, cacheWarming: 'off' });
+writeFileSync(settingsPath, settingsBytes);
 writeFileSync(join(agentDir, 'models.json'), JSON.stringify({ providers: {
   'openai-codex': { baseUrl: 'https://chatgpt.com/backend-api', api: 'openai-codex-responses', apiKey: token, models: [{ id: 'gpt-5.1-codex-mini', reasoning: false }] },
   'kimi-coding': { baseUrl: 'https://api.kimi.com/coding/v1', api: 'openai-completions', apiKey: 'fixture-kimi-key', models: [{ id: 'kimi-coding-code', reasoning: false }] },
@@ -405,6 +409,50 @@ async function verifyLateCompletionAfterAba(session) {
   assert.notEqual(posts.at(-1), '/v1/chat/completions');
 }
 
+function verifySocketAnswer() {
+  const messages = context.sessionManager.getBranch().filter(entry => entry.type === 'message');
+  const answer = messages.at(-1)?.message;
+  assert.equal(answer?.role, 'assistant');
+  assert.equal(answer.stopReason, 'stop');
+  assert.ok(answer.content.some(part => part.type === 'text' && part.text.includes('fixture websocket answer')));
+}
+
+async function verifyWebSocketJourney(session, model) {
+  assert.ok(websocket);
+  assert.equal(websocket.requests.length, 2, 'initial and subsequent Auto turns use actual WebSocket frames');
+  verifySocketAnswer();
+  await session.setModel(model);
+  const before = gets.length;
+  await turn(session, 'explicit physical transport unchanged');
+  verifySocketAnswer();
+  assert.equal(gets.length, before, 'pinned physical selection cannot trigger usage');
+  assert.equal(websocket.requests.length, 3);
+  await session.setModel(runtime.getModel('bifrost', 'auto'));
+  await turn(session, 'return to automatic routing');
+  await waitForRules('healthy', 'pressure');
+  verifySocketAnswer();
+  assert.equal(websocket.requests.length, 4);
+  assert.equal(websocket.requests.length, posts.length, 'no hidden SSE fallback or inference probe');
+  assert.equal(websocket.requests.every(item => item.account === account && item.authorization === `Bearer ${token}`), true);
+  assert.equal(readFileSync(settingsPath, 'utf8'), settingsBytes);
+  assert.equal(session.settingsManager.getTransport(), transport);
+  console.log('D498_NATIVE_TRANSPORT ' + transport + ' actual WebSocket physical/Auto, independent usage GET, no fallback or settings change');
+}
+
+async function verifyFullJourney(session, model) {
+  await verifyRefreshJourney(session);
+  await verifyFailureAndResetJourney(session);
+  await verifySparsePeerJourney(session);
+  await verifyMixedConsumerJourney(session);
+  await verifyObservePolicyAndLifecycle(session, model);
+  await verifyHostReloadBindingJourney(session);
+  await verifyLateCompletionAfterAba(session);
+  const before = gets.length;
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(gets.length, before, 'no background polling');
+  console.log('D498_NATIVE_ACTIVE two host-auth bindings, healthy/pressure/healthy, denial/recovery, Retry-After, bounded demand, canonical inspect, no inference probe, observe/policy dispatch, pin, held-read disable/re-enable, sparse peers, mixed consumers, native host reload binding, late ABA completion');
+}
+
 let session;
 try {
   const model = runtime.getModel('openai-codex', 'gpt-5.1-codex-mini');
@@ -421,19 +469,11 @@ try {
   assert.equal(kimi.authorization === 'Bearer fixture-kimi-key', true);
   const economics = await assertRefresh(session, 'fresh subsequent turn', 'healthy', 'pressure', 1, 1);
   assert.equal(economics.sources.length, 2);
-  await verifyRefreshJourney(session);
-  await verifyFailureAndResetJourney(session);
-  await verifySparsePeerJourney(session);
-  await verifyMixedConsumerJourney(session);
-  await verifyObservePolicyAndLifecycle(session, model);
-  await verifyHostReloadBindingJourney(session);
-  await verifyLateCompletionAfterAba(session);
-  const before = gets.length;
-  await new Promise(resolve => setTimeout(resolve, 100));
-  assert.equal(gets.length, before, 'no background polling');
-  console.log('D498_NATIVE_ACTIVE two host-auth bindings, healthy/pressure/healthy, denial/recovery, Retry-After, bounded demand, canonical inspect, no inference probe, observe/policy dispatch, pin, held-read disable/re-enable, sparse peers, mixed consumers, native host reload binding, late ABA completion');
+  if (websocket) await verifyWebSocketJourney(session, model);
+  else await verifyFullJourney(session, model);
 } finally {
   try { await session?.dispose(); } finally {
+    await websocket?.close();
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }
