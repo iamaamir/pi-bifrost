@@ -207,6 +207,25 @@ function scriptedConfigResponse(response, messages, text) {
 // The scripted model: turn 1 checks, turn 2 previews representative prompts,
 // turn 3 copies the check digests into apply, and turn 4 ends with plain text.
 // The preview path is offline and must not trigger any provider request.
+function serveSetupGet(request, response) {
+  if (request.url === "/v1/models") {
+    return json(response, 200, { object: "list", data: [{ id: "agentconfig", object: "model" }] });
+  }
+  usageRequests.push(request.url);
+  if (request.url !== "/backend-api/wham/usage" || !dimoutSetup?.credential) return json(response, 404, {});
+  const auth = dimoutSetup.credential;
+  dimoutSetup.authVerified = request.headers.authorization === `Bearer ${auth.access}`
+    && request.headers["chatgpt-account-id"] === auth.accountId;
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  return json(response, dimoutSetup.authVerified ? (dimoutSetup.usageStatus ?? 200) : 403, {
+    account_id: auth.accountId,
+    rate_limit: {
+      primary_window: { used_percent: 80, limit_window_seconds: 18000, reset_at: reset },
+      secondary_window: { used_percent: 20, limit_window_seconds: 604800, reset_at: reset + 86400 },
+    },
+  });
+}
+
 function startFakeProvider() {
   requests = [];
   probeRequests = 0;
@@ -217,23 +236,7 @@ function startFakeProvider() {
   lastPreviewReport = undefined;
   server = createServer((request, response) => {
     response.on("error", () => {});
-    if (request.method === "GET" && request.url === "/v1/models") {
-      return json(response, 200, { object: "list", data: [{ id: "agentconfig", object: "model" }] });
-    }
-    if (request.method === "GET") usageRequests.push(request.url);
-    if (request.method === "GET" && request.url === "/backend-api/wham/usage" && dimoutSetup?.credential) {
-      const auth = dimoutSetup.credential;
-      dimoutSetup.authVerified = request.headers.authorization === `Bearer ${auth.access}`
-        && request.headers["chatgpt-account-id"] === auth.accountId;
-      const reset = Math.floor(Date.now() / 1000) + 3600;
-      return json(response, dimoutSetup.authVerified ? (dimoutSetup.usageStatus ?? 200) : 403, {
-        account_id: auth.accountId,
-        rate_limit: {
-          primary_window: { used_percent: 80, limit_window_seconds: 18000, reset_at: reset },
-          secondary_window: { used_percent: 20, limit_window_seconds: 604800, reset_at: reset + 86400 },
-        },
-      });
-    }
+    if (request.method === "GET") return serveSetupGet(request, response);
     if (request.method !== "POST" || request.url !== "/v1/chat/completions") return json(response, 404, {});
     let body = "";
     request.on("data", (chunk) => { body += chunk; });

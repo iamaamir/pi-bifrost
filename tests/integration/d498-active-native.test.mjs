@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO_ROOT, assertNoViolations, fixtureChildEnv, runOwnedNode } from '../fixtures/faux-harness.mjs';
 
-it('D498 native active acquisition and refresh recover through real Pi user turns without probing inference', { timeout: 90000 }, async (t) => {
+it('D498 native active acquisition and refresh recover through real Pi user turns without probing inference', { timeout: 150_000 }, async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'd498-native-active-'));
   const violations = join(scratch, 'violations.log');
   writeFileSync(violations, '');
@@ -22,7 +22,7 @@ it('D498 native active acquisition and refresh recover through real Pi user turn
     PI_SKIP_VERSION_CHECK: '1',
   } });
   const child = fileURLToPath(new URL('../fixtures/d498-active-native-child.mjs', import.meta.url));
-  const result = await runOwnedNode(['--experimental-strip-types', child], { cwd: REPO_ROOT, env, timeoutMs: 60_000 });
+  const result = await runOwnedNode(['--experimental-strip-types', child], { cwd: REPO_ROOT, env, timeoutMs: 120_000 });
   assert.equal(result.deadlineExceeded, false, result.stderr);
   assert.equal(result.groupGone, true, 'owned fixture process group must be gone before cleanup');
   assert.equal(result.closeObserved, true, 'fixture child close must be observed');

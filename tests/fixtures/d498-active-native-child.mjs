@@ -22,33 +22,51 @@ let clockOffset = 0;
 Date.now = () => realNow() + clockOffset;
 Object.defineProperty(performance, 'now', { configurable: true, value: () => realMonotonic() + clockOffset });
 const reset = Math.floor(Date.now() / 1000) + 3600;
-const codexUsage = { used: 10, status: 200, hold: false, heldClosed: false };
+const weeklyReset = reset + 604800;
+const codexUsage = { used: 10, status: 200, resetAt: reset, fault: undefined, hold: false, heldClosed: false };
 const codexPath = '/backend-api/wham/usage';
 const kimiPath = '/coding/v1/usages';
 
 function codexPayload() {
   return { account_id: account, rate_limit: {
-    primary_window: { used_percent: codexUsage.used, limit_window_seconds: 18000, reset_at: reset },
-    secondary_window: { used_percent: 10, limit_window_seconds: 604800, reset_at: reset + 86400 },
+    primary_window: { used_percent: codexUsage.used, limit_window_seconds: 18000, reset_at: codexUsage.resetAt },
+    secondary_window: { used_percent: 10, limit_window_seconds: 604800, reset_at: weeklyReset },
   } };
 }
-const server = createServer((req, res) => {
-  if (req.method === 'GET') {
-    gets.push({ path: req.url, account: req.headers['chatgpt-account-id'], authorization: req.headers.authorization });
-    assert.ok([codexPath, kimiPath].includes(req.url), 'only qualified usage endpoints may receive GETs');
-    if (req.url === codexPath && codexUsage.hold) {
-      res.once('close', () => { codexUsage.heldClosed = true; });
-      return;
-    }
-    const status = req.url === codexPath ? codexUsage.status : 200;
-    res.writeHead(status, { 'content-type': 'application/json', ...(status === 429 ? { 'retry-after': '180' } : {}) });
-    const payload = req.url === codexPath
-      ? codexPayload()
-      : { usage: { limit: '100', used: '90', resetTime: new Date(reset * 1000).toISOString() },
-        usages: { limit_7d: { used_ratio: 0.9, reset_time: new Date(reset * 1000).toISOString() } } };
-    res.end(JSON.stringify(status === 200 ? payload : {}));
-    return;
+function holdResponse(res, partialBody = false) {
+  res.once('close', () => { codexUsage.heldClosed = true; });
+  if (partialBody) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.write('{"rate_limit":');
   }
+}
+
+function serveCodexUsage(res) {
+  if (codexUsage.hold || codexUsage.fault === 'stall') return holdResponse(res, codexUsage.fault === 'stall');
+  const status = codexUsage.status;
+  const headers = { 'content-type': 'application/json' };
+  if (status === 429) headers['retry-after'] = '180';
+  if (status === 302) headers.location = codexPath + '?redirected=1';
+  res.writeHead(status, headers);
+  if (codexUsage.fault === 'malformed') return res.end('{');
+  const payload = codexPayload();
+  if (codexUsage.fault === 'conflict') payload.rate_limit.secondary_window = payload.rate_limit.primary_window;
+  res.end(JSON.stringify(status === 200 ? payload : {}));
+}
+
+function serveUsage(req, res) {
+  gets.push({ path: req.url, account: req.headers['chatgpt-account-id'], authorization: req.headers.authorization });
+  assert.ok([codexPath, kimiPath].includes(req.url), 'only qualified usage endpoints may receive GETs');
+  if (req.url === codexPath) return serveCodexUsage(res);
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({
+    usage: { limit: '100', used: '90', resetTime: new Date(weeklyReset * 1000).toISOString() },
+    usages: { limit_7d: { used_ratio: 0.9, reset_time: new Date(weeklyReset * 1000).toISOString() } },
+  }));
+}
+
+const server = createServer((req, res) => {
+  if (req.method === 'GET') return serveUsage(req, res);
   posts.push(req.url);
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   if (req.url === '/v1/chat/completions') {
@@ -133,8 +151,8 @@ function ruleState(economics, scopeRef) {
   return economics.dimout.rules.find(rule => rule.scopeRef === scopeRef)?.state;
 }
 
-async function waitForRules(expectedCodex, expectedKimi, check = () => true) {
-  const deadline = realMonotonic() + 5000;
+async function waitForRules(expectedCodex, expectedKimi, check = () => true, timeoutMs = 5000) {
+  const deadline = realMonotonic() + timeoutMs;
   let economics;
   do {
     economics = await inspectRules();
@@ -158,13 +176,13 @@ async function turn(session, text) {
   assert.equal(posts.length, before + 1, 'one inference request per user turn');
 }
 
-async function assertRefresh(session, label, codexState, kimiState, expectedCodex, expectedKimi, check) {
+async function assertRefresh(session, label, codexState, kimiState, expectedCodex, expectedKimi, check, timeoutMs) {
   await turn(session, label);
   const deadline = realMonotonic() + 5000;
   while ((countUsage(codexPath) < expectedCodex || countUsage(kimiPath) < expectedKimi) && realMonotonic() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 20));
   }
-  const economics = await waitForRules(codexState, kimiState, check);
+  const economics = await waitForRules(codexState, kimiState, check, timeoutMs);
   assert.equal(countUsage(codexPath), expectedCodex, label + ': Codex request count');
   assert.equal(countUsage(kimiPath), expectedKimi, label + ': Kimi request count');
   return economics;
@@ -197,6 +215,52 @@ async function verifyRefreshJourney(session) {
   codexUsage.status = 200;
   advance(60_000);
   await assertRefresh(session, 'Retry-After elapsed', 'healthy', 'pressure', 7, 7);
+}
+
+function codexSource(economics) {
+  return economics.sources.find(source => source.scope === 'quota');
+}
+
+function codexAcquisitionReason(economics) {
+  return economics.dimout.rules.find(rule => rule.scopeRef === 'quota')?.acquisitionReason;
+}
+
+async function verifyNativeFault(session, scenario) {
+  Object.assign(codexUsage, { status: scenario.status ?? 200, fault: scenario.fault, heldClosed: false });
+  advance(121_000);
+  const codexReads = countUsage(codexPath) + 1, kimiReads = countUsage(kimiPath) + 1;
+  const failed = await assertRefresh(session, scenario.label, 'inactive', 'pressure', codexReads, kimiReads,
+    economics => codexAcquisitionReason(economics) === scenario.reason, scenario.timeoutMs);
+  if (scenario.reason === 'allowance.authentication_denied') {
+    assert.equal(codexSource(failed), undefined, 'denial must retire the provider source');
+  } else {
+    assert.equal(codexSource(failed)?.freshness, 'expired', 'failure must not renew old evidence');
+  }
+  if (scenario.fault === 'stall') await waitUntil(() => codexUsage.heldClosed, 'deadline closes the stalled response');
+  await assertRefresh(session, scenario.label + ' backoff', 'inactive', 'pressure', codexReads, kimiReads);
+  Object.assign(codexUsage, { status: 200, fault: undefined });
+  advance(121_000);
+  await assertRefresh(session, scenario.label + ' recovery', 'healthy', 'pressure', codexReads + 1, kimiReads + 1);
+}
+
+async function verifyFailureAndResetJourney(session) {
+  for (const scenario of [
+    { label: 'forbidden', status: 403, reason: 'allowance.authentication_denied' },
+    { label: 'server error', status: 503, reason: 'allowance.refresh_unavailable' },
+    { label: 'redirect refused', status: 302, reason: 'allowance.refresh_unavailable' },
+    { label: 'malformed body', fault: 'malformed', reason: 'allowance.metadata_unavailable' },
+    { label: 'conflicting windows', fault: 'conflict', reason: 'allowance.metadata_unavailable' },
+    { label: 'stalled body deadline', fault: 'stall', reason: 'allowance.refresh_unavailable', timeoutMs: 20_000 },
+  ]) await verifyNativeFault(session, scenario);
+
+  const before = codexSource(await inspectRules()).periods.find(period => period.window === '5h');
+  advance(Math.max(0, codexUsage.resetAt * 1000 - Date.now() + 1000));
+  codexUsage.resetAt += 18000;
+  const renewed = await assertRefresh(session, 'new provider period', 'healthy', 'pressure',
+    countUsage(codexPath) + 1, countUsage(kimiPath) + 1);
+  const after = codexSource(renewed).periods.find(period => period.window === '5h');
+  assert.equal(after.applicability, 'current');
+  assert.notEqual(after.period, before.period, 'expired period cannot remain authoritative');
 }
 
 async function verifyObservePolicyAndLifecycle(session, model) {
@@ -264,6 +328,7 @@ try {
   const economics = await assertRefresh(session, 'fresh subsequent turn', 'healthy', 'pressure', 1, 1);
   assert.equal(economics.sources.length, 2);
   await verifyRefreshJourney(session);
+  await verifyFailureAndResetJourney(session);
   await verifyObservePolicyAndLifecycle(session, model);
   const before = gets.length;
   await new Promise(resolve => setTimeout(resolve, 100));
