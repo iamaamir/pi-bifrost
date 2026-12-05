@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEFAULT_RELIABILITY,
+  nativeFailoverEnabled,
   emptyReliabilityState,
   getCircuitState,
   hasActiveAllowanceCooldown,
@@ -19,9 +20,17 @@ import {
 import { normalizeFailureObservation } from "../failure-observations.ts";
 
 describe("reliability", () => {
-  it("defaults allowance recovery off", () => {
+  it("defaults terminal allowance recovery off and native failover on", () => {
     assert.equal(DEFAULT_RELIABILITY.retryOnAllowanceExhausted, false);
-    assert.equal(DEFAULT_RELIABILITY.failover, false);
+    assert.equal(DEFAULT_RELIABILITY.failover, true);
+  });
+
+  it("enables native failover by default and respects explicit opt-out", () => {
+    assert.equal(nativeFailoverEnabled(), true);
+    assert.equal(nativeFailoverEnabled({}), true);
+    assert.equal(nativeFailoverEnabled({ failover: true }), true);
+    assert.equal(nativeFailoverEnabled({ failover: false }), false);
+    assert.equal(nativeFailoverEnabled({ enabled: false, failover: true }), false);
   });
 
   it("opens circuit after threshold failures within window", () => {

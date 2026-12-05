@@ -2258,7 +2258,7 @@ def main() -> int:
             "native-failover-success", True, [(1.0, "native retry demonstration\r")],
             {"strategy": "first", "categoryStrategies": {"general": "first"},
              "models": {"general": ["fake/fail", "fake-backup/healthy"]},
-             "reliability": {"failover": True, "failureThreshold": 3, "retryOnAllowanceExhausted": False}},
+             "reliability": {"failureThreshold": 3, "retryOnAllowanceExhausted": False}},
             ["fail"], False, False, False, None, None, False, (60, 24),
         ),
         (

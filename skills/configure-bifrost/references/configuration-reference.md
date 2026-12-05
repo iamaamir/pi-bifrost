@@ -117,9 +117,8 @@ prompt caches.
   unless the user asks.
 - `retryOnAllowanceExhausted` is the narrow terminal recovery case (ADR 0023) and only
   applies when Pi proves the failed attempt was empty.
-- `failover` (default `false`) selects another eligible model at a proven
-  empty native Auto retry under ADR 0030. Do not recommend enabling it before
-  release qualification and owner-authorized delivery.
+- `failover` (default `true`) selects another eligible model at a proven
+  empty native Auto retry under ADR 0030. Set `false` to disable it.
 
 ## Economics (advisory)
 
