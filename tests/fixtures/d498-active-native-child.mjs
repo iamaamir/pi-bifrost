@@ -17,6 +17,8 @@ const account = 'fixture-account';
 const tokenFor = accountId => 'e30.' + Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: accountId } })).toString('base64url') + '.fixture';
 const token = tokenFor(account);
 const gets = [], posts = [];
+let ignoreNextUsageAbort = false;
+let heldUsageResponse;
 const realNow = Date.now;
 const realMonotonic = performance.now.bind(performance);
 let clockOffset = 0;
@@ -35,6 +37,7 @@ function codexPayload() {
   } };
 }
 function holdResponse(res, partialBody = false) {
+  heldUsageResponse = res;
   res.once('close', () => { codexUsage.heldClosed = true; });
   if (partialBody) {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -102,6 +105,10 @@ const nativeFetch = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   const requestUrl = input instanceof URL ? input.href : typeof input === 'string' ? input : input.url;
   const url = new URL(requestUrl);
+  if (url.origin === 'https://chatgpt.com' && url.pathname === codexPath && ignoreNextUsageAbort) {
+    ignoreNextUsageAbort = false;
+    return nativeFetch(new URL(url.pathname + url.search, localOrigin), { ...init, signal: undefined });
+  }
   if (url.origin === 'https://chatgpt.com' || url.origin === 'https://api.kimi.com') return nativeFetch(new URL(url.pathname + url.search, localOrigin), init);
   return nativeFetch(input, init);
 };
@@ -367,6 +374,37 @@ async function verifyHostReloadBindingJourney(session) {
   assert.notEqual(posts.at(-1), '/v1/chat/completions');
 }
 
+async function verifyLateCompletionAfterAba(session) {
+  codexUsage.heldClosed = false;
+  codexUsage.hold = true;
+  ignoreNextUsageAbort = true;
+  const before = countUsage(codexPath);
+  advance(121_000);
+  await turn(session, 'late response before configuration ABA');
+  await waitUntil(() => countUsage(codexPath) === before + 1, 'non-cooperative GET started');
+  const oldResponse = heldUsageResponse;
+  assert.ok(oldResponse);
+  await reloadEconomics(economics => { economics.dimout.enabled = false; });
+  await reloadEconomics(economics => { economics.dimout.enabled = true; });
+  await waitForRules('inactive', 'pressure');
+  assert.equal(countUsage(codexPath), before + 1, 'retired work must retain capacity until settlement');
+  assert.equal(codexUsage.heldClosed, false, 'fixture deliberately does not cooperate with abort');
+
+  codexUsage.hold = false;
+  codexUsage.used = 90;
+  oldResponse.writeHead(200, { 'content-type': 'application/json' });
+  oldResponse.end(JSON.stringify(codexPayload()));
+  await waitUntil(() => codexUsage.heldClosed, 'old response settled');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(codexSource(await inspectRules()), undefined, 'late pressure must not publish into the replacement generation');
+
+  codexUsage.used = 10;
+  await assertRefresh(session, 'fresh demand after retired completion', 'healthy', 'pressure',
+    before + 2, countUsage(kimiPath));
+  await turn(session, 'late pressure cannot change selection');
+  assert.notEqual(posts.at(-1), '/v1/chat/completions');
+}
+
 let session;
 try {
   const model = runtime.getModel('openai-codex', 'gpt-5.1-codex-mini');
@@ -389,10 +427,11 @@ try {
   await verifyMixedConsumerJourney(session);
   await verifyObservePolicyAndLifecycle(session, model);
   await verifyHostReloadBindingJourney(session);
+  await verifyLateCompletionAfterAba(session);
   const before = gets.length;
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(gets.length, before, 'no background polling');
-  console.log('D498_NATIVE_ACTIVE two host-auth bindings, healthy/pressure/healthy, denial/recovery, Retry-After, bounded demand, canonical inspect, no inference probe, observe/policy dispatch, pin, held-read disable/re-enable, sparse peers, mixed consumers, native host reload binding');
+  console.log('D498_NATIVE_ACTIVE two host-auth bindings, healthy/pressure/healthy, denial/recovery, Retry-After, bounded demand, canonical inspect, no inference probe, observe/policy dispatch, pin, held-read disable/re-enable, sparse peers, mixed consumers, native host reload binding, late ABA completion');
 } finally {
   try { await session?.dispose(); } finally {
     server.closeAllConnections();

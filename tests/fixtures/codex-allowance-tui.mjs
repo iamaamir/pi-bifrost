@@ -17,7 +17,8 @@ globalThis.fetch = (input, init) => {
   if (url.origin === usageOrigin && url.pathname === "/backend-api/wham/usage") {
     appendFileSync(join(${JSON.stringify(workspace)}, "fixture-usage.jsonl"), JSON.stringify({ method: init?.method ?? "GET", path: url.pathname }) + "\\n");
   }
-  return originalFetch(url.origin === usageOrigin ? new URL(url.pathname + url.search, localOrigin) : input, init);
+  const hostRefresh = url.origin === "https://auth.openai.com" && url.pathname === "/oauth/token";
+  return originalFetch(url.origin === usageOrigin || hostRefresh ? new URL(url.pathname + url.search, localOrigin) : input, init);
 };
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

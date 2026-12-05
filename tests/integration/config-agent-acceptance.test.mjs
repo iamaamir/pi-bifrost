@@ -214,6 +214,10 @@ function serveSetupGet(request, response) {
   usageRequests.push(request.url);
   if (request.url !== "/backend-api/wham/usage" || !dimoutSetup?.credential) return json(response, 404, {});
   const auth = dimoutSetup.credential;
+  if (dimoutSetup.holdUsage) {
+    response.once("close", () => { dimoutSetup.heldClosed++; });
+    return;
+  }
   dimoutSetup.authVerified = request.headers.authorization === `Bearer ${auth.access}`
     && request.headers["chatgpt-account-id"] === auth.accountId;
   const reset = Math.floor(Date.now() / 1000) + 3600;
@@ -223,6 +227,22 @@ function serveSetupGet(request, response) {
       primary_window: { used_percent: 80, limit_window_seconds: 18000, reset_at: reset },
       secondary_window: { used_percent: 20, limit_window_seconds: 604800, reset_at: reset + 86400 },
     },
+  });
+}
+
+function serveHostRefresh(request, response) {
+  let body = "";
+  request.on("data", chunk => { body += chunk; });
+  request.on("end", () => {
+    const setup = dimoutSetup;
+    const expired = setup?.credential;
+    const params = new URLSearchParams(body);
+    if (!setup?.refreshExpected || params.get("grant_type") !== "refresh_token"
+      || params.get("refresh_token") !== expired?.refresh) return json(response, 401, {});
+    setup.refreshRequests++;
+    const access = expired.access.split(".").slice(0, 2).join(".") + ".refreshed";
+    setup.credential = { ...expired, access, refresh: "fixture-refresh-replacement", expires: Date.now() + 3600_000 };
+    return json(response, 200, { access_token: access, refresh_token: setup.credential.refresh, expires_in: 3600 });
   });
 }
 
@@ -237,6 +257,7 @@ function startFakeProvider() {
   server = createServer((request, response) => {
     response.on("error", () => {});
     if (request.method === "GET") return serveSetupGet(request, response);
+    if (request.method === "POST" && request.url === "/oauth/token") return serveHostRefresh(request, response);
     if (request.method !== "POST" || request.url !== "/v1/chat/completions") return json(response, 404, {});
     let body = "";
     request.on("data", (chunk) => { body += chunk; });
@@ -340,12 +361,13 @@ function startRpc({ home, work, port, timeoutMs = 60_000, model = "fake/agentcon
     });
   }
 
-  async function prompt(message) {
+  async function request(command) {
+    const message = JSON.stringify(command);
     const id = `config-agent-e2e-${records.length}-${Date.now()}`;
     const start = records.length;
     const stderrStart = stderr.length;
     const deadline = Date.now() + timeoutMs;
-    child.stdin.write(`${JSON.stringify({ id, type: "prompt", message })}\n`);
+    child.stdin.write(`${JSON.stringify({ id, ...command })}\n`);
     let index = start;
     while (Date.now() < deadline) {
       while (index < records.length) {
@@ -363,6 +385,8 @@ function startRpc({ home, work, port, timeoutMs = 60_000, model = "fake/agentcon
     }
     throw new Error(`Pi RPC timed out on ${message}\n${stderr}`);
   }
+
+  function prompt(message) { return request({ type: "prompt", message }); }
 
   async function userTurn(message) {
     const start = records.length;
@@ -403,6 +427,7 @@ function startRpc({ home, work, port, timeoutMs = 60_000, model = "fake/agentcon
 
   return {
     prompt,
+    request,
     userTurn,
     close,
     get records() { return records; },
@@ -665,20 +690,63 @@ async function verifyPolicySetup(rpc) {
   return report.economics;
 }
 
+async function waitForSetup(predicate, message) {
+  const deadline = Date.now() + 5000;
+  while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(predicate(), message);
+}
+
+async function verifySessionReplacement(rpc) {
+  const start = usageRequests.length;
+  Object.assign(dimoutSetup, { holdUsage: true, heldClosed: 0 });
+  await rpc.request({ type: "new_session" });
+  await waitForSetup(() => usageRequests.length === start + 1, "new session starts one held usage read");
+  dimoutSetup.holdUsage = false;
+  await rpc.request({ type: "new_session" });
+  await waitForSetup(() => dimoutSetup.heldClosed === 1, "session replacement closes old usage read");
+  const report = await inspectAcquiredSetup(rpc);
+  assert.deepEqual(usageRequests.slice(start), Array(2).fill("/backend-api/wham/usage"));
+  assert.equal(report.economics.sources.length, 1);
+  return report.economics;
+}
+
+async function verifyCloseWithPendingRead(rpc) {
+  const start = usageRequests.length;
+  Object.assign(dimoutSetup, { holdUsage: true, heldClosed: 0 });
+  await rpc.request({ type: "new_session" });
+  await waitForSetup(() => usageRequests.length === start + 1, "pending usage request started before host close");
+  const closed = await rpc.close();
+  await waitForSetup(() => dimoutSetup.heldClosed === 1, "host close closes pending connection");
+  assert.equal(closed.code, 0, rpc.stderr);
+  assert.equal(closed.violations, "");
+  assert.equal(usageRequests.length, start + 1, "closed host cannot initiate another request");
+  dimoutSetup.holdUsage = false;
+}
+
 async function verifySetupRestart(env, port) {
   const start = usageRequests.length, generationStart = requests.length;
   const saved = readFileSync(dimoutSetup.path, "utf8");
+  const authPath = join(env.home, ".pi", "agent", "auth.json");
+  const expired = { ...dimoutSetup.credential, expires: Date.now() - 1000 };
+  Object.assign(dimoutSetup, { credential: expired, refreshExpected: true, refreshRequests: 0 });
+  writeFileSync(authPath, JSON.stringify({ "openai-codex": expired }));
   const rpc = startRpc({ ...env, port, extension: join(env.work, "fixture-extension.ts") });
   try {
     const report = await inspectAcquiredSetup(rpc);
     assert.equal(report.economics.sources.length, 1);
     assert.deepEqual(usageRequests.slice(start), ["/backend-api/wham/usage"], "restart must acquire fresh evidence, not persist runtime facts");
-    assert.equal(requests.length, generationStart, "restart and inspection must not probe inference");
+    assert.equal(dimoutSetup.refreshRequests, 1, "Pi must refresh the expired OAuth credential exactly once");
+    const stored = JSON.parse(readFileSync(authPath, "utf8"))["openai-codex"];
+    assert.equal(stored.access === dimoutSetup.credential.access, true);
+    assert.equal(stored.refresh === dimoutSetup.credential.refresh, true);
+    assert.ok(stored.expires > Date.now(), "Pi owns the persisted refresh");
+    assert.equal(dimoutSetup.authVerified, true, "usage request must use the refreshed native credential");
+    dimoutSetup.refreshExpected = false;
+    const replacement = await verifySessionReplacement(rpc);
+    await verifyCloseWithPendingRead(rpc);
+    assert.equal(requests.length, generationStart, "restart, replacement and inspection must not probe inference");
     assert.equal(readFileSync(dimoutSetup.path, "utf8"), saved);
-    const closed = await rpc.close();
-    assert.equal(closed.code, 0, rpc.stderr);
-    assert.equal(closed.violations, "");
-    return report.economics;
+    return { restart: report.economics, replacement, nativeRefreshes: dimoutSetup.refreshRequests };
   } finally { await rpc.close(); }
 }
 

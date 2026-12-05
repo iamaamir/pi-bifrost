@@ -1245,6 +1245,7 @@ def assert_allowance_inspect_reasons(text: str) -> None:
 
 
 def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, port: int, size: tuple[int, int], cancel: threading.Event) -> None:
+    prefix = "dimout-automatic" if size[0] == 60 else "dimout-automatic-wide"
     config_path = workspace / "bifrost.json"
     config_bytes = config_path.read_bytes()
     model = "gpt-5.1-codex-mini"
@@ -1255,10 +1256,10 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, po
         pause(cancel, 1.5)
         if attempt == 1:
             verify_allowance_usage(workspace, cancel)
-            allowance_capture_frame(log_path, size, "dimout-automatic-acquired",
+            allowance_capture_frame(log_path, size, f"{prefix}-acquired",
                 ("fixture allowance answer 1", "Bifrost · Allowance pressure", "20% left · 5h"), cancel)
         if attempt == 4:
-            allowance_capture_frame(log_path, size, "dimout-automatic-steady",
+            allowance_capture_frame(log_path, size, f"{prefix}-steady",
                 ("Bifrost · Allowance pressure", "20% left · 5h", "Dimout did not change selection.", "preview alternative models."), cancel)
     verify_allowance_usage(workspace, cancel)
     # Same session, no reload. Real UI notify calls are recorded by the fixture
@@ -1281,23 +1282,23 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, po
         raise AssertionError(f"unexpected active allowance inspection: {rules}")
     plain = plain_path.read_text()
     assert_allowance_inspect_reasons(plain)
-    shutil.copyfile(workspace / "fixture-usage.jsonl", OUT / "dimout-automatic-usage.jsonl")
-    shutil.copyfile(json_path, OUT / "dimout-automatic-inspect.json")
-    shutil.copyfile(plain_path, OUT / "dimout-automatic-inspect-plain.txt")
+    shutil.copyfile(workspace / "fixture-usage.jsonl", OUT / f"{prefix}-usage.jsonl")
+    shutil.copyfile(json_path, OUT / f"{prefix}-inspect.json")
+    shutil.copyfile(plain_path, OUT / f"{prefix}-inspect-plain.txt")
     send(master, "/bifrost inspect\r", cancel=cancel)
     pause(cancel, 1.0)
     send(master, "jj\r", cancel=cancel)
     pause(cancel, 0.5)
     send(master, "jjjj\r", cancel=cancel)
     pause(cancel, 0.5)
-    allowance_capture_frame(log_path, size, "dimout-automatic-inspect",
+    allowance_capture_frame(log_path, size, f"{prefix}-inspect",
         ("Bifrost inspect", "general · pressure: Allowance pressure."), cancel)
     # Move from the Economics parent to Dimout, general, then quick.
     # Page Down jumps to the final diagnostic and clips the healthy row.
     for _ in range(3):
         send(master, "j", cancel=cancel)
         pause(cancel, 0.2)
-    second = allowance_capture_frame(log_path, size, "dimout-automatic-inspect-scrolled",
+    second = allowance_capture_frame(log_path, size, f"{prefix}-inspect-scrolled",
         ("Bifrost inspect", "general · pressure", "quick · healthy"), cancel)
     assert_allowance_inspect_reasons(second)
 
@@ -1367,7 +1368,7 @@ def capture(
         native_retry = name in ("native-failover-success", "native-failover-exhausted", "native-failover-cancelled")
         native_cancel = name == "native-failover-cancelled"
         write_agent_fixture(agent_dir, fake_port, model_inventory, only_models, name in ("allowance-recovery", "native-failover-success", "native-failover-cancelled"))
-        automatic_allowance = name == "dimout-automatic-recovery"
+        automatic_allowance = name in ("dimout-automatic-recovery", "dimout-automatic-recovery-wide")
         extension = configure_codex_capture(workspace, agent_dir, fake_port) if automatic_allowance else ROOT
         if native_retry:
             (agent_dir / "settings.json").write_text(json.dumps({
@@ -1408,7 +1409,7 @@ def capture(
         reader_thread.start()
 
         wait_for_session_ready(log_path, size, cancel=cancel)
-        if name == "dimout-automatic-recovery":
+        if automatic_allowance:
             qualify_automatic_allowance(master, log_path, workspace, fake_port, size, cancel)
         if reload_invalid_economics:
             fixture_config_path = workspace / "bifrost.json"
@@ -1838,10 +1839,11 @@ def capture_outputs(name: str) -> list[Path]:
         paths.append(OUT / "dimout-observe-reloaded.png")
     if name == "dimout-any-window-narrow":
         paths.extend([OUT / "dimout-any-window-inactive.png", OUT / "dimout-any-window-recovered.png"])
-    if name == "dimout-automatic-recovery":
+    if name in ("dimout-automatic-recovery", "dimout-automatic-recovery-wide"):
+        prefix = "dimout-automatic-wide" if name.endswith("-wide") else "dimout-automatic"
         for stage in ("acquired", "steady", "inspect", "inspect-scrolled"):
-            paths.extend(OUT / f"dimout-automatic-{stage}{suffix}" for suffix in (".png", ".txt"))
-        paths.extend([OUT / "dimout-automatic-inspect.json", OUT / "dimout-automatic-inspect-plain.txt", OUT / "dimout-automatic-usage.jsonl"])
+            paths.extend(OUT / f"{prefix}-{stage}{suffix}" for suffix in (".png", ".txt"))
+        paths.extend(OUT / f"{prefix}-{suffix}" for suffix in ("inspect.json", "inspect-plain.txt", "usage.jsonl"))
     return paths
 
 
@@ -2031,7 +2033,7 @@ def run_capture(capture_spec, cancel: threading.Event) -> Path:
         observation = config_override["economics"]["observations"][0]
         now = int(time.time() * 1000)
         observation.update(observedAt=now - 1000, expiresAt=now + 600000)
-    if name == "dimout-automatic-recovery":
+    if name in ("dimout-automatic-recovery", "dimout-automatic-recovery-wide"):
         config_override = json.loads(json.dumps(config_override))
         now = int(time.time() * 1000)
         config_override["economics"]["observations"][0].update(observedAt=now - 1000, expiresAt=now + 600000)
@@ -2164,6 +2166,7 @@ def main() -> int:
         captures = [
         ("startup", True, []),
         ("dimout-automatic-recovery", True, [], automatic_config, [], False, False, True, None, None, False, (60, 24)),
+        ("dimout-automatic-recovery-wide", True, [], automatic_config, [], False, False, True, None, None, False, (WIDTH, HEIGHT)),
         ("dimout-observe", True, [(0.5, "dimout pressure witness\r")], dimout_observe_config),
         ("dimout-observe-narrow", True, [(0.5, "dimout pressure witness\r")], dimout_observe_config,
          [], False, False, True, None, None, False, (60, 24)),

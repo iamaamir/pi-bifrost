@@ -28,7 +28,7 @@ it('D498 native active acquisition and refresh recover through real Pi user turn
   assert.equal(result.closeObserved, true, 'fixture child close must be observed');
   cleanupSafe = true;
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /D498_NATIVE_ACTIVE two host-auth bindings, healthy\/pressure\/healthy, denial\/recovery, Retry-After, bounded demand, canonical inspect, no inference probe, observe\/policy dispatch, pin, held-read disable\/re-enable, sparse peers, mixed consumers, native host reload binding/);
+  assert.match(result.stdout, /D498_NATIVE_ACTIVE two host-auth bindings, healthy\/pressure\/healthy, denial\/recovery, Retry-After, bounded demand, canonical inspect, no inference probe, observe\/policy dispatch, pin, held-read disable\/re-enable, sparse peers, mixed consumers, native host reload binding, late ABA completion/);
   assertNoViolations(violations, 'native active acquisition made blocked external traffic');
   assert.equal(existsSync(violations) ? readFileSync(violations, 'utf8') : '', '');
 });
