@@ -38,7 +38,7 @@ Usage and billing pauses last for `cooldownMinutes`, which defaults to 60. Set `
 
 ### Auto recovery options
 
-Bifrost has two separate opt-in recovery settings. Both require Auto routing and enabled reliability.
+Bifrost has two separate recovery settings. Both require Auto routing and enabled reliability.
 
 | Setting | When another model can be selected |
 | --- | --- |

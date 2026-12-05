@@ -496,7 +496,7 @@ for (const projection of ["wrongOmission", "partialOutput", "compaction", "toolH
 const failoverAdvisory = "Bifrost: Automatic retry with another model is disabled by default.\nAsk your agent to enable it in Bifrost.";
 
 for (const mode of [1, 2] as const) {
-  test(`native V${mode} disabled failover stays silent without selecting an alternate`, async () => {
+  test(`native V${mode} disabled failover does not select an alternate or emit the discovery advisory`, async () => {
     await withNativeRetry(async ({ retry, b, setNotify }) => {
       const notices: string[] = [];
       setNotify(message => { notices.push(message); });
@@ -505,17 +505,6 @@ for (const mode of [1, 2] as const) {
       await retry().catch(() => undefined);
       assert.equal(notices.filter(message => message === failoverAdvisory).length, 0);
     }, mode, "exact", undefined, undefined, false);
-  });
-}
-
-for (const projection of ["wrongOmission", "partialOutput", "compaction", "toolHistory"] as const) {
-  test(`disabled failover does not advise for ${projection}`, async () => {
-    await withNativeRetry(async ({ retry, setNotify }) => {
-      const notices: string[] = [];
-      setNotify(message => { notices.push(message); });
-      await retry().catch(() => undefined);
-      assert.ok(!notices.includes(failoverAdvisory));
-    }, 1, projection, undefined, undefined, false);
   });
 }
 

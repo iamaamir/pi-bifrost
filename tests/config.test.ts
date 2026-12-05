@@ -54,7 +54,7 @@ describe("validateConfig", () => {
       .some((issue) => issue.code === "config.reliability_allowance_retry_invalid"));
   });
 
-  it("accepts only a boolean native failover setting", () => {
+  it("accepts only a boolean native failover opt-in", () => {
     for (const failover of [false, true]) assert.deepEqual(validateConfig({ ...baseConfig, reliability: { failover } }), []);
     assert.ok(validateConfig({ ...baseConfig, reliability: { failover: "yes" } as never })
       .some(issue => issue.code === "config.reliability_failover_invalid"));

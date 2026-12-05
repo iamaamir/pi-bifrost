@@ -481,7 +481,7 @@ function registerNativeDefaultCases(getPort) {
             if (stateVersion === 2) await rpc.request({ type: "prompt", message: "/bifrost reliability migrate --fresh" });
             const before = await fakeStats(getPort());
             const start = rpc.records.length;
-            await rpc.userTurn("synthetic native retry advisory");
+            await rpc.userTurn("synthetic native retry");
             const after = await fakeStats(getPort());
             const generations = after.stats.slice(before.stats.length).filter(entry => entry.kind === "generation");
             const expected = nativeFailoverGenerations(first, scenario);
