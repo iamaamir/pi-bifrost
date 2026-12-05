@@ -596,7 +596,7 @@ export async function runJourneys({ root, artifactDir, options = {} }) {
     while (next < journeys.length) {
       if (stopDetail) return -1;
       if (options.shouldStop?.()) {
-        stopDetail = "Not run after the acceptance runner received an interrupt.";
+        stopDetail = options.stopDetail ?? "Not run after the acceptance runner received an interrupt.";
         return -1;
       }
       const index = next;

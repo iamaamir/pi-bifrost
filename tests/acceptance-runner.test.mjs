@@ -73,6 +73,22 @@ function proposedMergeManifest(expected = MERGE_EXPECTED) {
   };
 }
 
+function assertFailedMergeJourneys(failed, successful, marker) {
+  assert.equal(failed.qualification?.status, "failed");
+  assert.equal(failed.evidence.exitCode, 1);
+  assert.equal(failed.evidence.cases.find((row) => row.id === "gate:typecheck")?.status, "failed");
+  // The successful fixture has only the real journey inventory after the
+  // terminal-capture row. Compare that exact ordered inventory.
+  const start = successful.evidence.cases.findIndex((row) => row.id === "r14-local-artifact-privacy");
+  assert.ok(start >= 0);
+  const expected = successful.evidence.cases.slice(start).filter((row) => row.id !== "candidate-stable").map((row) => row.id);
+  const blocked = failed.evidence.cases.filter((row) => expected.includes(row.id));
+  assert.deepEqual(blocked.map((row) => row.id), expected);
+  assert.ok(blocked.every((row) => row.status === "blocked" && row.required && row.attempts.length === 0 && row.artifacts.length === 0));
+  assert.ok(blocked.every((row) => row.detail.includes("proposed-merge qualification failed") && row.detail.includes("typecheck failed")));
+  assert.equal(existsSync(marker), false);
+}
+
 function writeProposedMergeManifest(root, manifestPath, manifest) {
   const fullPath = join(root, manifestPath);
   mkdirSync(dirname(fullPath), { recursive: true });
@@ -520,6 +536,22 @@ describe("acceptance runner boundary", () => {
     assert.deepEqual(cases[0].artifacts, ["acceptance/gates/integration.log", "acceptance/gates/test-integration/network-violations.log"]);
   });
 
+  it("reports an unstarted release gate as blocked without execution evidence", () => {
+    const directory = mkdtempSync(join(tmpdir(), "bifrost-blocked-gate-"));
+    temporary.push(directory);
+    const cases = buildGateEvidenceCases({
+      verification: { gates: [{ id: "unit", script: "test", exitCode: null, blocked: "typecheck failed; see its log." }] },
+      root: directory,
+      artifactDir: join(directory, "acceptance"),
+    });
+    assert.equal(cases[0].status, "blocked");
+    assert.equal(cases[0].required, true);
+    assert.deepEqual(cases[0].attempts, []);
+    assert.deepEqual(cases[0].artifacts, []);
+    assert.match(cases[0].detail, /typecheck failed/u);
+    assert.equal(existsSync(join(directory, "acceptance")), false);
+  });
+
   it("checks required case artifacts and blocks when the real artifact is absent", () => {
     const directory = mkdtempSync(join(tmpdir(), "bifrost-acceptance-artifact-"));
     temporary.push(directory);
@@ -761,16 +793,21 @@ describe("acceptance runner boundary", () => {
     const fixturePreflight = verifyReleaseSource.replace("checkPreflight = () => preflight(root),", 'checkPreflight = () => "fixture preflight passed",');
     assert.notEqual(fixturePreflight, verifyReleaseSource, "fixture must bypass host-only preflight probes");
     writeFileSync(verifyReleasePath, fixturePreflight);
-    writeFileSync(join(root, "scripts", "acceptance", "journeys.mjs"), [
-      'import { mkdirSync, writeFileSync } from "node:fs";',
-      'import { join } from "node:path";',
-      'export async function runJourneys({ root }) {',
-      '  const directory = join(root, "screenshots", "acceptance");',
-      '  mkdirSync(directory, { recursive: true });',
-      '  writeFileSync(join(directory, "journeys-ran"), "yes");',
-      '  return { cases: [] };',
-      '}',
-    ].join("\n") + "\n");
+    // Retain the real journey inventory and admission logic; replace only the
+    // expensive child execution at this CLI boundary.
+    const journeyPath = join(root, "scripts", "acceptance", "journeys.mjs");
+    const journeySource = readFileSync(journeyPath, "utf8");
+    const journeyFixture = journeySource.replace(
+      "async function runAcceptanceTest({ root, artifactDir, journey }) {",
+      'async function runAcceptanceTest({ root, artifactDir, journey }) {\n' +
+      '  const directory = join(root, "screenshots", "acceptance");\n' +
+      '  mkdirSync(directory, { recursive: true });\n' +
+      '  writeFileSync(join(directory, "journeys-ran"), "yes");\n' +
+      '  return { id: journey.id, requirements: journey.requirements, boundary: journey.boundary, status: "passed", required: true, attempts: [], exclusions: [], artifacts: [] };\n' +
+      '}\nasync function unusedNativeJourney({ root, artifactDir, journey }) {'
+    );
+    assert.notEqual(journeyFixture, journeySource);
+    writeFileSync(journeyPath, journeyFixture);
     const cli = join(root, "cli.mjs");
     writeFileSync(cli, [
       'import { fileURLToPath } from "node:url";',
@@ -904,6 +941,21 @@ describe("acceptance runner boundary", () => {
         assert.equal(existsSync(journeyMarker), false, "invalid identity must stop before journeys");
       } finally { disposeMergeRun(attemptResult); }
     }
+
+    // A valid merge identity with a real mandatory npm gate failure must
+    // preserve the complete blocked journey inventory without child admission.
+    const passingPackage = readFileSync(packagePath, "utf8");
+    fixturePackage.scripts.typecheck = 'node -e "process.exit(7)"';
+    writeFileSync(packagePath, JSON.stringify(fixturePackage));
+    git("add", "package.json"); git("commit", "-qm", "mandatory gate fault");
+    const failedMerge = createProposedMerge("failed mandatory gate");
+    rmSync(journeyMarker, { force: true });
+    const failedRun = inspectMergeRun(invokeProposedMerge(failedMerge));
+    try {
+      assertFailedMergeJourneys(failedRun, mergeResult, journeyMarker);
+    } finally { disposeMergeRun(failedRun); }
+    writeFileSync(packagePath, passingPackage);
+    git("add", "package.json"); git("commit", "-qm", "restore mandatory gate");
 
     const manifestWrite = '  writeFileSync(join(root, manifestPath), `${JSON.stringify(manifest, null, 2)}\\n`);';
     const missingManifestVerifier = fixturePreflight.replace(manifestWrite, "  // Fixture fault: suppress the verifier manifest.");

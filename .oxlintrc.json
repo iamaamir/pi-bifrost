@@ -7,6 +7,17 @@
   // deliberately contain rule violations (for example eval) for semgrep --test;
   // linting them would report intentional fixtures as findings.
   "ignorePatterns": ["dist/**", "coverage/**", "reports/**", ".worktrees/**", "tests/semgrep/targets/**"],
+  "overrides": [
+    {
+      "files": ["**/*.js", "**/*.mjs", "**/*.cjs"],
+      "env": { "node": true },
+      "rules": { "eslint/no-undef": "error" },
+    },
+    {
+      "files": ["docs/site.js", "docs/terminal-demo.js"],
+      "env": { "node": false, "browser": true },
+    },
+  ],
   "rules": {
     // Control characters are intentional in this codebase: ANSI escape sequences
     // for terminal rendering and explicit control-char validation ranges. The
