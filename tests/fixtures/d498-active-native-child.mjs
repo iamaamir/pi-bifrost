@@ -104,15 +104,12 @@ const loader = new DefaultResourceLoader({ cwd, agentDir, extensionFactories: [e
 await loader.reload();
 async function inspectRules() {
   assert.ok(inspect && context);
-  const before = gets.length;
   const lines = [];
   const oldError = console.error;
   console.error = (...args) => lines.push(args.join(' '));
   try { await inspect('inspect --json', { ...context, mode: 'print', hasUI: false }); }
   finally { console.error = oldError; }
-  // Acquisition can finish concurrently with inspection. Exact GET counts are
-  // checked after settlement by the caller, not during an outstanding read.
-  assert.ok(gets.length >= before);
+  // Callers verify GET counts after settlement, rather than racing an in-flight read.
   const line = lines.find((item) => item.startsWith('[bifrost-json] '));
   assert.ok(line, lines.join('\n'));
   const report = JSON.parse(line.slice('[bifrost-json] '.length));

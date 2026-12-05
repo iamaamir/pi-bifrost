@@ -226,7 +226,7 @@ function startFakeProvider() {
       dimoutSetup.authVerified = request.headers.authorization === `Bearer ${auth.access}`
         && request.headers["chatgpt-account-id"] === auth.accountId;
       const reset = Math.floor(Date.now() / 1000) + 3600;
-      return json(response, dimoutSetup.authVerified ? 200 : 403, {
+      return json(response, dimoutSetup.authVerified ? (dimoutSetup.usageStatus ?? 200) : 403, {
         account_id: auth.accountId,
         rate_limit: {
           primary_window: { used_percent: 80, limit_window_seconds: 18000, reset_at: reset },
@@ -587,17 +587,67 @@ function prepareSupportedDimoutSetup(env, port) {
   };
 }
 
-async function inspectAcquiredSetup(rpc) {
+async function inspectAcquiredSetup(rpc, accepted = () => true) {
   const deadline = Date.now() + 5000;
   let report;
   do {
     const offset = rpc.stderr.length;
     const result = await rpc.prompt("/bifrost inspect --json");
     report = await jsonReport(result, () => rpc.stderr.slice(offset));
-    if (report.economics?.dimout?.rules?.some(rule => rule.scopeRef === "quota" && rule.state === "pressure")) return report;
+    if (report.economics?.dimout?.rules?.some(rule => rule.scopeRef === "quota" && rule.state === "pressure") && accepted(report.economics)) return report;
     await new Promise(resolve => setTimeout(resolve, 20));
   } while (Date.now() < deadline);
   assert.fail("actual acquisition did not establish pressure: " + JSON.stringify(report?.economics));
+}
+
+// Exercise the existing configuration workflow, not a manual edit or injected
+// runtime observation. The server's denial and recovery are real HTTP results.
+function manualFallbackPatch(automatic) {
+  const now = Date.now();
+  return {
+    economics: { ...automatic.economics,
+      sources: [{ id: "manual", scopeRef: "quota", authority: "declared" }],
+      observations: [{ sourceId: "manual", scopeRef: "quota", billing: "subscription",
+        observedAt: now - 1, expiresAt: now + 600_000, revision: 1,
+        windows: [
+          { id: "5h", period: { id: "manual-5h", sequence: 1 }, unit: "ratio", remaining: 0.2 },
+          { id: "weekly", period: { id: "manual-week", sequence: 1 }, unit: "ratio", remaining: 0.8 },
+        ] }],
+    },
+  };
+}
+
+async function applySetupChange(rpc, patch, status, prompt) {
+  const before = readFileSync(dimoutSetup.path, "utf8");
+  const generationStart = requests.length, usageStart = usageRequests.length;
+  Object.assign(dimoutSetup, { phase: 0, patch, usageStatus: status, authVerified: false });
+  await rpc.userTurn(prompt + " d498-setup-marker");
+  verifyDimoutSetup(dimoutSetup, before);
+  assert.equal(dimoutSetup.usageBeforeApply, usageStart, "check and preview cannot initiate acquisition");
+  assert.deepEqual(requests.slice(generationStart).map(({ model }) => model), Array(6).fill("agentconfig"));
+  return usageStart;
+}
+
+async function verifyManualFallbackAndRestore(rpc) {
+  const automatic = dimoutSetup.patch;
+  const manual = manualFallbackPatch(automatic);
+  const fallbackStart = await applySetupChange(rpc, manual, 401, "Configure declared allowance facts after authentication denial");
+  const fallback = await inspectAcquiredSetup(rpc, economics =>
+    economics.sources.length === 1 && economics.sources[0].source === "manual"
+      && economics.sources[0].freshness === "current"
+      && economics.dimout.rules.some(rule => rule.acquisitionReason === "allowance.authentication_denied"));
+  assert.deepEqual(usageRequests.slice(fallbackStart), ["/backend-api/wham/usage"], "denial must not retry during inspection");
+  const fallbackSaved = JSON.parse(dimoutSetup.afterApply);
+  const restoredPatch = { economics: { ...automatic.economics, observations: [] } };
+  const restoreStart = await applySetupChange(rpc, restoredPatch, 200, "Restore automatic allowance protection");
+  const restored = await inspectAcquiredSetup(rpc, economics =>
+    economics.sources.length === 1 && economics.sources[0].source !== "manual"
+      && economics.sources[0].scope === "quota" && economics.sources[0].freshness === "current");
+  assert.deepEqual(usageRequests.slice(restoreStart), ["/backend-api/wham/usage"]);
+  assert.equal(dimoutSetup.authVerified, true);
+  assert.deepEqual(JSON.parse(dimoutSetup.afterApply).economics.observations, []);
+  return { fallback: fallback.economics, fallbackSaved, restored: restored.economics,
+    restoredSaved: JSON.parse(dimoutSetup.afterApply) };
 }
 
 async function assertSupportedDimoutSetup(port) {
@@ -623,13 +673,19 @@ async function assertSupportedDimoutSetup(port) {
     const source = report.economics.sources.find(item => item.scope === "quota");
     assert.equal(source?.freshness, "current");
     assert.deepEqual(source.periods.map(period => period.window).sort(), ["5h", "weekly"]);
+    const initial = { check: dimoutSetup.check, preview: dimoutSetup.preview,
+      apply: dimoutSetup.apply, inspect: dimoutSetup.inspect,
+      before: JSON.parse(before), saved: JSON.parse(dimoutSetup.afterApply), economics: report.economics };
+    const recovery = await verifyManualFallbackAndRestore(rpc);
+    assert.equal(probeRequests, probesBefore);
+    assert.equal(readFileSync(settingsPath, "utf8"), settingsBefore);
+    assert.equal(readFileSync(dimoutSetup.path, "utf8"), dimoutSetup.afterApply);
     const closed = await rpc.close();
     assert.equal(closed.code, 0, rpc.stderr);
     assert.equal(closed.violations, "");
     writeEvidence("d498-supported-setup.json", {
-      check: dimoutSetup.check, preview: dimoutSetup.preview, apply: dimoutSetup.apply, inspect: dimoutSetup.inspect,
-      before: JSON.parse(before), saved: JSON.parse(dimoutSetup.afterApply),
-      economics: report.economics, usageRequests: usageRequests.slice(getStart), generationRequests: requests.slice(start),
+      ...initial, recovery,
+      usageRequests: usageRequests.slice(getStart), generationRequests: requests.slice(start),
     });
   } finally {
     await rpc.close();
@@ -650,7 +706,7 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
     await assertDimoutSetup(port);
   });
 
-  it("D498 signed-in existing installation enables and acquires allowance through the real agent tool", async () => {
+  it("D498 signed-in setup, declared fallback and automatic restoration through the real agent tool", async () => {
     await assertSupportedDimoutSetup(port);
   });
 
