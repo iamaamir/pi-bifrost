@@ -502,7 +502,10 @@ async function runDeterministic({ root, artifactDir, options }) {
     }
   } catch {}
   const cases = buildGateEvidenceCases({ verification, root, artifactDir, terminalCaptures });
-  if (appendProposedMergeCase(cases, mergeManifest)) return cases;
+  if (appendProposedMergeCase(cases, mergeManifest)) {
+    await appendJourneyCases({ root, artifactDir, cases, stopDetail: "Not run after proposed-merge qualification failed: " + [verification.error, ...mergeManifest.errors].filter(Boolean).join("; ") });
+    return cases;
+  }
   const eventPath = relative(root, testEventsArtifact);
   const pushRevision = pushRevisionCase({ root, revision: git(root, ["rev-parse", "HEAD"]) });
   if (pushRevision) cases.push({ ...pushRevision, artifacts: [eventPath] });
@@ -548,10 +551,15 @@ async function runDeterministic({ root, artifactDir, options }) {
     artifacts: terminalCaptures,
     ...(!(hasTerminalImage && hasTerminalText) ? { detail: "The UI gate produced no fresh terminal image and text capture for this run." } : {}),
   });
+  await appendJourneyCases({ root, artifactDir, cases, stopDetail: verification.exitCode !== 0 ? "Not run after release verification failed: " + (verification.error ?? "candidate verification unsuccessful") : undefined });
+  return cases;
+}
+
+async function appendJourneyCases({ root, artifactDir, cases, stopDetail }) {
   let journeys;
   try {
     ({ runJourneys: journeys } = await import("./acceptance/journeys.mjs"));
-    const result = await journeys({ root, artifactDir, options: { shouldStop: () => Boolean(receivedSignal) || verification.exitCode !== 0, stopDetail: verification.exitCode !== 0 ? "Not run after release verification failed." : undefined } });
+    const result = await journeys({ root, artifactDir, options: { shouldStop: () => Boolean(receivedSignal) || Boolean(stopDetail), stopDetail } });
     cases.push(...result.cases);
   } catch (error) {
     cases.push({
@@ -566,7 +574,6 @@ async function runDeterministic({ root, artifactDir, options }) {
       detail: "Journey profile unavailable or failed: " + (error instanceof Error ? error.message : String(error)),
     });
   }
-  return cases;
 }
 
 export function supportingTestCase({ target, testEvents, artifactDir, root, eventPath }) {
