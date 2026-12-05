@@ -10,7 +10,12 @@
   "overrides": [
     {
       "files": ["**/*.js", "**/*.mjs", "**/*.cjs"],
+      "env": { "node": true },
       "rules": { "eslint/no-undef": "error" },
+    },
+    {
+      "files": ["docs/site.js", "docs/terminal-demo.js"],
+      "env": { "node": false, "browser": true },
     },
   ],
   "rules": {
