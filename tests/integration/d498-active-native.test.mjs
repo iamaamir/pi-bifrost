@@ -7,7 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { runControlledFault } from '../fixtures/controlled-source-fault.mjs';
 import { REPO_ROOT, assertNoViolations, fixtureChildEnv, runOwnedNode } from '../fixtures/faux-harness.mjs';
 
-async function verifyNativeJourney(t, transport, retirementOnly = false) {
+const SSE_JOURNEYS = {
+  all: /D498_NATIVE_ACTIVE two host-auth bindings, healthy\/pressure\/healthy, denial\/recovery, Retry-After, bounded demand, canonical inspect, no inference probe, observe\/policy dispatch, pin, held-read disable\/re-enable, sparse peers, mixed consumers, native host reload binding, late ABA completion/,
+  retirement: /D498_NATIVE_RETIREMENT owned closure, settled client reader, one fresh demand/,
+};
+
+async function verifyNativeJourney(t, transport, journey = 'all') {
   const scratch = mkdtempSync(join(tmpdir(), 'd498-native-active-'));
   const violations = join(scratch, 'violations.log');
   writeFileSync(violations, '');
@@ -19,7 +24,7 @@ async function verifyNativeJourney(t, transport, retirementOnly = false) {
     D498_SCRATCH: scratch,
     D498_REPO: REPO_ROOT,
     D498_TRANSPORT: transport,
-    D498_RETIREMENT_ONLY: retirementOnly ? '1' : '0',
+    D498_JOURNEY: journey,
     BIFROST_TEST_ALLOW_LOOPBACK: '1',
     PI_OFFLINE: '1',
     PI_SKIP_VERSION_CHECK: '1',
@@ -31,10 +36,8 @@ async function verifyNativeJourney(t, transport, retirementOnly = false) {
   assert.equal(result.closeObserved, true, 'fixture child close must be observed');
   cleanupSafe = true;
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  if (retirementOnly) {
-    assert.match(result.stdout, /D498_NATIVE_RETIREMENT owned closure, settled client reader, one fresh demand/);
-  } else if (transport === 'sse') {
-    assert.match(result.stdout, /D498_NATIVE_ACTIVE two host-auth bindings, healthy\/pressure\/healthy, denial\/recovery, Retry-After, bounded demand, canonical inspect, no inference probe, observe\/policy dispatch, pin, held-read disable\/re-enable, sparse peers, mixed consumers, native host reload binding, late ABA completion/);
+  if (transport === 'sse') {
+    assert.match(result.stdout, SSE_JOURNEYS[journey]);
   } else {
     assert.ok(result.stdout.includes('D498_NATIVE_TRANSPORT ' + transport + ' actual WebSocket physical/Auto, independent usage GET, no fallback or settings change'), result.stdout);
   }
@@ -46,7 +49,7 @@ it('D498 native active acquisition and refresh recover through real Pi user turn
   await verifyNativeJourney(t, 'sse');
 });
 it('CR504 native retirement resources close and next demand recovers', { timeout: 150_000 }, async t => {
-  await verifyNativeJourney(t, 'sse', true);
+  await verifyNativeJourney(t, 'sse', 'retirement');
 });
 for (const transport of ['auto', 'websocket', 'websocket-cached']) {
   it('D498 native allowance acquisition with actual ' + transport + ' transport', { timeout: 150_000 }, async t => {

@@ -541,7 +541,7 @@ try {
   const economics = await assertRefresh(session, 'fresh subsequent turn', 'healthy', 'pressure', 1, 1);
   assert.equal(economics.sources.length, 2);
   if (websocket) await verifyWebSocketJourney(session, model);
-  else if (process.env.D498_RETIREMENT_ONLY === '1') {
+  else if (process.env.D498_JOURNEY === 'retirement') {
     // Seed an earlier global closure witness; the new held resource must still be open.
     codexUsage.heldClosed = true;
     await verifyObservePolicyAndLifecycle(session, model);

@@ -1,7 +1,6 @@
 import type { ReportedAllowanceWindow } from "../../economics/publication.ts";
 
 const WINDOW_IDS = new Map([[18_000, "5h"], [604_800, "weekly"]]);
-const MAX_WINDOWS = 2;
 const MAX_RESET_SECONDS = 8_640_000_000_000;
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -61,7 +60,7 @@ function appendWindow(value: unknown, observedAt: number, seen: Set<string>, win
   if (!record(value)) return true;
   const id = windowId(value.limit_window_seconds);
   if (!id) return true;
-  if (seen.has(id) || seen.size >= MAX_WINDOWS) return false;
+  if (seen.has(id)) return false;
   seen.add(id);
   const window = windowFrom(value, observedAt);
   if (window) windows.push(window);

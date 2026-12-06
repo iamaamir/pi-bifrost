@@ -22,6 +22,15 @@ function delayAfter(state: ProviderState, result: UsageReadResult): number {
   return Math.max(backoff, result.kind === "throttled" ? result.retryAfterMs ?? 0 : 0);
 }
 
+function retireState(state: ProviderState): void {
+  // Evidence retirement does not revoke a provider's failure/retry restriction.
+  if (state.failures === 0) state.nextAt = -Infinity;
+  if (!state.slot) return;
+  state.slot.retired = true;
+  clearTimeout(state.slot.timer);
+  state.slot.controller.abort();
+}
+
 /** One demand-driven owner for bounded provider I/O; no polling or internal retry. */
 export function createAllowanceRefresh(now: () => number = () => performance.now(), providers: readonly string[]) {
   const states = new Map<string, ProviderState>(providers.map((provider) => [provider, { nextAt: -Infinity, failures: 0 }]));
@@ -75,12 +84,7 @@ export function createAllowanceRefresh(now: () => number = () => performance.now
   function retire(provider?: string): void {
     for (const [id, state] of states) {
       if (provider !== undefined && id !== provider) continue;
-      // Evidence retirement does not revoke a provider's failure/retry restriction.
-      if (state.failures === 0) state.nextAt = -Infinity;
-      if (!state.slot) continue;
-      state.slot.retired = true;
-      clearTimeout(state.slot.timer);
-      state.slot.controller.abort();
+      retireState(state);
     }
   }
 
