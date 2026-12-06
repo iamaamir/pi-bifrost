@@ -70,10 +70,11 @@ export const usageProviders: readonly UsageProvider[] = Object.freeze([
   },
 ]);
 
-export interface AcquiredBinding {
-  readonly provider: UsageProvider;
-  readonly apiKey: string;
-}
+type BindingResult =
+  | { readonly kind: "ok"; readonly provider: UsageProvider; readonly apiKey: string }
+  | { readonly kind: "unsupported" }
+  | { readonly kind: "denied" }
+  | { readonly kind: "unavailable" };
 
 function configuredModelId(provider: string, candidate: string): string | undefined {
   if (candidate.length > 512) return;
@@ -102,24 +103,28 @@ function supportedModel(ctx: ExtensionContext, provider: UsageProvider, id: stri
   return model;
 }
 
-async function modelApiKey(ctx: ExtensionContext, provider: UsageProvider, id: string): Promise<string | undefined> {
+async function modelApiKey(ctx: ExtensionContext, provider: UsageProvider, id: string, signal: AbortSignal): Promise<BindingResult> {
+  if (signal.aborted) return { kind: "unavailable" };
   const model = supportedModel(ctx, provider, id);
-  if (!model) return;
+  if (!model) return { kind: "unsupported" };
+  // Pi 1.4.0 cannot cancel this lookup; keep its slot until it settles, then stop.
   const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-  if (!auth.ok || typeof auth.apiKey !== "string" || auth.apiKey.length === 0 || auth.apiKey.length > 8192) return;
-  if (auth.baseUrl !== undefined && auth.baseUrl !== model.baseUrl) return;
-  return auth.apiKey;
+  if (signal.aborted) return { kind: "unavailable" };
+  if (!auth.ok || typeof auth.apiKey !== "string" || auth.apiKey.length === 0 || auth.apiKey.length > 8192) return { kind: "denied" };
+  if (auth.baseUrl !== undefined && auth.baseUrl !== model.baseUrl) return { kind: "unsupported" };
+  return { kind: "ok", provider, apiKey: auth.apiKey };
 }
 
 /** Resolve every configured physical candidate; ambiguity fails closed. */
-export async function resolveUsageBinding(ctx: ExtensionContext, provider: UsageProvider, modelIds: readonly string[]): Promise<AcquiredBinding | undefined> {
-  if (!modelIds.length || modelIds.length > 64) return;
+export async function resolveUsageBinding(ctx: ExtensionContext, provider: UsageProvider, modelIds: readonly string[], signal: AbortSignal): Promise<BindingResult> {
+  if (!modelIds.length || modelIds.length > 64) return { kind: "unsupported" };
   let apiKey: string | undefined;
   for (const id of modelIds) {
-    const key = await modelApiKey(ctx, provider, id);
-    if (!key || (apiKey !== undefined && key !== apiKey)) return;
-    apiKey = key;
+    const auth = await modelApiKey(ctx, provider, id, signal);
+    if (auth.kind !== "ok") return auth;
+    if (apiKey !== undefined && auth.apiKey !== apiKey) return { kind: "unsupported" };
+    apiKey = auth.apiKey;
   }
-  if (!apiKey || !provider.requestHeaders(apiKey)) return;
-  return { provider, apiKey };
+  if (!apiKey || !provider.requestHeaders(apiKey)) return { kind: "unsupported" };
+  return { kind: "ok", provider, apiKey };
 }

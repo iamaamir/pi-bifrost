@@ -25,12 +25,12 @@ export function createActiveAllowanceAcquisition(providers: readonly UsageProvid
   const refresh = createAllowanceRefresh(() => performance.now(), providers.map((item) => item.provider));
 
   async function read(ctx: ExtensionContext, binding: ActiveAllowanceBinding, signal: AbortSignal): Promise<UsageReadResult> {
-    const auth = await resolveUsageBinding(ctx, binding.provider, binding.modelIds);
-    if (signal.aborted) return { kind: "unavailable" };
-    if (!auth) return { kind: "denied" };
+    const requestSignal = ctx.signal ? AbortSignal.any([signal, ctx.signal]) : signal;
+    const auth = await resolveUsageBinding(ctx, binding.provider, binding.modelIds, requestSignal);
+    if (requestSignal.aborted) return { kind: "unavailable" };
+    if (auth.kind !== "ok") return auth;
     const headers = binding.provider.requestHeaders(auth.apiKey);
     if (!headers) return { kind: "denied" };
-    const requestSignal = ctx.signal ? AbortSignal.any([signal, ctx.signal]) : signal;
     const response = await readUsage(binding.provider.endpoint, binding.provider.origin, headers, requestSignal);
     if (response.kind !== "ok") return response;
     const windows = binding.provider.decode(response.payload, response.receivedAt, auth.apiKey);
@@ -44,8 +44,8 @@ export function createActiveAllowanceAcquisition(providers: readonly UsageProvid
       (signal) => read(ctx, binding, signal),
       (result) => {
         if (!current()) return;
-        if (result.kind === "denied") {
-          commit({ kind: "denied", provider: binding.provider.provider });
+        if (result.kind === "denied" || result.kind === "unsupported") {
+          commit({ kind: result.kind, provider: binding.provider.provider });
           return;
         }
         if (result.kind === "ok") {

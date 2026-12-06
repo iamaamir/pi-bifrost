@@ -48,7 +48,17 @@ for (const transport of ['auto', 'websocket', 'websocket-cached']) {
   });
 }
 
-for (const [testFile, targetFile, testName, needle, replacement] of [
+for (const [testFile, targetFile, testName, needle, replacement, expectedRed = testName] of [
+  ['tests/allowance-acquisition.test.ts', 'modules/allowance-acquisition/pi/providers.ts',
+    'AX504-01 held native auth stops before the second model after',
+    'const auth = await modelApiKey(ctx, provider, id, signal);',
+    'const auth = await modelApiKey(ctx, provider, id, new AbortController().signal);',
+    'no second native auth call after cancellation'],
+  ['tests/integration/config-agent-acceptance.test.mjs', 'index.ts',
+    'AX504-02 signed-in Codex unsupported origin groups notice and supports manual fallback',
+    'result.kind === "unsupported" ? "allowance.unsupported_binding" : "allowance.authentication_denied"',
+    '"allowance.authentication_denied"',
+    'unsupported Codex origin must produce the grouped actionable notice'],
   ['tests/allowance-acquisition.test.ts', 'modules/allowance-acquisition/pi/providers.ts',
     'D498 foreign account response cannot establish allowance evidence',
     'payload.account_id !== account) return "denied";', 'payload.account_id !== account) return [];'],
@@ -57,7 +67,7 @@ for (const [testFile, targetFile, testName, needle, replacement] of [
     'if (slot.retired || slot.completed) return false;', 'if (slot.completed) return false;'],
 ]) {
   it('D498 fault sensitivity: ' + testName, { timeout: 150_000 }, async () => {
-    await runControlledFault({ root: REPO_ROOT, testFile, targetFile, testName, expectedRed: testName,
+    await runControlledFault({ root: REPO_ROOT, testFile, targetFile, testName, expectedRed,
       mutation(source) {
         assert.equal(source.split(needle).length, 2);
         return source.replace(needle, replacement);

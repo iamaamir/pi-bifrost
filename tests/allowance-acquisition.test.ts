@@ -17,20 +17,70 @@ it("binds active reads only to configured native provider models and one credent
   const codex = usageProviders.find((item) => item.provider === "openai-codex")!;
   assert.deepEqual(configuredModelIds("openai-codex", [["other/x", "openai-codex/a", "openai-codex/b"]]), ["a", "b"]);
   const models = new Map(["a", "b"].map((id) => [id, { provider: codex.provider, id, api: codex.api, baseUrl: codex.modelBaseUrl }]));
+  let authCalls = 0;
   const ctx = { modelRegistry: {
     find: (provider: string, id: string) => provider === codex.provider ? models.get(id) : undefined,
     getRegisteredProviderConfig: () => undefined,
     getRegisteredNativeProvider: () => undefined,
-    getApiKeyAndHeaders: async () => ({ ok: true, apiKey: token }),
+    getApiKeyAndHeaders: async () => { authCalls++; return { ok: true, apiKey: token }; },
   } } as unknown as ExtensionContext;
-  assert.equal((await resolveUsageBinding(ctx, codex, ["a", "b"]))?.apiKey === token, true);
+  const signal = new AbortController().signal;
+  const resolved = await resolveUsageBinding(ctx, codex, ["a", "b"], signal);
+  assert.equal(resolved.kind, "ok");
+  assert.equal(resolved.kind === "ok" && resolved.apiKey === token, true);
   const mismatch = { ...ctx, modelRegistry: { ...ctx.modelRegistry,
     getApiKeyAndHeaders: async (model: { id: string }) => ({ ok: true, apiKey: model.id === "a" ? token : "other" }),
   } } as unknown as ExtensionContext;
-  assert.equal(await resolveUsageBinding(mismatch, codex, ["a", "b"]), undefined);
+  assert.deepEqual(await resolveUsageBinding(mismatch, codex, ["a", "b"], signal), { kind: "unsupported" });
   const claimless = { ...codex, requestHeaders: () => undefined };
-  assert.equal(await resolveUsageBinding(ctx, claimless, ["a"]), undefined, "Codex account header is required");
+  assert.deepEqual(await resolveUsageBinding(ctx, claimless, ["a"], signal), { kind: "unsupported" }, "Codex account header is required");
+  const denied = { ...ctx, modelRegistry: { ...ctx.modelRegistry,
+    getApiKeyAndHeaders: async () => ({ ok: false }),
+  } } as unknown as ExtensionContext;
+  assert.deepEqual(await resolveUsageBinding(denied, codex, ["a"], signal), { kind: "denied" });
+  const beforeCancellation = authCalls;
+  assert.deepEqual(await resolveUsageBinding(ctx, codex, ["a", "b"], AbortSignal.abort()), { kind: "unavailable" });
+  assert.equal(authCalls, beforeCancellation, "pre-cancelled work cannot start native authentication");
 });
+
+for (const cancellation of ["retirement", "deadline", "host cancellation"] as const) {
+  it(`AX504-01 held native auth stops before the second model after ${cancellation}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const provider = usageProviders[0]!;
+    const host = new AbortController();
+    const calls: string[] = [], commits: ActiveAllowanceResult[] = [];
+    let release!: (value: unknown) => void;
+    const held = new Promise(resolve => { release = resolve; });
+    const ctx = { signal: host.signal, modelRegistry: {
+      find: (_provider: string, id: string) => ({ id, provider: provider.provider, api: provider.api, baseUrl: provider.modelBaseUrl }),
+      getRegisteredProviderConfig: () => undefined,
+      getRegisteredNativeProvider: () => undefined,
+      getApiKeyAndHeaders: async (model: { id: string }) => {
+        calls.push(model.id);
+        return model.id === "first" ? held : { ok: true, apiKey: token };
+      },
+    } } as unknown as ExtensionContext;
+    const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected usage GET"); });
+    const owner = createActiveAllowanceAcquisition([provider]);
+    const demand = () => owner.demand(ctx, { provider, modelIds: ["first", "second"] }, () => !host.signal.aborted, result => commits.push(result));
+    try {
+      demand();
+      assert.deepEqual(calls, ["first"]);
+      if (cancellation === "retirement") owner.retire();
+      if (cancellation === "deadline") t.mock.timers.tick(15_000);
+      if (cancellation === "host cancellation") host.abort();
+      assert.equal(owner.active, 1, "unresolved native lookup retains capacity");
+      demand();
+      assert.deepEqual(calls, ["first"], "retired unresolved lookup cannot be replaced");
+      release({ ok: true, apiKey: token });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(calls, ["first"], "no second native auth call after cancellation");
+      assert.equal(fetch.mock.callCount(), 0);
+      assert.equal(owner.active, 0, "settled native lookup releases capacity");
+      assert.deepEqual(commits, cancellation === "deadline" ? [{ kind: "unavailable", provider: provider.provider }] : []);
+    } finally { owner.retire(); }
+  });
+}
 
 it("publishes provider-specific reported windows through Economics without guessing peers", () => {
   const now = Date.now();
@@ -62,7 +112,7 @@ it("publishes provider-specific reported windows through Economics without guess
   assert.deepEqual(decodeKimiUsage({ ...kimiPayload, usages: { limit_7d: { used_ratio: 0, reset_time: new Date(reset * 1000).toISOString() } } }, now), []);
 });
 
-it("D498 loss of native binding denies authority rather than retaining fresh facts as malformed metadata", async () => {
+it("D498 loss of native binding reports unsupported authority rather than malformed metadata", async () => {
   const provider = usageProviders[0]!;
   const ctx = { modelRegistry: {
     find: () => undefined,
@@ -76,7 +126,7 @@ it("D498 loss of native binding denies authority rather than retaining fresh fac
         resolve(outcome);
       });
     });
-    assert.deepEqual(result, { kind: "denied", provider: provider.provider });
+    assert.deepEqual(result, { kind: "unsupported", provider: provider.provider });
   } finally {
     owner.retire();
   }

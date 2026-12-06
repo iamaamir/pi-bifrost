@@ -616,6 +616,65 @@ function prepareSupportedDimoutSetup(env, port) {
   };
 }
 
+async function assertUnsupportedCodexBindingSetup(port) {
+  const env = fixture(port);
+  dimoutSetup = prepareSupportedDimoutSetup(env, port);
+  const modelsPath = join(env.home, ".pi", "agent", "models.json");
+  const registry = JSON.parse(readFileSync(modelsPath, "utf8"));
+  registry.providers["openai-codex"].baseUrl = `http://127.0.0.1:${port}/unsupported-codex`;
+  writeFileSync(modelsPath, JSON.stringify(registry));
+  const models = JSON.parse(readFileSync(dimoutSetup.path, "utf8")).models;
+  dimoutSetup.patch.models = { ...models, secondary: models.general };
+  dimoutSetup.patch.economics.dimout.tiers.secondary = dimoutSetup.patch.economics.dimout.tiers.general;
+  const before = readFileSync(dimoutSetup.path, "utf8");
+  const settingsPath = join(env.home, ".pi", "agent", "settings.json");
+  const settingsBefore = readFileSync(settingsPath, "utf8");
+  const generationStart = requests.length, usageStart = usageRequests.length;
+  const probesBefore = probeRequests;
+  const rpc = startRpc({ ...env, port, extension: join(env.work, "fixture-extension.ts") });
+  try {
+    await rpc.userTurn("Enable automatic protection for signed-in Codex d498-setup-marker");
+    verifyDimoutSetup(dimoutSetup, before);
+    const notice = () => rpc.records.filter(row => row.type === "extension_ui_request" && row.method === "notify"
+      && row.message.includes("Automatic acquisition is unsupported for this binding."));
+    await waitForSetup(() => notice().length > 0, "unsupported Codex origin must produce the grouped actionable notice");
+    assert.equal(notice().length, 1);
+    assert.match(notice()[0].message, /Dimout protection inactive for general, secondary:.*configure manual allowance facts/);
+    const inspectStart = requests.length;
+    for (let index = 0; index < 2; index++) {
+      const result = await rpc.prompt("/bifrost inspect --json");
+      const report = await jsonReport(result, () => rpc.stderr);
+      assert.equal(report.economics.sources.length, 0);
+      assert.deepEqual(report.economics.dimout.rules.map(rule => rule.acquisitionReason),
+        ["allowance.unsupported_binding", "allowance.unsupported_binding"]);
+      await rpc.prompt("/bifrost preview --json ordinary work");
+    }
+    assert.equal(requests.length, inspectStart, "inspection and preview cannot generate inference");
+    assert.equal(notice().length, 1, "repeated read-only commands cannot repeat the grouped notice");
+    assert.equal(readFileSync(dimoutSetup.path, "utf8"), dimoutSetup.afterApply, "inspection and preview must preserve saved bytes");
+    const fallback = manualFallbackPatch(dimoutSetup.patch);
+    await applySetupChange(rpc, fallback, 200, "Configure valid manual fallback for unsupported Codex binding");
+    const report = await inspectAcquiredSetup(rpc, economics => economics.sources.length === 1 && economics.sources[0].source === "manual");
+    assert.equal(report.economics.sources[0].freshness, "current");
+    assert.deepEqual(usageRequests.slice(usageStart), [], "unsupported Codex origin must send zero usage GETs, including manual fallback");
+    assert.equal(probeRequests, probesBefore);
+    assert.deepEqual(requests.slice(generationStart).map(item => item.model), Array(12).fill("agentconfig"));
+    assert.equal(readFileSync(settingsPath, "utf8"), settingsBefore, "unsupported binding and fallback must preserve Pi transport settings");
+    assert.equal(JSON.stringify(rpc.records).includes(dimoutSetup.credential.access), false, "native tools must not disclose credentials");
+    writeEvidence("ax504-02-unsupported-codex.json", { report, notices: notice(), usageRequests: usageRequests.slice(usageStart), saved: JSON.parse(dimoutSetup.afterApply) });
+    const closed = await rpc.close();
+    assert.equal(closed.code, 0, rpc.stderr);
+    assert.equal(closed.violations, "");
+  } finally {
+    await rpc.close();
+    requests.splice(generationStart);
+    usageRequests.splice(usageStart);
+    dimoutSetup = undefined;
+    rmSync(env.home, { recursive: true, force: true });
+    rmSync(env.work, { recursive: true, force: true });
+  }
+}
+
 async function inspectAcquiredSetup(rpc, accepted = () => true) {
   const deadline = Date.now() + 5000;
   let report;
@@ -809,6 +868,10 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
 
   it("D498 config-agent enables automatic Dimout and remains neutral on unsupported binding", async () => {
     await assertDimoutSetup(port);
+  });
+
+  it("AX504-02 signed-in Codex unsupported origin groups notice and supports manual fallback", async () => {
+    await assertUnsupportedCodexBindingSetup(port);
   });
 
   it("D498 signed-in setup, declared fallback and automatic restoration through the real agent tool", async () => {

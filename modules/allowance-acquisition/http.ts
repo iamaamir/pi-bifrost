@@ -3,6 +3,7 @@ const MAX_BODY_BYTES = 64 * 1024;
 export type UsageReadResult =
   | { readonly kind: "ok"; readonly payload: unknown; readonly receivedAt: number }
   | { readonly kind: "denied" }
+  | { readonly kind: "unsupported" }
   | { readonly kind: "throttled"; readonly retryAfterMs?: number }
   | { readonly kind: "invalid" }
   | { readonly kind: "unavailable" };

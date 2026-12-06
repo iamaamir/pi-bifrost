@@ -1175,9 +1175,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   }
   function commitAllowance(ctx: ExtensionContext, result: ActiveAllowanceResult): void {
     try {
-      if (result.kind === "denied") {
+      if (result.kind === "denied" || result.kind === "unsupported") {
         retireAllowanceFacts(result.provider);
-        allowanceDiagnostic("allowance.authentication_denied", result.provider);
+        allowanceDiagnostic(result.kind === "unsupported" ? "allowance.unsupported_binding" : "allowance.authentication_denied", result.provider);
       } else if (result.kind !== "ok" || !result.windows?.length || result.observedAt === undefined) {
         allowanceDiagnostic(result.kind === "invalid" ? "allowance.metadata_unavailable" : "allowance.refresh_unavailable", result.provider);
       } else if (state.economicSnapshot && state.economicPolicy && state.dimoutPolicy) {
