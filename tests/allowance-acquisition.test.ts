@@ -85,7 +85,10 @@ for (const cancellation of ["retirement", "deadline", "host cancellation"] as co
 it("publishes provider-specific reported windows through Economics without guessing peers", () => {
   const now = Date.now();
   const reset = Math.floor(now / 1000) + 3600;
-  const codexWindows = decodeCodexUsage({ account_id: "fixture-account", rate_limit: { primary_window: { used_percent: 90, limit_window_seconds: 18_000, reset_at: reset } } }, now, "fixture-account");
+  const codexWindows = decodeCodexUsage({ account_id: "fixture-account", rate_limit: {
+    primary_window: { used_percent: 90, limit_window_seconds: 18_000, reset_at: reset },
+    secondary_window: { used_percent: 101, limit_window_seconds: 604800, reset_at: reset },
+  } }, now, "fixture-account");
   const kimiPayload = { usage: { limit: "100", used: "90", resetTime: new Date(reset * 1000).toISOString() },
     usages: { limit_7d: { used_ratio: 0.9, reset_time: new Date(reset * 1000).toISOString() } } };
   const kimiWindows = decodeKimiUsage(kimiPayload, now);
@@ -110,6 +113,24 @@ it("publishes provider-specific reported windows through Economics without guess
   assert.equal(second.accepted, true);
   assert.equal(assessDimoutRule({ policy, snapshot: second.snapshot, now }, parsed.policy.tiers.kimi!).state, "pressure");
   assert.deepEqual(decodeKimiUsage({ ...kimiPayload, usages: { limit_7d: { used_ratio: 0, reset_time: new Date(reset * 1000).toISOString() } } }, now), []);
+});
+
+it("CR504 decimal percentage preserves inclusive pressure through publication", () => {
+  const now = 1000;
+  const base: ReservePolicy = { mode: "observe", admission: [], sources: [], scopes: { quota: { kind: "provider", provider: "openai-codex" } } };
+  const parsed = inspectDimoutConfig({ tiers: { general: { scopeRef: "quota", windowId: "5h", alternatives: ["other/a"], remainingRatioAtOrBelow: 0.199 } } }, base);
+  assert.ok(parsed.valid);
+  const policy = registerDimoutRuntimeSources(base, parsed.policy, { provider: "openai-codex", expectedWindowIds: ["5h", "weekly"] });
+  assert.ok(policy);
+  for (const [used, state] of [[80.1, "pressure"], [80.100000001, "pressure"], [80.099999999, "healthy"]] as const) {
+    const windows = decodeCodexUsage({ account_id: "fixture-account", rate_limit: { primary_window: {
+      used_percent: used, limit_window_seconds: 18000, reset_at: 3600,
+    } } }, now, "fixture-account");
+    const published = publishDimoutRuntimeEvidence(emptyEconomicSnapshot(), policy, { provider: "openai-codex", model: "openai-codex/a" }, windows, now);
+    assert.equal(published.accepted, true);
+    assert.equal(assessDimoutRule({ policy, snapshot: published.snapshot, now }, parsed.policy.tiers.general!).state, state,
+      `inclusive decimal threshold must preserve ${used} percent`);
+  }
 });
 
 it("D498 loss of native binding reports unsupported authority rather than malformed metadata", async () => {
@@ -138,6 +159,6 @@ it("D498 foreign account response cannot establish allowance evidence", () => {
     used_percent: 90, limit_window_seconds: 18_000, reset_at: Math.floor(now / 1000) + 3600,
   } } };
   assert.deepEqual(decodeCodexUsage(payload, now, "fixture-account"), []);
-  assert.equal(usageProviders[0]!.decode(payload, now, token), "denied");
+  assert.equal(usageProviders[0]!.decode(payload, now, token), "denied", "foreign account must revoke binding authority");
   assert.deepEqual(usageProviders[0]!.decode({ rate_limit: payload.rate_limit }, now, token), []);
 });

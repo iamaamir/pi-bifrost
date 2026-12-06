@@ -1259,6 +1259,17 @@ def allowance_inspection(master: int, workspace: Path, cancel: threading.Event) 
     return json.loads(json_path.read_text()), plain_path.read_text()
 
 
+def wait_for_allowance_state(master: int, workspace: Path, expected: str, cancel: threading.Event) -> dict[str, Any]:
+    deadline = time.monotonic() + 8.0
+    while True:
+        report, _plain = allowance_inspection(master, workspace, cancel)
+        if any(rule["tier"] == "general" and rule["state"] == expected for rule in report["economics"]["dimout"]["rules"]):
+            return report
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"automatic allowance did not become {expected}: {report['economics']}")
+        pause(cancel, 0.1)
+
+
 def capture_allowance_recovery(master: int, log_path: Path, workspace: Path, port: int, size: tuple[int, int], prefix: str, cancel: threading.Event) -> None:
     send(master, "\x1b", cancel=cancel)
     pause(cancel, 0.5)
@@ -1267,20 +1278,21 @@ def capture_allowance_recovery(master: int, log_path: Path, workspace: Path, por
         response = connection.getresponse()
         if response.status != 200 or json.loads(response.read()) != {"usedPercent": 10}:
             raise AssertionError("healthy allowance fixture was not installed")
-    # Advance fixture clocks, not production deadlines; refresh still needs a real turn.
-    send(master, "/fixture-advance\r", cancel=cancel)
+    # Cross provider spacing while the previously shown pressure widget is still live.
+    send(master, "/fixture-ready-refresh\r", cancel=cancel)
     pause(cancel, 0.3)
     verify_allowance_usage(workspace, cancel)
     before = fake_stats(port)["attempts"]
     send(master, "allowance fixture turn 5\r", cancel=cancel)
     wait_for_model_attempts(port, before, ("gpt-5.1-codex-mini",), cancel=cancel)
-    deadline = time.monotonic() + 8.0
-    while True:
-        report, _plain = allowance_inspection(master, workspace, cancel)
-        states = {rule["tier"]: rule["state"] for rule in report["economics"]["dimout"]["rules"]}
-        if states.get("general") == "healthy" or time.monotonic() >= deadline:
-            break
-        pause(cancel, 0.1)
+    report = wait_for_allowance_state(master, workspace, "healthy", cancel)
+    states = {rule["tier"]: rule["state"] for rule in report["economics"]["dimout"]["rules"]}
+    witness_path = workspace / "fixture-recovery.json"
+    wait_for_output(witness_path, cancel=cancel)
+    witness = json.loads(witness_path.read_text())
+    if witness.get("healthyResponseWithLiveWidget") is not True or min(witness["remainingWidgetMs"], witness["remainingRealMs"]) <= 8000:
+        raise AssertionError(f"healthy recovery was not observed before widget expiry: {witness}")
+    shutil.copyfile(witness_path, OUT / f"{prefix}-recovery-witness.json")
     shutil.copyfile(workspace / "fixture-inspect.json", OUT / f"{prefix}-healthy.json")
     if states != {"general": "healthy", "quick": "healthy"}:
         raise AssertionError(f"automatic pressure did not recover: {report['economics']}")
@@ -1331,6 +1343,9 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, ag
     config_path = workspace / "bifrost.json"
     config_bytes = config_path.read_bytes()
     model = "gpt-5.1-codex-mini"
+    wait_for_allowance_state(master, workspace, "pressure", cancel)
+    send(master, "/fixture-pressure-clock\r", cancel=cancel)
+    pause(cancel, 0.3)
     for attempt in range(1, 5):
         before = fake_stats(port)["attempts"]
         send(master, f"allowance fixture turn {attempt}\r", cancel=cancel)
@@ -1928,7 +1943,7 @@ def capture_outputs(name: str) -> list[Path]:
         prefix = "dimout-automatic-wide" if name.endswith("-wide") else "dimout-automatic"
         for stage in ("acquired", "steady", "inspect", "inspect-scrolled", "healthy", "healthy-inspect", "unsupported-binding"):
             paths.extend(OUT / f"{prefix}-{stage}{suffix}" for suffix in (".png", ".txt"))
-        paths.extend(OUT / f"{prefix}-{suffix}" for suffix in ("inspect.json", "inspect-plain.txt", "usage.jsonl", "healthy.json", "unsupported-binding.json", "notices.jsonl"))
+        paths.extend(OUT / f"{prefix}-{suffix}" for suffix in ("inspect.json", "inspect-plain.txt", "usage.jsonl", "healthy.json", "unsupported-binding.json", "notices.jsonl", "recovery-witness.json"))
     return paths
 
 

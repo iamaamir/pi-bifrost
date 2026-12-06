@@ -1131,17 +1131,18 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   const dimoutObservations = createDimoutObservations();
   const allowanceAcquisition = createActiveAllowanceAcquisition(usageProviders);
   let allowanceSession: ExtensionContext["sessionManager"] | undefined;
+  let allowanceEpoch = 0;
   const supportsUsageProvider = (provider: string) => usageProviders.some((item) => item.provider === provider);
-  function allowanceBindings(): ActiveAllowanceBinding[] {
+  function allowanceBindings(ctx: ExtensionContext): ActiveAllowanceBinding[] {
     if (!state.dimoutPolicy?.enabled || !state.economicPolicy || !state.economicPolicyValid) return [];
     const pools = new Map<string, string[][]>();
     for (const [tier, rule] of Object.entries(state.dimoutPolicy.tiers)) {
       const scope = state.economicPolicy.scopes[rule.scopeRef];
       const models = state.config.models?.[tier];
-      if (scope?.kind !== "provider" || !Array.isArray(models)) continue;
+      if (scope?.kind !== "provider" || models === undefined) continue;
       if (runtimeAllowanceScopeBlocker(state.economicPolicy, rule.scopeRef, supportsUsageProvider)) continue;
       const list = pools.get(scope.provider) ?? [];
-      list.push(models);
+      list.push(findCandidates(ctx, models).map(modelKey));
       pools.set(scope.provider, list);
     }
     return usageProviders.flatMap((provider) => {
@@ -1166,7 +1167,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           const window = signal.windows.find((item) => item.id === windowId);
           if (!window) return false;
           const stamp = effectiveWindowStamp(signal, window);
-          return stamp.observedAt <= now && stamp.expiresAt > now && (window.resetsAt === undefined || window.resetsAt > now);
+          return stamp.observedAt <= now && now - stamp.observedAt <= (rule.maxAgeMs ?? Infinity)
+            && stamp.expiresAt > now && (window.resetsAt === undefined || window.resetsAt > now);
         });
         if (!fresh) return false;
       }
@@ -1202,13 +1204,18 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       || state.pinned || !state.dimoutPolicy?.enabled) return;
     const config = state.config;
     const generation = state.configGeneration ?? 0;
+    const epoch = allowanceEpoch;
     let sessionId: string;
-    try { sessionId = ctx.sessionManager.getSessionId(); } catch { return; }
-    for (const binding of allowanceBindings()) {
+    try {
+      if (allowanceSession !== ctx.sessionManager) return;
+      sessionId = ctx.sessionManager.getSessionId();
+    } catch { return; }
+    for (const binding of allowanceBindings(ctx)) {
       if (!force && hasFreshAllowance(binding)) continue;
       allowanceAcquisition.demand(ctx, binding, () => {
         try {
           return state.config === config && (state.configGeneration ?? 0) === generation
+            && allowanceEpoch === epoch && allowanceSession === ctx.sessionManager
             && ctx.sessionManager.getSessionId() === sessionId && !ctx.signal?.aborted
             && process.env.PI_SUBAGENT_CHILD !== "1" && state.enabled && state.config.enabled !== false
             && !state.pinned && state.dimoutPolicy?.enabled === true;
@@ -1225,6 +1232,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       : recordAllowanceAttempt(state.economicPolicy, state.dimoutPolicy, state.economicDiagnostics ?? [], undefined, provider);
   }
   function retireAllowanceBinding(provider?: string): void {
+    if (provider === undefined) allowanceEpoch++;
     allowanceAcquisition.retire(provider);
     retireAllowanceFacts(provider);
   }
@@ -4055,6 +4063,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     const activateAllowance = allowanceSession !== ctx.sessionManager;
     allowanceSession = ctx.sessionManager;
     if (activateAllowance) retireAllowanceBinding();
+    const activationEpoch = allowanceEpoch;
     dimoutObservations.reset(ctx.sessionManager);
     dimoutInputs.delete(ctx.sessionManager);
     pendingInferredRateBySession.delete(ctx.sessionManager);
@@ -4095,7 +4104,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       && currentBranch.length === branchLength && currentBranch.at(-1)?.id === branchHeadId) {
       startAutoBootstrap(ctx);
     }
-    if (activateAllowance) startAllowanceAcquisition(ctx, true);
+    if (activateAllowance && activationEpoch === allowanceEpoch) startAllowanceAcquisition(ctx, true);
   });
 
   pi.on("session_before_tree", async (_event, ctx) => {

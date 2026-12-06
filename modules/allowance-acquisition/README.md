@@ -2,11 +2,11 @@
 
 This private module reads provider usage through fixed read-only HTTP endpoints. The host resolves credentials with Pi's model-specific registry. Acquisition does not read credential files, refresh tokens, or retain credentials.
 
-The host starts reads asynchronously when an enabled Dimout scope has missing or stale evidence. Reads do not block inference. The shared HTTP reader rejects foreign origins and redirects, limits response bodies to 64 KiB, and uses the host refresh deadline. It performs one GET per attempt. Retry occurs only after later eligible demand.
+The host starts reads asynchronously when an enabled Dimout scope has missing or stale evidence, including the rule's configured maximum age. Reads do not block inference. The shared HTTP reader rejects foreign origins and redirects, limits response bodies to 64 KiB, and uses the host refresh deadline. It performs one GET per attempt. Retry occurs only after later eligible demand. Reload and disable/re-enable do not clear an applicable provider retry delay.
 
-Credential resolution checks combined host and refresh cancellation before and after each native lookup. Pi 1.4.0 cannot cancel an unresolved lookup. That lookup retains its slot until settlement, but cancellation prevents another lookup or usage GET. Unsupported model APIs, origins, provider overrides and mixed credentials retire affected evidence with the existing actionable binding diagnostic. Native authentication denial and HTTP 401/403 remain separate outcomes.
+Scalar and array model pools use routing's physical candidate expansion. Credential resolution checks every resulting candidate and checks combined host and refresh cancellation before and after each native lookup. Pi 1.4.0 cannot cancel an unresolved lookup. That lookup retains its slot until settlement, but cancellation prevents another lookup or usage GET. Unsupported model APIs, origins, provider overrides and mixed credentials retire affected evidence with the existing actionable binding diagnostic. Native authentication denial and HTTP 401/403 remain separate outcomes.
 
-Provider adapters define their own endpoint, authentication headers, decoder, and expected windows. The Codex candidate accepts explicit five-hour and weekly windows only when the response account ID matches the account claim used for the request. The Kimi candidate accepts a weekly window only when its two reported representations agree. Neither adapter establishes live provider authorization or current account-to-dispatch authority.
+Provider adapters define their own endpoint, authentication headers, decoder, and expected windows. The Codex candidate accepts explicit five-hour and weekly windows only when the response account ID matches the account claim used for the request. A malformed independent Codex window does not discard a verified peer; duplicate recognized window identities still reject the response. Decimal percentage conversion preserves inclusive threshold equality. The Kimi candidate accepts a weekly window only when its two reported representations agree and reset timestamps carry an explicit timezone. Neither adapter establishes live provider authorization or current account-to-dispatch authority.
 
 Accepted windows enter through the existing runtime allowance composition. Economics validates and publishes facts, owns continuity and freshness, and retires runtime evidence. Dimout consumes only published facts. Acquisition does not store a second snapshot or grant routing authority.
 
@@ -26,8 +26,8 @@ Run the module decoder tests and native acquisition tests:
 
 ```sh
 node --test --experimental-strip-types modules/allowance-acquisition/tests/*.test.ts
-node --test --experimental-strip-types tests/allowance-acquisition.test.ts
-node --test --experimental-strip-types tests/integration/d498-active-native.test.mjs tests/integration/d498-active-qualification.test.mjs tests/integration/d498-refresh-lifecycle.test.mjs
+node --test --experimental-strip-types tests/allowance-acquisition.test.ts tests/allowance-host-runtime.test.ts
+node --test --experimental-strip-types tests/integration/d498-active-native.test.mjs tests/integration/d498-active-qualification.test.mjs tests/integration/d498-refresh-lifecycle.test.mjs tests/integration/d498-ui-recovery.test.mjs
 npm run typecheck
 ```
 

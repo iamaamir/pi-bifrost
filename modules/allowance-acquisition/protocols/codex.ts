@@ -30,6 +30,18 @@ function resetMillis(value: unknown, observedAt: number): number | undefined {
   return isFutureReset(resetsAt, observedAt) ? resetsAt : undefined;
 }
 
+function remainingRatio(used: number): number {
+  if (used === 0) return 1;
+  const [coefficient, exponent = "0"] = used.toString().split("e");
+  const [whole, fraction = ""] = coefficient!.split(".");
+  const places = fraction.length - Number(exponent);
+  const scale = 10n ** BigInt(Math.max(0, places));
+  const reported = BigInt(whole! + fraction) * 10n ** BigInt(Math.max(0, -places));
+  // Decimal subtraction must preserve equality at an inclusive configured threshold.
+  const remaining = 100n * scale - reported;
+  return Number(`0.${remaining.toString().padStart(Math.max(0, places) + 2, "0")}`);
+}
+
 function windowFrom(value: unknown, observedAt: number): ReportedAllowanceWindow | undefined {
   if (!record(value)) return;
   const id = windowId(value.limit_window_seconds);
@@ -38,7 +50,7 @@ function windowFrom(value: unknown, observedAt: number): ReportedAllowanceWindow
   if (!id) return;
   if (used === undefined) return;
   if (resetsAt === undefined) return;
-  return { id, remaining: (100 - used) / 100, resetsAt };
+  return { id, remaining: remainingRatio(used), resetsAt };
 }
 
 function accountMatches(payload: Record<string, unknown>, expectedAccountId: string | undefined): boolean {
@@ -46,12 +58,13 @@ function accountMatches(payload: Record<string, unknown>, expectedAccountId: str
 }
 
 function appendWindow(value: unknown, observedAt: number, seen: Set<string>, windows: ReportedAllowanceWindow[]): boolean {
+  if (!record(value)) return true;
+  const id = windowId(value.limit_window_seconds);
+  if (!id) return true;
+  if (seen.has(id) || seen.size >= MAX_WINDOWS) return false;
+  seen.add(id);
   const window = windowFrom(value, observedAt);
-  if (!window) return false;
-  if (seen.has(window.id)) return false;
-  if (windows.length >= MAX_WINDOWS) return false;
-  seen.add(window.id);
-  windows.push(window);
+  if (window) windows.push(window);
   return true;
 }
 

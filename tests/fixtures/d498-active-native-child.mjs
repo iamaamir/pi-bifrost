@@ -21,6 +21,7 @@ const gets = [], posts = [], postModels = [];
 const transport = process.env.D498_TRANSPORT ?? 'sse';
 let ignoreNextUsageAbort = false;
 let heldUsageResponse;
+let retiredReaderReleased = false;
 const realNow = Date.now;
 const realMonotonic = performance.now.bind(performance);
 let clockOffset = 0;
@@ -125,7 +126,17 @@ globalThis.fetch = (input, init) => {
   const url = new URL(requestUrl);
   if (url.origin === 'https://chatgpt.com' && url.pathname === codexPath && ignoreNextUsageAbort) {
     ignoreNextUsageAbort = false;
-    return nativeFetch(new URL(url.pathname + url.search, localOrigin), { ...init, signal: undefined });
+    retiredReaderReleased = false;
+    return nativeFetch(new URL(url.pathname + url.search, localOrigin), { ...init, signal: undefined }).then(response => {
+      const getReader = response.body.getReader.bind(response.body);
+      response.body.getReader = () => {
+        const reader = getReader();
+        const releaseLock = reader.releaseLock.bind(reader);
+        reader.releaseLock = () => { releaseLock(); retiredReaderReleased = true; };
+        return reader;
+      };
+      return response;
+    });
   }
   if (url.origin === 'https://chatgpt.com' || url.origin === 'https://api.kimi.com') return nativeFetch(new URL(url.pathname + url.search, localOrigin), init);
   return nativeFetch(input, init);
@@ -324,8 +335,11 @@ async function verifyObservePolicyAndLifecycle(session, model) {
   advance(121_000);
   await turn(session, 'held usage request does not block inference');
   await waitUntil(() => countUsage(codexPath) === heldReads + 1, 'held GET started');
+  const held = heldUsageResponse;
+  assert.ok(held);
+  assert.equal(held.destroyed, false, 'this held GET must be open immediately before reload');
   await reloadEconomics(economics => { economics.dimout.enabled = false; });
-  await waitUntil(() => codexUsage.heldClosed, 'reload aborts held GET');
+  await waitUntil(() => held.destroyed, 'reload must close this specific held GET');
   const disabled = await inspectRules();
   assert.equal(disabled.dimout.enabled, false);
   assert.equal(disabled.sources.length, 0, 'disabled state must retire automatic sources');
@@ -447,12 +461,19 @@ async function verifyLateCompletionAfterAba(session) {
   oldResponse.writeHead(200, { 'content-type': 'application/json' });
   oldResponse.end(JSON.stringify(codexPayload()));
   await waitUntil(() => codexUsage.heldClosed, 'old response settled');
-  await new Promise(resolve => setTimeout(resolve, 100));
+  await waitUntil(() => retiredReaderReleased, 'retired client reader must release its lock');
+  // The actual reader's cleanup is done; drain its promise chain through refresh.finally.
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(codexSource(await inspectRules()), undefined, 'late pressure must not publish into the replacement generation');
 
   codexUsage.used = 10;
-  await assertRefresh(session, 'fresh demand after retired completion', 'healthy', 'pressure',
-    before + 2, countUsage(kimiPath));
+  const kimiReads = countUsage(kimiPath);
+  await turn(session, 'fresh demand after retired completion');
+  await waitUntil(() => countUsage(codexPath) === before + 2,
+    'single demand after retired client settlement must start one fresh GET');
+  await waitForRules('healthy', 'pressure');
+  assert.equal(countUsage(codexPath), before + 2);
+  assert.equal(countUsage(kimiPath), kimiReads);
   await turn(session, 'late pressure cannot change selection');
   assert.notEqual(posts.at(-1), '/v1/chat/completions');
 }
@@ -520,7 +541,13 @@ try {
   const economics = await assertRefresh(session, 'fresh subsequent turn', 'healthy', 'pressure', 1, 1);
   assert.equal(economics.sources.length, 2);
   if (websocket) await verifyWebSocketJourney(session, model);
-  else await verifyFullJourney(session, model);
+  else if (process.env.D498_RETIREMENT_ONLY === '1') {
+    // Seed an earlier global closure witness; the new held resource must still be open.
+    codexUsage.heldClosed = true;
+    await verifyObservePolicyAndLifecycle(session, model);
+    await verifyLateCompletionAfterAba(session);
+    console.log('D498_NATIVE_RETIREMENT owned closure, settled client reader, one fresh demand');
+  } else await verifyFullJourney(session, model);
 } finally {
   try { await session?.dispose(); } finally {
     await websocket?.close();

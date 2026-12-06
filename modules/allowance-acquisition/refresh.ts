@@ -75,8 +75,8 @@ export function createAllowanceRefresh(now: () => number = () => performance.now
   function retire(provider?: string): void {
     for (const [id, state] of states) {
       if (provider !== undefined && id !== provider) continue;
-      state.nextAt = -Infinity;
-      state.failures = 0;
+      // Evidence retirement does not revoke a provider's failure/retry restriction.
+      if (state.failures === 0) state.nextAt = -Infinity;
       if (!state.slot) continue;
       state.slot.retired = true;
       clearTimeout(state.slot.timer);

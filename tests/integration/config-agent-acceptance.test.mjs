@@ -727,6 +727,7 @@ async function verifyManualFallbackAndRestore(rpc) {
   assert.deepEqual(usageRequests.slice(fallbackStart), ["/backend-api/wham/usage"], "denial must not retry during inspection");
   const fallbackSaved = JSON.parse(dimoutSetup.afterApply);
   const restoredPatch = { economics: { ...automatic.economics, observations: [] } };
+  await rpc.prompt("/fixture-expire-on-apply");
   const restoreStart = await applySetupChange(rpc, restoredPatch, 200, "Restore automatic allowance protection");
   const restored = await inspectAcquiredSetup(rpc, economics =>
     economics.sources.length === 1 && economics.sources[0].source !== "manual"

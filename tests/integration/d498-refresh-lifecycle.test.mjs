@@ -28,7 +28,7 @@ it('D498 refresh: retired unresolved work stays bounded and other providers proc
     assert.equal(owner.active, 2);
     assert.equal(owner.demand('other', true, read(next), commit), undefined);
     first.resolve(ok('obsolete'));
-    assert.equal(await a, false);
+    assert.equal(await a, false, 'retired completion must not publish or succeed');
     const c = owner.demand('codex', true, read(next), commit);
     assert.ok(c);
     other.resolve(ok('K'));
@@ -68,6 +68,23 @@ it('D498 refresh: demand-only spacing, server backoff, denial and recovery', asy
     assert.equal(requests, 6);
     assert.equal(commits.length, 6);
     assert.equal(owner.active, 0);
+});
+
+it('CR504 retirement preserves provider Retry-After across reload and disable/re-enable', async () => {
+    let now = 1000, reads = 0;
+    const owner = createAllowanceRefresh(() => now, ['codex', 'kimi']);
+    const read = async () => { reads++; return ok('fresh'); };
+    await owner.demand('codex', true, async () => ({ kind: 'throttled', retryAfterMs: 180000 }), () => {});
+    owner.retire();
+    owner.retire('codex');
+    assert.equal(owner.demand('codex', true, read, () => {}), undefined, 'retirement must retain provider retry deadline');
+    assert.equal(await owner.demand('kimi', true, read, () => {}), true, 'unrelated provider remains eligible');
+    now += 179999;
+    assert.equal(owner.demand('codex', true, read, () => {}), undefined, 'provider delay remains exclusive until deadline');
+    now++;
+    assert.equal(await owner.demand('codex', true, read, () => {}), true, 'eligible demand recovers at retry deadline');
+    assert.equal(reads, 2);
+    owner.retire();
 });
 
 it('D498 refresh: actual deadline aborts once; uncancellable auth holds capacity', async t => {
