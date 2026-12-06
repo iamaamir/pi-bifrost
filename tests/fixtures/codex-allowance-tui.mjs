@@ -9,6 +9,11 @@ const extension = pathToFileURL(join(repository, "index.ts")).href;
 const source = `
 import bifrost from ${JSON.stringify(extension)};
 const originalFetch = globalThis.fetch;
+const realNow = Date.now;
+const realMonotonic = performance.now.bind(performance);
+let clockOffset = 0;
+Date.now = () => realNow() + clockOffset;
+Object.defineProperty(performance, "now", { configurable: true, value: () => realMonotonic() + clockOffset });
 const usageOrigin = "https://chatgpt.com";
 const localOrigin = ${JSON.stringify(origin)};
 globalThis.fetch = (input, init) => {
@@ -27,6 +32,10 @@ export default function(pi) {
   let inspect;
   bifrost({
     ...pi,
+    appendEntry(type, data) {
+      if (type === "bifrost-notice") appendFileSync(join(workspace, "fixture-notices.jsonl"), JSON.stringify({ entryType: type, ...data }) + "\\n");
+      return pi.appendEntry(type, data);
+    },
     registerCommand(name, definition) {
       if (name === "bifrost") inspect = definition.handler;
       return pi.registerCommand(name, definition);
@@ -46,6 +55,17 @@ export default function(pi) {
           },
         }),
       }));
+    },
+  });
+  pi.registerCommand("fixture-advance", {
+    description: "Fixture-only allowance freshness boundary",
+    handler: async () => { clockOffset += 121_000; },
+  });
+  pi.registerCommand("fixture-reload-models", {
+    description: "Fixture-only native model binding refresh and Bifrost reload",
+    handler: async (_args, ctx) => {
+      await ctx.modelRegistry.refresh({ allowNetwork: false });
+      await inspect("reload", ctx);
     },
   });
   pi.registerCommand("fixture-inspect", {

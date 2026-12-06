@@ -1209,33 +1209,37 @@ def configure_codex_capture(workspace: Path, agent_dir: Path, port: int) -> Path
     return workspace / "fixture-extension.ts"
 
 
-def allowance_capture_frame(log_path: Path, size: tuple[int, int], name: str, required: tuple[str, ...], cancel: threading.Event) -> str:
+def allowance_capture_frame(log_path: Path, size: tuple[int, int], name: str, required: tuple[str, ...], cancel: threading.Event, *, absent: tuple[str, ...] = ()) -> str:
     deadline = time.monotonic() + 8.0
     while True:
         check_cancel(cancel)
         screen = Screen(*size)
         screen.parse(log_path.read_text(errors="ignore"))
         lines = screen.lines()
+        frame_text = " ".join(" ".join(lines).split())
         if "Bifrost inspect" in required:
             lines = [line.split("│")[1] for line in lines if line.count("│") >= 2]
         text = " ".join(" ".join(lines).split())
-        if all(value in text for value in required) or time.monotonic() >= deadline:
+        if (all(value in text for value in required) and not any(value in frame_text for value in absent)) or time.monotonic() >= deadline:
             break
         pause(cancel, 0.1)
     for value in required:
         if value not in text:
             raise AssertionError(f"{name}: missing {value!r}: {text}")
+    for value in absent:
+        if value in frame_text:
+            raise AssertionError(f"{name}: obsolete {value!r}: {frame_text}")
     (OUT / f"{name}.txt").write_text("\n".join(screen.lines()) + "\n")
     screen.draw(OUT / f"{name}.png")
     return text
 
 
-def verify_allowance_usage(workspace: Path, cancel: threading.Event) -> None:
+def verify_allowance_usage(workspace: Path, cancel: threading.Event, expected: int = 1) -> None:
     path = workspace / "fixture-usage.jsonl"
     wait_for_output(path, cancel=cancel)
     requests = [json.loads(line) for line in path.read_text().splitlines()]
-    if requests != [{"method": "GET", "path": "/backend-api/wham/usage"}]:
-        raise AssertionError(f"expected one read-only usage GET, got {requests}")
+    if requests != [{"method": "GET", "path": "/backend-api/wham/usage"}] * expected:
+        raise AssertionError(f"expected {expected} read-only usage GET(s), got {requests}")
 
 
 def assert_allowance_inspect_reasons(text: str) -> None:
@@ -1244,7 +1248,85 @@ def assert_allowance_inspect_reasons(text: str) -> None:
         raise AssertionError(f"inspection lost independent allowance rule state: {text}")
 
 
-def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, port: int, size: tuple[int, int], cancel: threading.Event) -> None:
+def allowance_inspection(master: int, workspace: Path, cancel: threading.Event) -> tuple[dict[str, Any], str]:
+    json_path = workspace / "fixture-inspect.json"
+    plain_path = workspace / "fixture-inspect.txt"
+    json_path.unlink(missing_ok=True)
+    plain_path.unlink(missing_ok=True)
+    send(master, "/fixture-inspect\r", cancel=cancel)
+    wait_for_output(json_path, cancel=cancel)
+    wait_for_output(plain_path, cancel=cancel)
+    return json.loads(json_path.read_text()), plain_path.read_text()
+
+
+def capture_allowance_recovery(master: int, log_path: Path, workspace: Path, port: int, size: tuple[int, int], prefix: str, cancel: threading.Event) -> None:
+    send(master, "\x1b", cancel=cancel)
+    pause(cancel, 0.5)
+    with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as connection:
+        connection.request("POST", "/_allowance?usedPercent=10")
+        response = connection.getresponse()
+        if response.status != 200 or json.loads(response.read()) != {"usedPercent": 10}:
+            raise AssertionError("healthy allowance fixture was not installed")
+    # Advance fixture clocks, not production deadlines; refresh still needs a real turn.
+    send(master, "/fixture-advance\r", cancel=cancel)
+    pause(cancel, 0.3)
+    verify_allowance_usage(workspace, cancel)
+    before = fake_stats(port)["attempts"]
+    send(master, "allowance fixture turn 5\r", cancel=cancel)
+    wait_for_model_attempts(port, before, ("gpt-5.1-codex-mini",), cancel=cancel)
+    deadline = time.monotonic() + 8.0
+    while True:
+        report, _plain = allowance_inspection(master, workspace, cancel)
+        states = {rule["tier"]: rule["state"] for rule in report["economics"]["dimout"]["rules"]}
+        if states.get("general") == "healthy" or time.monotonic() >= deadline:
+            break
+        pause(cancel, 0.1)
+    shutil.copyfile(workspace / "fixture-inspect.json", OUT / f"{prefix}-healthy.json")
+    if states != {"general": "healthy", "quick": "healthy"}:
+        raise AssertionError(f"automatic pressure did not recover: {report['economics']}")
+    verify_allowance_usage(workspace, cancel, 2)
+    allowance_capture_frame(log_path, size, f"{prefix}-healthy", ("fixture allowance answer 5",), cancel,
+        absent=("Bifrost · Allowance pressure", "20% left · 5h"))
+    send(master, "/bifrost inspect\r", cancel=cancel)
+    pause(cancel, 0.5)
+    send(master, "jj\r", cancel=cancel)
+    pause(cancel, 0.3)
+    send(master, "jjjj\r", cancel=cancel)
+    allowance_capture_frame(log_path, size, f"{prefix}-healthy-inspect", ("Bifrost inspect", "general · healthy: Above threshold."), cancel,
+        absent=("Bifrost · Allowance pressure", "general · pressure"))
+    send(master, "\x1b", cancel=cancel)
+    pause(cancel, 0.5)
+
+
+def capture_unsupported_binding(master: int, log_path: Path, workspace: Path, agent_dir: Path, size: tuple[int, int], prefix: str, cancel: threading.Event) -> None:
+    models_path = agent_dir / "models.json"
+    models = json.loads(models_path.read_text())
+    models["providers"]["openai-codex"]["baseUrl"] = "https://unsupported.invalid/backend-api"
+    models_path.write_text(json.dumps(models))
+    config_path = workspace / "bifrost.json"
+    config = json.loads(config_path.read_text())
+    config["models"]["secondary"] = config["models"]["general"]
+    config["economics"]["dimout"]["tiers"]["secondary"] = config["economics"]["dimout"]["tiers"]["general"]
+    config_path.write_text(json.dumps(config))
+    send(master, "/fixture-reload-models\r", cancel=cancel)
+    allowance_capture_frame(log_path, size, f"{prefix}-unsupported-binding",
+        ("Dimout protection inactive for general, secondary", "Automatic acquisition is unsupported for this binding.",
+         "configure manual allowance facts.", "Normal routing continues."), cancel,
+        absent=("Bifrost · Allowance pressure",))
+    report, _plain = allowance_inspection(master, workspace, cancel)
+    reasons = {rule["tier"]: rule.get("acquisitionReason") for rule in report["economics"]["dimout"]["rules"]}
+    if reasons.get("general") != "allowance.unsupported_binding" or reasons.get("secondary") != "allowance.unsupported_binding":
+        raise AssertionError(f"expected unsupported native Codex binding: {reasons}")
+    notices = [json.loads(line) for line in (workspace / "fixture-notices.jsonl").read_text().splitlines()]
+    grouped = [entry for entry in notices if entry.get("title", "").startswith("Dimout protection inactive for general, secondary")]
+    if len(grouped) != 1 or grouped[0].get("entryType") != "bifrost-notice":
+        raise AssertionError(f"expected one persistent native grouped entry: {notices}")
+    verify_allowance_usage(workspace, cancel, 2)
+    for source, suffix in (("fixture-inspect.json", "unsupported-binding.json"), ("fixture-notices.jsonl", "notices.jsonl"), ("fixture-usage.jsonl", "usage.jsonl")):
+        shutil.copyfile(workspace / source, OUT / f"{prefix}-{suffix}")
+
+
+def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, agent_dir: Path, port: int, size: tuple[int, int], cancel: threading.Event) -> None:
     prefix = "dimout-automatic" if size[0] == 60 else "dimout-automatic-wide"
     config_path = workspace / "bifrost.json"
     config_bytes = config_path.read_bytes()
@@ -1271,16 +1353,12 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, po
     routes = [entry["model"] for entry in fake_stats(port)["stats"] if entry["kind"] == "generation"]
     if routes != [model] * 4 or config_path.read_bytes() != config_bytes:
         raise AssertionError(f"observe changed routing or configuration: {routes}")
-    send(master, "/fixture-inspect\r", cancel=cancel)
+    report, plain = allowance_inspection(master, workspace, cancel)
     json_path = workspace / "fixture-inspect.json"
     plain_path = workspace / "fixture-inspect.txt"
-    wait_for_output(json_path, cancel=cancel)
-    wait_for_output(plain_path, cancel=cancel)
-    report = json.loads(json_path.read_text())
     rules = {rule["tier"]: rule for rule in report["economics"]["dimout"]["rules"]}
     if (rules["general"]["state"], rules["quick"]["state"]) != ("pressure", "healthy"):
         raise AssertionError(f"unexpected active allowance inspection: {rules}")
-    plain = plain_path.read_text()
     assert_allowance_inspect_reasons(plain)
     shutil.copyfile(workspace / "fixture-usage.jsonl", OUT / f"{prefix}-usage.jsonl")
     shutil.copyfile(json_path, OUT / f"{prefix}-inspect.json")
@@ -1301,6 +1379,13 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, po
     second = allowance_capture_frame(log_path, size, f"{prefix}-inspect-scrolled",
         ("Bifrost inspect", "general · pressure", "quick · healthy"), cancel)
     assert_allowance_inspect_reasons(second)
+    capture_allowance_recovery(master, log_path, workspace, port, size, prefix, cancel)
+    if config_path.read_bytes() != config_bytes:
+        raise AssertionError("healthy refresh must not rewrite configuration")
+    capture_unsupported_binding(master, log_path, workspace, agent_dir, size, prefix, cancel)
+    routes = [entry["model"] for entry in fake_stats(port)["stats"] if entry["kind"] == "generation"]
+    if routes != [model] * 5:
+        raise AssertionError(f"recovery or unsupported binding changed dispatch: {routes}")
 
 
 def capture(
@@ -1410,7 +1495,7 @@ def capture(
 
         wait_for_session_ready(log_path, size, cancel=cancel)
         if automatic_allowance:
-            qualify_automatic_allowance(master, log_path, workspace, fake_port, size, cancel)
+            qualify_automatic_allowance(master, log_path, workspace, agent_dir, fake_port, size, cancel)
         if reload_invalid_economics:
             fixture_config_path = workspace / "bifrost.json"
             fixture_config = json.loads(fixture_config_path.read_text())
@@ -1841,9 +1926,9 @@ def capture_outputs(name: str) -> list[Path]:
         paths.extend([OUT / "dimout-any-window-inactive.png", OUT / "dimout-any-window-recovered.png"])
     if name in ("dimout-automatic-recovery", "dimout-automatic-recovery-wide"):
         prefix = "dimout-automatic-wide" if name.endswith("-wide") else "dimout-automatic"
-        for stage in ("acquired", "steady", "inspect", "inspect-scrolled"):
+        for stage in ("acquired", "steady", "inspect", "inspect-scrolled", "healthy", "healthy-inspect", "unsupported-binding"):
             paths.extend(OUT / f"{prefix}-{stage}{suffix}" for suffix in (".png", ".txt"))
-        paths.extend(OUT / f"{prefix}-{suffix}" for suffix in ("inspect.json", "inspect-plain.txt", "usage.jsonl"))
+        paths.extend(OUT / f"{prefix}-{suffix}" for suffix in ("inspect.json", "inspect-plain.txt", "usage.jsonl", "healthy.json", "unsupported-binding.json", "notices.jsonl"))
     return paths
 
 
