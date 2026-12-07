@@ -204,6 +204,31 @@ describe("experimental reliability v2 file transactions", () => {
     }
   });
 
+  it("rejects extra enumerable array properties without invoking accessors", () => {
+    const directory = tempDirectory();
+    const shared = emptyReliabilityV2State();
+    const key = modelScopeKey("fake/agent");
+    shared.scopes[key] = { generation: 1, failures: [1] };
+    const scope = shared.scopes[key];
+    assert.ok(scope);
+    let calls = 0;
+    Object.defineProperty(scope.failures, "extra", {
+      enumerable: true,
+      configurable: true,
+      get() { calls += 1; throw new Error("must not read extra"); },
+    });
+    const reader = new ReliabilityV2Store({ path: join(directory, "state.json"), config, io: { readState: () => shared } });
+
+    assert.throws(
+      () => reader.readSnapshot(),
+      (error: unknown) => error instanceof ReliabilityV2StoreError && error.code === "corrupt_state",
+    );
+    assert.equal(calls, 0);
+
+    delete (scope.failures as number[] & { extra?: unknown }).extra;
+    assert.ok(reader.readSnapshot());
+  });
+
   it("externally supplied reads are cloned without freezing or sharing caller data", () => {
     const directory = tempDirectory();
     const shared = emptyReliabilityV2State();

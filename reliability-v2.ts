@@ -194,6 +194,11 @@ function safeArray(value: unknown): unknown[] | undefined {
       const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
       if (!descriptor || !("value" in descriptor)) return undefined;
     }
+    for (const key in value) {
+      if (!Object.hasOwn(value, key)) continue;
+      const index = Number(key);
+      if (!Number.isInteger(index) || index < 0 || index >= lengthDescriptor.value || String(index) !== key) return undefined;
+    }
     return value;
   } catch {
     return undefined;
