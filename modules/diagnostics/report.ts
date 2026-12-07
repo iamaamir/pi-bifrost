@@ -40,7 +40,7 @@ export function diagnosticReport<Scope extends Readonly<Record<string, string | 
   const report = { ...fields, version: 1, observedAt: validTime(observedAt) ? observedAt : undefined,
     generation: generation !== undefined && validTime(generation) ? generation : undefined };
   if (!scope) return { ...report, evidence: [unavailable("report", "scope_limit")] };
-  if (!Array.isArray(evidence)) return { ...report, evidence: [unavailable("report", "output_limit")] };
+  if (!Array.isArray(evidence)) return { ...report, evidence: [unavailable("report", "invalid_record")] };
   if (evidence.length > 32) return { ...report, evidence: [unavailable("report", "record_limit")] };
   const projected = boundedEvidence(evidence, byteLength(JSON.stringify({ ...report, evidence: [] })));
   return { ...report, evidence: projected ?? [unavailable("report", "output_limit")] };
@@ -78,11 +78,26 @@ function byteLength(value: string): number {
   return utf8.encode(value).byteLength;
 }
 
+function rejectedEvidence(entry: unknown): Evidence {
+  let source = "unknown";
+  let reason = "invalid_record";
+  try {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return unavailable(source, "invalid_source");
+    const claimedSource = (entry as Evidence).source;
+    if (identifier(claimedSource)) source = claimedSource;
+    else reason = "invalid_source";
+  } catch { reason = "invalid_source"; }
+  return unavailable(source, reason);
+}
+
 function boundedEvidence(evidence: readonly Evidence[], bytes: number): Evidence[] | undefined {
   const result: Evidence[] = [];
-  for (const entry of evidence) {
-    if (!validEvidence(entry)) return undefined;
-    const projected = projectEvidence(entry);
+  for (let index = 0; index < evidence.length; index += 1) {
+    let entry: unknown;
+    try { entry = evidence[index]; } catch { entry = undefined; }
+    let projected: Evidence;
+    try { projected = validEvidence(entry as Evidence) ? projectEvidence(entry as Evidence) : rejectedEvidence(entry); }
+    catch { projected = rejectedEvidence(entry); }
     bytes += byteLength(JSON.stringify(projected)) + (result.length ? 1 : 0);
     if (bytes > 16_384) return undefined;
     result.push(projected);

@@ -20,12 +20,30 @@ test("rejects unbounded report records", () => {
   assert.equal(result.evidence[0]?.reason, "record_limit");
 });
 
+test("invalid evidence is rejected per source without discarding valid evidence", () => {
+  const request = parseRequest({})!;
+  const result = diagnosticReport(request, 100, 2, [
+    { source: "model_v1", status: "available", facts: { paused: false } },
+    unavailable("provider_cooldown", "bad reason with private data"),
+    { source: "model_v1", status: "not-a-status" } as never,
+    { source: "bad source with spaces", status: "available" } as never,
+    { source: "reliability", status: "available", facts: { paused: true } },
+  ]);
+  assert.deepEqual(result.evidence.map(entry => [entry.source, entry.status, entry.reason]), [
+    ["model_v1", "available", undefined],
+    ["provider_cooldown", "unavailable", "invalid_record"],
+    ["model_v1", "unavailable", "invalid_record"],
+    ["unknown", "unavailable", "invalid_source"],
+    ["reliability", "available", undefined],
+  ]);
+});
+
 test("report preserves exact requested scope and rejects unsafe reason fields", () => {
   const request = parseRequest({ subject: "reliability", provider: "fake", model: "demo" })!;
   const result = diagnosticReport(request, 100, 2, [unavailable("model_v1", "bad reason with private data")]);
   assert.equal(result.provider, "fake");
   assert.equal(result.model, "demo");
-  assert.equal(result.evidence[0]?.reason, "output_limit");
+  assert.equal(result.evidence[0]?.reason, "invalid_record");
 });
 
 test("generic report projects only bounded scope and declared evidence fields", () => {
@@ -44,13 +62,13 @@ test("rejects malformed runtime evidence without throwing or projecting invalid 
   const invalidEntries = [null, 1, [], {}];
   for (const entry of invalidEntries) {
     assert.doesNotThrow(() => diagnosticReport(request, 100, 2, [entry as never]));
-    assert.equal(diagnosticReport(request, 100, 2, [entry as never]).evidence[0]?.reason, "output_limit");
+    assert.equal(diagnosticReport(request, 100, 2, [entry as never]).evidence[0]?.reason, "invalid_source");
   }
   const source = { source: "x", status: "available" as const };
   assert.equal(diagnosticReport(request, 100, 2, [source]).evidence[0]?.status, "available");
   for (const facts of [null, 1, [], { nested: {} }]) {
     const result = diagnosticReport(request, 100, 2, [{ ...source, facts: facts as never }]);
-    assert.equal(result.evidence[0]?.reason, "output_limit");
+    assert.equal(result.evidence[0]?.reason, "invalid_record");
   }
 });
 
