@@ -411,17 +411,19 @@ process.stdout.write("0" + String.fromCharCode(10));
     it("rejects one timed-out pattern and keeps probing the rest", () => {
       const directory = mkdtempSync(join(tmpdir(), "bifrost-timeout-probe-"));
       try {
-        const counter = join(directory, "calls");
+        const counter = join(directory, "timeout-node.calls");
         const probe = join(directory, "timeout-node");
-        const script = `#!${process.execPath}
-const { readFileSync, writeFileSync } = require("node:fs");
-const counter = ${JSON.stringify(counter)};
-let calls = 0;
-try { calls = Number(readFileSync(counter, "utf8")); } catch {}
-calls += 1;
-writeFileSync(counter, String(calls));
-process.stdout.write("0" + String.fromCharCode(10));
-if (calls === 1) setTimeout(() => {}, 5000);
+        // Use a shell fixture so Node startup under coverage cannot consume
+        // the production probe timeout before the later verdict is emitted.
+        const script = `#!/bin/sh
+if [ -f "$0.calls" ]; then
+  printf "2" > "$0.calls"
+  printf "0\\n"
+else
+  printf "1" > "$0.calls"
+  printf "0\\n"
+  exec sleep 5
+fi
 `;
         writeFileSync(probe, script, { mode: 0o755 });
         const patterns = Array.from({ length: 3 }, (_, index) => freshPattern(`timeout-${index}`));

@@ -354,7 +354,7 @@ marker to the budget reddened only the report bound, at 121 lines.
 
 | Workflow | Trigger | Checks |
 | --- | --- | --- |
-| [`static-analysis.yml`](../.github/workflows/static-analysis.yml) | Pull request, push to `main` | Oxlint, package metadata (publint), architecture, dead code, ast-grep, actionlint, Zizmor, Semgrep (baseline diff), Gitleaks, OSV (diff) |
+| [`static-analysis.yml`](../.github/workflows/static-analysis.yml) | Called by Verification on PR, push and manual runs; standalone manual dispatch | Oxlint, package metadata (publint), architecture, dead code, ast-grep, actionlint, Zizmor, Semgrep (baseline diff), Gitleaks, OSV (diff) |
 | [`security-audit.yml`](../.github/workflows/security-audit.yml) | Manual dispatch | full-history Gitleaks, full Semgrep, full OSV, actionlint, Zizmor; SARIF uplink for Gitleaks and Semgrep |
 | [`verification.yml`](../.github/workflows/verification.yml) | Pull request, push, schedule | existing acceptance, UI, compatibility, and mutation gates |
 | [`complexity-gate.yml`](../.github/workflows/complexity-gate.yml) | `pull_request_target` | trusted complexity judge from the protected base branch; PR delta and proposed merge-result evidence |
@@ -466,3 +466,7 @@ Gitleaks Action needs `GITLEAKS_LICENSE` only for organization-owned
 repositories. This repository belongs to a personal account, so the workflow
 does not set it. Add the secret before moving the repository into an
 organization.
+
+### Verification admission
+
+Verification runs the candidate complexity check and applicable static analysis before admitting head acceptance, proposed-merge acceptance, and CRAP trend work. A failed or cancelled prerequisite blocks these jobs. Scheduled verification retains its previous static-analysis scope. The finalizer and required `release-gates` verdict still run on non-cancelled failures; skipped required jobs cannot qualify a candidate. The protected `complexity-trusted` judge remains independent. This is admission control, not active-job cancellation.
