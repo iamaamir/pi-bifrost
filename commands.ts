@@ -74,7 +74,6 @@ import {
   loadRuntimeState,
   runtimeStatePath,
   type ClassifierEnablement,
-  type RuntimeStateIssue,
 } from "./runtime-state.ts";
 import type { BifrostConfig, ClassifierConfig } from "./config.ts";
 import {
@@ -104,7 +103,6 @@ import {
   planConfigMigration,
   readConfigMigrationSource,
 } from "./config-migration.ts";
-import type { CacheEntry } from "./cache.ts";
 import {
   cachePath,
   loadCache,
@@ -114,7 +112,6 @@ import {
 } from "./cache.ts";
 import {
   buildRouteDecisionSummary,
-  type ClassificationPipeline,
   type ClassificationResult,
   type RouteDecisionSummary,
 } from "./classification-pipeline.ts";
@@ -140,7 +137,6 @@ import {
   type AffinityRoutingContext,
 } from "./routing.ts";
 import { reasonLabel } from "./virtual-routing.ts";
-import type { ReliabilityStore } from "./reliability-store.ts";
 import type { ReliabilityV2Store } from "./reliability-v2-store.ts";
 import { ReliabilityV2StoreError } from "./reliability-v2-store.ts";
 import type { ProviderCooldownStore } from "./provider-cooldowns.ts";
@@ -162,7 +158,6 @@ import { inspectReliabilityV2Facts } from "./reliability-v2-inspect.ts";
 import {
   classifierMetricsEnabled,
   type ClassifierMetricsState,
-  type ClassifierMetricsStore,
 } from "./classifier-metrics.ts";
 import type { EffectiveBackend } from "./classifier-detection.ts";
 import {
@@ -182,13 +177,13 @@ import {
   type InspectReport,
   type ValidateDiagnosticsReport,
 } from "./diagnostics.ts";
-import type { EconomicDiagnostic, EconomicSnapshot, ReservePolicy } from "./economic-signals.ts";
+import type { EconomicDiagnostic } from "./economic-signals.ts";
 import { inspectDimoutFields } from "./modules/dimout/diagnostics.ts";
 import { effectiveWindowStamp, isRuntimeEconomicSource, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
 import { reconcileComposedEconomics } from "./economic-composition.ts";
 import type { DimoutPolicy } from "./modules/dimout/configuration.ts";
 import type { DimoutIntent } from "./modules/dimout/projection.ts";
-import { inspectAffinityFacts, resolvePiAffinityMode, type AffinityAnchor } from "./affinity.ts";
+import { inspectAffinityFacts, resolvePiAffinityMode } from "./affinity.ts";
 import {
   buildInitOwnershipReceipt,
   buildInitMembershipPlan,
@@ -218,89 +213,14 @@ import { dimoutRuleLine } from "./ui/dimout-diagnostics.ts";
 
 // ── Mutable state shared across commands ────────────────────
 
-export interface BifrostState {
-  config: BifrostConfig;
-  /** New routing config semantics are blocked until an accepted config is installed. */
-  tierPolicyValid?: boolean;
-  economicSnapshot?: EconomicSnapshot;
-  economicPolicy?: ReservePolicy;
-  /** Private compatibility provenance retained while economics is absent. */
-  economicHistoryPolicy?: ReservePolicy;
-  dimoutPolicy?: DimoutPolicy;
-  economicPolicyValid?: boolean;
-  /** Invalid/unsupported affinity namespace must not silently become legacy routing. */
-  affinityConfigValid?: boolean;
-  economicDiagnostics?: readonly EconomicDiagnostic[];
-  getAllowanceDiagnostics?: () => readonly EconomicDiagnostic[];
-  economicQuarantinedSourceRevisions?: ReadonlyMap<string, number>;
-  enabled: boolean;
-  legacyClassifierEnabled?: boolean;
-  classifierRuntimeStateIssue?: RuntimeStateIssue;
-  getClassifierEnablementForSession: (
-    session: ExtensionContext["sessionManager"],
-    config?: BifrostConfig,
-  ) => ClassifierEnablement;
-  setClassifierSessionOverride: (
-    session: ExtensionContext["sessionManager"],
-    enabled?: boolean,
-  ) => void;
-  classifyForSession: (
-    ctx: ExtensionContext,
-    text: string,
-    signal?: AbortSignal,
-    options?: { readonly offline?: boolean },
-  ) => Promise<ClassificationResult>;
-  pinned: boolean;
-  cacheEntries: CacheEntry[];
-  reliabilityStore: ReliabilityStore;
-  reliabilityV2Store?: ReliabilityV2Store;
-  providerCooldownStore?: ProviderCooldownStore;
-  configGeneration?: number;
-  /** True when this session generated model memberships from Pi's startup catalog without writing config. */
-  bootstrapModelsInMemory?: boolean;
-  reliabilityV2ConfigValid?: boolean;
-  reliabilityV2StateError?: string;
-  onConfigInstalled?: (
-    config: BifrostConfig,
-    previousConfig: BifrostConfig,
-    validatedReload?: boolean,
-    ctx?: ExtensionContext,
-  ) => void;
-  onInitStarted?: (session: ExtensionContext["sessionManager"]) => BifrostConfig | undefined;
-  onManualControl?: (
-    session: ExtensionContext["sessionManager"],
-    action?: "on" | "off" | "pin" | "unpin",
-  ) => void;
-  /** Read-only projection of the current branch-local successful Auto anchor. */
-  getAffinityAnchor?: (ctx: ExtensionContext) => AffinityAnchor | undefined;
-  isBootstrapSelectionActive?: (ctx: ExtensionContext) => boolean;
-  /**
-   * Providers Auto would currently skip for sign-in reasons, read from the
-   * session cache. Absent until a turn has resolved it, so a view can say the
-   * signal is unresolved instead of implying every provider is ready.
-   */
-  getSignInExclusions?: (ctx: ExtensionContext) => ReadonlySet<string> | undefined;
-  classifierMetricsStore: ClassifierMetricsStore;
-  extensionDir: string;
-  /** Uses the extension instance's sticky detector without locking on context-free facts. */
-  effectiveClassifierBackend: (config: BifrostConfig, ctx?: ExtensionContext) => EffectiveBackend;
-  getPipeline: (ctx: ExtensionContext) => ClassificationPipeline;
-  invalidatePipeline: (session?: ExtensionContext["sessionManager"]) => void;
-  /** Leave Bifrost's virtual selection for its last dispatched physical model. */
-  selectPhysicalFromVirtual?: (ctx: ExtensionContext) => Promise<boolean>;
-  /** Persist Bifrost's enabled mode while preserving legacy and unknown state fields. */
-  saveModeState: () => boolean | void;
-  lastRegistryRefreshAt?: number;
-  forceRegistryRefresh?: boolean;
-  /** Per-provider, content-free registry refresh evidence for offline reconciliation. */
-  registryInventoryEvidence?: Readonly<
-    Record<string, { status: "complete" | "partial" | "stale"; refreshedAt: number }>
-  >;
-  /** Recorded when detection fills an absent classifier.backend; status and test report read it (fix 12). */
-  classifierDetection?: { backend: ClassifierBackend; reason: string };
-}
+// The runtime state contract is owned by modules/pi/state.ts so Pi adapters can
+// share it without importing this command adapter.
+export type { BifrostState } from "./modules/pi/state.ts";
+import type { BifrostState } from "./modules/pi/state.ts";
 
 type ClassifierRuntimeState = Pick<BifrostState, "config" | "getClassifierEnablementForSession">;
+
+/** The mode-status widget reads only these facts, so it need not name the full state. */
 type BifrostModeStatusState = Pick<
   BifrostState,
   "enabled" | "pinned" | "config" | "economicPolicyValid" | "dimoutPolicy" | "getClassifierEnablementForSession"
