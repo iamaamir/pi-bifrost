@@ -207,6 +207,15 @@ test("diagnostic sections use domain-owned evidence for status, source, state an
   }
 });
 
+test("disabled affinity omits an inapplicable anchor reason", async () => {
+  const { diagnosticsRow } = await import("../ui/inspect-diagnostics.ts");
+  const sample = { ...report, affinity: { mode: "off" as const, source: "config" as const, status: "disabled" as const } };
+  const rows = diagnosticsRow(sample).children!;
+  const affinity = rows.find(r => r.id === "affinity")!;
+  assert.ok(affinity.children?.some(r => r.label === "Evidence: disabled"));
+  assert.ok(!affinity.children?.some(r => r.label === "Reason: anchor_not_collected"));
+});
+
 test("diagnostic sections share explicit evidence status and read time without changing legacy facts", async () => {
   const { diagnosticsRow, classifierRow } = await import("../ui/inspect-diagnostics.ts");
   const sample = { ...report, reliabilityV2: { version: 2 as const, status: "unavailable" as const, observationsEnabled: false, cooldownOnAllowanceExhausted: true, reasonCode: "state_unavailable" },

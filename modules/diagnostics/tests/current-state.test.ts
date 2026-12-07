@@ -12,8 +12,12 @@ test("structural projections preserve unknowns and do not grant eligibility", ()
   assert.equal(classifierEvidence(true).status, "unknown");
   assert.equal(classifierEvidence(true).reason, "session_not_observed");
   assert.equal(affinityEvidence("off", "config").status, "disabled");
+  assert.equal(affinityEvidence("off", "config").reason, undefined);
   assert.equal(affinityEvidence("observe", "config").status, "unknown");
   assert.equal(affinityEvidence("observe", "config").reason, "anchor_not_collected");
+  const anchored = affinityEvidence("observe", "config", { modelKey: "fake/demo", provider: "fake", lastSuccessfulDispatchAt: 1 });
+  assert.equal(anchored.status, "available");
+  assert.equal(anchored.reason, undefined);
 });
 
 test("V1 input limit rejects rather than clips failures", () => {
