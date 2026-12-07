@@ -28,7 +28,8 @@ function validTime(value: number): boolean {
 
 export function diagnosticReport<Scope extends Readonly<Record<string, string | undefined>>>(request: Scope, observedAt: number, generation: number | undefined, evidence: readonly Evidence[]) {
   const scope = boundedScope(request);
-  const report = { ...scope, version: 1, observedAt: validTime(observedAt) ? observedAt : undefined,
+  const fields: Partial<Scope> = scope ?? {};
+  const report = { ...fields, version: 1, observedAt: validTime(observedAt) ? observedAt : undefined,
     generation: generation !== undefined && validTime(generation) ? generation : undefined };
   if (!scope) return { ...report, evidence: [unavailable("report", "scope_limit")] };
   if (evidence.length > 32) return { ...report, evidence: [unavailable("report", "record_limit")] };
