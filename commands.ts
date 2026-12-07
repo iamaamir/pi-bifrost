@@ -862,9 +862,8 @@ function initRecoveryAdvice(recoveryCommand: string): string {
 function describeAbsentJournalFailure(
   failure: InitCommitFailureContext,
   config: InstalledFileState,
+  ownership: InstalledFileState | "not_inspected",
 ): { message: string; ownership: InstalledFileState | "not_inspected" } {
-  const ownership = inspectInstalledOwnership(failure.ownershipPath, failure.nextOwnershipBytes);
-
   if (config !== "matches") {
     if (config === "unknown") {
       return {
@@ -1007,6 +1006,31 @@ function describeReceiptOnlyAbsentJournalFailure(
   return INIT_PRESERVED_MESSAGE;
 }
 
+interface InitCommitEvidence {
+  readonly journal: JournalState;
+  readonly config: InstalledFileState;
+  readonly ownership: InstalledFileState | "not_inspected";
+}
+
+/**
+ * Bounded filesystem evidence for an Init commit failure. Reads stay
+ * conditional, in the same order as the diagnosis: the journal first decides
+ * which later reads are meaningful, and ownership is read only where the
+ * message depends on it.
+ */
+function collectInitCommitEvidence(failure: InitCommitFailureContext): InitCommitEvidence {
+  const journal = inspectJournalState(failure.journalPath);
+  const config = inspectInstalledConfig(failure.configPath, failure.nextConfigBytes);
+  if (failure.receiptOnly || journal === "absent") {
+    return {
+      journal,
+      config,
+      ownership: inspectInstalledOwnership(failure.ownershipPath, failure.nextOwnershipBytes),
+    };
+  }
+  return { journal, config, ownership: "not_inspected" };
+}
+
 function classifyInitCommitFailure(failure: InitCommitFailureContext): {
   message: string;
   diagnosis: InitCommitFailureDiagnosis;
@@ -1018,14 +1042,12 @@ function classifyInitCommitFailure(failure: InitCommitFailureContext): {
     };
   }
 
-  const journal = inspectJournalState(failure.journalPath);
-  const config = inspectInstalledConfig(failure.configPath, failure.nextConfigBytes);
+  const { journal, config, ownership } = collectInitCommitEvidence(failure);
 
   if (failure.receiptOnly) {
     // Receipt-only init never writes a reconciliation journal and never rewrites config.
     // A pending journal or unreadable journal/config state still needs inspection/recovery;
     // ownership bytes alone cannot prove config/journal state.
-    const ownership = inspectInstalledOwnership(failure.ownershipPath, failure.nextOwnershipBytes);
     if (journal === "present") {
       return {
         message: describeReceiptOnlyPresentJournalFailure(failure, config),
@@ -1039,7 +1061,7 @@ function classifyInitCommitFailure(failure: InitCommitFailureContext): {
       };
     }
     return {
-      message: describeReceiptOnlyAbsentJournalFailure(failure, config, ownership),
+      message: describeReceiptOnlyAbsentJournalFailure(failure, config, ownership as InstalledFileState),
       diagnosis: { journal, config, ownership },
     };
   }
@@ -1051,8 +1073,8 @@ function classifyInitCommitFailure(failure: InitCommitFailureContext): {
   // final lock check, and external edits can also change bytes after a committed
   // ownership-only update.
   if (journal === "absent") {
-    const { message, ownership } = describeAbsentJournalFailure(failure, config);
-    return { message, diagnosis: { journal, config, ownership } };
+    const { message, ownership: ownershipState } = describeAbsentJournalFailure(failure, config, ownership);
+    return { message, diagnosis: { journal, config, ownership: ownershipState } };
   }
   if (journal === "unknown") {
     return {
