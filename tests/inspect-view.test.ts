@@ -186,3 +186,15 @@ test("dimout row reports configuration with correct tier plural", async () => {
   const many = { ...economics, dimout: { enabled: false, tierCount: 2, mode: "policy", modeSource: "inherited" } };
   assert.match(flatten([diagnosticsRow({ ...report, economics: many } as never)]), /Dimout: disabled \(2 configured tiers\)/);
 });
+
+
+test("diagnostic sections share explicit evidence status and read time without changing legacy facts", async () => {
+  const { diagnosticsRow, classifierRow } = await import("../ui/inspect-diagnostics.ts");
+  const sample = { ...report, reliabilityV2: { version: 2 as const, status: "unavailable" as const, observationsEnabled: false, cooldownOnAllowanceExhausted: true, reasonCode: "state_unavailable" },
+    affinity: { mode: "observe" as const, source: "config" as const, status: "locality_unknown" as const } };
+  const rows = diagnosticsRow(sample).children!;
+  for (const [row, status] of [[classifierRow(sample), "partial"], [rows.find(r => r.id === "reliability")!, "available"], [rows.find(r => r.id === "reliability-v2")!, "unavailable"], [rows.find(r => r.id === "affinity")!, "partial"]] as const) {
+    assert.ok(row.children?.some(r => r.label === "Evidence: " + status));
+    assert.ok(row.children?.some(r => r.label === "Read at: 1970-01-01T00:00:01.000Z"));
+  }
+});

@@ -6,6 +6,7 @@ import type {
 import type { ExpandableRow } from "./expandable-rows.ts";
 import { jsonTreeRow } from "./json-tree.ts";
 import { dimoutRuleLine } from "./dimout-diagnostics.ts";
+import { diagnosticSection } from "./diagnostic-section.ts";
 
 export type { InspectReport } from "../diagnostics.ts";
 
@@ -67,7 +68,7 @@ export function warningRows(report: InspectDiagnosticsReport): ExpandableRow[] {
 
 export function classifierRow(report: InspectDiagnosticsReport): ExpandableRow {
   const classifier = report.classifier;
-  return {
+  return diagnosticSection({
     id: "classifier",
     label: `Classification · ${classifier.readiness === "blocked" ? "paused" : classifier.enabled ? "on" : "off"}`,
     children: [
@@ -82,7 +83,7 @@ export function classifierRow(report: InspectDiagnosticsReport): ExpandableRow {
         ? [{ id: "classifier-backend", label: `Backend: ${classifier.backend}` }]
         : []),
     ],
-  };
+  }, classifier.backend ? "available" : "partial", report.observedAt);
 }
 
 function diagnosticTimestamp(timestamp: number): string {
@@ -157,7 +158,7 @@ function tiersRow(report: InspectReport): ExpandableRow {
 }
 
 function reliabilityRow(report: InspectReport): ExpandableRow {
-  return {
+  return diagnosticSection({
     id: "reliability",
     label: `Reliability · ${report.reliabilityPolicy.enabled ? "on" : "off"}`,
     children: [
@@ -171,7 +172,7 @@ function reliabilityRow(report: InspectReport): ExpandableRow {
       },
       { id: "rate-limits", label: "Provider rate-limit throttles: on" },
     ],
-  };
+  }, report.reliabilityPolicy.enabled ? "available" : "disabled", report.observedAt);
 }
 
 function dimoutRows(dimout: NonNullable<InspectReport["economics"]>["dimout"]): ExpandableRow[] {
@@ -195,7 +196,7 @@ export function diagnosticsRow(report: InspectReport): ExpandableRow {
       reliabilityRow(report),
       ...(report.economics
         ? [
-            {
+            diagnosticSection({
               id: "reserve",
               label: economicPolicyLabel(report.economics),
               children: [
@@ -219,13 +220,13 @@ export function diagnosticsRow(report: InspectReport): ExpandableRow {
                   jsonTreeRow("Reserve diagnostic", diagnostic, `reserve-diagnostic-${i}`),
                 ),
               ],
-            },
+            }, "partial", report.observedAt),
           ]
         : []),
       ...(report.reliabilityV2
-        ? [jsonTreeRow("Reliability state", report.reliabilityV2, "reliability-v2")]
+        ? [diagnosticSection(jsonTreeRow("Reliability state", report.reliabilityV2, "reliability-v2"), report.reliabilityV2.status === "initialized" ? "available" : "unavailable", report.observedAt)]
         : []),
-      ...(report.affinity ? [jsonTreeRow("Model affinity", report.affinity, "affinity")] : []),
+      ...(report.affinity ? [diagnosticSection(jsonTreeRow("Model affinity", report.affinity, "affinity"), report.affinity.status === "anchored" ? "available" : report.affinity.status === "disabled" ? "disabled" : "partial", report.observedAt)] : []),
       ...(report.diagnostics.length === 0
         ? [{ id: "no-diagnostics", label: "Diagnostics: none" }]
         : []),
