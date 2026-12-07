@@ -63,6 +63,56 @@ print("|".join(screen.lines()), end="")
     assert.equal(rows, "abcd|", "the parser must work with no image renderer installed");
   });
 
+  it("requires grouped native notice text and rejects an obsolete allowance widget", () => {
+    const script = `
+import importlib.util, itertools, pathlib, sys, tempfile, threading
+spec = importlib.util.spec_from_file_location("ui_smoke", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+sys.modules["ui_smoke"] = module
+spec.loader.exec_module(module)
+clock = itertools.count(0, 9)
+module.time.monotonic = lambda: next(clock)
+module.Screen.draw = lambda self, path: None
+with tempfile.TemporaryDirectory() as directory:
+    module.OUT = pathlib.Path(directory)
+    log = module.OUT / "frame.log"
+    def capture(text, required, absent=()):
+        log.write_text(text)
+        return module.allowance_capture_frame(log, (60, 24), "assertion-control", required, threading.Event(), absent=absent)
+    capture("general healthy", ("general healthy",), ("Bifrost · Allowance pressure",))
+    capture("Dimout protection inactive for general, secondary\\r\\nAutomatic acquisition is unsupported for this binding.",
+            ("Dimout protection inactive for general, secondary", "Automatic acquisition is unsupported for this binding."))
+    for text, required, absent, expected in [
+        ("general healthy\\r\\nBifrost · Allowance pressure", ("general healthy",), ("Bifrost · Allowance pressure",), "obsolete"),
+        ("Normal routing continues.", ("Automatic acquisition is unsupported for this binding.",), (), "missing"),
+    ]:
+        try:
+            capture(text, required, absent)
+        except AssertionError as error:
+            assert expected in str(error), str(error)
+        else:
+            raise AssertionError("capture accepted the injected " + expected + " state")
+`;
+    const parser = join(ROOT, "scripts", "ui-smoke.py");
+    const check = (path) => execFileSync("python3", ["-B", "-c", script, path], { cwd: ROOT, encoding: "utf8", stdio: "pipe" });
+    check(parser);
+    const source = readFileSync(parser, "utf8");
+    const guard = `    for value in absent:\n        if value in frame_text:\n            raise AssertionError(f"{name}: obsolete {value!r}: {frame_text}")\n`;
+    assert.equal(source.split(guard).length, 2);
+    const dir = mkdtempSync(join(tmpdir(), "bifrost-ui-absence-fault-"));
+    try {
+      const mutated = join(dir, "ui-smoke.py");
+      writeFileSync(mutated, source.replace(guard, ""));
+      assert.throws(() => check(mutated), (error) => {
+        assert.equal(error.status, 1);
+        assert.match(error.stderr.toString(), /AssertionError: capture accepted the injected obsolete state/);
+        return true;
+      });
+      assert.equal(readFileSync(parser, "utf8"), source, "fault must leave the real smoke harness unchanged");
+      check(parser);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it("defers the wrap at the terminal edge", () => {
     const rows = render(`${"A".repeat(WIDTH)}\r\n${"B"}`);
     assert.equal(rows[0], "A".repeat(WIDTH));

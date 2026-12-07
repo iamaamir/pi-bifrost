@@ -1,126 +1,34 @@
 # Allowance acquisition
 
-This private Pi integration collects provider-reported allowance metadata from a settled foreground turn. A capability declares its provider, bounded header fields, known window inventory (or unknown coverage), host qualification, settlement proof and decoder. The capability never publishes or retains economic facts. The existing host composition registers eligible provider scopes, then Economics validates, owns local continuity, publishes independent windows and retires evidence. Dimout sees only Economics facts.
+This private module reads provider usage through fixed read-only HTTP endpoints. The host resolves credentials with Pi's model-specific registry. Acquisition does not read credential files, refresh tokens, or retain credentials.
 
-Codex is the only production capability. The stock Pi 1.4.0 SSE proof requires the executing registry identity, coherent packages, mandatory unique successful response, matching persisted assistant turn and exact stock binding. Decode only the default provider allowance; named/model/account meters and unsupported hosts remain unavailable. A reset is a reported deadline, not a provider period sequence. No polling, credential acquisition, extra requests, config writes or transport replacement.
+The host starts reads asynchronously when an enabled Dimout scope has missing or stale evidence, including the rule's configured maximum age. Reads do not block inference. The shared HTTP reader rejects foreign origins and redirects, limits response bodies to 64 KiB, and uses the host refresh deadline. It performs one GET per attempt. Retry occurs only after later eligible demand. Reload and disable/re-enable do not clear an applicable provider retry delay.
 
-For example, a qualified response reports 75% used in the 300-minute default window. The decoder returns a remaining ratio of 0.25 and the reported deadline. Economics accepts the source only within authorized scope; Dimout independently decides pressure. A missing peer does not renew its age.
+Scalar and array model pools use routing's physical candidate expansion. Credential resolution checks every resulting candidate and checks combined host and refresh cancellation before and after each native lookup. Pi 1.4.0 cannot cancel an unresolved lookup. That lookup retains its slot until settlement, but cancellation prevents another lookup or usage GET. Unsupported model APIs, origins, provider overrides and mixed credentials retire affected evidence with the existing actionable binding diagnostic. Native authentication denial and HTTP 401/403 remain separate outcomes.
 
-The host owns cancellation, configuration and manual/session retirement. `pi/observer.ts` contains the bounded Pi lifecycle; `pi/codex.ts` owns Pi-specific qualification. `protocols/codex.ts` owns host-neutral decoding, header fields and window inventory. The protocol takes explicit observation time, performs no I/O and cannot publish facts. A construction fault disables automatic acquisition and retains normal routing and valid manual facts. A new provider implements a capability and is wired explicitly in the existing host composition list in `index.ts`. Its producer and quota semantics require their own evidence; D01 is not transferable proof. Economics, Dimout and the resolve-only SDK do not import this module. No public adapter API or dynamic registry.
+Provider adapters define their own endpoint, authentication headers, decoder, and expected windows. The Codex candidate accepts explicit five-hour and weekly windows only when the response account ID matches the account claim used for the request. A malformed independent Codex window does not discard a verified peer; duplicate recognized window identities still reject the response. Decimal percentage conversion preserves inclusive threshold equality. The Kimi candidate accepts a weekly window only when its two reported representations agree and reset timestamps carry an explicit timezone. Neither adapter establishes live provider authorization or current account-to-dispatch authority.
 
+Accepted windows enter through the existing runtime allowance composition. Economics validates and publishes facts, owns continuity and freshness, and retires runtime evidence. Dimout consumes only published facts. Acquisition does not store a second snapshot or grant routing authority.
 
-## Tutorial: add a provider
+## Candidate limits
 
-Learn the integration path with a test-only provider before you implement a real provider.
-Work from the repository root with the dependencies installed. Read [AGENTS.md](AGENTS.md)
-and the [coverage contract](../../docs/testing-coverage.md).
+The [accepted Codex witness](https://github.com/iamaamir/pi-bifrost/pull/504#issuecomment-7455075843) at `1ded2b2` records native OAuth, matching token/header/response accounts, HTTP 200 and current Economics publication. Its point-in-time reading was 96% remaining for five hours and 20% for the weekly window. Those are historical observations, not current balances or compatibility guarantees.
 
-### 1. Run the second-provider example
+The [owner decision](https://github.com/iamaamir/pi-bifrost/issues/498#issuecomment-7454958202) retains the Kimi adapter and defers only authenticated Kimi live qualification. Kimi remains live-unverified. Existing deterministic evidence remains applicable within its tested scope. All seven J498 journeys, current revision checks and required independent reviews remain promotion gates.
 
-Open [the acquisition integration test](../../tests/allowance-acquisition.test.ts).
-It defines `fixtureCapability` for the fictional `fixture-beta` provider. Run:
+Account agreement at acquisition does not prove atomic binding to later inference. Hidden account changes, other plans, reset rollover and model consumption semantics remain outside the live witness. Do not infer billing, separate model allowances or savings from these facts.
 
-```sh
-node --test --experimental-strip-types tests/allowance-acquisition.test.ts
-```
-
-Expect the tests to pass. Follow the first test from collection to publication and pressure
-evaluation. It supplies a daily remaining ratio of 0.8 and a monthly ratio of 0.2.
-Economics accepts both windows. Dimout finds monthly pressure, reports `would_prefer`
-in observe mode and returns `preferred` in policy mode. The Codex rule remains inactive.
-
-The fixture uses simulated host events and deadlines. It demonstrates the integration
-boundary, not a qualified provider protocol. Do not register it in production or use
-its simulated reset deadline to implement a real provider.
-
-### 2. Qualify the real provider
-
-Use versioned provider and host evidence to establish:
-
-- Which allowance the provider reports, its units, window identities and reset semantics.
-  Distinguish subscription allowance from request-rate limits and unrelated budgets.
-- Which provider, API, origin, authentication binding, host version and transport the
-  evidence applies to. State what you cannot establish.
-- How to attribute the metadata to a settled foreground request, including physical
-  and Auto dispatch. Establish that the callback cannot be confused with another request.
-
-Use existing native events and controlled fixtures. The current integration is passive.
-Do not read credentials, make extra requests, poll or replace the transport.
-If the evidence is insufficient, leave automatic acquisition unavailable.
-
-OpenAI-compatible inference does not establish allowance compatibility. Compare the
-actual allowance fields, scope, units, deadlines and attribution guarantees before you
-reuse a decoder or qualification helper. Reuse only the parts with equivalent contracts.
-Keep provider-specific differences local. Do not add a family framework for an
-unqualified provider.
-
-### 3. Implement the capability
-
-Use [the Codex protocol](protocols/codex.ts) and [the Pi capability](pi/codex.ts) as the production examples.
-Add host-neutral protocol logic under `protocols/`. Use [`AllowanceCapability`](pi/observer.ts)
-for the private Pi contract and add host qualification under `pi/`. Keep host identity and
-settlement proof out of the protocol. Extract helpers only when actual callers share a contract.
-
-| Contract member | What to supply |
-| --- | --- |
-| `binding` | Exact provider ID. Supply `expectedWindowIds` only when complete coverage is established. Otherwise omit it. |
-| `headerNames` | Only the response headers needed for qualified allowance facts. |
-| `supportsHost` | A check for the supported executing host and transport. |
-| `qualify` | A check for the settled request and provider binding. Return a diagnostic reason on rejection. |
-| `decode` | Valid reported windows, each with `id`, `remaining` (ratio from 0 to 1) and `resetsAt` (absolute epoch milliseconds). |
-
-Use `settledUniqueResponse` only when the producer has the required unique response
-and terminal-success guarantees. Reject ambiguous or unsupported evidence.
-
-Return only valid windows. Reject malformed values, ambiguous identities and invalid
-or expired reset deadlines. Omit a missing window rather than guessing its balance.
-Do not assign revisions or billing-period sequences. Economics owns continuity,
-freshness and publication.
-
-### 4. Connect and test the capability
-
-First test the decoder in this module. Extend the acquisition integration tests
-with the real capability and controlled data. Add a native host integration test
-for the qualified binding. Use [the stock SSE test](../../tests/integration/d451-stock-sse.test.mjs)
-as an example of the native boundary, not as proof for another provider.
-
-After qualification and the applicable repository approval, import the capability
-in [index.ts](../../index.ts). Add it to the existing list passed to
-`createAllowanceObserver`. Keep one capability per provider ID.
-Do not register sources or publish facts from the capability itself.
-
-For this passive provider path, do not change Economics, Dimout, the resolver or
-the Router SDK. If the existing contract cannot express the evidence, stop and
-assess the missing contract before changing the shared architecture.
-
-### 5. Verify the result
-
-Use deterministic tests with known inputs and independent expected results.
-Verify these behaviors:
-
-- A qualified physical and Auto request can supply the configured provider's allowance.
-  Unconfigured scopes, foreign providers and unsupported bindings cannot publish it.
-- Missing, malformed, duplicate or stale observations cannot create pressure.
-  A valid pressured window can qualify independently of an unknown peer.
-- A sparse update cannot renew a retained peer's freshness. Reset conflicts and
-  expired evidence do not imply recovery.
-- Observe mode leaves routing unchanged. Policy mode applies only the existing
-  eligible-alternative preference.
-- Cancellation, ambiguous responses, faults and retirement cannot publish obsolete
-  evidence. Valid manual fallback and unrelated rules remain usable.
-
-Run the verification commands below and the new native integration test.
-Run the applicable [repository verification checks](../../docs/dev-tooling.md#before-you-verify-a-change).
-Record the exact revisions, supported binding, results, negative controls and limitations
-in the delivery PR. Do not claim support until the applicable qualification and
-review gates pass.
+A successful controlled fixture proves only the tested code path. It does not prove that a provider authorizes the request, that its fields describe subscription allowance, or that the reading belongs to the account used for later inference.
 
 ## Verification
 
+Run the module decoder tests and native acquisition tests:
 
-```
+```sh
 node --test --experimental-strip-types modules/allowance-acquisition/tests/*.test.ts
-node --test --experimental-strip-types tests/allowance-acquisition.test.ts
-node --test --experimental-strip-types tests/integration/d451-stock-sse.test.mjs
+node --test --experimental-strip-types tests/allowance-acquisition.test.ts tests/allowance-host-runtime.test.ts
+node --test --experimental-strip-types tests/integration/d498-active-native.test.mjs tests/integration/d498-active-qualification.test.mjs tests/integration/d498-refresh-lifecycle.test.mjs tests/integration/d498-ui-recovery.test.mjs
 npm run typecheck
 ```
+
+The native fixture uses synthetic credentials and a loopback server. It makes no live provider request. It does not complete the seven production acceptance journeys or qualify account authority.
