@@ -226,7 +226,7 @@ export function diagnosticsRow(report: InspectReport): ExpandableRow {
       ...(report.reliabilityV2
         ? [diagnosticSection(jsonTreeRow("Reliability state", report.reliabilityV2, "reliability-v2"), report.reliabilityV2.status === "initialized" ? "available" : "unavailable", report.observedAt)]
         : []),
-      ...(report.affinity ? [diagnosticSection(jsonTreeRow("Model affinity", report.affinity, "affinity"), report.affinity.status === "anchored" ? "available" : report.affinity.status === "disabled" ? "disabled" : "partial", report.observedAt)] : []),
+      ...(report.affinity ? [diagnosticSection(jsonTreeRow("Model affinity", report.affinity, "affinity"), report.affinity.status === "anchored" ? "available" : report.affinity.status === "disabled" ? "disabled" : "unknown", report.observedAt)] : []),
       ...(report.diagnostics.length === 0
         ? [{ id: "no-diagnostics", label: "Diagnostics: none" }]
         : []),

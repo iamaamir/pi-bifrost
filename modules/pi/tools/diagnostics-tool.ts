@@ -15,7 +15,7 @@ import { parseRequest, subjects, type Request } from "./diagnostics-request.ts";
 type DiagnosticState = Pick<BifrostState, "enabled" | "pinned" | "config" | "configGeneration" | "bootstrapModelsInMemory" |
   "legacyClassifierEnabled" | "classifierRuntimeStateIssue" | "reliabilityV2Store" | "reliabilityV2ConfigValid" |
   "reliabilityStore" | "providerCooldownStore" | "economicPolicy" | "economicSnapshot" | "dimoutPolicy" |
-  "economicPolicyValid" | "economicDiagnostics">;
+  "economicPolicyValid" | "economicDiagnostics" | "getAllowanceDiagnostics">;
 
 type Peeks = {
   signInEntry(ctx: ExtensionContext): { readonly at: number; readonly generation: number; readonly excluded: ReadonlySet<string> } | undefined;
@@ -25,8 +25,10 @@ type Peeks = {
 };
 
 function exclusion(state: DiagnosticState, ctx: ExtensionContext, provider: string, now: number, peeks: Peeks): Evidence {
-  return cachedExclusionEvidence(peeks.signInEntry(ctx), provider, now, peeks.signInTtlMs,
-    state.configGeneration ?? 0, !state.bootstrapModelsInMemory && !peeks.bootstrapActive(ctx) && state.config.signInEligibility === "exclude");
+  try {
+    return cachedExclusionEvidence(peeks.signInEntry(ctx), provider, now, peeks.signInTtlMs,
+      state.configGeneration ?? 0, !state.bootstrapModelsInMemory && !peeks.bootstrapActive(ctx) && state.config.signInEligibility === "exclude");
+  } catch { return unavailable("cached_sign_in"); }
 }
 
 function classifier(state: DiagnosticState, ctx: ExtensionContext, peeks: Peeks): Evidence {
@@ -96,7 +98,8 @@ function economics(state: DiagnosticState, tier: string, now: number): Evidence 
   if (!dimout?.enabled) return { source, status: "disabled" };
   const rule = Object.hasOwn(dimout.tiers, tier) ? dimout.tiers[tier] : undefined;
   if (!rule || !policy || !snapshot) return unavailable(source, "missing_rule_or_evidence");
-  return dimoutEvidence(dimout, policy, snapshot, tier, rule, now, state.economicDiagnostics ?? []);
+  const diagnostics = state.getAllowanceDiagnostics?.() ?? state.economicDiagnostics ?? [];
+  return dimoutEvidence(dimout, policy, snapshot, tier, rule, now, diagnostics);
 }
 
 function reliability(state: DiagnosticState, ctx: ExtensionContext, request: Request, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {

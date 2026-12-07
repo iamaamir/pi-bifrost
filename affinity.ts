@@ -224,6 +224,6 @@ export function inspectAffinityFacts(mode: AffinityMode, source: PiAffinityModeS
 export function affinityEvidence(mode: AffinityMode, source: PiAffinityModeSource): Evidence {
   const facts = inspectAffinityFacts(mode, source);
   const disabled = facts.status === "disabled";
-  return { source: "affinity", status: disabled ? "disabled" : "partial",
+  return { source: "affinity", status: disabled ? "disabled" : "unknown",
     ...(!disabled ? { reason: "anchor_not_collected" } : {}), facts: { mode: facts.mode, modeSource: facts.source } };
 }

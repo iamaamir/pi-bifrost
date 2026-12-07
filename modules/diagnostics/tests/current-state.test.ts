@@ -9,8 +9,10 @@ import { providerEvidence } from "../../../provider-cooldowns.ts";
 test("structural projections preserve unknowns and do not grant eligibility", () => {
   assert.equal(authorityEvidence(true, false, false).status, "partial");
   assert.equal(authorityEvidence(true, false, false, { provider: "fake", id: "demo" }).facts?.mode, "physical");
+  assert.equal(classifierEvidence(true).status, "unknown");
   assert.equal(classifierEvidence(true).reason, "session_not_observed");
   assert.equal(affinityEvidence("off", "config").status, "disabled");
+  assert.equal(affinityEvidence("observe", "config").status, "unknown");
   assert.equal(affinityEvidence("observe", "config").reason, "anchor_not_collected");
 });
 

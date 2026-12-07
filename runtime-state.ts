@@ -198,7 +198,7 @@ export function authorityEvidence(enabled: boolean, pinned: boolean, auto: boole
 }
 
 export function classifierEvidence(configured: boolean, effective?: ClassifierEnablement, observedBackend?: string): Evidence {
-  if (!effective) return { source: "classifier", status: "partial", reason: "session_not_observed", facts: { configured } };
+  if (!effective) return { source: "classifier", status: "unknown", reason: "session_not_observed", facts: { configured } };
   const backend = identifier(observedBackend) ? observedBackend : undefined;
   return { source: "classifier", status: backend ? "available" : "partial",
     ...(!backend ? { reason: "backend_not_observed" } : {}),

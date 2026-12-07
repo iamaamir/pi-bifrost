@@ -39,6 +39,21 @@ test("generic report projects only bounded scope and declared evidence fields", 
   assert.ok(Buffer.byteLength(JSON.stringify(oversized)) <= 16384);
 });
 
+test("rejects malformed runtime evidence without throwing or projecting invalid facts", () => {
+  const request = parseRequest({})!;
+  const invalidEntries = [null, 1, [], {}];
+  for (const entry of invalidEntries) {
+    assert.doesNotThrow(() => diagnosticReport(request, 100, 2, [entry as never]));
+    assert.equal(diagnosticReport(request, 100, 2, [entry as never]).evidence[0]?.reason, "output_limit");
+  }
+  const source = { source: "x", status: "available" as const };
+  assert.equal(diagnosticReport(request, 100, 2, [source]).evidence[0]?.status, "available");
+  for (const facts of [null, 1, [], { nested: {} }]) {
+    const result = diagnosticReport(request, 100, 2, [{ ...source, facts: facts as never }]);
+    assert.equal(result.evidence[0]?.reason, "output_limit");
+  }
+});
+
 test("report remains bounded when individually valid records exceed the byte limit", () => {
   const evidence = Array.from({ length: 32 }, () => ({
     source: "source", status: "available" as const,

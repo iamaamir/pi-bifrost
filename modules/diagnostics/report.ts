@@ -3,12 +3,21 @@ import { statuses, type Evidence, type Fact } from "./contracts.ts";
 export type { Evidence } from "./contracts.ts";
 export const unavailable = (source: string, reason = "source_unavailable"): Evidence => ({ source, status: "unavailable", reason });
 
+const utf8 = new TextEncoder();
+
 export function identifier(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 256 && /^[A-Za-z0-9][A-Za-z0-9._:@+/-]*$/u.test(value);
+  if (typeof value !== "string" || value.length > 256) return false;
+  if (utf8.encode(value).byteLength > 256) return false;
+  return /^[A-Za-z0-9][A-Za-z0-9._:@+/-]*$/u.test(value);
+}
+
+function validScopeSource(request: unknown): boolean {
+  return !!request && typeof request === "object" && !Array.isArray(request);
 }
 
 function boundedScope<Scope extends Readonly<Record<string, string | undefined>>>(request: Scope): Partial<Scope> | undefined {
-  const fields: Record<string, string> = {};
+  if (!validScopeSource(request)) return undefined;
+  const fields: Record<string, string> = Object.create(null) as Record<string, string>;
   let count = 0;
   for (const key in request) {
     if (!Object.hasOwn(request, key)) continue;
@@ -31,12 +40,14 @@ export function diagnosticReport<Scope extends Readonly<Record<string, string | 
   const report = { ...fields, version: 1, observedAt: validTime(observedAt) ? observedAt : undefined,
     generation: generation !== undefined && validTime(generation) ? generation : undefined };
   if (!scope) return { ...report, evidence: [unavailable("report", "scope_limit")] };
+  if (!Array.isArray(evidence)) return { ...report, evidence: [unavailable("report", "output_limit")] };
   if (evidence.length > 32) return { ...report, evidence: [unavailable("report", "record_limit")] };
-  const projected = boundedEvidence(evidence, JSON.stringify({ ...report, evidence: [] }).length);
+  const projected = boundedEvidence(evidence, byteLength(JSON.stringify({ ...report, evidence: [] })));
   return { ...report, evidence: projected ?? [unavailable("report", "output_limit")] };
 }
 
 function validEvidence(entry: Evidence): boolean {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
   if (!identifier(entry.source) || !statuses.includes(entry.status)) return false;
   if (entry.reason !== undefined && !identifier(entry.reason)) return false;
   if (entry.sourceObservedAt !== undefined && !validTime(entry.sourceObservedAt)) return false;
@@ -44,7 +55,8 @@ function validEvidence(entry: Evidence): boolean {
 }
 
 function validFacts(facts: Evidence["facts"]): boolean {
-  if (!facts) return true;
+  if (facts === undefined) return true;
+  if (!facts || typeof facts !== "object" || Array.isArray(facts)) return false;
   let count = 0;
   for (const key in facts) {
     if (!Object.hasOwn(facts, key)) continue;
@@ -62,13 +74,16 @@ function validFact(value: Fact): boolean {
   return typeof value === "string" ? identifier(value) : typeof value === "boolean" || Number.isFinite(value);
 }
 
-/** All admitted strings are ASCII identifiers, so JSON length equals UTF-8 bytes. */
+function byteLength(value: string): number {
+  return utf8.encode(value).byteLength;
+}
+
 function boundedEvidence(evidence: readonly Evidence[], bytes: number): Evidence[] | undefined {
   const result: Evidence[] = [];
   for (const entry of evidence) {
     if (!validEvidence(entry)) return undefined;
     const projected = projectEvidence(entry);
-    bytes += JSON.stringify(projected).length + (result.length ? 1 : 0);
+    bytes += byteLength(JSON.stringify(projected)) + (result.length ? 1 : 0);
     if (bytes > 16_384) return undefined;
     result.push(projected);
   }
