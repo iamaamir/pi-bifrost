@@ -3,6 +3,11 @@ import type {
   InspectDiagnosticsReport,
   InspectReport,
 } from "../diagnostics.ts";
+import { classifierEvidence } from "../runtime-state.ts";
+import { affinityInspectEvidence } from "../affinity.ts";
+import { reliabilityPolicyEvidence } from "../reliability.ts";
+import { reliabilityV2SectionEvidence } from "../reliability-v2-inspect.ts";
+import { economicsSectionEvidence } from "../modules/dimout/diagnostics.ts";
 import type { ExpandableRow } from "./expandable-rows.ts";
 import { jsonTreeRow } from "./json-tree.ts";
 import { dimoutRuleLine } from "./dimout-diagnostics.ts";
@@ -68,22 +73,29 @@ export function warningRows(report: InspectDiagnosticsReport): ExpandableRow[] {
 
 export function classifierRow(report: InspectDiagnosticsReport): ExpandableRow {
   const classifier = report.classifier;
+  // Diagnostic-provenance backend still reflects the configured enablement source.
+  const source = classifier.source === "diagnostic" ? "configuration" : classifier.source;
   return diagnosticSection({
-    id: "classifier",
-    label: `Classification · ${classifier.readiness === "blocked" ? "paused" : classifier.enabled ? "on" : "off"}`,
-    children: [
-      { id: "classifier-enabled", label: `Runtime setting: ${classifier.enabled ? "on" : "off"}` },
-      { id: "classifier-source", label: `Setting source: ${classifier.source}` },
-      {
-        id: "classifier-config",
-        label: `Config setting: ${classifier.configuredEnabled ? "on" : "off"}`,
-      },
-      { id: "classifier-readiness", label: `Readiness: ${classifier.readiness}` },
-      ...(classifier.backend
-        ? [{ id: "classifier-backend", label: `Backend: ${classifier.backend}` }]
-        : []),
-    ],
-  }, classifier.backend ? "available" : "partial", report.observedAt);
+    row: {
+      id: "classifier",
+      label: `Classification · ${classifier.readiness === "blocked" ? "paused" : classifier.enabled ? "on" : "off"}`,
+      children: [
+        { id: "classifier-enabled", label: `Runtime setting: ${classifier.enabled ? "on" : "off"}` },
+        { id: "classifier-source", label: `Setting source: ${classifier.source}` },
+        {
+          id: "classifier-config",
+          label: `Config setting: ${classifier.configuredEnabled ? "on" : "off"}`,
+        },
+        { id: "classifier-readiness", label: `Readiness: ${classifier.readiness}` },
+        ...(classifier.backend
+          ? [{ id: "classifier-backend", label: `Backend: ${classifier.backend}` }]
+          : []),
+      ],
+    },
+    evidence: classifierEvidence(classifier.configuredEnabled, { enabled: classifier.enabled, source }, classifier.backend),
+    domainState: classifier.readiness,
+    observedAt: report.observedAt,
+  });
 }
 
 function diagnosticTimestamp(timestamp: number): string {
@@ -159,20 +171,25 @@ function tiersRow(report: InspectReport): ExpandableRow {
 
 function reliabilityRow(report: InspectReport): ExpandableRow {
   return diagnosticSection({
-    id: "reliability",
-    label: `Reliability · ${report.reliabilityPolicy.enabled ? "on" : "off"}`,
-    children: [
-      {
-        id: "allowance-cooldown",
-        label: `Allowance cooldown: ${report.reliabilityPolicy.cooldownOnAllowanceExhausted ? "on" : "off"}`,
-      },
-      {
-        id: "cooldown-scope",
-        label: `Cooldown scope: ${report.reliabilityPolicy.allowanceCooldownScope}`,
-      },
-      { id: "rate-limits", label: "Provider rate-limit throttles: on" },
-    ],
-  }, report.reliabilityPolicy.enabled ? "available" : "disabled", report.observedAt);
+    row: {
+      id: "reliability",
+      label: `Reliability · ${report.reliabilityPolicy.enabled ? "on" : "off"}`,
+      children: [
+        {
+          id: "allowance-cooldown",
+          label: `Allowance cooldown: ${report.reliabilityPolicy.cooldownOnAllowanceExhausted ? "on" : "off"}`,
+        },
+        {
+          id: "cooldown-scope",
+          label: `Cooldown scope: ${report.reliabilityPolicy.allowanceCooldownScope}`,
+        },
+        { id: "rate-limits", label: "Provider rate-limit throttles: on" },
+      ],
+    },
+    evidence: reliabilityPolicyEvidence(report.reliabilityPolicy.enabled),
+    domainState: report.reliabilityPolicy.enabled ? "enabled" : "disabled",
+    observedAt: report.observedAt,
+  });
 }
 
 function dimoutRows(dimout: NonNullable<InspectReport["economics"]>["dimout"]): ExpandableRow[] {
@@ -197,36 +214,43 @@ export function diagnosticsRow(report: InspectReport): ExpandableRow {
       ...(report.economics
         ? [
             diagnosticSection({
-              id: "reserve",
-              label: economicPolicyLabel(report.economics),
-              children: [
-                ...dimoutRows(report.economics.dimout),
-                ...report.economics.sources.map((source, i) => ({
-                  id: `reserve-source-${i}`,
-                  label: `Source: ${source.source} · scope: ${source.scope} · authority: ${source.authority}`,
-                  children: [
-                    jsonTreeRow(
-                      "Evidence",
-                      {
-                        freshness: source.freshness,
-                        observedAgeMs: source.observedAgeMs,
-                        periods: source.periods,
-                      },
-                      `reserve-evidence-${i}`,
-                    ),
-                  ],
-                })),
-                ...report.economics.diagnostics.map((diagnostic, i) =>
-                  jsonTreeRow("Reserve diagnostic", diagnostic, `reserve-diagnostic-${i}`),
-                ),
-              ],
-            }, "partial", report.observedAt),
+              row: {
+                id: "reserve",
+                label: economicPolicyLabel(report.economics),
+                children: [
+                  ...dimoutRows(report.economics.dimout),
+                  ...report.economics.sources.map((source, i) => ({
+                    id: `reserve-source-${i}`,
+                    label: `Source: ${source.source} · scope: ${source.scope} · authority: ${source.authority}`,
+                    children: [
+                      jsonTreeRow(
+                        "Evidence",
+                        {
+                          freshness: source.freshness,
+                          observedAgeMs: source.observedAgeMs,
+                          periods: source.periods,
+                        },
+                        `reserve-evidence-${i}`,
+                      ),
+                    ],
+                  })),
+                  ...report.economics.diagnostics.map((diagnostic, i) =>
+                    jsonTreeRow("Reserve diagnostic", diagnostic, `reserve-diagnostic-${i}`),
+                  ),
+                ],
+              },
+              evidence: economicsSectionEvidence(report.economics.mode, report.economics.dimout),
+              domainState: report.economics.dimout?.enabled ? report.economics.dimout.mode : report.economics.mode,
+              observedAt: report.observedAt,
+            }),
           ]
         : []),
       ...(report.reliabilityV2
-        ? [diagnosticSection(jsonTreeRow("Reliability state", report.reliabilityV2, "reliability-v2"), report.reliabilityV2.status === "initialized" ? "available" : "unavailable", report.observedAt)]
+        ? [diagnosticSection({ row: jsonTreeRow("Reliability state", report.reliabilityV2, "reliability-v2"),
+          evidence: reliabilityV2SectionEvidence(report.reliabilityV2), domainState: report.reliabilityV2.status, observedAt: report.observedAt })]
         : []),
-      ...(report.affinity ? [diagnosticSection(jsonTreeRow("Model affinity", report.affinity, "affinity"), report.affinity.status === "anchored" ? "available" : report.affinity.status === "disabled" ? "disabled" : "unknown", report.observedAt)] : []),
+      ...(report.affinity ? [diagnosticSection({ row: jsonTreeRow("Model affinity", report.affinity, "affinity"),
+        evidence: affinityInspectEvidence(report.affinity), domainState: report.affinity.status, observedAt: report.observedAt })] : []),
       ...(report.diagnostics.length === 0
         ? [{ id: "no-diagnostics", label: "Diagnostics: none" }]
         : []),

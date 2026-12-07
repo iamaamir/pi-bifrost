@@ -188,6 +188,25 @@ test("dimout row reports configuration with correct tier plural", async () => {
 });
 
 
+test("diagnostic sections use domain-owned evidence for status, source, state and limitation", async () => {
+  const { diagnosticsRow, classifierRow } = await import("../ui/inspect-diagnostics.ts");
+  const sample = { ...report,
+    reliabilityV2: { version: 2 as const, status: "unavailable" as const, observationsEnabled: false, cooldownOnAllowanceExhausted: true, reasonCode: "state_unavailable" },
+    affinity: { mode: "observe" as const, source: "config" as const, status: "locality_unknown" as const } };
+  const rows = diagnosticsRow(sample).children!;
+  const labels = (row: { readonly children?: readonly { readonly label: string }[] }) => row.children?.map(child => child.label) ?? [];
+  const expected = [
+    [classifierRow(sample), ["Evidence: partial", "Source: classifier", "Reason: backend_not_observed", "Read at: 1970-01-01T00:00:01.000Z"]],
+    [rows.find(r => r.id === "reliability")!, ["Evidence: available", "Source: reliability", "State: enabled", "Read at: 1970-01-01T00:00:01.000Z"]],
+    [rows.find(r => r.id === "reliability-v2")!, ["Evidence: unavailable", "Source: reliability_v2", "State: unavailable", "Reason: state_unavailable", "Read at: 1970-01-01T00:00:01.000Z"]],
+    [rows.find(r => r.id === "affinity")!, ["Evidence: unknown", "Source: affinity", "State: locality_unknown", "Reason: anchor_not_collected", "Read at: 1970-01-01T00:00:01.000Z"]],
+  ] as const;
+  for (const [row, wanted] of expected) {
+    const present = labels(row);
+    for (const label of wanted) assert.ok(present.includes(label), `missing ${label}: ${present.join(" | ")}`);
+  }
+});
+
 test("diagnostic sections share explicit evidence status and read time without changing legacy facts", async () => {
   const { diagnosticsRow, classifierRow } = await import("../ui/inspect-diagnostics.ts");
   const sample = { ...report, reliabilityV2: { version: 2 as const, status: "unavailable" as const, observationsEnabled: false, cooldownOnAllowanceExhausted: true, reasonCode: "state_unavailable" },

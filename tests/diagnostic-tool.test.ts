@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { EconomicDiagnostic, EconomicSnapshot, ReservePolicy } from "../modules/economics/contracts.ts";
 import type { DimoutPolicy } from "../modules/dimout/configuration.ts";
 import { emptyReliabilityState } from "../reliability.ts";
+import { affinityEvidence } from "../affinity.ts";
 import { createDiagnosticsTool } from "../modules/pi/tools/diagnostics-tool.ts";
 
 type DiagnosticState = Parameters<typeof createDiagnosticsTool>[0];
@@ -88,6 +89,35 @@ test("evidence collected across a loaded-generation change is discarded", async 
   const report = JSON.parse(content.text) as { evidence: unknown[] };
 
   assert.deepEqual(report.evidence, [{ source: "request", status: "unavailable", reason: "scope_changed" }]);
+});
+
+test("uncollected affinity anchor remains unknown", () => {
+  assert.equal(affinityEvidence("observe", "config").status, "unknown");
+  assert.equal(affinityEvidence("observe", "config").reason, "anchor_not_collected");
+});
+
+test("V2 source failure never becomes V1 healthy", async () => {
+  const providerSnapshot = { version: 2, revision: 11, scopes: {}, dispatches: {}, settledOutcomes: {} };
+  const state = {
+    enabled: true,
+    pinned: false,
+    config: { reliability: { enabled: true, stateVersion: 2 } },
+    reliabilityV2ConfigValid: true,
+    reliabilityStore: { getState: () => { throw new Error("V1 fallback must not be read"); } },
+    reliabilityV2Store: { path: "v2", readSnapshot: () => { throw new Error("PRIVATE_V2_READ_FAILURE"); } },
+    providerCooldownStore: { store: { path: "provider", readSnapshot: () => providerSnapshot } },
+  } as unknown as DiagnosticState;
+  const tool = createDiagnosticsTool(state, peeks);
+  const result = await tool.execute("diagnostic", { subject: "reliability", provider: "fake", model: "demo" }, undefined, undefined, {} as never);
+  const content = result.content[0] as { readonly type: "text"; readonly text: string };
+  const report = JSON.parse(content.text) as { evidence: { source: string; status: string; facts?: { revision?: number } }[] };
+  const source = (name: string) => report.evidence.find(entry => entry.source === name);
+
+  assert.equal(source("model_v2")?.status, "unavailable", "V2 failure is not V1 health");
+  assert.equal(source("model_v1"), undefined, "V1 fallback is not admitted for a V2 subject");
+  assert.equal(source("provider_cooldown")?.status, "available");
+  assert.equal(source("provider_cooldown")?.facts?.revision, 11);
+  assert.doesNotMatch(content.text, /PRIVATE_V2_READ_FAILURE/u);
 });
 
 test("failed cached exclusion reads do not suppress independent reliability evidence", async () => {

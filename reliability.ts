@@ -356,6 +356,11 @@ export function saveReliability(path: string, state: ReliabilityState): boolean 
   }
 }
 
+/** Presentation evidence derived by the reliability owner, not by the UI. */
+export function reliabilityPolicyEvidence(enabled: boolean): Evidence {
+  return { source: "reliability", status: enabled ? "available" : "disabled", facts: { enabled } };
+}
+
 export function modelV1Evidence(view: ReliabilityState, config: ReliabilityConfig | undefined, key: string, now: number): Evidence {
   if ((view.models[key]?.failures?.length ?? 0) > 4096) return unavailable("model_v1", "input_limit");
   const circuit = getCircuitState(view, key, now, config);

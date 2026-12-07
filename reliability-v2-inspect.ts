@@ -1,4 +1,5 @@
 import { inspectV2ModelScope, type ReliabilityV2State } from "./reliability-v2.ts";
+import type { Evidence } from "./modules/diagnostics/contracts.ts";
 
 export interface ReliabilityV2InspectEvidence {
   readonly version: 2;
@@ -24,6 +25,14 @@ export interface ReliabilityV2InspectEvidence {
   readonly reasonCode?: string;
 }
 
+
+/** Status for the legacy full-inspection section, owned by the V2 projection. */
+export function reliabilityV2SectionEvidence(inspect: ReliabilityV2InspectEvidence): Evidence {
+  const initialized = inspect.status === "initialized";
+  return { source: "reliability_v2", status: initialized ? "available" : "unavailable",
+    ...(initialized ? {} : { reason: inspect.reasonCode ?? "state_unavailable" }),
+    facts: { state: inspect.status } };
+}
 
 /** Legacy full inspection only. The bounded tool uses the exact-scope projection. */
 export function inspectReliabilityV2Facts(snapshot: Readonly<ReliabilityV2State>, observationsEnabled: boolean, cooldownOnAllowanceExhausted: boolean): ReliabilityV2InspectEvidence {

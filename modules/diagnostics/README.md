@@ -4,6 +4,6 @@
 
 Fixed limits: 256 UTF-8 bytes per identifier, at most 32 evidence records, at most 32 facts per record, and at most 16 KiB serialized report output. Oversized or invalid evidence produces an explicit unavailable result, not a clipped healthy report. The report is not an eligibility decision. For example, the Pi adapter accepts `{"subject":"summary"}` and supplies current runtime authority evidence. Other consumers may compose their own bounded scopes without modifying the report core.
 
-The shared human renderer is `ui/diagnostic-section.ts`; it adds evidence status and read time while preserving domain-owned rows, domain state, values, provenance, limitations and expandable details.
+The shared human renderer is `ui/diagnostic-section.ts`; it renders domain-owned evidence status, source, state, reason, observation/read time, preserved values, provenance and limitations, plus expandable details. Domain owners supply stable evidence; UI supplies formatting only.
 
-Verify with `node --test --experimental-strip-types modules/diagnostics/tests/report.test.ts` and `npm run check:arch`. #466 defines the supported source admission and delivery scope.
+Verify with `node --test --experimental-strip-types modules/diagnostics/tests/report.test.ts modules/diagnostics/tests/current-state.test.ts` and `npm run check:arch`. #466 defines the supported source admission and delivery scope.

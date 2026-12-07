@@ -221,9 +221,18 @@ export function inspectAffinityFacts(mode: AffinityMode, source: PiAffinityModeS
   } };
 }
 
-export function affinityEvidence(mode: AffinityMode, source: PiAffinityModeSource): Evidence {
-  const facts = inspectAffinityFacts(mode, source);
-  const disabled = facts.status === "disabled";
-  return { source: "affinity", status: disabled ? "disabled" : "unknown",
-    ...(!disabled ? { reason: "anchor_not_collected" } : {}), facts: { mode: facts.mode, modeSource: facts.source } };
+export function affinityEvidence(mode: AffinityMode, source: PiAffinityModeSource, anchor?: AffinityAnchor): Evidence {
+  const facts = inspectAffinityFacts(mode, source, anchor);
+  const status = facts.status === "anchored" ? "available" : facts.status === "disabled" ? "disabled" : "unknown";
+  return { source: "affinity", status,
+    ...(facts.status !== "anchored" ? { reason: "anchor_not_collected" } : {}),
+    facts: { mode: facts.mode, modeSource: facts.source, state: facts.status } };
+}
+
+/** Maps the legacy inspect projection to the same domain-owned evidence. */
+export function affinityInspectEvidence(inspect: AffinityInspectEvidence): Evidence {
+  const at = inspect.anchor ? Date.parse(inspect.anchor.lastSuccessfulAt) : Number.NaN;
+  return affinityEvidence(inspect.mode, inspect.source, Number.isFinite(at) ? {
+    modelKey: inspect.anchor!.model, provider: inspect.anchor!.provider, lastSuccessfulDispatchAt: at,
+  } : undefined);
 }

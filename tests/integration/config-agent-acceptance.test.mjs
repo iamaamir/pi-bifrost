@@ -38,6 +38,9 @@ let sourceAtStale;
 let diagnosticReports = [];
 let diagnosticSchema;
 let diagnosticCalls;
+let diagnosticToolName;
+let configParityCall = false;
+let configReportText;
 
 const PATCH = {
   schemaVersion: 2,
@@ -215,12 +218,26 @@ function scriptedDiagnosticResponse(response, payload) {
   diagnosticSchema = payload.tools?.find(tool => tool.function?.name === "bifrost_diagnostics")?.function;
   const last = payload.messages?.at(-1);
   if (last?.role === "tool" && typeof last.content === "string") {
-    try { diagnosticReports.push(JSON.parse(last.content)); }
-    catch { diagnosticReports.push({ error: last.content }); }
+    if (diagnosticToolName === "bifrost_config") {
+      configReportText = last.content;
+      diagnosticToolName = undefined;
+    } else {
+      try { diagnosticReports.push(JSON.parse(last.content)); }
+      catch { diagnosticReports.push({ error: last.content }); }
+    }
   }
   const calls = diagnosticCalls ?? [{ subject: "summary" }, { subject: "reliability", provider: "fake", model: "agentconfig" }, { subject: "classifier" }, { subject: "affinity" }, { subject: "inventory" }, { subject: "history" }, { subject: "economics", tier: "general" }];
   const next = calls[diagnosticReports.length];
-  return next ? toolCallSse(response, "bifrost_diagnostics", next) : textSse(response, "diagnostics complete");
+  if (next) {
+    diagnosticToolName = "bifrost_diagnostics";
+    return toolCallSse(response, "bifrost_diagnostics", next);
+  }
+  if (configParityCall) {
+    configParityCall = false;
+    diagnosticToolName = "bifrost_config";
+    return toolCallSse(response, "bifrost_config", { operation: "inspect" });
+  }
+  return textSse(response, "diagnostics complete");
 }
 
 function serveSetupGet(request, response) {
@@ -900,6 +917,8 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
     try {
       diagnosticReports = [];
       diagnosticSchema = undefined;
+      configReportText = undefined;
+      configParityCall = true;
       await rpc.userTurn("inspect current state e2e-diagnostics-marker");
       const trace = witness.read();
       assert.equal(trace.length, 7, "each registered diagnostic invocation must be witnessed");
@@ -927,16 +946,57 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
       assert.equal(inspected.classifier.configuredEnabled, diagnosticReports[2].evidence[0].facts.configured);
       assert.equal(inspected.affinity.mode, diagnosticReports[3].evidence[0].facts.mode);
       assert.equal(inspected.affinity.source, diagnosticReports[3].evidence[0].facts.modeSource);
-      assert.equal(requests.length - start, 8);
+      assert.match(configReportText ?? "", /Dimout: observe \(inherited\)/, "config consumer must report the loaded Dimout mode");
+      assert.match(configReportText ?? "", new RegExp(`classifier runtime \\(loaded generation ${diagnosticReports[6].generation}\\)`));
+      assert.match(configReportText ?? "", new RegExp(`affinity: ${diagnosticReports[3].evidence[0].facts.mode}`));
+      assert.equal(requests.length - start, 9);
       assert.equal(readFileSync(configPath, "utf8"), before);
       assert.equal((await rpc.close()).violations, "");
-      writeEvidence("diagnostics.json", { reports: diagnosticReports, inspected, trace, schemaBytes: Buffer.byteLength(JSON.stringify(diagnosticSchema)), requests: requests.length - start });
+      writeEvidence("diagnostics.json", { reports: diagnosticReports, inspected, configReportText, trace, schemaBytes: Buffer.byteLength(JSON.stringify(diagnosticSchema)), requests: requests.length - start });
     } finally {
+      configParityCall = false;
+      configReportText = undefined;
+      diagnosticToolName = undefined;
       await rpc.close();
       requests.splice(start);
       rmSync(env.home, { recursive: true, force: true });
       rmSync(env.work, { recursive: true, force: true });
     }
+  });
+
+  it("reports authority modes and bounded subject limitations through the registered tool", { timeout: 180_000 }, async () => {
+    const cases = [
+      { name: "physical", model: "fake/agentconfig", expected: "physical" },
+      { name: "auto", model: "bifrost/auto", expected: "auto" },
+      { name: "off", model: "fake/agentconfig", control: "/bifrost off", expected: "off" },
+      { name: "pinned", model: "fake/agentconfig", control: "/bifrost pin", expected: "pinned" },
+    ];
+    const results = [];
+    for (const testCase of cases) {
+      const env = fixture(port);
+      const rpc = startRpc({ ...env, port, model: testCase.model });
+      const start = requests.length;
+      try {
+        if (testCase.control) await rpc.prompt(testCase.control);
+        diagnosticReports = [];
+        diagnosticCalls = [{ subject: "summary" }, { subject: "inventory" }, { subject: "history" }, { subject: "affinity" }];
+        await rpc.userTurn("e03 authority matrix e2e-diagnostics-marker");
+        assert.deepEqual(diagnosticReports.map(report => report.subject), ["summary", "inventory", "history", "affinity"]);
+        assert.equal(diagnosticReports[0].evidence[0].facts.mode, testCase.expected, `${testCase.name} authority mode`);
+        assert.equal(diagnosticReports[1].evidence[0].status, "unavailable", "inventory stays explicitly unavailable");
+        assert.equal(diagnosticReports[2].evidence[0].status, "unknown", "history stays explicitly unknown");
+        assert.equal(diagnosticReports[3].evidence[0].facts.modeSource, testCase.expected === "auto" ? "auto_default" : "physical_default");
+        results.push({ name: testCase.name, mode: diagnosticReports[0].evidence[0].facts.mode, requests: requests.length - start });
+      } finally {
+        diagnosticCalls = undefined;
+        await rpc.close();
+        requests.splice(start);
+        rmSync(env.home, { recursive: true, force: true });
+        rmSync(env.work, { recursive: true, force: true });
+      }
+    }
+    assert.deepEqual(results.map(result => result.mode), ["physical", "auto", "off", "pinned"]);
+    writeEvidence("diagnostics-authority-matrix.json", { results });
   });
 
   it("reads valid and failed reliability V2 sources independently through native diagnostics", { timeout: 180_000 }, async () => {

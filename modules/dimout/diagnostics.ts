@@ -30,6 +30,19 @@ function admittedEconomics(policy: ReservePolicy, snapshot: EconomicSnapshot, di
     snapshot.signals.every(signal => signal.windows.length <= 32) && (policy.sourceOrder?.[scopeRef]?.length ?? 0) <= 256;
 }
 
+/** Status for the legacy economics section, owned by the Dimout projection. */
+export function economicsSectionEvidence(mode: string, dimout: { readonly enabled: boolean; readonly rules?: readonly { readonly state: string; readonly reason: string }[] } | undefined): Evidence {
+  if (mode === "invalid") return unavailable("economics", "invalid_policy");
+  if (!dimout?.enabled) return { source: "economics", status: "disabled", facts: { state: "disabled" } };
+  const rules = dimout.rules ?? [];
+  const state = rules[0]?.state ?? "missing_fact";
+  const status = rules.some(rule => rule.state === "pressure" || rule.state === "healthy") ? "available" : "partial";
+  const reason = rules[0]?.reason ?? "missing_fact";
+  return { source: "economics", status,
+    ...(identifier(reason) ? { reason } : { reason: "invalid_fact" }),
+    facts: { state: identifier(state) ? state : "invalid_fact" } };
+}
+
 /** Exact-tier evidence; reject oversized inputs without changing assessment. */
 export function dimoutEvidence(dimout: DimoutPolicy, policy: ReservePolicy, snapshot: EconomicSnapshot, tier: string, rule: Rule, now: number, diagnostics: readonly EconomicDiagnostic[]): Evidence {
   if (!admittedEconomics(policy, snapshot, diagnostics, rule.scopeRef)) return unavailable("economics", "input_limit");
