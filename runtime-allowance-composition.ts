@@ -1,7 +1,7 @@
-import { publishReportedAllowance, type ReportedAllowanceWindow } from "./modules/economics/publication.ts";
+import { publishReportedAllowance, retireRuntimeEconomicEvidence, type ReportedAllowanceWindow } from "./modules/economics/publication.ts";
 import { matchScope, type DispatchScope } from "./modules/economics/scope.ts";
 import type { DimoutPolicy } from "./modules/dimout/configuration.ts";
-import { runtimeEconomicSource, isRuntimeEconomicSource, runtimeAllowanceBinding } from "./modules/economics/immutability.ts";
+import { runtimeEconomicSource, isRuntimeEconomicSource, runtimeAllowanceBinding, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
 import type { PublishObservationResult, EconomicSnapshot, EconomicSource, ReservePolicy, RuntimeAllowanceBinding, EconomicDiagnostic } from "./modules/economics/contracts.ts";
 import { validateEconomicEvidencePolicy } from "./modules/economics/policy-validation.ts";
 
@@ -39,6 +39,27 @@ export function publishDimoutRuntimeEvidence(
   }
   const accepted = next !== snapshot;
   return { accepted, code: accepted ? "observation_accepted" : "observation_invalid", snapshot: next, diagnostics: [] };
+}
+
+function matchesRetirement(source: EconomicSource, provider: string | undefined): boolean {
+  const binding = runtimeAllowanceBinding(source);
+  return binding !== undefined && (provider === undefined || binding.provider === provider);
+}
+
+function retireEvidence(snapshot: EconomicSnapshot | undefined, sources: readonly EconomicSource[], provider: string | undefined): EconomicSnapshot | undefined {
+  if (!snapshot) return undefined;
+  const prior = provider === undefined ? retireRuntimeEconomicEvidence(snapshot) : snapshot;
+  return sources.reduce((next, source) => retireRuntimeEconomicEvidence(next, source), prior);
+}
+
+/** Revoke the current runtime sources and their ordering state, preserving authored facts. */
+export function retireDimoutRuntimeSources(policy: ReservePolicy | undefined, snapshot: EconomicSnapshot | undefined, provider?: string) {
+  const retired = policy?.sources.filter((source) => matchesRetirement(source, provider)) ?? [];
+  const next = retireEvidence(snapshot, retired, provider);
+  const current = policy && retired.length ? Object.freeze({ ...policy,
+    sources: policy.sources.filter((source) => !retired.includes(source)) }) : policy;
+  for (const source of retired) retireRuntimeEconomicSource(source);
+  return { policy: current, snapshot: next };
 }
 
 function hasOtherEconomicConsumers(policy: ReservePolicy): boolean {

@@ -272,7 +272,7 @@ it("D451 current per-rule inactivity, manual fallback, expiry and notification f
   const assess = () => state.assess(ctx, 1, policy, snapshot, parsed.policy,
     (scopeRef) => scopeRef === "unsupported" ? "allowance.scope_unsupported" : undefined);
   for (let i = 0; i < 100; i++) assess();
-  assert.equal(notices.length, 4, "one per rule, not one global scope latch or one per attempt");
+  assert.equal(notices.length, 1, "only unsupported configuration requires action");
   assert.match(notices.find((notice) => notice.includes("for custom:")) ?? "", /Automatic acquisition is unsupported/);
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "any")?.reason, "missing_fact");
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "custom")?.reason, "allowance.scope_unsupported");
@@ -283,7 +283,7 @@ it("D451 current per-rule inactivity, manual fallback, expiry and notification f
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "any")?.state, "pressure");
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "exact")?.state, "inactive");
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "high")?.state, "inactive");
-  assert.equal(notices.length, 4);
+  assert.equal(notices.length, 1, "temporary inactivity is silent");
   // Failed sample cannot withdraw still-valid facts or cause notification churn.
   const rejected = publishSparseEconomicEvidence(snapshot, policy, { sourceId: source.id, scopeRef: "quota", billing: "unknown", observedAt: 1001, expiresAt: 2001, revision: 0, windows: [fact] });
   assert.equal(rejected.accepted, false);
@@ -291,7 +291,7 @@ it("D451 current per-rule inactivity, manual fallback, expiry and notification f
   assess();
   t.mock.timers.tick(1000);
   assess();
-  assert.equal(notices.length, 5, "only recovered rule begins a new unavailable episode");
+  assert.equal(notices.length, 1, "expiry is silent");
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "any")?.state, "inactive");
   snapshot = publishEconomicEvidence(snapshot, policy, { sourceId: "manual", scopeRef: "quota", billing: "subscription", observedAt: 2000, expiresAt: 4000, revision: 1,
     windows: [{ ...fact, id: "weekly" }] }).snapshot;
@@ -299,13 +299,14 @@ it("D451 current per-rule inactivity, manual fallback, expiry and notification f
   assert.equal(state.inspect(ctx, 1).rules?.find((rule) => rule.tier === "exact")?.state, "pressure");
   const bytes = JSON.stringify({ policy, snapshot, dimout: parsed.policy });
   state.assess(ctx, 1, policy, snapshot, { ...parsed.policy, enabled: false });
-  assert.equal(notices.length, 5, "explicit disable never notifies or enables policy");
+  assert.equal(notices.length, 1, "explicit disable never notifies or enables policy");
   assert.equal(JSON.stringify({ policy, snapshot, dimout: parsed.policy }), bytes);
   t.mock.timers.tick(2000);
   throws = true;
+  state.resetAll();
   assess();
   assess();
-  assert.equal(notices.length, 7, "throwing notices consumed per rule without losing later rule transitions");
+  assert.equal(notices.length, 2, "only actionable notice is consumed even when UI throws");
   assert.equal(state.inspect(ctx, 1).rules?.length, 4);
   state.resetAll();
   assert.equal(state.inspect(ctx, 1).state, "not_evaluated");
@@ -331,21 +332,21 @@ it("D451 any-window pressure episode survives trigger/revision changes until hea
   state.resetAll();
 });
 
-it("PRISM477-01 reports one actionable update without repeated failure notices", () => {
+it("D498 reports material cause changes without repeating transient attempts", () => {
   const state = createDimoutObservations(() => 1000);
   const notices: string[] = [];
   const { ui } = fakeUI();
   Object.assign(ui, { notify(text: string) { notices.push(text); } });
   const ctx = context({}, "session", ui);
   const policy: ReservePolicy = { mode: "observe", admission: [], sources: [], scopes: { quota: { kind: "provider", provider: "openai-codex" } } };
-  const parsed = inspectDimoutConfig({ tiers: { routine: { scopeRef: "quota", alternatives: ["q/a"] } } }, policy);
+  const parsed = inspectDimoutConfig({ tiers: { routine: { scopeRef: "quota", alternatives: ["q/a"] }, quick: { scopeRef: "quota", alternatives: ["q/a"] } } }, policy);
   assert.ok(parsed.valid);
   for (const reason of [undefined, "allowance.metadata_unavailable", "allowance.unsupported_host", "allowance.unsupported_host", "allowance.metadata_unavailable", "allowance.unsupported_binding"]) {
     state.assess(ctx, 1, policy, emptyEconomicSnapshot(), parsed.policy, () => reason);
   }
   assert.equal(notices.length, 2);
-  assert.match(notices[0]!, /Waiting for usable allowance evidence/);
-  assert.match(notices[1]!, /unsupported on this host.*manual allowance facts/);
+  assert.match(notices[0]!, /for routine, quick:.*unsupported on this host.*manual allowance facts/);
+  assert.match(notices[1]!, /for routine, quick:.*unsupported for this binding/);
   assert.equal(state.inspect(ctx, 1).rules?.[0]?.reason, "allowance.unsupported_binding");
 });
 
