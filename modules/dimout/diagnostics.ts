@@ -36,8 +36,8 @@ function admittedEconomics(policy: ReservePolicy, snapshot: EconomicSnapshot, di
  */
 export function economicsSectionEvidence(mode: string, dimout: { readonly enabled: boolean; readonly rules?: readonly { readonly state: string; readonly reason: string }[] } | undefined): Evidence {
   if (mode === "invalid") return unavailable("economics", "invalid_policy");
-  if (!dimout?.enabled) return { source: "economics", status: "disabled", facts: { state: "disabled" } };
-  const rules = dimout.rules ?? [];
+  if (mode === "off") return { source: "economics", status: "disabled", facts: { state: "disabled" } };
+  const rules = dimout?.enabled ? dimout.rules ?? [] : [];
   const state = rules[0]?.state ?? "missing_fact";
   const status = rules.some(rule => rule.state === "pressure" || rule.state === "healthy") ? "available" : "partial";
   const reason = rules[0]?.reason ?? "missing_fact";

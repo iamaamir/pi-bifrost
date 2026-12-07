@@ -188,6 +188,21 @@ test("dimout row reports configuration with correct tier plural", async () => {
 });
 
 
+test("reserve evidence is not disabled merely because Dimout is disabled", async () => {
+  const { diagnosticsRow } = await import("../ui/inspect-diagnostics.ts");
+  const economics = {
+    mode: "observe" as const,
+    dimout: { enabled: false, tierCount: 1, mode: "observe" as const, modeSource: "inherited" as const },
+    sources: [{ source: "source", scope: "scope", authority: "authoritative", freshness: "current" as const, periods: [] }],
+    diagnostics: [],
+  };
+  const rows = diagnosticsRow({ ...report, economics }).children!;
+  const reserve = rows.find(row => row.id === "reserve")!;
+  const rendered = reserve.children?.map(child => `${child.label}\n${child.children?.map(grandchild => grandchild.label).join("\n") ?? ""}`).join("\n") ?? "";
+  assert.match(rendered, /Evidence: partial/);
+  assert.doesNotMatch(rendered, /Evidence: disabled/);
+});
+
 test("diagnostic sections use domain-owned evidence for status, source, state and limitation", async () => {
   const { diagnosticsRow, classifierRow } = await import("../ui/inspect-diagnostics.ts");
   const sample = { ...report,
