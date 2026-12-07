@@ -41,6 +41,7 @@ export function diagnosticReport<Scope extends Readonly<Record<string, string | 
 function validEvidence(entry: Evidence): boolean {
   if (!identifier(entry.source) || !statuses.includes(entry.status)) return false;
   if (entry.reason !== undefined && !identifier(entry.reason)) return false;
+  if (entry.sourceObservedAt !== undefined && !validTime(entry.sourceObservedAt)) return false;
   let count = 0;
   for (const key in entry.facts) {
     if (!Object.hasOwn(entry.facts!, key)) continue;
@@ -50,7 +51,7 @@ function validEvidence(entry: Evidence): boolean {
 }
 
 function projectEvidence(entry: Evidence): Evidence {
-  return { source: entry.source, status: entry.status, reason: entry.reason,
+  return { source: entry.source, status: entry.status, reason: entry.reason, sourceObservedAt: entry.sourceObservedAt,
     facts: entry.facts ? { ...entry.facts } : undefined };
 }
 

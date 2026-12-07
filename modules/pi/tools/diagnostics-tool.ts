@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { authorityEvidence, classifierEvidence, resolveClassifierEnablement } from "../../../runtime-state.ts";
+import { authorityEvidence } from "../../../runtime-state.ts";
+import { cachedExclusionEvidence, currentClassifierEvidence } from "../diagnostic-peeks.ts";
 import { Type } from "@earendil-works/pi-ai";
 import type { BifrostState } from "../../../commands.ts";
 import { isBifrostAuto } from "../../../virtual-model.ts";
@@ -24,24 +25,14 @@ type Peeks = {
 };
 
 function exclusion(state: DiagnosticState, ctx: ExtensionContext, provider: string, now: number, peeks: Peeks): Evidence {
-  const entry = peeks.signInEntry(ctx);
-  const current = !state.bootstrapModelsInMemory && !peeks.bootstrapActive(ctx) && state.config.signInEligibility === "exclude"
-    && entry?.generation === (state.configGeneration ?? 0) && now >= entry.at && now - entry.at < peeks.signInTtlMs;
-  return current && entry.excluded.has(provider)
-    ? { source: "cached_sign_in", status: "available", facts: { excluded: true, checkedAt: entry.at } }
-    : { source: "cached_sign_in", status: "unknown" };
+  return cachedExclusionEvidence(peeks.signInEntry(ctx), provider, now, peeks.signInTtlMs,
+    state.configGeneration ?? 0, !state.bootstrapModelsInMemory && !peeks.bootstrapActive(ctx) && state.config.signInEligibility === "exclude");
 }
 
 function classifier(state: DiagnosticState, ctx: ExtensionContext, peeks: Peeks): Evidence {
-  const session = peeks.classifierSession(ctx);
-  const configured = state.config.classifier?.enabled !== false;
-  if (!session || session.controller.signal.aborted || !session.sessionId || session.sessionId !== ctx.sessionManager.getSessionId()) {
-    return classifierEvidence(configured);
-  }
-  const effective = resolveClassifierEnablement(configured, state.legacyClassifierEnabled, session.override, state.classifierRuntimeStateIssue);
-  const backend = session.pipelineConfigGeneration === state.configGeneration && session.pipelineEnabled === effective.enabled
-    ? session.pipelineBackend : undefined;
-  return classifierEvidence(configured, effective, backend);
+  return currentClassifierEvidence(peeks.classifierSession(ctx), ctx.sessionManager.getSessionId(),
+    state.configGeneration, state.config.classifier?.enabled !== false,
+    state.legacyClassifierEnabled, state.classifierRuntimeStateIssue);
 }
 
 function authority(state: DiagnosticState, ctx: ExtensionContext): Evidence {

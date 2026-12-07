@@ -5,5 +5,7 @@ export type Evidence = {
   readonly source: string;
   readonly status: typeof statuses[number];
   readonly reason?: string;
+  /** Time of a known source observation, not the report read time. */
+  readonly sourceObservedAt?: number;
   readonly facts?: Readonly<Record<string, Fact>>;
 };
