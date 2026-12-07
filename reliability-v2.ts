@@ -1286,10 +1286,18 @@ export function abandonReliabilityV2Dispatch(
   return { ...cancelled, status: "abandoned" };
 }
 
+/** Canonical scalar projection of one exact scope; no traversal or state mutation. */
+export function inspectV2ModelScope(model: string, scope: ReliabilityV2Scope) {
+  return { model, generation: scope.generation, recentFailureCount: scope.failures.length,
+    ...(scope.openUntil === undefined ? {} : { openUntil: scope.openUntil }) };
+}
+
 export function modelV2Evidence(snapshot: Readonly<ReliabilityV2State>, key: string, now: number): Evidence {
   const scope = snapshot.scopes[modelScopeKey(key)];
+  const observed = scope ? inspectV2ModelScope(key, scope) : undefined;
   return { source: "model_v2", status: "available", facts: { revision: snapshot.revision,
-    paused: (scope?.openUntil ?? 0) > now,
+    paused: (observed?.openUntil ?? 0) > now,
     trialActive: !!scope?.lease && scope.lease.generation === scope.generation && scope.lease.expiresAt > now,
-    ...(scope?.openUntil === undefined ? {} : { openUntil: scope.openUntil }) } };
+    ...(observed ? { generation: observed.generation, recentFailures: observed.recentFailureCount } : {}),
+    ...(observed?.openUntil === undefined ? {} : { openUntil: observed.openUntil }) } };
 }

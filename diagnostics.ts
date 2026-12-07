@@ -7,6 +7,8 @@ import { getCircuitState, type ReliabilityConfig, type ReliabilityState } from "
 import { REGISTRY_REFRESH_TTL_MS } from "./registry-refresh.ts";
 import { isVirtualModel } from "./virtual-model.ts";
 import { classifierReadiness, type ClassifierReadiness, type RuntimeStateIssue } from "./runtime-state.ts";
+import type { AffinityInspectEvidence } from "./affinity.ts";
+import type { ReliabilityV2InspectEvidence } from "./reliability-v2-inspect.ts";
 
 export type DiagnosticSeverity = "error" | "warning" | "info";
 
@@ -441,12 +443,7 @@ export function inspectDiagnostics(input: InspectDiagnosticsInput): InspectDiagn
   };
 }
 
-export type AffinityInspectEvidence = {
-  mode: "off" | "observe" | "retain-within-tier";
-  source: "config" | "auto_default" | "physical_default";
-  status: "anchored" | "locality_unknown" | "disabled";
-  anchor?: { model: string; provider: string; lastSuccessfulAt: string; ageMs: number };
-};
+export type { AffinityInspectEvidence } from "./affinity.ts";
 
 export interface EconomicInspectEvidence {
   readonly mode: "off" | "observe" | "policy" | "invalid";
@@ -475,29 +472,7 @@ export interface EconomicInspectEvidence {
   }[];
 }
 
-export interface ReliabilityV2InspectEvidence {
-  readonly version: 2;
-  readonly status: "initialized" | "unavailable";
-  readonly revision?: number;
-  readonly observationsEnabled: boolean;
-  readonly cooldownOnAllowanceExhausted: boolean;
-  readonly scopes?: readonly {
-    readonly model: string;
-    readonly generation: number;
-    readonly recentFailureCount: number;
-    readonly openUntil?: number;
-  }[];
-  readonly observations?: readonly {
-    readonly model: string;
-    readonly category: string;
-    readonly categoryEvidence: string;
-    readonly observedAt: number;
-    readonly retryAt?: number;
-    readonly source: string;
-  }[];
-  readonly observationCount?: number;
-  readonly reasonCode?: string;
-}
+export type { ReliabilityV2InspectEvidence } from "./reliability-v2-inspect.ts";
 
 export type InspectReport = InspectDiagnosticsReport & {
   economics?: EconomicInspectEvidence;

@@ -359,5 +359,6 @@ export function saveReliability(path: string, state: ReliabilityState): boolean 
 export function modelV1Evidence(view: ReliabilityState, config: ReliabilityConfig | undefined, key: string, now: number): Evidence {
   if ((view.models[key]?.failures?.length ?? 0) > 4096) return unavailable("model_v1", "input_limit");
   const circuit = getCircuitState(view, key, now, config);
-  return { source: "model_v1", status: "available", facts: { paused: circuit.open, trialActive: circuit.trialActive, halfOpen: circuit.halfOpen, recentFailures: circuit.recentFailures } };
+  return { source: "model_v1", status: "available", facts: { paused: circuit.open, trialActive: circuit.trialActive, halfOpen: circuit.halfOpen, recentFailures: circuit.recentFailures,
+    ...(circuit.openUntil === undefined ? {} : { openUntil: circuit.openUntil }) } };
 }

@@ -464,6 +464,10 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
       diagnosticReports = [];
       diagnosticSchema = undefined;
       await rpc.userTurn("inspect current state e2e-diagnostics-marker");
+      const trace = witness.read();
+      assert.equal(trace.length, 7, "each registered diagnostic invocation must be witnessed");
+      assert.ok(trace.every(entry => entry.guarded.length === 5 && entry.forbidden.length === 0), "diagnostic invocation must not enumerate registry, resolve auth or materialize history");
+      assert.equal(trace[0].storeReads, 0, "summary must not read reliability sidecars");
       assert.ok(diagnosticSchema?.parameters);
       assert.equal(diagnosticReports.length, 7);
       assert.deepEqual(diagnosticReports.map(report => report.subject), ["summary", "reliability", "classifier", "affinity", "inventory", "history", "economics"]);
@@ -489,10 +493,6 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
       assert.equal(requests.length - start, 8);
       assert.equal(readFileSync(configPath, "utf8"), before);
       assert.equal((await rpc.close()).violations, "");
-      const trace = witness.read();
-      assert.equal(trace.length, 7, "each registered diagnostic invocation must be witnessed");
-      assert.ok(trace.every(entry => entry.guarded.length === 5 && entry.forbidden.length === 0), "diagnostic invocation must not enumerate registry, resolve auth or materialize history");
-      assert.equal(trace[0].storeReads, 0, "summary must not read reliability sidecars");
       writeEvidence("diagnostics.json", { reports: diagnosticReports, inspected, trace, schemaBytes: Buffer.byteLength(JSON.stringify(diagnosticSchema)), requests: requests.length - start });
     } finally {
       await rpc.close();
@@ -726,7 +726,7 @@ it("fault control: native diagnostics detects a forbidden branch read", { timeou
     testFile: "tests/integration/config-agent-acceptance.test.mjs",
     targetFile: "index.ts",
     testName,
-    expectedRed: testName,
+    expectedRed: "diagnostic invocation must not enumerate registry, resolve auth or materialize history",
     mutation(source) {
       const needle = "classifierSession: ctx => classifierSessions.get(ctx.sessionManager),";
       assert.equal(source.split(needle).length, 2);

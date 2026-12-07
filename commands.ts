@@ -134,6 +134,7 @@ import {
   reliabilityV2Path,
 } from "./runtime-reliability-v2.ts";
 import { projectReliabilityV2ForRouting } from "./reliability-v2-routing.ts";
+import { inspectReliabilityV2Facts } from "./reliability-v2-inspect.ts";
 import {
   classifierMetricsEnabled,
   type ClassifierMetricsState,
@@ -163,7 +164,7 @@ import { effectiveWindowStamp, isRuntimeEconomicSource, retireRuntimeEconomicSou
 import { reconcileComposedEconomics } from "./economic-composition.ts";
 import type { DimoutPolicy } from "./modules/dimout/configuration.ts";
 import type { DimoutIntent } from "./modules/dimout/projection.ts";
-import { resolvePiAffinityMode, type AffinityAnchor } from "./affinity.ts";
+import { inspectAffinityFacts, resolvePiAffinityMode, type AffinityAnchor } from "./affinity.ts";
 import {
   buildInitOwnershipReceipt,
   buildInitMembershipPlan,
@@ -564,21 +565,7 @@ function inspectAffinity(
 ): AffinityInspectEvidence | undefined {
   const surface = isBifrostAuto(ctx.model) && state.enabled && !state.pinned ? "auto" : "physical";
   const { mode, source } = resolvePiAffinityMode(state.config.affinity?.mode, surface);
-  if (mode === "off") return { mode, source, status: "disabled" };
-  const anchor = state.getAffinityAnchor?.(ctx);
-  if (!anchor) return { mode, source, status: "locality_unknown" };
-  const now = Date.now();
-  return {
-    mode,
-    source,
-    status: "anchored",
-    anchor: {
-      model: anchor.modelKey,
-      provider: anchor.provider,
-      lastSuccessfulAt: formatDiagnosticTimestamp(anchor.lastSuccessfulDispatchAt),
-      ageMs: Math.max(0, now - anchor.lastSuccessfulDispatchAt),
-    },
-  };
+  return inspectAffinityFacts(mode, source, mode === "off" ? undefined : state.getAffinityAnchor?.(ctx));
 }
 
 export function resolveTierDisplay(
@@ -3703,46 +3690,7 @@ function inspectReliabilityV2(state: BifrostState): ReliabilityV2InspectEvidence
     if (!state.reliabilityV2Store)
       throw new ReliabilityV2StoreError("uninitialized_state", "unavailable");
     const snapshot = state.reliabilityV2Store.readSnapshot();
-    const projected = Object.entries(snapshot.scopes).flatMap(([scopeKey, scope]) => {
-      const match = /^model:(\d+):(.+)$/.exec(scopeKey);
-      const model = match && Number(match[1]) === match[2]!.length ? match[2] : undefined;
-      return model
-        ? [
-            {
-              model,
-              generation: scope.generation,
-              recentFailureCount: scope.failures.length,
-              ...(scope.openUntil === undefined ? {} : { openUntil: scope.openUntil }),
-            },
-          ]
-        : [];
-    });
-    const observations = Object.values(snapshot.settledOutcomes).flatMap((outcome) =>
-      outcome.observation
-        ? [
-            {
-              model: outcome.observation.modelKey,
-              category: outcome.observation.category,
-              categoryEvidence: outcome.observation.categoryEvidence,
-              observedAt: outcome.observation.observedAt,
-              ...(outcome.observation.retryAt === undefined
-                ? {}
-                : { retryAt: outcome.observation.retryAt }),
-              source: outcome.observation.source,
-            },
-          ]
-        : [],
-    );
-    return {
-      version: 2,
-      status: "initialized",
-      revision: snapshot.revision,
-      observationsEnabled,
-      cooldownOnAllowanceExhausted: state.config.reliability?.cooldownOnAllowanceExhausted ?? true,
-      scopes: projected.slice(0, 200),
-      observations: observations.slice(0, 200),
-      observationCount: observations.length,
-    };
+    return inspectReliabilityV2Facts(snapshot, observationsEnabled, state.config.reliability?.cooldownOnAllowanceExhausted ?? true);
   } catch (error) {
     const code = error instanceof ReliabilityV2StoreError ? error.code : "state_unavailable";
     return {

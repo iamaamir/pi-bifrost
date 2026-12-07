@@ -202,7 +202,28 @@ export function observeAffinity(input: AffinityObservationInput): AffinityObserv
   });
 }
 
-export function affinityEvidence(mode: string, source: string): Evidence {
-  return { source: "affinity", status: mode === "off" ? "disabled" : "partial",
-    ...(mode === "off" ? {} : { reason: "anchor_not_collected" }), facts: { mode, modeSource: source } };
+export type AffinityInspectEvidence = {
+  mode: AffinityMode;
+  source: PiAffinityModeSource;
+  status: "anchored" | "locality_unknown" | "disabled";
+  anchor?: { model: string; provider: string; lastSuccessfulAt: string; ageMs: number };
+};
+
+/** Consumers choose whether their access contract permits an existing anchor. */
+export function inspectAffinityFacts(mode: AffinityMode, source: PiAffinityModeSource, anchor?: AffinityAnchor, now = Date.now()): AffinityInspectEvidence {
+  if (mode === "off") return { mode, source, status: "disabled" };
+  if (!anchor) return { mode, source, status: "locality_unknown" };
+  const date = new Date(anchor.lastSuccessfulDispatchAt);
+  return { mode, source, status: "anchored", anchor: {
+    model: anchor.modelKey, provider: anchor.provider,
+    lastSuccessfulAt: Number.isNaN(date.getTime()) ? "unknown" : date.toISOString(),
+    ageMs: Math.max(0, now - anchor.lastSuccessfulDispatchAt),
+  } };
+}
+
+export function affinityEvidence(mode: AffinityMode, source: PiAffinityModeSource): Evidence {
+  const facts = inspectAffinityFacts(mode, source);
+  const disabled = facts.status === "disabled";
+  return { source: "affinity", status: disabled ? "disabled" : "partial",
+    ...(!disabled ? { reason: "anchor_not_collected" } : {}), facts: { mode: facts.mode, modeSource: facts.source } };
 }
