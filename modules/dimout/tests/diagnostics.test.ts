@@ -43,6 +43,18 @@ test("active reserve evidence replaces missing evidence when Dimout is disabled"
     facts: { state: "missing_fact" },
   });
 
+  const sourceExpired = economicsSectionEvidence("policy", dimout, {
+    sources: [{ freshness: "expired" }],
+    diagnostics: [],
+  });
+  assert.equal(sourceExpired.reason, "stale_fact");
+
+  const sourceFuture = economicsSectionEvidence("policy", dimout, {
+    sources: [{ freshness: "future" }],
+    diagnostics: [],
+  });
+  assert.equal(sourceFuture.reason, "invalid_fact");
+
   const diagnosed = economicsSectionEvidence("policy", dimout, {
     sources: [{ freshness: "current" }],
     diagnostics: [{ code: "allowance.metadata_unavailable" }],
