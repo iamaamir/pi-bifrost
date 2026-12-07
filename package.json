@@ -145,7 +145,7 @@
   "devDependencies": {
     "@ast-grep/cli": "^0.51.0",
     "@earendil-works/pi-ai": "1.4.0",
-    "@earendil-works/pi-coding-agent": "1.4.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
     "@earendil-works/pi-tui": "1.4.0",
     "@hughescr/stryker-bun-runner": "^1.6.0",
     "@stryker-mutator/core": "^10.0.0",
