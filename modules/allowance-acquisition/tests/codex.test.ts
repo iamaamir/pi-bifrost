@@ -1,47 +1,50 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import { decodeCodexUsage, codexWindowIds } from "../protocols/codex.ts";
 
-const headers = (used: string, duration = "300", reset = "1000") => ({ "x-codex-primary-used-percent": used,
-  "x-codex-primary-window-minutes": duration, "x-codex-primary-reset-at": reset });
+const observedAt = 1_000;
+const accountId = "fixture-account";
+const window = (limit_window_seconds: number, used_percent = 75, reset_at = 2) => ({ limit_window_seconds, used_percent, reset_at });
+const decode = (rate_limit: unknown, expectedAccount = accountId, account = expectedAccount) =>
+  decodeCodexUsage({ account_id: account, rate_limit }, observedAt, expectedAccount);
 
-for (const [used, threshold, pressured] of [
-    ["70", 0.3, true], ["69.999999", 0.3, false], ["70.000001", 0.3, true],
-    ["75", 0.25, true], ["74.999999", 0.25, false], ["75.000001", 0.25, true],
-    ["69.9", 0.301, true], ["0", 1, true], ["100", 0, true],
-  ] as const) {
-  it(`D451 decoder preserves strict decimal ${used}`, async () => {
-    const { decodeCodexAllowanceHeaders: decode } = await import("../protocols/codex.ts");
-    const facts = decode(headers(used), 1000);
-    assert.equal(facts.length, 1);
-    assert.equal(facts[0]!.remaining <= threshold, pressured, `strict decimal ${used}`);
-  });
-}
-for (const used of [" 70", "+70", "070", "7e1", "70.0000001", "NaN", "Infinity", "100.000001", "-1", ".5"]) {
-  it(`D451 decoder rejects used percent ${JSON.stringify(used)}`, async () => {
-    const { decodeCodexAllowanceHeaders: decode } = await import("../protocols/codex.ts");
-    assert.deepEqual(decode(headers(used), 1000), []);
-  });
-}
-for (const reset of ["", "1.1", "1e6", "-1", "NaN", "9999999999999999", "1"]) {
-  it(`D451 decoder rejects reset ${JSON.stringify(reset)}`, async () => {
-    const { decodeCodexAllowanceHeaders: decode } = await import("../protocols/codex.ts");
-    assert.deepEqual(decode(headers("70", "300", reset), 1000), []);
-  });
-}
-it("D451 decoder keeps duration identity and rejects ambiguous or foreign families", async () => {
-  const { decodeCodexAllowanceHeaders: decode } = await import("../protocols/codex.ts");
-  assert.deepEqual(decode({ ...headers("70", "10080"), "x-codex-secondary-used-percent": "80", "x-codex-secondary-window-minutes": "300", "x-codex-secondary-reset-at": "2000" }, 1000).map(x => x.id), ["weekly", "5h"]);
-  assert.deepEqual(decode({ ...headers("70"), "x-codex-secondary-used-percent": "80", "x-codex-secondary-window-minutes": "300", "x-codex-secondary-reset-at": "2000" }, 1000), [], "duplicate duration stays ambiguous");
-  assert.deepEqual(decode({ ...headers("70"), "x-codex-secondary-used-percent": "bad", "x-codex-secondary-window-minutes": "300" }, 1000), [], "malformed duplicate cannot re-age an ambiguous window");
-  assert.equal(decode({ ...headers("70"), "x-codex-secondary-used-percent": "bad", "x-codex-secondary-window-minutes": "10080" }, 1000).length, 1, "malformed independent peer cannot erase valid lexical fact");
-  assert.deepEqual(decode({ "x-codex-other-primary-used-percent": "70", "x-codex-other-primary-window-minutes": "300", "x-codex-other-primary-reset-at": "1000" }, 1000), [], "foreign family duration grants no default-bucket identity");
+it("decodes only explicit five-hour and weekly Codex windows bound to expected account", () => {
+  const facts = decode({ primary_window: window(18_000), secondary_window: window(604_800, 25) });
+  assert.deepEqual(facts, [
+    { id: "5h", remaining: 0.25, resetsAt: 2_000 },
+    { id: "weekly", remaining: 0.75, resetsAt: 2_000 },
+  ]);
+  assert.deepEqual(codexWindowIds, ["5h", "weekly"]);
+  assert.deepEqual(decode({ primary_window: window(18_000) }, accountId, "other-account"), [], "account mismatch fails closed");
+  assert.deepEqual(decodeCodexUsage({ rate_limit: { primary_window: window(18_000) } }, observedAt, accountId), [], "missing account echo fails closed");
 });
 
-it("Codex protocol exposes its bounded header and window inventory", async () => {
-  const { codexHeaderNames, codexWindowIds } = await import("../protocols/codex.ts");
-  assert.deepEqual(codexWindowIds, ["5h", "weekly"]);
-  assert.deepEqual(codexHeaderNames, [
-    "x-codex-primary-used-percent", "x-codex-primary-window-minutes", "x-codex-primary-reset-at",
-    "x-codex-secondary-used-percent", "x-codex-secondary-window-minutes", "x-codex-secondary-reset-at",
-  ]);
+it("CR504 Codex decimal ratios retain exact threshold equality", () => {
+  assert.equal(decode({ primary_window: window(18000, 80.1) })[0]!.remaining, 0.199, "inclusive decimal ratio must preserve exact equality");
+  assert.ok(decode({ primary_window: window(18000, 80.100000001) })[0]!.remaining < 0.199);
+  assert.ok(decode({ primary_window: window(18000, 80.099999999) })[0]!.remaining > 0.199);
+  assert.equal(decode({ primary_window: window(18000, 0) })[0]!.remaining, 1);
+  assert.equal(decode({ primary_window: window(18000, 100) })[0]!.remaining, 0);
+  assert.equal(decode({ primary_window: window(18000, 1e-7) })[0]!.remaining, 0.999999999);
+  assert.equal(decode({ primary_window: window(18000, Number.MIN_VALUE) })[0]!.remaining, 1);
+});
+
+it("CR504 preserves verified peers but rejects ambiguous duplicate identity", () => {
+  const valid = window(18_000, 90);
+  const malformed = window(604_800, 101);
+  const expected = [{ id: "5h", remaining: 0.1, resetsAt: 2000 }];
+  assert.deepEqual(decode({ primary_window: valid, secondary_window: malformed }), expected,
+    "malformed independent weekly window must not erase valid five-hour pressure");
+  assert.deepEqual(decode({ primary_window: malformed, secondary_window: valid }), expected,
+    "malformed primary must not erase valid independent secondary");
+  assert.deepEqual(decode({ primary_window: valid, secondary_window: window(18_000, 101) }), [],
+    "duplicate identity remains ambiguous even when one window is malformed");
+});
+
+it("rejects malformed, expired, duplicate, and unknown windows", () => {
+  assert.deepEqual(decode({ primary_window: window(18_000, 101) }), []);
+  assert.deepEqual(decode({ primary_window: window(18_000, 50, 1) }), []);
+  assert.deepEqual(decode({ primary_window: window(18_000), secondary_window: window(18_000) }), []);
+  assert.deepEqual(decode({ primary_window: window(90) }), []);
+  assert.deepEqual(decode(null), []);
 });

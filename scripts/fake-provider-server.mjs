@@ -9,6 +9,9 @@ const attempts = new Map();
 const generationAttempts = new Map();
 const stats = [];
 let catalogRequests = 0;
+let codexUsedPercent = 80;
+let codexIncludeWeekly = false;
+const codexReset = Math.floor(Date.now() / 1000) + 3600;
 const heldProbeModels = new Set();
 const heldProbeWaiters = new Map();
 const heldGenerationModels = new Set();
@@ -225,8 +228,7 @@ function simpleFixture(response, model, payload, generationAttempt) {
   return false;
 }
 
-// A fresh provider per capture: two absent samples, one qualified pressure
-// sample, then absent metadata again. The last sample must not withdraw facts.
+// Inference stays separate from the controlled read-only allowance endpoint.
 function codexAllowanceFixture(request, response) {
   const chunks = [];
   request.on("data", chunk => chunks.push(chunk));
@@ -246,12 +248,7 @@ function codexAllowanceFixture(request, response) {
     const entry = { provider: "openai-codex", model, attempt, kind: "generation", completed: false };
     stats.push(entry);
     response.on("finish", () => { entry.completed = true; });
-    const headers = attempt === 3 ? {
-      "x-codex-primary-used-percent": "80",
-      "x-codex-primary-window-minutes": "300",
-      "x-codex-primary-reset-at": String(Math.floor(Date.now() / 1000) + 300),
-    } : {};
-    response.writeHead(200, { "content-type": "text/event-stream", ...headers });
+    response.writeHead(200, { "content-type": "text/event-stream" });
     codexSse(response, "fixture allowance answer " + attempt, "resp_" + attempt);
   });
 }
@@ -406,7 +403,22 @@ function handleFixtureRequest(request, response) {
 }
 
 const server = http.createServer((request, response) => {
-  if (request.method === "POST" && ["/codex/responses", "/responses"].includes(request.url)) return codexAllowanceFixture(request, response);
+  if (request.method === "POST" && request.url?.startsWith("/_allowance?")) {
+    const value = new URL(request.url, "http://127.0.0.1").searchParams.get("usedPercent");
+    const used = Number(value);
+    if (value === null || value.trim() === "" || !Number.isFinite(used) || used < 0 || used > 100) return json(response, 400, { error: "Invalid used percent" });
+    codexUsedPercent = used;
+    codexIncludeWeekly = true;
+    return json(response, 200, { usedPercent: codexUsedPercent });
+  }
+  if (request.method === "GET" && request.url === "/backend-api/wham/usage") {
+    const reset = codexReset;
+    return json(response, 200, { account_id: "fixture-account", rate_limit: {
+      primary_window: { used_percent: codexUsedPercent, limit_window_seconds: 18000, reset_at: reset },
+      ...(codexIncludeWeekly ? { secondary_window: { used_percent: codexUsedPercent, limit_window_seconds: 604800, reset_at: reset + 604800 } } : {}),
+    } });
+  }
+  if (request.method === "POST" && ["/backend-api/codex/responses", "/codex/responses", "/responses"].includes(request.url)) return codexAllowanceFixture(request, response);
   return handleFixtureRequest(request, response);
 });
 
