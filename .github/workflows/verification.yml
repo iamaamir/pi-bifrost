@@ -41,13 +41,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Run the existing static checks once, before expensive verification.
+  # Scheduled verification retains its existing scope.
+  static-analysis:
+    if: ${{ !cancelled() && github.event_name != 'schedule' }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      security-events: write
+    uses: ./.github/workflows/static-analysis.yml # zizmor: ignore[self-repository]
+
+  # Complexity and applicable static checks must pass before admission.
   # Head acceptance runs the seven release gates against the PR head (or the
   # pushed revision) and publishes its evidence. The proposed-merge acceptance
   # and CRAP trend refresh run in parallel jobs; finalize-report joins them and
   # renders the candidate report, and release-gates waits for every required
   # stage.
   head-acceptance:
-    if: ${{ !cancelled() }}
+    needs: [complexity, static-analysis]
+    if: ${{ !cancelled() && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -126,7 +139,8 @@ jobs:
   # its expected base/head parents before running release gates. Its manifest
   # also records workflow run and attempt identity.
   acceptance-merge:
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    needs: [complexity, static-analysis]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -185,7 +199,8 @@ jobs:
   # The CRAP trend refresh runs beside the acceptance jobs; finalize-report
   # attaches the history to the report data before publishing it.
   crap-trend:
-    if: ${{ !cancelled() }}
+    needs: [complexity, static-analysis]
+    if: ${{ !cancelled() && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -286,7 +301,7 @@ jobs:
   # evidence, and the CRAP trend history, then renders and publishes the PR
   # report. A failed acceptance job still renders a failure report.
   finalize-report:
-    needs: [head-acceptance, acceptance-merge, crap-trend]
+    needs: [head-acceptance, acceptance-merge, crap-trend, complexity, static-analysis]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -322,7 +337,6 @@ jobs:
           REPORT_DATA: ${{ runner.temp }}/bifrost-report-input/report-data.json
           CRAP_HISTORY: ${{ runner.temp }}/bifrost-crap-history/crap-history.jsonl
         run: |
-          if [ ! -f "$CRAP_HISTORY" ]; then : > "$CRAP_HISTORY"; fi
           node --input-type=module <<'NODE'
           import { existsSync, readFileSync, writeFileSync } from 'node:fs';
           const reportDataPath = process.env.REPORT_DATA;
@@ -360,7 +374,9 @@ jobs:
           REPORT_REPOSITORY: ${{ github.repository }}
           REPORT_SERVER_URL: ${{ github.server_url }}
           CRAP_HISTORY: ${{ runner.temp }}/bifrost-crap-history/crap-history.jsonl
-          RELEASE_RESULT: ${{ needs.head-acceptance.result == 'success' && needs.acceptance-merge.result == 'success' && needs.crap-trend.result == 'success' && 'success' || 'failure' }}
+          RELEASE_RESULT: ${{ needs.head-acceptance.result == 'success' && needs.acceptance-merge.result == 'success' && needs.crap-trend.result == 'success' && needs.complexity.result == 'success' && needs.static-analysis.result == 'success' && 'success' || 'failure' }}
+          COMPLEXITY_RESULT: ${{ needs.complexity.result }}
+          STATIC_RESULT: ${{ needs.static-analysis.result }}
         run: |
           node --input-type=module <<'NODE'
           import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -368,7 +384,7 @@ jobs:
           import { renderCiReport } from './scripts/ci-report.mjs';
           let data = null;
           try { data = JSON.parse(readFileSync(process.env.REPORT_INPUT, 'utf8')); } catch {}
-          const { markdown, confidence } = renderCiReport(data, {
+          const { markdown: report, confidence } = renderCiReport(data, {
             trusted: true,
             sha: process.env.REPORT_SHA,
             runId: process.env.REPORT_RUN_ID,
@@ -378,6 +394,7 @@ jobs:
             conclusion: process.env.RELEASE_RESULT,
             crapHistoryPath: process.env.CRAP_HISTORY,
           });
+          const markdown = report + `\n\n### Admission prerequisites\n\n- Complexity: ${process.env.COMPLEXITY_RESULT}\n- Static analysis: ${process.env.STATIC_RESULT}\n`;
           mkdirSync(dirname(process.env.REPORT_OUTPUT), { recursive: true });
           writeFileSync(process.env.REPORT_OUTPUT, markdown);
           appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown);
@@ -395,10 +412,10 @@ jobs:
   # acceptance, the proposed-merge acceptance, the CRAP trend refresh, the
   # complexity ratchet, and the final report. The release ruleset requires this
   # exact check context, so this job waits for all of them and fails closed when
-  # any stage fails (skipped stages only occur on non-PR events, where the stage
-  # does not apply).
+  # any stage fails or a required stage is skipped. Only non-applicable
+  # event-specific stages may be skipped on a successful run.
   release-gates:
-    needs: [head-acceptance, acceptance-merge, crap-trend, complexity, finalize-report]
+    needs: [head-acceptance, acceptance-merge, crap-trend, complexity, static-analysis, finalize-report]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -412,6 +429,7 @@ jobs:
           MERGE_RESULT: ${{ needs.acceptance-merge.result }}
           CRAP_RESULT: ${{ needs.crap-trend.result }}
           COMPLEXITY_RESULT: ${{ needs.complexity.result }}
+          STATIC_RESULT: ${{ needs.static-analysis.result }}
           REPORT_RESULT: ${{ needs.finalize-report.result }}
         run: |
           fail=0
@@ -424,6 +442,11 @@ jobs:
           require_success head-acceptance "$HEAD_RESULT"
           require_success crap-trend "$CRAP_RESULT"
           require_success complexity "$COMPLEXITY_RESULT"
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$STATIC_RESULT" = skipped ]; then
+            echo "static-analysis: skipped (not applicable)"
+          else
+            require_success static-analysis "$STATIC_RESULT"
+          fi
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             require_success acceptance-merge "$MERGE_RESULT"
             require_success finalize-report "$REPORT_RESULT"
