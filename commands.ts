@@ -189,7 +189,7 @@ import { hasExplicitExtensionRoutingFile, hasUserBootstrapFiles } from "./auto-s
 import { getCostReportData } from "./cost-report.ts";
 import { formatCostText, showCostView } from "./ui/cost-view.ts";
 import { showInspectView } from "./ui/inspect-view.ts";
-import { dimoutRuleLine } from "./ui/dimout-diagnostics.ts";
+import { dimoutReasonText, dimoutRuleLine } from "./ui/dimout-diagnostics.ts";
 import { allowanceScopeReason } from "./runtime-allowance-composition.ts";
 
 // ── Mutable state shared across commands ────────────────────
@@ -3113,7 +3113,7 @@ function classifierAttemptLines(attempt: ClassifierAttemptSummary): string[] {
 }
 
 function dimoutTraceLine(dimout: NonNullable<RouteDecisionSummary["dimout"]>): string {
-  if (dimout.status === "neutral") return `Dimout: not applied (${dimout.reason.replaceAll("_", " ")})`;
+  if (dimout.status === "neutral") return `Dimout: not applied (${dimout.reason.replaceAll("_", " ")}). ${dimoutReasonText(dimout.reason)}`;
   const count = dimout.alternativeCount ?? 0;
   const alternatives = `${count} eligible alternative${count === 1 ? "" : "s"}`;
   return dimout.status === "would_prefer"

@@ -110,7 +110,7 @@ describe("render trace preview", () => {
       dimout,
     }).join("\n");
 
-    assert.match(render({ status: "neutral", reason: "stale_fact" }), /^Dimout: not applied \(stale fact\)$/mu);
+    assert.match(render({ status: "neutral", reason: "stale_fact" }), /^Dimout: not applied \(stale fact\)\. Allowance evidence expired\. A fresh reading is required\.$/mu);
     assert.match(
       render({ status: "would_prefer", reason: "pressure_reached", alternativeCount: 1 }),
       /^Dimout: pressure reached; 1 eligible alternative; observe leaves selection unchanged$/mu,
