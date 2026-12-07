@@ -197,8 +197,10 @@ export function authorityEvidence(enabled: boolean, pinned: boolean, auto: boole
     facts: { enabled, pinned, mode, ...(known ? { model: key } : {}) } };
 }
 
-export function classifierEvidence(configured: boolean, effective?: ClassifierEnablement): Evidence {
+export function classifierEvidence(configured: boolean, effective?: ClassifierEnablement, observedBackend?: string): Evidence {
   if (!effective) return { source: "classifier", status: "partial", reason: "session_not_observed", facts: { configured } };
-  return { source: "classifier", status: "partial", reason: "backend_not_observed",
-    facts: { configured, enabled: effective.enabled, enablementSource: effective.source } };
+  const backend = identifier(observedBackend) ? observedBackend : undefined;
+  return { source: "classifier", status: backend ? "available" : "partial",
+    ...(!backend ? { reason: "backend_not_observed" } : {}),
+    facts: { configured, enabled: effective.enabled, enablementSource: effective.source, ...(backend ? { backend } : {}) } };
 }

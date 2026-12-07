@@ -1,7 +1,6 @@
 /** Domain-neutral, passive evidence and bounded report composition. */
-type Fact = string | number | boolean;
-const statuses = ["available", "partial", "unavailable", "unknown", "disabled", "truncated"] as const;
-export type Evidence = { source: string; status: typeof statuses[number]; reason?: string; facts?: Readonly<Record<string, Fact>> };
+import { statuses, type Evidence, type Fact } from "./contracts.ts";
+export type { Evidence } from "./contracts.ts";
 export const unavailable = (source: string, reason = "source_unavailable"): Evidence => ({ source, status: "unavailable", reason });
 
 export function identifier(value: unknown): value is string {

@@ -48,3 +48,13 @@ test("report remains bounded when individually valid records exceed the byte lim
   assert.equal(result.evidence[0]?.reason, "output_limit");
   assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 16384);
 });
+
+test("observed classifier backend is reported only when provided by its owner", async () => {
+  const { classifierEvidence } = await import("../../../runtime-state.ts");
+  const effective = { enabled: true, source: "configuration" as const };
+  assert.equal(classifierEvidence(true, effective).status, "partial");
+  const observed = classifierEvidence(true, effective, "prompt");
+  assert.equal(observed.status, "available");
+  assert.equal(observed.facts?.backend, "prompt");
+  assert.equal(classifierEvidence(true, effective, "private backend text").facts?.backend, undefined);
+});

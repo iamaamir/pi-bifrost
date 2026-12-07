@@ -20,7 +20,7 @@ type Peeks = {
   signInEntry(ctx: ExtensionContext): { readonly at: number; readonly generation: number; readonly excluded: ReadonlySet<string> } | undefined;
   signInTtlMs: number;
   bootstrapActive(ctx: ExtensionContext): boolean;
-  classifierSession(ctx: ExtensionContext): { readonly sessionId?: string; readonly controller: { readonly signal: AbortSignal }; readonly override?: boolean } | undefined;
+  classifierSession(ctx: ExtensionContext): { readonly sessionId?: string; readonly controller: { readonly signal: AbortSignal }; readonly override?: boolean; readonly pipelineConfigGeneration?: number; readonly pipelineEnabled?: boolean; readonly pipelineBackend?: string } | undefined;
 };
 
 function exclusion(state: DiagnosticState, ctx: ExtensionContext, provider: string, now: number, peeks: Peeks): Evidence {
@@ -39,7 +39,9 @@ function classifier(state: DiagnosticState, ctx: ExtensionContext, peeks: Peeks)
     return classifierEvidence(configured);
   }
   const effective = resolveClassifierEnablement(configured, state.legacyClassifierEnabled, session.override, state.classifierRuntimeStateIssue);
-  return classifierEvidence(configured, effective);
+  const backend = session.pipelineConfigGeneration === state.configGeneration && session.pipelineEnabled === effective.enabled
+    ? session.pipelineBackend : undefined;
+  return classifierEvidence(configured, effective, backend);
 }
 
 function authority(state: DiagnosticState, ctx: ExtensionContext): Evidence {

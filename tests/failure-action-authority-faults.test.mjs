@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const fixture = "tests/failure-action-authority.test.ts";
 const sources = [
   "failure-observations.ts", "reliability.ts", "reliability-v2.ts",
-  "storage.ts", "reliability-v1-fence.ts", "modules/diagnostics/report.ts", fixture,
+  "storage.ts", "reliability-v1-fence.ts", "modules/diagnostics/report.ts", "modules/diagnostics/contracts.ts", fixture,
 ];
 
 const faults = [
