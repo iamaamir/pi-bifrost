@@ -237,10 +237,13 @@ export function verificationGateEnvironment({ root, artifactDir, script, sourceE
     BIFROST_TEST_NETWORK_VIOLATIONS: violationPath,
     NODE_OPTIONS: `--require=${join(root, "scripts", "test-outbound-guard.cjs")}`,
   };
-  // BIFROST_UI_SHARDS only varies how many isolated capture processes the UI
-  // gate starts; it cannot weaken the fence or change what is asserted.
-  for (const key of ["TMPDIR", "LANG", "TERM", "GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "BIFROST_UI_SHARDS"]) {
+  for (const key of ["TMPDIR", "LANG", "TERM", "GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH"]) {
     if (sourceEnv[key] !== undefined) env[key] = sourceEnv[key];
+  }
+  // Only the full UI gate owns sharding. Focused integration captures must
+  // retain their in-process selection and isolated output directory.
+  if (script === "test:ui" && sourceEnv.BIFROST_UI_SHARDS !== undefined) {
+    env.BIFROST_UI_SHARDS = sourceEnv.BIFROST_UI_SHARDS;
   }
   return { env, violationPath };
 }

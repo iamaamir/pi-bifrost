@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isSessionActiveInListing, journeyWorkers, runJourneyChild, runJourneys, stripTuiControlSequences, summarizeJourney, summarizeTuiEvidence } from "../scripts/acceptance/journeys.mjs";
@@ -193,6 +193,72 @@ describe("acceptance journey result classification", () => {
       assert.ok(result.cases.length > 1);
       assert.ok(result.cases.every((row) => row.status === "blocked"));
       assert.equal(existsSync(join(directory, "artifacts")), false, "a cancelled pool must not create or spawn a journey");
+    } finally {
+      if (previous === undefined) delete process.env.BIFROST_ACCEPTANCE_JOURNEY_WORKERS;
+      else process.env.BIFROST_ACCEPTANCE_JOURNEY_WORKERS = previous;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("stops new claims on a runner error, drains admitted work and keeps every ordered row", async () => {
+    const previous = process.env.BIFROST_ACCEPTANCE_JOURNEY_WORKERS;
+    process.env.BIFROST_ACCEPTANCE_JOURNEY_WORKERS = "2";
+    const claimed = [];
+    let release;
+    let fail;
+    const held = new Promise((resolve) => { release = resolve; });
+    const fault = new Promise((_resolve, reject) => { fail = reject; });
+    let finished = false;
+    try {
+      const run = runJourneys({
+        root: tmpdir(), artifactDir: tmpdir(),
+        runTest: async ({ journey }) => {
+          claimed.push(journey.id);
+          if (claimed.length === 1) {
+            await held;
+            return { id: journey.id, status: "passed" };
+          }
+          if (claimed.length === 2) return fault;
+          throw new Error("unexpected new journey");
+        },
+      }).then((value) => { finished = true; return value; });
+      assert.equal(claimed.length, 2);
+      fail(new Error("synthetic artifact read failure"));
+      // Drain the rejected worker's microtasks while its sibling remains held.
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(finished, false, "the report must wait for admitted work");
+      release();
+      const result = await run;
+      assert.deepEqual(claimed, result.cases.slice(0, 2).map((row) => row.id));
+      assert.equal(claimed.length, 2, "no new claims after failure");
+      assert.equal(result.cases[0].status, "passed");
+      assert.equal(result.cases[1].status, "failed");
+      assert.match(result.cases[1].detail, /synthetic artifact read failure/u);
+      assert.ok(result.cases.slice(2).length > 0);
+      assert.ok(result.cases.slice(2).every((row) => row.status === "blocked"));
+      const inventory = await runJourneys({ root: tmpdir(), artifactDir: tmpdir(), options: { shouldStop: () => true } });
+      assert.deepEqual(result.cases.map((row) => row.id), inventory.cases.map((row) => row.id));
+    } finally {
+      release();
+      if (previous === undefined) delete process.env.BIFROST_ACCEPTANCE_JOURNEY_WORKERS;
+      else process.env.BIFROST_ACCEPTANCE_JOURNEY_WORKERS = previous;
+    }
+  });
+
+  it("accounts for a real journey artifact-directory fault without losing the inventory", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "bifrost-journey-artifact-fault-"));
+    const previous = process.env.BIFROST_ACCEPTANCE_JOURNEY_WORKERS;
+    process.env.BIFROST_ACCEPTANCE_JOURNEY_WORKERS = "2";
+    try {
+      const artifactDir = join(directory, "not-a-directory");
+      writeFileSync(artifactDir, "fixture");
+      const result = await runJourneys({ root: directory, artifactDir });
+      assert.equal(result.cases[0].status, "failed");
+      assert.equal(result.cases[1].status, "failed");
+      assert.match(result.cases[0].detail, /Journey runner failed:/u);
+      assert.ok(result.cases.slice(2).every((row) => row.status === "blocked"));
+      const inventory = await runJourneys({ root: directory, artifactDir, options: { shouldStop: () => true } });
+      assert.deepEqual(result.cases.map((row) => row.id), inventory.cases.map((row) => row.id));
     } finally {
       if (previous === undefined) delete process.env.BIFROST_ACCEPTANCE_JOURNEY_WORKERS;
       else process.env.BIFROST_ACCEPTANCE_JOURNEY_WORKERS = previous;

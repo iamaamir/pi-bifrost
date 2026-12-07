@@ -585,7 +585,7 @@ export function journeyWorkers(sourceEnv = process.env) {
   return count;
 }
 
-export async function runJourneys({ root, artifactDir, options = {} }) {
+export async function runJourneys({ root, artifactDir, options = {}, runTest = runAcceptanceTest }) {
   const workers = Math.min(journeyWorkers(), journeys.length);
   const cases = new Array(journeys.length);
   let next = 0;
@@ -607,14 +607,33 @@ export async function runJourneys({ root, artifactDir, options = {} }) {
   };
   const runWorker = async () => {
     for (let index = claim(); index >= 0; index = claim()) {
-      const result = await runAcceptanceTest({ root, artifactDir, journey: journeys[index] });
-      cases[index] = result;
-      if (result.interruptedBy) {
-        stopDetail ??= `Not run after journey runner received ${result.interruptedBy}.`;
+      const journey = journeys[index];
+      try {
+        const result = await runTest({ root, artifactDir, journey });
+        cases[index] = result;
+        if (result.interruptedBy) {
+          stopDetail ??= `Not run after journey runner received ${result.interruptedBy}.`;
+        }
+      } catch (error) {
+        // The failure belongs to this admitted row. Stop new claims and let
+        // the other admitted workers settle before publishing any results.
+        stopDetail ??= "Not run after a journey runner failed.";
+        const detail = redact(error instanceof Error ? error.message : String(error));
+        cases[index] = { ...blockedJourneyCase(journey, `Journey runner failed: ${detail}`), status: "failed" };
       }
     }
   };
-  await Promise.all(Array.from({ length: workers }, runWorker));
+  // Even an unexpected coordination error must not publish before siblings settle.
+  const settled = await Promise.allSettled(Array.from({ length: workers }, async () => {
+    try {
+      await runWorker();
+    } catch (error) {
+      stopDetail ??= "Not run after a journey worker failed.";
+      throw error;
+    }
+  }));
+  const rejected = settled.find((result) => result.status === "rejected");
+  if (rejected) throw rejected.reason;
   // Cancellation must still account for every required journey, in manifest
   // order, without starting a child for the rows that never ran.
   for (let index = 0; index < journeys.length; index++) {
