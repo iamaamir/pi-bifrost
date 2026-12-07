@@ -69,6 +69,27 @@ test("economics reuses allowance diagnostics supplied by the economics owner", a
   assert.doesNotMatch(content.text, /private diagnostic prose/u);
 });
 
+test("evidence collected across a loaded-generation change is discarded", async () => {
+  const providerSnapshot = { version: 2, revision: 11, scopes: {}, dispatches: {}, settledOutcomes: {} };
+  const state = {
+    enabled: true,
+    pinned: false,
+    configGeneration: 1,
+    config: { reliability: { enabled: true } },
+    reliabilityStore: { getState: () => emptyReliabilityState() },
+    economicPolicyValid: true,
+  } as unknown as DiagnosticState;
+  (state as { providerCooldownStore: unknown }).providerCooldownStore = {
+    store: { readSnapshot: () => { (state as { configGeneration?: number }).configGeneration = 2; return providerSnapshot; } },
+  };
+  const tool = createDiagnosticsTool(state, peeks);
+  const result = await tool.execute("diagnostic", { subject: "reliability", provider: "fake" }, undefined, undefined, {} as never);
+  const content = result.content[0] as { readonly type: "text"; readonly text: string };
+  const report = JSON.parse(content.text) as { evidence: unknown[] };
+
+  assert.deepEqual(report.evidence, [{ source: "request", status: "unavailable", reason: "scope_changed" }]);
+});
+
 test("failed cached exclusion reads do not suppress independent reliability evidence", async () => {
   const providerSnapshot = { version: 2, revision: 11, scopes: {}, dispatches: {}, settledOutcomes: {} };
   const state = {
