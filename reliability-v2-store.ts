@@ -500,7 +500,7 @@ function safeDataArray(value: unknown, validItem: (item: unknown) => boolean): u
 }
 
 function immutableStateCopy(state: ReliabilityV2State): Readonly<ReliabilityV2State> {
-  const copy = JSON.parse(JSON.stringify(state)) as ReliabilityV2State;
+  const copy = structuredClone(state);
   const seen = new WeakSet<object>();
   const freeze = (value: unknown): void => {
     if (typeof value !== "object" || value === null || seen.has(value)) return;
