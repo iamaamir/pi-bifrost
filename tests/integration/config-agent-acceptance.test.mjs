@@ -12,7 +12,8 @@ import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createDiagnosticWitness, writeV2WitnessCases } from "../fixtures/diagnostic-witness.mjs";
 import { runControlledFault } from "../fixtures/controlled-source-fault.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -34,6 +35,7 @@ let recoverySourcePath;
 let sourceAtStale;
 let diagnosticReports = [];
 let diagnosticSchema;
+let diagnosticCalls;
 
 const PATCH = {
   schemaVersion: 2,
@@ -174,8 +176,11 @@ function scriptedConfigResponse(response, messages, text) {
 function scriptedDiagnosticResponse(response, payload) {
   diagnosticSchema = payload.tools?.find(tool => tool.function?.name === "bifrost_diagnostics")?.function;
   const last = payload.messages?.at(-1);
-  if (last?.role === "tool" && typeof last.content === "string") diagnosticReports.push(JSON.parse(last.content));
-  const calls = [{ subject: "summary" }, { subject: "reliability", provider: "fake", model: "agentconfig" }, { subject: "classifier" }, { subject: "affinity" }, { subject: "inventory" }, { subject: "history" }, { subject: "economics", tier: "general" }];
+  if (last?.role === "tool" && typeof last.content === "string") {
+    try { diagnosticReports.push(JSON.parse(last.content)); }
+    catch { diagnosticReports.push({ error: last.content }); }
+  }
+  const calls = diagnosticCalls ?? [{ subject: "summary" }, { subject: "reliability", provider: "fake", model: "agentconfig" }, { subject: "classifier" }, { subject: "affinity" }, { subject: "inventory" }, { subject: "history" }, { subject: "economics", tier: "general" }];
   const next = calls[diagnosticReports.length];
   return next ? toolCallSse(response, "bifrost_diagnostics", next) : textSse(response, "diagnostics complete");
 }
@@ -251,9 +256,9 @@ function piEnvironment(home, port) {
   };
 }
 
-function startRpc({ home, work, port, timeoutMs = 60_000, model = "fake/agentconfig" }) {
+function startRpc({ home, work, port, timeoutMs = 60_000, model = "fake/agentconfig", extension = EXTENSION }) {
   // Tools stay enabled: the scripted model must be able to call bifrost_config.
-  const child = spawn(PI, ["-e", EXTENSION, "--approve", "--mode", "rpc", "--no-session", "--model", model], {
+  const child = spawn(PI, ["-e", extension, "--approve", "--mode", "rpc", "--no-session", "--model", model], {
     cwd: work,
     stdio: ["pipe", "pipe", "pipe"],
     env: piEnvironment(home, port),
@@ -450,7 +455,8 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
   it("exposes bounded current diagnostics through the registered Pi tool", async () => {
     const env = fixture(port);
     configureDimoutFixture(env);
-    const rpc = startRpc({ ...env, port });
+    const witness = createDiagnosticWitness(env.work, pathToFileURL(EXTENSION).href);
+    const rpc = startRpc({ ...env, port, extension: witness.extension });
     const start = requests.length;
     const configPath = join(env.work, ".pi", "bifrost.json");
     const before = readFileSync(configPath, "utf8");
@@ -483,8 +489,60 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
       assert.equal(requests.length - start, 8);
       assert.equal(readFileSync(configPath, "utf8"), before);
       assert.equal((await rpc.close()).violations, "");
-      writeEvidence("diagnostics.json", { reports: diagnosticReports, inspected, schemaBytes: Buffer.byteLength(JSON.stringify(diagnosticSchema)), requests: requests.length - start });
+      const trace = witness.read();
+      assert.equal(trace.length, 7, "each registered diagnostic invocation must be witnessed");
+      assert.ok(trace.every(entry => entry.guarded.length === 5 && entry.forbidden.length === 0), "diagnostic invocation must not enumerate registry, resolve auth or materialize history");
+      assert.equal(trace[0].storeReads, 0, "summary must not read reliability sidecars");
+      writeEvidence("diagnostics.json", { reports: diagnosticReports, inspected, trace, schemaBytes: Buffer.byteLength(JSON.stringify(diagnosticSchema)), requests: requests.length - start });
     } finally {
+      await rpc.close();
+      requests.splice(start);
+      rmSync(env.home, { recursive: true, force: true });
+      rmSync(env.work, { recursive: true, force: true });
+    }
+  });
+
+  it("reads valid and failed reliability V2 sources independently through native diagnostics", { timeout: 180_000 }, async () => {
+    const env = fixture(port);
+    const configPath = join(env.work, ".pi", "bifrost.json");
+    const config = JSON.parse(readFileSync(configPath, "utf8"));
+    writeFileSync(configPath, JSON.stringify({ ...config, schemaVersion: 2, reliability: { enabled: true, stateVersion: 2 } }));
+    const cases = writeV2WitnessCases(env.work);
+    const witness = createDiagnosticWitness(env.work, pathToFileURL(EXTENSION).href, cases);
+    const rpc = startRpc({ ...env, port, extension: witness.extension, timeoutMs: 120_000 });
+    const start = requests.length;
+    try {
+      diagnosticReports = [];
+      diagnosticCalls = ["near-limit", "missing", "corrupt", "oversize"].map(model => ({ subject: "reliability", provider: "fake", model }));
+      diagnosticCalls.push({ subject: "reliability" }, { subject: "summary" });
+      await rpc.userTurn("inspect reliability e2e-diagnostics-marker");
+      assert.equal(diagnosticReports.length, 6);
+      const good = diagnosticReports[0].evidence.find(entry => entry.source === "model_v2");
+      assert.equal(good.status, "available");
+      assert.equal(good.facts.paused, true, "a paused valid V2 model must not become healthy");
+      assert.equal(good.facts.revision, 7);
+      for (const report of diagnosticReports.slice(1, 4)) {
+        const model = report.evidence.find(entry => entry.source === "model_v2");
+        const provider = report.evidence.find(entry => entry.source === "provider_cooldown");
+        assert.equal(model?.status, "unavailable");
+        assert.equal(model.facts, undefined);
+        assert.equal(provider?.status, "available", "independent provider evidence must survive V2 source failure");
+        assert.equal(provider.facts.revision, 11);
+        assert.ok(!report.evidence.some(entry => entry.source === "model_v1"));
+      }
+      assert.match(diagnosticReports[4].error, /Invalid diagnostic subject or selectors/);
+      assert.equal(diagnosticReports[5].subject, "summary");
+      assert.equal(requests.length - start, 7);
+      const trace = witness.read();
+      assert.equal(trace.length, 6);
+      assert.ok(trace.every(entry => entry.forbidden.length === 0 && entry.unchanged));
+      assert.deepEqual(trace.map(entry => entry.storeReads), [2, 2, 2, 2, 0, 0]);
+      assert.ok(trace[0].sourceBytes > 31 * 1024 * 1024 && trace[0].sourceBytes <= 32 * 1024 * 1024);
+      assert.ok(trace[0].elapsedMs >= 0 && trace[0].maxRssAfterKiB >= trace[0].maxRssBeforeKiB);
+      assert.equal((await rpc.close()).violations, "");
+      writeEvidence("diagnostics-v2-resources.json", { reports: diagnosticReports, trace, requests: requests.length - start });
+    } finally {
+      diagnosticCalls = undefined;
       await rpc.close();
       requests.splice(start);
       rmSync(env.home, { recursive: true, force: true });
@@ -653,6 +711,26 @@ it("fault control: old host observation gate suppresses explicit child observe",
       const needle = 'state.dimoutPolicy?.mode === "observe" && !routingPolicyInvalid(state)';
       assert.ok(source.includes(needle));
       return source.replaceAll(needle, 'state.economicPolicy?.mode === "observe" && !routingPolicyInvalid(state)');
+    },
+  });
+  assert.equal(proof.baseline.code, 0);
+  assert.notEqual(proof.red.code, 0);
+  assert.equal(proof.restored.code, 0);
+});
+
+
+it("fault control: native diagnostics detects a forbidden branch read", { timeout: 240_000 }, async () => {
+  const testName = "exposes bounded current diagnostics through the registered Pi tool";
+  const proof = await runControlledFault({
+    root: ROOT,
+    testFile: "tests/integration/config-agent-acceptance.test.mjs",
+    targetFile: "index.ts",
+    testName,
+    expectedRed: testName,
+    mutation(source) {
+      const needle = "classifierSession: ctx => classifierSessions.get(ctx.sessionManager),";
+      assert.equal(source.split(needle).length, 2);
+      return source.replace(needle, "classifierSession: ctx => { ctx.sessionManager.getBranch(); return classifierSessions.get(ctx.sessionManager); },");
     },
   });
   assert.equal(proof.baseline.code, 0);
