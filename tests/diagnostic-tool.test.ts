@@ -133,9 +133,10 @@ test("reliability disabled preserves current cached sign-in exclusion without re
     providerCooldownStore: { store: { readSnapshot: () => { providerReads++; return {}; } } },
     reliabilityV2Store: { readSnapshot: () => { providerV2Reads++; return {}; } },
   } as unknown as DiagnosticState;
+  const signInAt = Date.now() - 1;
   const tool = createDiagnosticsTool(state, {
     ...peeks,
-    signInEntry: () => ({ at: Date.now() - 1, generation: 1, excluded: new Set(["fake"]) }),
+    signInEntry: () => ({ at: signInAt, generation: 1, excluded: new Set(["fake"]) }),
   });
   const result = await tool.execute("diagnostic", { subject: "reliability", provider: "fake", model: "demo" }, undefined, undefined, {} as never);
   const content = result.content[0] as { readonly type: "text"; readonly text: string };

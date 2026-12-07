@@ -204,6 +204,25 @@ describe("experimental reliability v2 file transactions", () => {
     }
   });
 
+  it("rejects shadowed array methods without throwing caller errors", () => {
+    const directory = tempDirectory();
+    const shared = emptyReliabilityV2State();
+    const key = modelScopeKey("fake/agent");
+    shared.scopes[key] = { generation: 1, failures: [1] };
+    const scope = shared.scopes[key];
+    assert.ok(scope);
+    Object.assign(scope.failures, { every: undefined });
+    const reader = new ReliabilityV2Store({ path: join(directory, "state.json"), config, io: { readState: () => shared } });
+
+    assert.throws(
+      () => reader.readSnapshot(),
+      (error: unknown) => error instanceof ReliabilityV2StoreError && error.code === "corrupt_state",
+    );
+
+    delete (scope.failures as unknown as { every?: unknown }).every;
+    assert.ok(reader.readSnapshot());
+  });
+
   it("rejects extra enumerable array properties without invoking accessors", () => {
     const directory = tempDirectory();
     const shared = emptyReliabilityV2State();

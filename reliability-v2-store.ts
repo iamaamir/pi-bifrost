@@ -168,15 +168,25 @@ function sameIdentity(left: FileIdentity, right: FileIdentity): boolean {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
-function readBoundedBytes(fd: number, maxBytes: number, kind: "state" | "lock"): Buffer {
-  const output = Buffer.allocUnsafe(maxBytes + 1);
+function readBoundedBytes(fd: number, maxBytes: number, kind: "state" | "lock", sizeHint = maxBytes): Buffer {
+  const sizeError = kind === "state" ? "corrupt_state" : "invalid_lock";
+  const message = "Reliability v2 file exceeds its size limit";
+  let output = Buffer.allocUnsafe(Math.max(1, Math.min(maxBytes + 1, sizeHint + 1)));
   let total = 0;
-  while (total < output.length) {
-    const count = fs.readSync(fd, output, total, output.length - total, null);
-    if (count === 0) break;
-    total += count;
+  while (true) {
+    if (total > maxBytes) throw new ReliabilityV2StoreError(sizeError, message);
+    if (total < output.length) {
+      const count = fs.readSync(fd, output, total, output.length - total, null);
+      if (count === 0) break;
+      total += count;
+    } else if (output.length === maxBytes + 1) {
+      throw new ReliabilityV2StoreError(sizeError, message);
+    } else {
+      const expanded = Buffer.allocUnsafe(Math.min(maxBytes + 1, output.length * 2));
+      output.copy(expanded, 0, 0, total);
+      output = expanded;
+    }
   }
-  if (total > maxBytes) throw new ReliabilityV2StoreError(kind === "state" ? "corrupt_state" : "invalid_lock", "Reliability v2 file exceeds its size limit");
   return output.subarray(0, total);
 }
 
@@ -208,7 +218,7 @@ function readRegularFile(path: string, kind: "state" | "lock"): { text: string; 
     if (opened.size > maxBytes) {
       throw new ReliabilityV2StoreError(kind === "state" ? "corrupt_state" : "invalid_lock", "Reliability v2 file exceeds its size limit");
     }
-    const bytes = readBoundedBytes(fd, maxBytes, kind);
+    const bytes = readBoundedBytes(fd, maxBytes, kind, opened.size);
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     return { text, bytes, identity: { dev: opened.dev, ino: opened.ino } };
   } catch (error) {
