@@ -337,7 +337,6 @@ jobs:
           REPORT_DATA: ${{ runner.temp }}/bifrost-report-input/report-data.json
           CRAP_HISTORY: ${{ runner.temp }}/bifrost-crap-history/crap-history.jsonl
         run: |
-          if [ ! -f "$CRAP_HISTORY" ]; then : > "$CRAP_HISTORY"; fi
           node --input-type=module <<'NODE'
           import { existsSync, readFileSync, writeFileSync } from 'node:fs';
           const reportDataPath = process.env.REPORT_DATA;

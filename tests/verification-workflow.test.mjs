@@ -261,6 +261,17 @@ test("finalize-report joins the parallel evidence into the candidate report", ()
     "artifact downloads must stay tolerant so a failed acceptance still renders");
 });
 
+test("report attachment tolerates absent prerequisite artifacts", () => {
+  const block = jobs["finalize-report"];
+  const step = block.split("- name: Attach CRAP history to report data")[1].split("- name:")[0];
+  const script = step.split("        run: |\n")[1].trimEnd().split("\n").map((line) => line.slice(10)).join("\n") + "\n";
+  const env = { ...process.env, REPORT_DATA: "/dev/null/absent/report-data.json", CRAP_HISTORY: "/dev/null/absent/crap-history.jsonl" };
+  const result = spawnSync("bash", ["-e"], { input: script, encoding: "utf8", env });
+  assert.equal(result.status, 0, result.stderr);
+  const mutant = 'if [ ! -f "$CRAP_HISTORY" ]; then : > "$CRAP_HISTORY"; fi\n' + script;
+  assert.notEqual(spawnSync("bash", ["-e"], { input: mutant, encoding: "utf8", env }).status, 0);
+});
+
 test("campaign jobs never run on ordinary PR, push, or default manual dispatch", () => {
   assert.deepEqual(Object.keys(jobs), ["static-analysis", "head-acceptance", "acceptance-merge", "crap-trend", "complexity", "finalize-report", "release-gates", "campaign", "pi-compatibility"]);
   const cases = [
