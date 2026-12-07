@@ -174,6 +174,60 @@ describe("experimental reliability v2 file transactions", () => {
     assert.equal(fs.existsSync(path), false);
   });
 
+  it("freshly parsed exclusive reads are frozen in place without cloning", () => {
+    const directory = tempDirectory();
+    const path = join(directory, "state.json");
+    const state = emptyReliabilityV2State();
+    const key = modelScopeKey("fake/agent");
+    state.revision = 1;
+    state.scopes[key] = { generation: 1, failures: [1] };
+    fs.writeFileSync(path, JSON.stringify(state));
+
+    const originalClone = globalThis.structuredClone;
+    let clones = 0;
+    globalThis.structuredClone = ((value: unknown) => {
+      clones += 1;
+      return originalClone(value);
+    }) as typeof originalClone;
+    try {
+      const snapshot = new ReliabilityV2Store({ path, config }).readSnapshot();
+      assert.equal(clones, 0);
+      assert.ok(Object.isFrozen(snapshot));
+      assert.ok(Object.isFrozen(snapshot.scopes));
+      const scope = snapshot.scopes[key];
+      assert.ok(scope);
+      assert.ok(Object.isFrozen(scope));
+      assert.ok(Object.isFrozen(scope.failures));
+      assert.deepEqual(scope.failures, [1]);
+    } finally {
+      globalThis.structuredClone = originalClone;
+    }
+  });
+
+  it("externally supplied reads are cloned without freezing or sharing caller data", () => {
+    const directory = tempDirectory();
+    const shared = emptyReliabilityV2State();
+    const key = modelScopeKey("fake/agent");
+    shared.scopes[key] = { generation: 1, failures: [1] };
+    const reader = new ReliabilityV2Store({ path: join(directory, "state.json"), config, io: { readState: () => shared } });
+
+    const snapshot = reader.readSnapshot();
+    const sharedScope = shared.scopes[key];
+    const snapshotScope = snapshot.scopes[key];
+    assert.ok(sharedScope);
+    assert.ok(snapshotScope);
+    assert.notEqual(snapshot, shared);
+    assert.notEqual(snapshot.scopes, shared.scopes);
+    assert.notEqual(snapshotScope, sharedScope);
+    assert.notEqual(snapshotScope.failures, sharedScope.failures);
+    assert.equal(Object.isFrozen(shared), false);
+    assert.equal(Object.isFrozen(sharedScope.failures), false);
+
+    sharedScope.failures.push(2);
+    assert.deepEqual(snapshotScope.failures, [1]);
+    assert.ok(Object.isFrozen(snapshotScope.failures));
+  });
+
   it("reads a detached latest snapshot without writing and fails admission after sidecar deletion", async () => {
     const directory = tempDirectory();
     const path = join(directory, "state.json");

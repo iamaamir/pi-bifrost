@@ -190,13 +190,11 @@ function safeArray(value: unknown): unknown[] | undefined {
     if (Object.getPrototypeOf(value) !== Array.prototype) return undefined;
     const lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length");
     if (!lengthDescriptor || !("value" in lengthDescriptor) || !safeInteger(lengthDescriptor.value)) return undefined;
-    const result: unknown[] = [];
     for (let index = 0; index < lengthDescriptor.value; index += 1) {
       const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
       if (!descriptor || !("value" in descriptor)) return undefined;
-      result.push(descriptor.value);
     }
-    return result;
+    return value;
   } catch {
     return undefined;
   }

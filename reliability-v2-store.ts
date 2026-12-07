@@ -169,17 +169,15 @@ function sameIdentity(left: FileIdentity, right: FileIdentity): boolean {
 }
 
 function readBoundedBytes(fd: number, maxBytes: number, kind: "state" | "lock"): Buffer {
-  const chunks: Buffer[] = [];
+  const output = Buffer.allocUnsafe(maxBytes + 1);
   let total = 0;
-  while (total <= maxBytes) {
-    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1 - total));
-    const count = fs.readSync(fd, chunk, 0, chunk.length, null);
+  while (total < output.length) {
+    const count = fs.readSync(fd, output, total, output.length - total, null);
     if (count === 0) break;
-    chunks.push(chunk.subarray(0, count));
     total += count;
   }
   if (total > maxBytes) throw new ReliabilityV2StoreError(kind === "state" ? "corrupt_state" : "invalid_lock", "Reliability v2 file exceeds its size limit");
-  return Buffer.concat(chunks, total);
+  return output.subarray(0, total);
 }
 
 function targetStat(path: string, kind: "state" | "lock" = "state"): fs.Stats | undefined {
@@ -499,8 +497,8 @@ function safeDataArray(value: unknown, validItem: (item: unknown) => boolean): u
   }
 }
 
-function immutableStateCopy(state: ReliabilityV2State): Readonly<ReliabilityV2State> {
-  const copy = structuredClone(state);
+function immutableStateCopy(state: ReliabilityV2State, clone = true): Readonly<ReliabilityV2State> {
+  const copy = clone ? structuredClone(state) : state;
   const seen = new WeakSet<object>();
   const freeze = (value: unknown): void => {
     if (typeof value !== "object" || value === null || seen.has(value)) return;
@@ -546,7 +544,8 @@ export class ReliabilityV2Store {
 
   /** Read the latest validated sidecar without locking, writing, or reserving admission. */
   readSnapshot(): Readonly<ReliabilityV2State> {
-    return immutableStateCopy(this.loadState());
+    // `defaultReadState` returns exclusively owned JSON; custom readers require cloning.
+    return immutableStateCopy(this.loadState(), this.io.readState !== DEFAULT_IO.readState);
   }
 
   async admit(requestValue: Omit<ReliabilityV2Admission, "now">): Promise<ReliabilityV2Result> {
