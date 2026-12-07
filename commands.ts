@@ -10,6 +10,32 @@ import {
   type CommandSpec,
 } from "./modules/commands/catalog.ts";
 export { BIFROST_COMMAND_OPTIONS, getBifrostCommandCompletions } from "./modules/commands/catalog.ts";
+import {
+  BIFROST_JSON_PREFIX,
+  buildPreviewFailure,
+  buildPreviewReport,
+  buildTracePreview,
+  emitPreviewReport,
+  parsePreviewArgs,
+  renderPreviewFailureReport,
+  renderPreviewReport,
+  renderTracePreview,
+} from "./ui/preview-report.ts";
+export {
+  BIFROST_JSON_PREFIX,
+  buildPreviewFailure,
+  buildPreviewReport,
+  buildTracePreview,
+  parsePreviewArgs,
+  renderPreviewFailureReport,
+  renderPreviewReport,
+  renderTracePreview,
+  serializePreviewReport,
+  type BifrostPreviewFailure,
+  type BifrostPreviewReport,
+  type BifrostPreviewSuccess,
+  type BifrostTracePreview,
+} from "./ui/preview-report.ts";
 import { stripConfigMetadata } from "./config-schema.ts";
 import { log as logNotice } from "./ui/notice.ts";
 import {
@@ -90,8 +116,6 @@ import {
   buildRouteDecisionSummary,
   type ClassificationPipeline,
   type ClassificationResult,
-  type ClassificationSource,
-  type ClassifierAttemptSummary,
   type RouteDecisionSummary,
 } from "./classification-pipeline.ts";
 import { setupDebug, debug, debugLogInfo, debugMeasure } from "./debug.ts";
@@ -2890,367 +2914,10 @@ async function handleBenchmark(
   await uiResult(ctx, "Bifrost benchmark", lines);
 }
 
-// ── Preview report ──────────────────────────────────────────
+// ── Preview report ─────────────────────────────────────────
 
-/**
- * Machine-readable shape of one `/bifrost preview` decision. Every field is a
- * primitive so the report survives `JSON.stringify` on a single line. Optional
- * keys are omitted rather than set to null, so a consumer can test for the
- * absence of a backend, model, confidence, or fallback reason.
- *
- * `ok` discriminates the outcome: `true` carries a routing decision, `false`
- * carries the reason no decision was made. Both halves keep `prompt`, so a
- * caller can always say which prompt it asked about. `--json` emits exactly one
- * of these lines on every path, so a consumer never has to infer the outcome
- * from a missing line.
- *
- * `selected` and `selectedTier` are omitted when nothing resolved. A `"none"`
- * string would be ambiguous: it is also a legal tier name, so it could mean
- * "nothing selected" or "selected inside a tier named none". The text view
- * substitutes the `"none"` placeholder itself, so the rendered output is
- * unchanged.
- *
- * This is a projection of what `resolveTierDisplay` already computes. It carries
- * no stage timings or structured candidate records. The opt-in `--trace` path
- * uses the separate RouteDecisionSummary type (ADR 0007).
- */
-export type BifrostPreviewReport = BifrostPreviewSuccess | BifrostPreviewFailure;
-
-/** A routing decision was made for the prompt. */
-export type BifrostPreviewSuccess = {
-  readonly ok: true;
-  readonly prompt: string;
-  readonly source: ClassificationSource | "fallback";
-  readonly backend?: string;
-  readonly model?: string;
-  readonly confidence?: number;
-  readonly classifierAttempt?: ClassifierAttemptSummary;
-  readonly tier: string;
-  readonly strategy: string;
-  readonly selectedTier?: string;
-  readonly fallbackReason?: string;
-  readonly requestedCandidates: string[];
-  readonly fallbackCandidates: string[];
-  /** Present when the sign-in check is configured but unresolved in this session. */
-  readonly signInNote?: string;
-  readonly defaultTier?: string;
-  readonly selected?: string;
-  readonly fallbackBoundary?: "explicit";
-  readonly attemptedTiers?: Array<{
-    readonly tier: string;
-    readonly strategy: string;
-    readonly candidates: string[];
-  }>;
-};
-
-/** No routing decision was made, so no accepted routing decision is reported. Diagnostic classifier-attempt detail may still be present for unclassified outcomes. */
-export type BifrostPreviewFailure = {
-  readonly ok: false;
-  readonly prompt: string;
-  readonly error: "usage" | "unclassified" | "config_invalid";
-  readonly classifierAttempt?: ClassifierAttemptSummary;
-};
-
-/** Marker prefix for machine-readable command output, so a caller can find the line without guessing. */
-export const BIFROST_JSON_PREFIX = "[bifrost-json] ";
-
-/**
- * Split leading preview flags from the prompt. Each supported flag is consumed
- * at most once; a duplicate flag remains prompt text for compatibility.
- *
- * Precondition: `args` is the full argument string including the subcommand
- * word, and `sub` is that word. `sub` is a parameter rather than a hardcoded
- * slice so the precondition is visible at every call site and the truncation can
- * never exceed what the caller actually passed. `args` is sliced by
- * `sub.length`, so a caller that claims a prefix the args do not have silently
- * loses that many leading characters; pass the real subcommand, or pass `""` to
- * parse a bare prompt with nothing removed.
- */
-export function parsePreviewArgs(
-  args: string,
-  sub: string,
-): { prompt: string; json: boolean; trace?: true; offline?: true } {
-  let rest = args.slice(sub.length).trim();
-  let json = false;
-  let trace = false;
-  let offline = false;
-  while (rest.startsWith("--json") || rest.startsWith("--trace") || rest.startsWith("--offline")) {
-    const flag = /^(--json|--trace|--offline)(?=\s|$)/.exec(rest)?.[1];
-    if (!flag) break;
-    if (
-      (flag === "--json" && json) ||
-      (flag === "--trace" && trace) ||
-      (flag === "--offline" && offline)
-    )
-      break;
-    json ||= flag === "--json";
-    trace ||= flag === "--trace";
-    offline ||= flag === "--offline";
-    rest = rest.slice(flag.length).trimStart();
-  }
-  const parsed = { prompt: rest.trim(), json };
-  return {
-    ...parsed,
-    ...(trace ? { trace: true as const } : {}),
-    ...(offline ? { offline: true as const } : {}),
-  };
-}
-
-/** Build the failure half of the report. Pure: no classification, no display, no side effects. */
-export function buildPreviewFailure(
-  prompt: string,
-  error: BifrostPreviewFailure["error"],
-  classifierAttempt?: ClassifierAttemptSummary,
-): BifrostPreviewFailure {
-  return { ok: false, prompt, error, ...(classifierAttempt ? { classifierAttempt } : {}) };
-}
-
-export function buildPreviewReport(input: {
-  prompt: string;
-  classification: Exclude<ClassificationResult, { kind: "unclassified" }>;
-  display: BifrostTierDisplay;
-}): BifrostPreviewSuccess {
-  const { prompt, classification, display } = input;
-  const judgment = classification.kind === "classified" ? classification.judgment : undefined;
-  const attempt = classification.classifierAttempt;
-
-  return {
-    ok: true,
-    prompt,
-    source: classification.kind === "classified" ? classification.source : "fallback",
-    ...(judgment ? { backend: judgment.backend } : {}),
-    ...(judgment?.model !== undefined ? { model: judgment.model } : {}),
-    ...(judgment?.confidence !== undefined ? { confidence: judgment.confidence } : {}),
-    ...(attempt ? { classifierAttempt: attempt } : {}),
-    tier: classification.tier,
-    strategy: display.strategy,
-    // An unresolved selection arrives as an absent value, so omitting the key is
-    // a true absence signal. A selection that resolved into a tier named "none"
-    // keeps its key and reports the string.
-    ...(display.selectedTier !== undefined ? { selectedTier: display.selectedTier } : {}),
-    ...(display.fallbackReason !== undefined ? { fallbackReason: display.fallbackReason } : {}),
-    requestedCandidates: display.requestedCandidateLines,
-    fallbackCandidates: display.fallbackCandidateLines,
-    ...(display.signInNote !== undefined ? { signInNote: display.signInNote } : {}),
-    ...(display.defaultTier !== undefined ? { defaultTier: display.defaultTier } : {}),
-    ...(display.selected !== undefined ? { selected: display.selected } : {}),
-    ...(display.explicitBoundary
-      ? {
-          fallbackBoundary: "explicit" as const,
-          attemptedTiers: display.attemptedTiers ?? [],
-        }
-      : {}),
-  };
-}
-
-export function serializePreviewReport(report: BifrostPreviewReport): string {
-  return JSON.stringify(report);
-}
-
-export type BifrostTracePreview = RouteDecisionSummary & {
-  readonly classifierDisclosure: {
-    readonly enabled: boolean;
-    readonly configuredClassifierMayReceivePrompt: boolean;
-  };
-};
-
-export function buildTracePreview(
-  summary: RouteDecisionSummary,
-  classifierEnabled: boolean,
-): BifrostTracePreview {
-  return {
-    ...summary,
-    classifierDisclosure: {
-      enabled: classifierEnabled,
-      configuredClassifierMayReceivePrompt: classifierEnabled,
-    },
-  };
-}
-
-/**
- * The attempt line is diagnostic detail, not a second judgment. Print it only
- * when it says something the accepted classification does not already state: a
- * non-success outcome, a non-default fallback, another backend, or a different
- * model or confidence. An accepted attempt that simply repeats the
- * `classifier:` lines verbatim is dropped, so preview and trace agree.
- */
-function shouldRenderClassifierAttempt(
-  attempt: ClassifierAttemptSummary,
-  accepted:
-    | { readonly backend?: string; readonly model?: string; readonly confidence?: number }
-    | undefined,
-): boolean {
-  if (attempt.outcome !== "success" || attempt.fallbackKind !== "none") return true;
-  if (accepted === undefined || accepted.backend !== attempt.backend) return true;
-  if (attempt.model !== undefined && attempt.model !== accepted.model) return true;
-  return attempt.confidence !== undefined && attempt.confidence !== accepted.confidence;
-}
-
-/** The attempt block, built once so a new field cannot drift between views. */
-function classifierAttemptLines(attempt: ClassifierAttemptSummary): string[] {
-  return [
-    `classifier attempt: ${attempt.backend} (${attempt.outcome}, fallback=${attempt.fallbackKind})`,
-    ...(attempt.tier !== undefined ? [`classifier attempt tier: ${attempt.tier}`] : []),
-    ...(attempt.model !== undefined ? [`classifier attempt model: ${attempt.model}`] : []),
-    ...(attempt.confidence !== undefined
-      ? [`classifier attempt confidence: ${attempt.confidence}`]
-      : []),
-  ];
-}
-
-function dimoutTraceLine(dimout: NonNullable<RouteDecisionSummary["dimout"]>): string {
-  if (dimout.status === "neutral") return `Dimout: not applied (${dimout.reason.replaceAll("_", " ")})`;
-  const count = dimout.alternativeCount ?? 0;
-  const alternatives = `${count} eligible alternative${count === 1 ? "" : "s"}`;
-  return dimout.status === "would_prefer"
-    ? `Dimout: pressure reached; ${alternatives}; observe leaves selection unchanged`
-    : `Dimout: pressure reached; selection pool limited to ${alternatives}`;
-}
-
-export function renderTracePreview(trace: BifrostTracePreview): string[] {
-  const lines = [
-    "--- route trace v1 ---",
-    `outcome: ${trace.outcome}`,
-    ...(trace.error ? [`error: ${trace.error}`] : []),
-    `classification: ${trace.classification.source}${trace.classification.tier ? ` → ${trace.classification.tier}` : ""}`,
-    `classifier disclosure: ${
-      trace.classifierDisclosure.enabled
-        ? "enabled; the configured classifier may receive the preview prompt"
-        : "disabled; preview prompt is not sent to a classifier"
-    }`,
-  ];
-  if (trace.dimout) lines.push(dimoutTraceLine(trace.dimout));
-  if (trace.classification.classifier) {
-    lines.push(`classifier: ${trace.classification.classifier.backend}`);
-    if (trace.classification.classifier.model !== undefined)
-      lines.push(`classifier model: ${trace.classification.classifier.model}`);
-    if (trace.classification.classifier.confidence !== undefined)
-      lines.push(`classifier confidence: ${trace.classification.classifier.confidence}`);
-  }
-  const traceAttempt = trace.classifierAttempt;
-  if (
-    traceAttempt &&
-    shouldRenderClassifierAttempt(traceAttempt, trace.classification.classifier)
-  ) {
-    lines.push(...classifierAttemptLines(traceAttempt));
-  }
-  const renderPool = (
-    label: string,
-    pool: RouteDecisionSummary["requested"] | RouteDecisionSummary["fallback"],
-  ) => {
-    if (!pool) return;
-    lines.push(`${label}: ${pool.tier} (${pool.strategy})`);
-    for (const candidate of pool.candidates) {
-      const evidence = candidate.exclusionEvidence
-        ?.map(({ code, source }) => `${code} from ${source}`)
-        .join(", ");
-      lines.push(
-        `  ${candidate.status}: ${candidate.model}${candidate.exclusion ? ` (${candidate.exclusion})` : ""}${evidence ? `; evidence: ${evidence}` : ""}`,
-      );
-    }
-    for (const entry of pool.unresolvedPatterns ?? []) {
-      const evidence = entry.exclusionEvidence
-        .map(({ code, source }) => `${code} from ${source}`)
-        .join(", ");
-      lines.push(`  excluded: ${entry.pattern} (${entry.exclusion}); evidence: ${evidence}`);
-    }
-  };
-  if (trace.explicitBoundary && trace.attempted) {
-    lines.push("fallback boundary: explicit");
-    trace.attempted.forEach((pool, index) => renderPool(`attempt ${index + 1}`, pool));
-  } else {
-    renderPool("requested", trace.requested);
-    renderPool("fallback", trace.fallback);
-  }
-  if (trace.fallbackReason) lines.push(`fallback reason: ${trace.fallbackReason}`);
-  if (trace.affinity) {
-    lines.push(
-      `affinity: ${trace.affinity.mode} (${trace.affinity.status}; source=${trace.affinity.modeSource ?? "config"}; selection=${trace.affinity.selection})`,
-    );
-    if (trace.affinity.status !== "not_applicable" && trace.affinity.anchor) {
-      lines.push(
-        `  anchor: ${trace.affinity.anchor.modelKey} at ${formatDiagnosticTimestamp(trace.affinity.anchor.lastSuccessfulDispatchAt)}`,
-      );
-    }
-    if (trace.affinity.strategyWinner)
-      lines.push(`  strategy winner: ${trace.affinity.strategyWinner}`);
-    if (trace.affinity.selectedModel)
-      lines.push(`  selected model: ${trace.affinity.selectedModel}`);
-    if (trace.affinity.selectedTier) lines.push(`  selected tier: ${trace.affinity.selectedTier}`);
-  }
-  if (trace.selectedStrategy) lines.push(`selected strategy: ${trace.selectedStrategy}`);
-  lines.push(`selected: ${trace.selected ? `${trace.selectedTier} → ${trace.selected}` : "none"}`);
-  lines.push("----------------------");
-  return lines;
-}
-
-export function renderPreviewReport(report: BifrostPreviewSuccess): string[] {
-  const attempt = report.classifierAttempt;
-  const showAttempt =
-    attempt !== undefined &&
-    shouldRenderClassifierAttempt(attempt, {
-      backend: report.backend,
-      model: report.model,
-      confidence: report.confidence,
-    });
-
-  return [
-    "--- preview ---",
-    `prompt:    ${report.prompt}`,
-    `source:    ${report.source}`,
-    // The JSON report omits absent fields; the human view keeps the historical
-    // "none" / "n/a" placeholders so the TUI output does not change.
-    ...(report.backend
-      ? [
-          `backend:   ${report.backend}`,
-          `model:     ${report.model ?? "none"}`,
-          `confidence:${report.confidence === undefined ? " n/a" : ` ${report.confidence}`}`,
-        ]
-      : []),
-    ...(showAttempt && attempt ? classifierAttemptLines(attempt) : []),
-    `tier:      ${report.tier}`,
-    `strategy:  ${report.strategy}`,
-    `selected tier: ${report.selectedTier ?? PREVIEW_NONE}`,
-    ...(report.fallbackReason ? [`fallback:  ${report.fallbackReason}`] : []),
-    ...(report.signInNote ? [`sign-in:  ${report.signInNote}`] : []),
-    `requested candidates (${report.tier}):`,
-    ...report.requestedCandidates,
-    ...(report.fallbackCandidates.length > 0 &&
-    report.defaultTier &&
-    report.defaultTier !== report.tier
-      ? [`fallback candidates (${report.defaultTier}):`, ...report.fallbackCandidates]
-      : []),
-    ...(report.fallbackBoundary === "explicit"
-      ? [
-          "fallback boundary: explicit",
-          ...(report.attemptedTiers ?? []).flatMap((attemptedTier, index) => [
-            `attempt ${index + 1} (${attemptedTier.tier}, ${attemptedTier.strategy}):`,
-            ...attemptedTier.candidates.map((candidate) => `  ${candidate}`),
-          ]),
-        ]
-      : []),
-    `selected:  ${report.selected ?? PREVIEW_NONE}`,
-    "---------------",
-  ];
-}
-
-function renderPreviewFailureReport(report: BifrostPreviewFailure): string[] {
-  const attempt = report.classifierAttempt;
-  return [
-    "--- preview ---",
-    `prompt:    ${report.prompt}`,
-    "source:    unclassified",
-    ...(attempt ? classifierAttemptLines(attempt) : []),
-    `result:    ${report.error}`,
-    "selected:  none",
-    "---------------",
-  ];
-}
-
-/** Write the one machine-readable line for a preview, successful or not. */
-function emitPreviewReport(report: BifrostPreviewReport): void {
-  console.error(`${BIFROST_JSON_PREFIX}${serializePreviewReport(report)}`);
-}
+// The machine-readable preview report types, builders and renderers live in
+// ui/preview-report.ts; this adapter keeps classification and emission.
 
 function hasInvalidRoutingConfig(
   state: Pick<
