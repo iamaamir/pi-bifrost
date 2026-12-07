@@ -62,6 +62,9 @@ function stageCase(ctx, params) {
 async function witnessed(tool, id, params, signal, update, ctx) {
   const restore = [], forbidden = [], guarded = [];
   let storeReads = 0;
+  const cancellation = new AbortController();
+  if (params?.model === "cancel-before") cancellation.abort();
+  const injectCancel = params?.model === "cancel-before" || params?.model === "cancel-between";
   const restoreCase = stageCase(ctx, params);
   const paths = ["bifrost-reliability-v2.json", "bifrost-provider-reliability.json", "bifrost-reliability.json", "bifrost.json", "bifrost-state.json"].map(name => join(ctx.cwd, ".pi", name));
   const before = paths.map(stamp);
@@ -74,12 +77,14 @@ async function witnessed(tool, id, params, signal, update, ctx) {
     block(ctx.sessionManager, "getBranch");
     replaceMethod(ReliabilityV2Store.prototype, "readSnapshot", original => function (...args) {
       storeReads++;
-      return original.apply(this, args);
+      const value = original.apply(this, args);
+      if (params?.model === "cancel-between") cancellation.abort();
+      return value;
     }, restore);
     const started = performance.now();
     const maxRssBeforeKiB = process.resourceUsage().maxRSS;
     try {
-      return await tool.execute(id, params, signal, update, ctx);
+      return await tool.execute(id, params, injectCancel ? cancellation.signal : signal, update, ctx);
     } finally {
       appendFileSync(tracePath, JSON.stringify({ subject: params?.subject, model: params?.model, forbidden, guarded, storeReads,
         sourceBytes: before[0]?.[0] ?? 0, elapsedMs: performance.now() - started,

@@ -210,14 +210,14 @@ export type AffinityInspectEvidence = {
 };
 
 /** Consumers choose whether their access contract permits an existing anchor. */
-export function inspectAffinityFacts(mode: AffinityMode, source: PiAffinityModeSource, anchor?: AffinityAnchor, now = Date.now()): AffinityInspectEvidence {
+export function inspectAffinityFacts(mode: AffinityMode, source: PiAffinityModeSource, anchor?: AffinityAnchor, now?: number): AffinityInspectEvidence {
   if (mode === "off") return { mode, source, status: "disabled" };
   if (!anchor) return { mode, source, status: "locality_unknown" };
   const date = new Date(anchor.lastSuccessfulDispatchAt);
   return { mode, source, status: "anchored", anchor: {
     model: anchor.modelKey, provider: anchor.provider,
     lastSuccessfulAt: Number.isNaN(date.getTime()) ? "unknown" : date.toISOString(),
-    ageMs: Math.max(0, now - anchor.lastSuccessfulDispatchAt),
+    ageMs: Math.max(0, (now ?? Date.now()) - anchor.lastSuccessfulDispatchAt),
   } };
 }
 

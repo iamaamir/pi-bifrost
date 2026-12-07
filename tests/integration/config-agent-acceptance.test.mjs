@@ -513,10 +513,10 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
     const start = requests.length;
     try {
       diagnosticReports = [];
-      diagnosticCalls = ["near-limit", "missing", "corrupt", "oversize"].map(model => ({ subject: "reliability", provider: "fake", model }));
+      diagnosticCalls = ["near-limit", "missing", "corrupt", "oversize", "cancel-before", "cancel-between"].map(model => ({ subject: "reliability", provider: "fake", model }));
       diagnosticCalls.push({ subject: "reliability" }, { subject: "summary" });
       await rpc.userTurn("inspect reliability e2e-diagnostics-marker");
-      assert.equal(diagnosticReports.length, 6);
+      assert.equal(diagnosticReports.length, 8);
       const good = diagnosticReports[0].evidence.find(entry => entry.source === "model_v2");
       assert.equal(good.status, "available");
       assert.equal(good.facts.paused, true, "a paused valid V2 model must not become healthy");
@@ -530,13 +530,16 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
         assert.equal(provider.facts.revision, 11);
         assert.ok(!report.evidence.some(entry => entry.source === "model_v1"));
       }
-      assert.match(diagnosticReports[4].error, /Invalid diagnostic subject or selectors/);
-      assert.equal(diagnosticReports[5].subject, "summary");
-      assert.equal(requests.length - start, 7);
+      for (const report of diagnosticReports.slice(4, 6)) {
+        assert.deepEqual(report.evidence, [{ source: "request", status: "unavailable", reason: "cancelled" }]);
+      }
+      assert.match(diagnosticReports[6].error, /Invalid diagnostic subject or selectors/);
+      assert.equal(diagnosticReports[7].subject, "summary");
+      assert.equal(requests.length - start, 9);
       const trace = witness.read();
-      assert.equal(trace.length, 6);
+      assert.equal(trace.length, 8);
       assert.ok(trace.every(entry => entry.forbidden.length === 0 && entry.unchanged));
-      assert.deepEqual(trace.map(entry => entry.storeReads), [2, 2, 2, 2, 0, 0]);
+      assert.deepEqual(trace.map(entry => entry.storeReads), [2, 2, 2, 2, 0, 1, 0, 0]);
       assert.ok(trace[0].sourceBytes > 31 * 1024 * 1024 && trace[0].sourceBytes <= 32 * 1024 * 1024);
       assert.ok(trace[0].elapsedMs >= 0 && trace[0].maxRssAfterKiB >= trace[0].maxRssBeforeKiB);
       assert.equal((await rpc.close()).violations, "");

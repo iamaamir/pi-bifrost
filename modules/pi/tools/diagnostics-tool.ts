@@ -70,13 +70,18 @@ function providerAfterV2Failure(state: DiagnosticState, provider: string, now: n
   return providerCircuit(state, provider, now);
 }
 
+function modelV2Circuit(snapshot: Parameters<typeof modelV2Evidence>[0], key: string, now: number): Evidence {
+  try { return modelV2Evidence(snapshot, key, now); }
+  catch { return unavailable("model_v2"); }
+}
+
 function v2Circuits(state: DiagnosticState, provider: string, model: string, now: number, signal?: AbortSignal): Evidence[] {
   const store = state.reliabilityV2Store;
   if (!store || state.reliabilityV2ConfigValid === false) return [unavailable("model_v2"), providerAfterV2Failure(state, provider, now, signal)];
   let snapshot;
   try { snapshot = store.readSnapshot(); }
   catch { return [unavailable("model_v2"), providerAfterV2Failure(state, provider, now, signal)]; }
-  const evidence = [modelV2Evidence(snapshot, provider + "/" + model, now)];
+  const evidence = [modelV2Circuit(snapshot, provider + "/" + model, now)];
   if (signal?.aborted) return evidence;
   const providerStore = state.providerCooldownStore?.store;
   if (providerStore === store) return [...evidence, sharedProviderEvidence(state, provider, now, snapshot)];
