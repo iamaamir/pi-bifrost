@@ -30,17 +30,40 @@ function admittedEconomics(policy: ReservePolicy, snapshot: EconomicSnapshot, di
     snapshot.signals.every(signal => signal.windows.length <= 32) && (policy.sourceOrder?.[scopeRef]?.length ?? 0) <= 256;
 }
 
+interface ReserveEvidence {
+  readonly sources: readonly { readonly freshness: string }[];
+  readonly diagnostics: readonly { readonly code: string }[];
+}
+
+function sourceReason(source: { readonly freshness: string } | undefined): string | undefined {
+  if (!source) return undefined;
+  if (source.freshness === "missing") return "missing_fact";
+  if (source.freshness === "expired") return "stale_fact";
+  if (source.freshness === "future") return "invalid_fact";
+  return source.freshness;
+}
+
+function reserveReason(reserve: ReserveEvidence): string {
+  const source = reserve.sources.find(source => source.freshness === "current") ?? reserve.sources[0];
+  return reserve.diagnostics[0]?.code ?? sourceReason(source) ?? "missing_fact";
+}
+
 /**
  * Status for the legacy economics section, owned by the Dimout projection.
+ * @param reserve Reserve sources + diagnostics shown in the section when Dimout rules are unavailable.
  * @public
  */
-export function economicsSectionEvidence(mode: string, dimout: { readonly enabled: boolean; readonly rules?: readonly { readonly state: string; readonly reason: string }[] } | undefined): Evidence {
+export function economicsSectionEvidence(
+  mode: string,
+  dimout: { readonly enabled: boolean; readonly rules?: readonly { readonly state: string; readonly reason: string }[] } | undefined,
+  reserve: ReserveEvidence = { sources: [], diagnostics: [] },
+): Evidence {
   if (mode === "invalid") return unavailable("economics", "invalid_policy");
   if (mode === "off") return { source: "economics", status: "disabled", facts: { state: "disabled" } };
   const rules = dimout?.enabled ? dimout.rules ?? [] : [];
   const state = rules[0]?.state ?? "missing_fact";
   const status = rules.some(rule => rule.state === "pressure" || rule.state === "healthy") ? "available" : "partial";
-  const reason = rules[0]?.reason ?? "missing_fact";
+  const reason = rules[0]?.reason ?? reserveReason(reserve);
   return { source: "economics", status,
     ...(identifier(reason) ? { reason } : { reason: "invalid_fact" }),
     facts: { state: identifier(state) ? state : "invalid_fact" } };

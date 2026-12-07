@@ -223,6 +223,48 @@ describe("experimental reliability v2 file transactions", () => {
     assert.ok(reader.readSnapshot());
   });
 
+  it("rejects non-enumerable shadowed array methods", () => {
+    const directory = tempDirectory();
+    const shared = emptyReliabilityV2State();
+    const key = modelScopeKey("fake/agent");
+    shared.scopes[key] = { generation: 1, failures: [1] };
+    const scope = shared.scopes[key];
+    assert.ok(scope);
+    Object.defineProperty(scope.failures, "every", {
+      value: undefined,
+      enumerable: false,
+      configurable: true,
+    });
+    const reader = new ReliabilityV2Store({ path: join(directory, "state.json"), config, io: { readState: () => shared } });
+
+    assert.throws(
+      () => reader.readSnapshot(),
+      (error: unknown) => error instanceof ReliabilityV2StoreError && error.code === "corrupt_state",
+    );
+  });
+
+  it("rejects non-enumerable shadowed array accessors without invoking them", () => {
+    const directory = tempDirectory();
+    const shared = emptyReliabilityV2State();
+    const key = modelScopeKey("fake/agent");
+    shared.scopes[key] = { generation: 1, failures: [1] };
+    const scope = shared.scopes[key];
+    assert.ok(scope);
+    let calls = 0;
+    Object.defineProperty(scope.failures, "every", {
+      enumerable: false,
+      configurable: true,
+      get() { calls += 1; throw new Error("must not read every"); },
+    });
+    const reader = new ReliabilityV2Store({ path: join(directory, "state.json"), config, io: { readState: () => shared } });
+
+    assert.throws(
+      () => reader.readSnapshot(),
+      (error: unknown) => error instanceof ReliabilityV2StoreError && error.code === "corrupt_state",
+    );
+    assert.equal(calls, 0);
+  });
+
   it("rejects extra enumerable array properties without invoking accessors", () => {
     const directory = tempDirectory();
     const shared = emptyReliabilityV2State();

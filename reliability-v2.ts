@@ -194,6 +194,8 @@ function safeArray(value: unknown): unknown[] | undefined {
       const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
       if (!descriptor || !("value" in descriptor)) return undefined;
     }
+    // for…in misses non-enumerable shadowing; reject caller-owned overrides.
+    if (Object.hasOwn(value, "every")) return undefined;
     for (const key in value) {
       if (!Object.hasOwn(value, key)) continue;
       const index = Number(key);

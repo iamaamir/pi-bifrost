@@ -239,7 +239,7 @@ export function diagnosticsRow(report: InspectReport): ExpandableRow {
                   ),
                 ],
               },
-              evidence: economicsSectionEvidence(report.economics.mode, report.economics.dimout),
+              evidence: economicsSectionEvidence(report.economics.mode, report.economics.dimout, report.economics),
               domainState: report.economics.dimout?.enabled ? report.economics.dimout.mode : report.economics.mode,
               observedAt: report.observedAt,
             }),
