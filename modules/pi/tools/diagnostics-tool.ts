@@ -30,7 +30,8 @@ function exclusion(state: DiagnosticState, ctx: ExtensionContext, provider: stri
 }
 
 function classifier(state: DiagnosticState, ctx: ExtensionContext, peeks: Peeks): Evidence {
-  return currentClassifierEvidence(peeks.classifierSession(ctx), ctx.sessionManager.getSessionId(),
+  const session = peeks.classifierSession(ctx);
+  return currentClassifierEvidence(session, session ? ctx.sessionManager.getSessionId() : undefined,
     state.configGeneration, state.config.classifier?.enabled !== false,
     state.legacyClassifierEnabled, state.classifierRuntimeStateIssue);
 }

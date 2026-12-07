@@ -14,7 +14,9 @@ function validSelectors(raw: Record<string, unknown>, subject: Subject): boolean
 export function parseRequest(value: unknown): Request | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
-  if (Object.keys(raw).some(key => !["subject", "provider", "model", "tier"].includes(key))) return undefined;
+  for (const key in raw) {
+    if (Object.hasOwn(raw, key) && !["subject", "provider", "model", "tier"].includes(key)) return undefined;
+  }
   const subject = raw.subject === undefined ? "summary" : raw.subject;
   if (!subjects.includes(subject as Subject) || !validSelectors(raw, subject as Subject)) return undefined;
   return { subject: subject as Subject, provider: raw.provider as string | undefined,

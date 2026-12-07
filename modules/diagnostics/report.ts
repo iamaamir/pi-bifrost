@@ -32,20 +32,23 @@ export function diagnosticReport<Scope extends Readonly<Record<string, string | 
     generation: generation !== undefined && validTime(generation) ? generation : undefined };
   if (!scope) return { ...report, evidence: [unavailable("report", "scope_limit")] };
   if (evidence.length > 32) return { ...report, evidence: [unavailable("report", "record_limit")] };
-  if (!evidence.every(validEvidence)) return { ...report, evidence: [unavailable("report", "output_limit")] };
-  const result = { ...report, evidence: evidence.map(projectEvidence) };
-  if (new TextEncoder().encode(JSON.stringify(result)).byteLength > 16_384) return { ...report, evidence: [unavailable("report", "output_limit")] };
-  return result;
+  const projected = boundedEvidence(evidence, JSON.stringify({ ...report, evidence: [] }).length);
+  return { ...report, evidence: projected ?? [unavailable("report", "output_limit")] };
 }
 
 function validEvidence(entry: Evidence): boolean {
   if (!identifier(entry.source) || !statuses.includes(entry.status)) return false;
   if (entry.reason !== undefined && !identifier(entry.reason)) return false;
   if (entry.sourceObservedAt !== undefined && !validTime(entry.sourceObservedAt)) return false;
+  return validFacts(entry.facts);
+}
+
+function validFacts(facts: Evidence["facts"]): boolean {
+  if (!facts) return true;
   let count = 0;
-  for (const key in entry.facts) {
-    if (!Object.hasOwn(entry.facts!, key)) continue;
-    if (++count > 32 || !identifier(key) || !validFact(entry.facts![key]!)) return false;
+  for (const key in facts) {
+    if (!Object.hasOwn(facts, key)) continue;
+    if (++count > 32 || !identifier(key) || !validFact(facts[key]!)) return false;
   }
   return true;
 }
@@ -57,4 +60,17 @@ function projectEvidence(entry: Evidence): Evidence {
 
 function validFact(value: Fact): boolean {
   return typeof value === "string" ? identifier(value) : typeof value === "boolean" || Number.isFinite(value);
+}
+
+/** All admitted strings are ASCII identifiers, so JSON length equals UTF-8 bytes. */
+function boundedEvidence(evidence: readonly Evidence[], bytes: number): Evidence[] | undefined {
+  const result: Evidence[] = [];
+  for (const entry of evidence) {
+    if (!validEvidence(entry)) return undefined;
+    const projected = projectEvidence(entry);
+    bytes += JSON.stringify(projected).length + (result.length ? 1 : 0);
+    if (bytes > 16_384) return undefined;
+    result.push(projected);
+  }
+  return result;
 }
