@@ -120,6 +120,36 @@ test("V2 source failure never becomes V1 healthy", async () => {
   assert.doesNotMatch(content.text, /PRIVATE_V2_READ_FAILURE/u);
 });
 
+test("reliability disabled preserves current cached sign-in exclusion without reliability reads", async () => {
+  let modelReads = 0;
+  let providerReads = 0;
+  let providerV2Reads = 0;
+  const state = {
+    enabled: true,
+    pinned: false,
+    configGeneration: 1,
+    config: { reliability: { enabled: false }, signInEligibility: "exclude" },
+    reliabilityStore: { getState: () => { modelReads++; return emptyReliabilityState(); } },
+    providerCooldownStore: { store: { readSnapshot: () => { providerReads++; return {}; } } },
+    reliabilityV2Store: { readSnapshot: () => { providerV2Reads++; return {}; } },
+  } as unknown as DiagnosticState;
+  const tool = createDiagnosticsTool(state, {
+    ...peeks,
+    signInEntry: () => ({ at: Date.now() - 1, generation: 1, excluded: new Set(["fake"]) }),
+  });
+  const result = await tool.execute("diagnostic", { subject: "reliability", provider: "fake", model: "demo" }, undefined, undefined, {} as never);
+  const content = result.content[0] as { readonly type: "text"; readonly text: string };
+  const report = JSON.parse(content.text) as { evidence: { source: string; status: string; facts?: { excluded?: boolean } }[] };
+  const source = (name: string) => report.evidence.find((entry) => entry.source === name);
+
+  assert.equal(source("cached_sign_in")?.status, "available");
+  assert.equal(source("cached_sign_in")?.facts?.excluded, true);
+  assert.equal(source("reliability")?.status, "disabled");
+  assert.equal(modelReads, 0);
+  assert.equal(providerReads, 0);
+  assert.equal(providerV2Reads, 0);
+});
+
 test("failed cached exclusion reads do not suppress independent reliability evidence", async () => {
   const providerSnapshot = { version: 2, revision: 11, scopes: {}, dispatches: {}, settledOutcomes: {} };
   const state = {

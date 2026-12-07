@@ -82,4 +82,17 @@ describe("diagnostic fault-control matrix", { concurrency: 1, timeout: 180_000 }
     });
     console.error("E06 incompatible-projection fault proof", JSON.stringify(result));
   });
+
+  it("reliability-disabled cached exclusion cannot be short-circuited", async () => {
+    const result = await prove({
+      testFile: "tests/diagnostic-tool.test.ts",
+      targetFile: "modules/pi/tools/diagnostics-tool.ts",
+      testName: "reliability disabled preserves current cached sign-in exclusion without reliability reads",
+      expectedRed: "available",
+      mutation: (source) => mutateOnce(source,
+        'if (state.config.reliability?.enabled === false) return [cachedSignIn, { source: "reliability", status: "disabled" }];',
+        'if (state.config.reliability?.enabled === false) return [{ source: "reliability", status: "disabled" }];'),
+    });
+    console.error("E06 cached-sign-in-disabled fault proof", JSON.stringify(result));
+  });
 });

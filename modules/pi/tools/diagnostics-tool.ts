@@ -103,8 +103,9 @@ function economics(state: DiagnosticState, tier: string, now: number): Evidence 
 }
 
 function reliability(state: DiagnosticState, ctx: ExtensionContext, request: Request, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {
-  if (state.config.reliability?.enabled === false) return [{ source: "reliability", status: "disabled" }];
-  const evidence = [exclusion(state, ctx, request.provider!, now, peeks)];
+  const cachedSignIn = exclusion(state, ctx, request.provider!, now, peeks);
+  if (state.config.reliability?.enabled === false) return [cachedSignIn, { source: "reliability", status: "disabled" }];
+  const evidence = [cachedSignIn];
   if (signal?.aborted) return evidence;
   if (request.model && state.config.reliability?.stateVersion === 2) return [...evidence, ...v2Circuits(state, request.provider!, request.model, now, signal)];
   if (request.model) evidence.push(modelCircuit(state, request.provider + "/" + request.model, now));
