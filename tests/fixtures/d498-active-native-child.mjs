@@ -22,6 +22,9 @@ const transport = process.env.D498_TRANSPORT ?? 'sse';
 let ignoreNextUsageAbort = false;
 let heldUsageResponse;
 let retiredReaderReleased = false;
+// Held until the retirement barrier runs, so a removed barrier is deterministic, not timer-dependent.
+let allowRetiredCancel;
+const _retiredCancelGate = new Promise(resolve => { allowRetiredCancel = resolve; });
 const realNow = Date.now;
 const realMonotonic = performance.now.bind(performance);
 let clockOffset = 0;
@@ -461,7 +464,7 @@ async function verifyLateCompletionAfterAba(session) {
   oldResponse.writeHead(200, { 'content-type': 'application/json' });
   oldResponse.end(JSON.stringify(codexPayload()));
   await waitUntil(() => codexUsage.heldClosed, 'old response settled');
-  await waitUntil(() => retiredReaderReleased, 'retired client reader must release its lock');
+  await waitUntil(() => { allowRetiredCancel(); return retiredReaderReleased; }, 'retired client reader must release its lock');
   // The actual reader's cleanup is done; drain its promise chain through refresh.finally.
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(codexSource(await inspectRules()), undefined, 'late pressure must not publish into the replacement generation');

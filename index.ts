@@ -1142,7 +1142,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       if (scope?.kind !== "provider" || models === undefined) continue;
       if (runtimeAllowanceScopeBlocker(state.economicPolicy, rule.scopeRef, supportsUsageProvider)) continue;
       const list = pools.get(scope.provider) ?? [];
-      list.push(findCandidates(ctx, models).map(modelKey));
+      const expanded = findCandidates(ctx, models).map(modelKey);
+      // Keep an exact configured model the registry no longer has, so resolution reports
+      // it as unsupported and retires stale facts instead of silently omitting the provider.
+      const missing = (Array.isArray(models) ? models : [models])
+        .filter((item) => typeof item === "string" && item.includes("/") && !expanded.includes(item));
+      list.push(expanded.concat(missing));
       pools.set(scope.provider, list);
     }
     return usageProviders.flatMap((provider) => {

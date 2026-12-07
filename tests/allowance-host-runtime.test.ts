@@ -129,6 +129,16 @@ it("CR504 host reload and disable preserve Retry-After until its exact boundary"
   assert.equal((await h.inspect()).economics.dimout.rules[0].state, "pressure");
 });
 
+it("CR504 host reports a configured model removed from the registry as unsupported", async t => {
+  const h = harness(t, ["openai-codex/a", "openai-codex/removed"]);
+  await h.event("session_start"); await flush();
+  const evidence = (await h.inspect()).economics;
+  assert.ok(evidence.diagnostics.some((item: { code: string }) => item.code === "allowance.unsupported_binding"),
+    "a removed configured model must retire facts and report unsupported binding");
+  assert.equal(h.reads.length, 0, "an unresolvable binding must not start a usage GET");
+  assert.equal(evidence.sources.length, 0);
+});
+
 it("CR504 retired startup cannot admit work after its asynchronous cleanup", async t => {
   const h = harness(t);
   const pendingStart = h.event("session_start");

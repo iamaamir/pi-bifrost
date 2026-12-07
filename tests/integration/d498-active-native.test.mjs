@@ -82,7 +82,7 @@ for (const [testFile, targetFile, testName, needle, replacement, expectedRed, la
     'accepted scalar and pattern pools must acquire'],
   ['tests/allowance-host-runtime.test.ts', 'index.ts',
     'CR504 host acquisition uses routing pool semantics',
-    'list.push(findCandidates(ctx, models).map(modelKey));', 'list.push(Array.isArray(models) ? models : [models]);',
+    'list.push(expanded.concat(missing));', 'list.push(Array.isArray(models) ? models : [models]);',
     'every routed physical model must be validated'],
   ['tests/allowance-host-runtime.test.ts', 'index.ts',
     'CR504 host refresh honors the configured max age without inspection reads',
@@ -108,6 +108,10 @@ for (const [testFile, targetFile, testName, needle, replacement, expectedRed, la
     'CR504 retirement preserves provider Retry-After across reload and disable/re-enable',
     'if (state.failures === 0) state.nextAt = -Infinity;', 'state.nextAt = -Infinity;',
     'retirement must retain provider retry deadline'],
+  ['tests/allowance-host-runtime.test.ts', 'index.ts',
+    'CR504 host reports a configured model removed from the registry as unsupported',
+    'list.push(expanded.concat(missing));', 'list.push(expanded);',
+    'a removed configured model must retire facts and report unsupported binding'],
 ]) {
   it('D498 fault sensitivity: ' + label, { timeout: 150_000 }, async () => {
     await runControlledFault({ root: REPO_ROOT, testFile, targetFile, testName, expectedRed,
@@ -139,13 +143,14 @@ it('CR504 fault sensitivity: retired reader settlement barrier', { timeout: 150_
     expectedRed: 'single demand after retired client settlement must start one fresh GET',
     mutation(source) {
       const release = 'const releaseLock = reader.releaseLock.bind(reader);';
-      const barrier = "await waitUntil(() => retiredReaderReleased, 'retired client reader must release its lock');";
+      const barrier = "await waitUntil(() => { allowRetiredCancel(); return retiredReaderReleased; }, 'retired client reader must release its lock');";
       assert.equal(source.split(release).length, 2);
       assert.equal(source.split(barrier).length, 2);
-      // Make client cancellation outlive server closure, then remove its settlement barrier.
+      // Keep cancellation pending until the barrier admits it, then remove that barrier.
       return source.replace(release, `${release}
         const cancel = reader.cancel.bind(reader);
-        reader.cancel = async (...args) => { await new Promise(resolve => setTimeout(resolve, 500)); return cancel(...args); };`)
+        // Gate resolves only from the retired barrier; remove it and cancellation stays pending.
+        reader.cancel = async (...args) => { await _retiredCancelGate; return cancel(...args); };`)
         .replace(barrier, '');
     },
   });
