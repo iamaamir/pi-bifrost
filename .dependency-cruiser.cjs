@@ -12,7 +12,7 @@
  * is the enforcement point; `npm run check:arch:json` produces the raw graph.
  */
 const HOST_ADAPTERS = "^(index|commands|ux-status|result-viewer|probe)\\.ts$";
-const ADAPTER_OWNERS = "^(?:(index|commands)\\.ts$|modules/pi/tools/)";
+const ADAPTER_OWNERS = "^(?:(index|commands)\\.ts$|modules/pi/tools/|modules/pi/commands/)";
 // Capability production files join the shipped-root protections. The reserved
 // `tests/` subtree stays a test location and never becomes production.
 const PRODUCTION_ROOTS = "^(?:[^/]+|ui/[^/]+|modules/(?!.*(?:^|/)tests/).+)\\.ts$";

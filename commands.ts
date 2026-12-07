@@ -53,9 +53,8 @@ import {
 import { type SelectItem } from "@earendil-works/pi-tui";
 import { searchableSelect } from "./ui/searchable-select.ts";
 import { createHash } from "node:crypto";
-import { initClassifierSummary, initSavePreviewLines, initSaveSummary, initSummaryPanel } from "./ui/init-save-summary.ts";
+import { initClassifierSummary, initSavePreviewLines, initSaveSummary } from "./ui/init-save-summary.ts";
 import { classifierStatusPanel, type ClassifierBackendFacts, type ClassifierStatusFacts } from "./ui/classifier-status.ts";
-import { summaryPanel, summaryText, type SummaryPanelContent } from "./ui/summary-panel.ts";
 import {
   constants,
   closeSync,
@@ -73,7 +72,6 @@ import {
   classifierReadiness,
   loadRuntimeState,
   runtimeStatePath,
-  type ClassifierEnablement,
 } from "./runtime-state.ts";
 import type { BifrostConfig, ClassifierConfig } from "./config.ts";
 import {
@@ -123,8 +121,7 @@ import {
   readRecentCompleteProbeReportCacheHit,
   describeProbeReportCacheAge,
 } from "./probe.ts";
-import { setBifrostModeStatus, setBifrostStatus } from "./ux-status.ts";
-import { showBifrostResult } from "./result-viewer.ts";
+import { setBifrostStatus } from "./ux-status.ts";
 import {
   findCandidates,
   buildTierResolutionOptions,
@@ -218,21 +215,34 @@ import { dimoutRuleLine } from "./ui/dimout-diagnostics.ts";
 export type { BifrostState } from "./modules/pi/state.ts";
 import type { BifrostState } from "./modules/pi/state.ts";
 
-type ClassifierRuntimeState = Pick<BifrostState, "config" | "getClassifierEnablementForSession">;
-
-/** The mode-status widget reads only these facts, so it need not name the full state. */
-type BifrostModeStatusState = Pick<
-  BifrostState,
-  "enabled" | "pinned" | "config" | "economicPolicyValid" | "dimoutPolicy" | "getClassifierEnablementForSession"
->;
-
-function classifierEnablementFor(
-  state: ClassifierRuntimeState,
-  ctx: ExtensionContext,
-  config: BifrostConfig = state.config,
-): ClassifierEnablement {
-  return state.getClassifierEnablementForSession(ctx.sessionManager, config);
-}
+// Shared command operations (output, widgets, mode status) are owned by the Pi
+// command adapter module; re-exported here for existing consumers.
+export {
+  clearBifrostWidgets,
+  classifierEnablementFor,
+  displayPath,
+  formatDiagnosticTimestamp,
+  log,
+  syncBifrostModeStatus,
+  uiBusy,
+  uiDone,
+  uiOutput,
+  uiResult,
+  uiSummary,
+} from "./modules/pi/commands/context.ts";
+import {
+  clearBifrostWidgets,
+  classifierEnablementFor,
+  displayPath,
+  formatDiagnosticTimestamp,
+  log,
+  syncBifrostModeStatus,
+  uiBusy,
+  uiDone,
+  uiOutput,
+  uiResult,
+  uiSummary,
+} from "./modules/pi/commands/context.ts";
 
 function installConfigIfTierPoliciesValid(
   state: BifrostState,
@@ -323,30 +333,6 @@ function installReloadedConfig(
   return installed;
 }
 
-export function log(ctx: ExtensionContext, message: string, type?: "info" | "warning" | "error") {
-  if (ctx.hasUI) {
-    ctx.ui.notify(message, type ?? "info");
-  } else {
-    console.error(`[bifrost] ${message}`);
-  }
-}
-
-export function uiBusy(ctx: ExtensionContext, message: string) {
-  if (ctx.mode === "tui" && ctx.hasUI) {
-    ctx.ui.setWorkingMessage(message);
-    ctx.ui.setWorkingVisible(true);
-  } else {
-    console.error(`[bifrost] ${message}`);
-  }
-}
-
-export function uiDone(ctx: ExtensionContext) {
-  if (ctx.mode === "tui" && ctx.hasUI) {
-    ctx.ui.setWorkingMessage(undefined);
-    ctx.ui.setWorkingVisible(false);
-  }
-}
-
 function promptClassifierModelAvailable(
   ctx: ExtensionContext,
   model: ClassifierConfig["model"],
@@ -379,66 +365,6 @@ async function requestPromptClassifierModel(ctx: ExtensionContext): Promise<stri
     );
   });
   return selected;
-}
-
-/** One headless path for every command result; `bareBlank` keeps separators unprefixed. */
-function uiHeadless(lines: readonly string[], bareBlank = false) {
-  for (const line of lines) console.error(bareBlank && !line ? "" : `[bifrost] ${line}`);
-}
-
-function uiOutput(ctx: ExtensionContext, lines: string[], summary = false) {
-  if (ctx.mode === "tui" && ctx.hasUI) {
-    if (summary) ctx.ui.setWidget("bifrost-output", (_tui, theme) => initSummaryPanel(theme, lines));
-    else ctx.ui.setWidget("bifrost-output", lines);
-  } else {
-    uiHeadless(lines);
-  }
-}
-
-/** Render structured panel content; headless output keeps the same facts as plain text. */
-function uiSummary(ctx: ExtensionContext, content: SummaryPanelContent) {
-  if (ctx.mode === "tui" && ctx.hasUI) {
-    ctx.ui.setWidget("bifrost-output", (_tui, theme) => summaryPanel(theme, content));
-  } else {
-    uiHeadless(summaryText(content), true);
-  }
-}
-
-/**
- * Render a filesystem path on one line. Backslashes double so output escapes
- * cannot be confused with literal backslashes; newlines and other control
- * characters cannot split the status line or reach the terminal raw.
- */
-function displayPath(value: string): string {
-  return value
-    .replace(/\\/g, "\\\\")
-    .replace(
-      /[\u0000-\u001f\u007f]/g,
-      (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
-    );
-}
-
-async function uiResult(ctx: ExtensionContext, title: string, lines: string[]): Promise<void> {
-  if (await showBifrostResult(ctx, title, lines)) return;
-  for (const line of lines) console.error(`[bifrost] ${line}`);
-}
-
-export function clearBifrostWidgets(ctx: ExtensionContext) {
-  if (ctx.mode === "tui" && ctx.hasUI) {
-    ctx.ui.setWidget("bifrost-output", []);
-    clearProbeProgress(ctx);
-  }
-}
-
-export function syncBifrostModeStatus(ctx: ExtensionContext, state: BifrostModeStatusState) {
-  setBifrostModeStatus(ctx, {
-    enabled: state.enabled,
-    pinned: state.pinned,
-    classifierEnabled: classifierEnablementFor(state, ctx).enabled,
-    // The footer label is "reserve"; Dimout or billing preference alone is not a reserve.
-    economicMode: state.config.economics?.admission?.length ? state.config.economics.mode : undefined,
-    economicPolicyValid: state.economicPolicyValid,
-  });
 }
 
 function openCircuitCount(state: BifrostState, now = Date.now()): number {
@@ -3390,11 +3316,6 @@ function renderDiagnostic(item: BifrostDiagnostic): string {
     .filter(Boolean)
     .join(" ");
   return `  ${item.severity} ${item.code}${location ? ` (${location})` : ""}: ${item.repair}`;
-}
-
-function formatDiagnosticTimestamp(timestamp: number): string {
-  const date = new Date(timestamp);
-  return Number.isNaN(date.getTime()) ? "unknown" : date.toISOString();
 }
 
 function classifierConflictNote(
