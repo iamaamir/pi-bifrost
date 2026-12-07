@@ -30,7 +30,10 @@ function admittedEconomics(policy: ReservePolicy, snapshot: EconomicSnapshot, di
     snapshot.signals.every(signal => signal.windows.length <= 32) && (policy.sourceOrder?.[scopeRef]?.length ?? 0) <= 256;
 }
 
-/** Status for the legacy economics section, owned by the Dimout projection. */
+/**
+ * Status for the legacy economics section, owned by the Dimout projection.
+ * @public
+ */
 export function economicsSectionEvidence(mode: string, dimout: { readonly enabled: boolean; readonly rules?: readonly { readonly state: string; readonly reason: string }[] } | undefined): Evidence {
   if (mode === "invalid") return unavailable("economics", "invalid_policy");
   if (!dimout?.enabled) return { source: "economics", status: "disabled", facts: { state: "disabled" } };
