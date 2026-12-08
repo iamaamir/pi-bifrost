@@ -277,15 +277,6 @@ function dimoutTraceLine(dimout: NonNullable<RouteDecisionSummary["dimout"]>): s
     : `Dimout: pressure reached; selection pool limited to ${alternatives}`;
 }
 
-/**
- * Append without a spread argument. A valid tier can carry very many
- * candidates or unresolved patterns, and `push(...items)` overflows the call
- * stack with a RangeError instead of rendering the report.
- */
-function appendLines(target: string[], items: readonly string[]): void {
-  for (const item of items) target.push(item);
-}
-
 type TracePool = RouteDecisionSummary["requested"] | RouteDecisionSummary["fallback"];
 
 function renderPool(label: string, pool: TracePool): string[] {
@@ -309,15 +300,16 @@ function renderPool(label: string, pool: TracePool): string[] {
 }
 
 function renderTracePools(trace: BifrostTracePreview): string[] {
-  const lines: string[] = [];
+  // Array-literal spread, not a push argument list: a valid tier can carry very
+  // many rows, and push(...rows) overflows V8's argument limit with a
+  // RangeError while an array literal keeps growing past it.
   if (trace.explicitBoundary && trace.attempted) {
-    lines.push("fallback boundary: explicit");
-    trace.attempted.forEach((pool, index) => appendLines(lines, renderPool(`attempt ${index + 1}`, pool)));
-    return lines;
+    return [
+      "fallback boundary: explicit",
+      ...trace.attempted.flatMap((pool, index) => renderPool(`attempt ${index + 1}`, pool)),
+    ];
   }
-  appendLines(lines, renderPool("requested", trace.requested));
-  appendLines(lines, renderPool("fallback", trace.fallback));
-  return lines;
+  return [...renderPool("requested", trace.requested), ...renderPool("fallback", trace.fallback)];
 }
 
 function renderAffinity(affinity: NonNullable<BifrostTracePreview["affinity"]>): string[] {
@@ -360,28 +352,28 @@ function renderAcceptedClassifier(trace: BifrostTracePreview): string[] {
 }
 
 export function renderTracePreview(trace: BifrostTracePreview): string[] {
-  const lines = [
+  const traceAttempt = trace.classifierAttempt;
+  const head = [
     "--- route trace v1 ---",
     `outcome: ${trace.outcome}`,
     ...(trace.error ? [`error: ${trace.error}`] : []),
     ...renderClassifierDisclosure(trace),
+    ...(trace.dimout ? [dimoutTraceLine(trace.dimout)] : []),
+    ...renderAcceptedClassifier(trace),
+    ...(traceAttempt && shouldRenderClassifierAttempt(traceAttempt, trace.classification.classifier)
+      ? classifierAttemptLines(traceAttempt)
+      : []),
   ];
-  if (trace.dimout) lines.push(dimoutTraceLine(trace.dimout));
-  lines.push(...renderAcceptedClassifier(trace));
-  const traceAttempt = trace.classifierAttempt;
-  if (
-    traceAttempt &&
-    shouldRenderClassifierAttempt(traceAttempt, trace.classification.classifier)
-  ) {
-    lines.push(...classifierAttemptLines(traceAttempt));
-  }
-  lines.push(...renderTracePools(trace));
-  if (trace.fallbackReason) lines.push(`fallback reason: ${trace.fallbackReason}`);
-  if (trace.affinity) appendLines(lines, renderAffinity(trace.affinity));
-  if (trace.selectedStrategy) lines.push(`selected strategy: ${trace.selectedStrategy}`);
-  lines.push(`selected: ${trace.selected ? `${trace.selectedTier} → ${trace.selected}` : "none"}`);
-  lines.push("----------------------");
-  return lines;
+  const tail = [
+    ...(trace.fallbackReason ? [`fallback reason: ${trace.fallbackReason}`] : []),
+    ...(trace.affinity ? renderAffinity(trace.affinity) : []),
+    ...(trace.selectedStrategy ? [`selected strategy: ${trace.selectedStrategy}`] : []),
+    `selected: ${trace.selected ? `${trace.selectedTier} → ${trace.selected}` : "none"}`,
+    "----------------------",
+  ];
+  // Array-literal concatenation, never push(...rows): a valid tier can carry
+  // very many rows and a spread argument list overflows V8's limit.
+  return [...head, ...renderTracePools(trace), ...tail];
 }
 
 function renderPreviewJudgment(report: BifrostPreviewSuccess): string[] {
@@ -396,27 +388,30 @@ function renderPreviewJudgment(report: BifrostPreviewSuccess): string[] {
 }
 
 function renderPreviewCandidates(report: BifrostPreviewSuccess): string[] {
-  const lines = [`requested candidates (${report.tier}):`];
-  appendLines(lines, report.requestedCandidates);
-  if (
+  const showsFallback =
     report.fallbackCandidates.length > 0 &&
-    report.defaultTier &&
-    report.defaultTier !== report.tier
-  ) {
-    lines.push(`fallback candidates (${report.defaultTier}):`);
-    appendLines(lines, report.fallbackCandidates);
-  }
-  return lines;
+    report.defaultTier !== undefined &&
+    report.defaultTier !== report.tier;
+  // Array-literal concatenation, never push(...rows), so a very large pool
+  // still renders instead of overflowing the argument limit.
+  return [
+    `requested candidates (${report.tier}):`,
+    ...report.requestedCandidates,
+    ...(showsFallback
+      ? [`fallback candidates (${report.defaultTier}):`, ...report.fallbackCandidates]
+      : []),
+  ];
 }
 
 function renderPreviewBoundary(report: BifrostPreviewSuccess): string[] {
   if (report.fallbackBoundary !== "explicit") return [];
-  const lines = ["fallback boundary: explicit"];
-  (report.attemptedTiers ?? []).forEach((attemptedTier, index) => {
-    lines.push(`attempt ${index + 1} (${attemptedTier.tier}, ${attemptedTier.strategy}):`);
-    appendLines(lines, attemptedTier.candidates.map((candidate) => `  ${candidate}`));
-  });
-  return lines;
+  return [
+    "fallback boundary: explicit",
+    ...(report.attemptedTiers ?? []).flatMap((attemptedTier, index) => [
+      `attempt ${index + 1} (${attemptedTier.tier}, ${attemptedTier.strategy}):`,
+      ...attemptedTier.candidates.map((candidate) => `  ${candidate}`),
+    ]),
+  ];
 }
 
 export function renderPreviewReport(report: BifrostPreviewSuccess): string[] {
@@ -458,9 +453,4 @@ export function renderPreviewFailureReport(report: BifrostPreviewFailure): strin
     "selected:  none",
     "---------------",
   ];
-}
-
-/** Write the one machine-readable line for a preview, successful or not. */
-export function emitPreviewReport(report: BifrostPreviewReport): void {
-  console.error(`${BIFROST_JSON_PREFIX}${serializePreviewReport(report)}`);
 }
