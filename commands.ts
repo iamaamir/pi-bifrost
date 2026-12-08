@@ -15,11 +15,12 @@ import {
   buildPreviewFailure,
   buildPreviewReport,
   buildTracePreview,
-  emitPreviewReport,
   parsePreviewArgs,
   renderPreviewFailureReport,
   renderPreviewReport,
   renderTracePreview,
+  serializePreviewReport,
+  type BifrostPreviewReport,
 } from "./ui/preview-report.ts";
 export {
   BIFROST_JSON_PREFIX,
@@ -2786,6 +2787,14 @@ async function handleBenchmark(
 
 // The machine-readable preview report types, builders and renderers live in
 // ui/preview-report.ts; this adapter keeps classification and emission.
+
+/**
+ * Write the one machine-readable line for a preview, successful or not. The
+ * pure report module builds and serializes; the adapter owns this stderr effect.
+ */
+function emitPreviewReport(report: BifrostPreviewReport): void {
+  console.error(`${BIFROST_JSON_PREFIX}${serializePreviewReport(report)}`);
+}
 
 function hasInvalidRoutingConfig(
   state: Pick<
