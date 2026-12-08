@@ -209,6 +209,15 @@ test("the proposed-merge acceptance runs beside release-gates", () => {
     "the merge checkout must not regress to the mutable PR ref");
 });
 
+test("both acceptance jobs use six bounded UI shards and journey workers", () => {
+  for (const name of ["head-acceptance", "acceptance-merge"]) {
+    const block = jobs[name];
+    assert.ok(block, `${name} job must exist`);
+    assert.match(block, /BIFROST_UI_SHARDS: "6"/u);
+    assert.match(block, /BIFROST_ACCEPTANCE_JOURNEY_WORKERS: "6"/u);
+  }
+});
+
 function assertAdmission(source) {
   const blocks = jobBlocks(source);
   for (const id of ["head-acceptance", "acceptance-merge", "crap-trend"]) {

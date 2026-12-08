@@ -63,6 +63,10 @@ jobs:
     if: ${{ !cancelled() && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # Each capture and journey owns isolated workspace, ports and output paths.
+    env:
+      BIFROST_UI_SHARDS: "6"
+      BIFROST_ACCEPTANCE_JOURNEY_WORKERS: "6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -143,6 +147,9 @@ jobs:
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      BIFROST_UI_SHARDS: "6"
+      BIFROST_ACCEPTANCE_JOURNEY_WORKERS: "6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -310,13 +317,11 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha }}
-      # The render step imports ci-report.mjs -> crap-report.mjs -> typescript.
+      # ci-report.mjs and crap-history.mjs use only Node builtins.
       # v7.1.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
       - name: Download head report data
         if: always()
         continue-on-error: true

@@ -240,6 +240,11 @@ export function verificationGateEnvironment({ root, artifactDir, script, sourceE
   for (const key of ["TMPDIR", "LANG", "TERM", "GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH"]) {
     if (sourceEnv[key] !== undefined) env[key] = sourceEnv[key];
   }
+  // Only the full UI gate owns sharding. Focused integration captures must
+  // retain their in-process selection and isolated output directory.
+  if (script === "test:ui" && sourceEnv.BIFROST_UI_SHARDS !== undefined) {
+    env.BIFROST_UI_SHARDS = sourceEnv.BIFROST_UI_SHARDS;
+  }
   return { env, violationPath };
 }
 

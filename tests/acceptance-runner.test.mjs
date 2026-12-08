@@ -351,6 +351,21 @@ describe("acceptance runner boundary", () => {
     }
   });
 
+  it("passes the shard setting only to the full UI smoke gate", () => {
+    const directory = mkdtempSync(join(tmpdir(), "bifrost-ui-shard-env-"));
+    temporary.push(directory);
+    const gate = (script, sourceEnv) => verificationGateEnvironment({
+      root: process.cwd(), artifactDir: directory, script, sourceEnv,
+    }).env;
+    const sourceEnv = { BIFROST_UI_SHARDS: "6", BIFROST_UI_SHARD_INDEX: "3" };
+    assert.equal(gate("test:ui", sourceEnv).BIFROST_UI_SHARDS, "6");
+    assert.equal(gate("test:ui", {}).BIFROST_UI_SHARDS, undefined);
+    assert.equal(gate("test:ui", sourceEnv).BIFROST_UI_SHARD_INDEX, undefined);
+    for (const script of ["test:integration", "test:ui:reliability", "test", "journey-first-use"]) {
+      assert.equal(gate(script, sourceEnv).BIFROST_UI_SHARDS, undefined, script);
+    }
+  });
+
   it("allows only loopback requests and records an attempted external request", async () => {
     const directory = mkdtempSync(join(tmpdir(), "bifrost-acceptance-fence-"));
     temporary.push(directory);
