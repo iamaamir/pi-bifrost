@@ -11,7 +11,7 @@
  * A rule only belongs here when the current tree passes it. `npm run check:arch`
  * is the enforcement point; `npm run check:arch:json` produces the raw graph.
  */
-const HOST_ADAPTERS = "^(index|commands|ux-status|result-viewer|probe)\\.ts$";
+const HOST_ADAPTERS = "^(?:(index|commands|ux-status|result-viewer|probe)\\.ts$|modules/pi/commands/)";
 const ADAPTER_OWNERS = "^(?:(index|commands)\\.ts$|modules/pi/tools/|modules/pi/commands/)";
 // Capability production files join the shipped-root protections. The reserved
 // `tests/` subtree stays a test location and never becomes production.
