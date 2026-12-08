@@ -30,6 +30,11 @@ function admittedEconomics(policy: ReservePolicy, snapshot: EconomicSnapshot, di
     snapshot.signals.every(signal => signal.windows.length <= 32) && (policy.sourceOrder?.[scopeRef]?.length ?? 0) <= 256;
 }
 
+interface DimoutRule {
+  readonly state: string;
+  readonly reason: string;
+}
+
 interface ReserveEvidence {
   readonly sources: readonly { readonly freshness: string }[];
   readonly diagnostics: readonly { readonly code: string }[];
@@ -48,6 +53,14 @@ function reserveReason(reserve: ReserveEvidence): string {
   return reserve.diagnostics[0]?.code ?? sourceReason(source) ?? "missing_fact";
 }
 
+function ruleAvailable(rule: DimoutRule | undefined): boolean {
+  return rule?.state === "pressure" || rule?.state === "healthy";
+}
+
+function selectedRule(rules: readonly DimoutRule[]): DimoutRule | undefined {
+  return rules.find(ruleAvailable) ?? rules[0];
+}
+
 /**
  * Status for the legacy economics section, owned by the Dimout projection.
  * @param reserve Reserve sources + diagnostics shown in the section when Dimout rules are unavailable.
@@ -61,9 +74,10 @@ export function economicsSectionEvidence(
   if (mode === "invalid") return unavailable("economics", "invalid_policy");
   if (mode === "off") return { source: "economics", status: "disabled", facts: { state: "disabled" } };
   const rules = dimout?.enabled ? dimout.rules ?? [] : [];
-  const state = rules[0]?.state ?? "missing_fact";
-  const status = rules.some(rule => rule.state === "pressure" || rule.state === "healthy") ? "available" : "partial";
-  const reason = rules[0]?.reason ?? reserveReason(reserve);
+  const rule = selectedRule(rules);
+  const state = rule?.state ?? "missing_fact";
+  const status = ruleAvailable(rule) ? "available" : "partial";
+  const reason = rule?.reason ?? reserveReason(reserve);
   return { source: "economics", status,
     ...(identifier(reason) ? { reason } : { reason: "invalid_fact" }),
     facts: { state: identifier(state) ? state : "invalid_fact" } };

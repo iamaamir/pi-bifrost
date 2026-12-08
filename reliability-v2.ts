@@ -144,6 +144,9 @@ const MODEL_KEY = /^[A-Za-z0-9][A-Za-z0-9._:+@-]*\/[A-Za-z0-9][A-Za-z0-9._:+@/-]
 
 type DataRecord = Record<string, unknown>;
 
+const arrayPrototypeKeys = Object.getOwnPropertyNames(Array.prototype).filter(key => key !== "length");
+const arrayPrototypeSymbols = Object.getOwnPropertySymbols(Array.prototype);
+
 function plainRecord(value: unknown): DataRecord | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   try {
@@ -194,13 +197,14 @@ function safeArray(value: unknown): unknown[] | undefined {
       const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
       if (!descriptor || !("value" in descriptor)) return undefined;
     }
-    // for…in misses non-enumerable shadowing; reject caller-owned overrides.
-    if (Object.hasOwn(value, "every")) return undefined;
+    // Reject caller-owned extras + shadowing; check prototype keys incl non-enumerable + symbol.
     for (const key in value) {
       if (!Object.hasOwn(value, key)) continue;
       const index = Number(key);
       if (!Number.isInteger(index) || index < 0 || index >= lengthDescriptor.value || String(index) !== key) return undefined;
     }
+    for (const key of arrayPrototypeKeys) if (Object.hasOwn(value, key)) return undefined;
+    for (const key of arrayPrototypeSymbols) if (Object.hasOwn(value, key)) return undefined;
     return value;
   } catch {
     return undefined;

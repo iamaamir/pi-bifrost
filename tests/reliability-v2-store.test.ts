@@ -243,6 +243,33 @@ describe("experimental reliability v2 file transactions", () => {
     );
   });
 
+  it("rejects non-enumerable shadowed array methods on dispatch receipts", () => {
+    const directory = tempDirectory();
+    const shared = admitReliabilityV2Dispatch(emptyReliabilityV2State(), {
+      ownerToken: "owner",
+      dispatchId: "d1",
+      outcomeId: "o1",
+      modelKeys: ["fake/agent"],
+      now: 1,
+    }, config).state;
+
+    for (const key of ["map", "find", "some", "forEach", "values", "constructor", Symbol.iterator]) {
+      const receipt = shared.dispatches["d1"];
+      assert.ok(receipt);
+      const scopes = receipt.scopes;
+      Object.defineProperty(scopes, key, { value: undefined, enumerable: false, configurable: true });
+      const reader = new ReliabilityV2Store({ path: join(directory, `${String(key)}.json`), config, io: { readState: () => shared } });
+
+      assert.throws(
+        () => reader.readSnapshot(),
+        (error: unknown) => error instanceof ReliabilityV2StoreError && error.code === "corrupt_state",
+      );
+
+      delete (scopes as unknown as Record<PropertyKey, unknown>)[key];
+      assert.ok(reader.readSnapshot());
+    }
+  });
+
   it("rejects non-enumerable shadowed array accessors without invoking them", () => {
     const directory = tempDirectory();
     const shared = emptyReliabilityV2State();
