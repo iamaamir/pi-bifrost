@@ -152,7 +152,9 @@ test("release-gates requires every PR stage and allows only non-applicable skips
   const head = jobs["head-acceptance"];
   assert.ok(head, "head-acceptance job must exist");
   assert.match(head, /id: acceptance\n/u);
-  assert.match(head, /run: npm run acceptance\n/u);
+  assert.match(head, /run: npm run acceptance -- --verification "screenshots\/verification\/\$\{GITHUB_RUN_ID\}-a\$\{GITHUB_RUN_ATTEMPT\}\/result\.json"\n/u,
+    "head acceptance must consume the collector-validated manifest instead of rerunning gates");
+  assert.match(head, /node scripts\/verification-collect\.mjs --scope head/u, "head gates are collected, not executed in the acceptance job");
   assert.match(head, /ref: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/u, "push acceptance must check out the event SHA");
   assert.match(workflow, /branches: \[main\]/u, "push verification runs only on main");
   assert.match(head, /name: ci-report-\$\{\{ github\.event\.pull_request\.head\.sha \}\}-run-\$\{\{ github\.run_id \}\}-attempt-\$\{\{ github\.run_attempt \}\}/u);
@@ -182,7 +184,8 @@ test("the proposed-merge acceptance runs beside release-gates", () => {
   assert.match(block, /BIFROST_PROPOSED_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/u);
   assert.match(block, /BIFROST_PROPOSED_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/u);
   assert.match(block, /id: merge-acceptance\n/u);
-  assert.match(block, /run: npm run acceptance:deterministic -- --proposed-merge\n/u);
+  assert.match(block, /run: npm run acceptance:deterministic -- --proposed-merge --verification "screenshots\/verification\/\$\{GITHUB_RUN_ID\}-merge-a\$\{GITHUB_RUN_ATTEMPT\}\/result\.json"\n/u);
+  assert.match(block, /node scripts\/verification-collect\.mjs --scope merge/u, "the merge manifest is collector-produced, not acceptance-produced");
   assert.match(block, /name: Upload exact proposed-merge manifest/u);
   assert.match(block, /name: merge-manifest-\$\{\{ github\.run_id \}\}-a\$\{\{ github\.run_attempt \}\}/u);
   assert.match(block, /path: \$\{\{ steps\.merge-acceptance\.outputs\.manifest \}\}/u);
@@ -200,8 +203,12 @@ test("the proposed-merge acceptance runs beside release-gates", () => {
 
   const weakened = block.replace("run: npm run acceptance:deterministic -- --proposed-merge", "run: npm run acceptance");
   assert.notEqual(weakened, block, "the fault must rewrite the merge acceptance command");
-  assert.throws(() => assert.match(weakened, /run: npm run acceptance:deterministic -- --proposed-merge\n/u),
+  assert.throws(() => assert.match(weakened, /run: npm run acceptance:deterministic -- --proposed-merge --verification/u),
     "the merge acceptance must stay on deterministic proposed-merge qualification");
+  const uncollected = block.replace(/ --verification "[^"]+"/u, "");
+  assert.notEqual(uncollected, block, "the fault must drop the collected-evidence consumption");
+  assert.throws(() => assert.match(uncollected, /--proposed-merge --verification/u),
+    "the merge acceptance must consume the collected manifest, never rerun the gates");
   const mutableCheckout = block.replace("ref: ${{ github.sha }}", "ref: ${{ github.ref }}");
   assert.equal(mutableCheckout.includes("ref: ${{ github.sha }}"), false,
     "the fault must rewrite the checkout to the mutable PR ref");
@@ -220,13 +227,24 @@ test("both acceptance jobs use six bounded UI shards and journey workers", () =>
 
 function assertAdmission(source) {
   const blocks = jobBlocks(source);
-  for (const id of ["head-acceptance", "acceptance-merge", "crap-trend"]) {
-    assert.match(blocks[id], /^ {4}needs: \[complexity, static-analysis\]$/mu);
-    const expected = id === "acceptance-merge"
+  const needs = {
+    "head-gates": "[complexity, static-analysis]",
+    "head-acceptance": "[head-gates, complexity, static-analysis]",
+    "merge-gates": "[complexity, static-analysis]",
+    "acceptance-merge": "[merge-gates, complexity, static-analysis]",
+    "crap-trend": "[complexity, static-analysis]",
+  };
+  for (const [id, expectedNeeds] of Object.entries(needs)) {
+    assert.ok(blocks[id], `${id} job must exist`);
+    assert.equal(blocks[id].match(/^ {4}needs: (.+)$/mu)?.[1], expectedNeeds, `${id} admission changed`);
+    const expected = id === "acceptance-merge" || id === "merge-gates"
       ? "${{ !cancelled() && github.event_name == 'pull_request' && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}"
       : "${{ !cancelled() && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}";
     assert.equal(jobCondition(blocks[id]), expected);
   }
+  // A scope collector must never run before its own worker matrix settles.
+  assert.match(blocks["head-acceptance"], /^ {4}needs: \[head-gates, /mu);
+  assert.match(blocks["acceptance-merge"], /^ {4}needs: \[merge-gates, /mu);
 }
 
 test("expensive jobs require successful same-run prerequisites", () => {
@@ -282,7 +300,7 @@ test("report attachment tolerates absent prerequisite artifacts", () => {
 });
 
 test("campaign jobs never run on ordinary PR, push, or default manual dispatch", () => {
-  assert.deepEqual(Object.keys(jobs), ["static-analysis", "head-acceptance", "acceptance-merge", "crap-trend", "complexity", "finalize-report", "release-gates", "campaign", "pi-compatibility"]);
+  assert.deepEqual(Object.keys(jobs), ["static-analysis", "head-gates", "head-acceptance", "merge-gates", "acceptance-merge", "crap-trend", "complexity", "finalize-report", "release-gates", "campaign", "pi-compatibility"]);
   const cases = [
     ["pull_request", {}],
     ["push", {}],

@@ -13,10 +13,35 @@ function validateProposedMergeProfile(values) {
   }
 }
 
+function setValueFlag(values, flag, value) {
+  if (flag === "--profile") values.profile = value;
+  else if (flag === "--verification") values.verification = value;
+  else if (flag === "--allow-model") values.allowModels.push(value);
+  else if (flag === "--max-requests-per-model" || flag === "--deadline-seconds") {
+    if (!/^[1-9]\d*$/.test(value)) throw new Error(flag + " must be a positive integer");
+    values[flag === "--max-requests-per-model" ? "maxRequestsPerModel" : "deadlineSeconds"] = Number(value);
+  }
+}
+
+function validateLiveProfile(values, present) {
+  if (values.profile === "live") {
+    if (!values.allowLive) throw new Error("Live acceptance requires explicit --allow-live opt-in");
+    if (values.allowModels.length !== 1 || values.allowModels.some((model) => !/^[^/\s*?]+\/[^/\s*?]+(?:\/[^/\s*?]+)*$/.test(model))) {
+      throw new Error("Live acceptance requires exactly one exact --allow-model provider/model");
+    }
+    if (values.maxRequestsPerModel > 4) throw new Error("--max-requests-per-model may not exceed 4");
+    if (values.deadlineSeconds > 300) throw new Error("--deadline-seconds may not exceed 300");
+    return;
+  }
+  for (const flag of ["--allow-live", "--allow-model", "--max-requests-per-model", "--deadline-seconds"]) {
+    if (present.has(flag)) throw new Error("Live-only flags require --profile live");
+  }
+}
+
 export function parseArgs(argv) {
-  const values = { profile: "deterministic", allowLive: false, proposedMerge: false, allowModels: [], maxRequestsPerModel: 4, deadlineSeconds: 300 };
+  const values = { profile: "deterministic", allowLive: false, proposedMerge: false, verification: null, allowModels: [], maxRequestsPerModel: 4, deadlineSeconds: 300 };
   const present = new Set();
-  const valueFlags = new Set(["--profile", "--allow-model", "--max-requests-per-model", "--deadline-seconds"]);
+  const valueFlags = new Set(["--profile", "--verification", "--allow-model", "--max-requests-per-model", "--deadline-seconds"]);
   const booleanFlags = new Set(["--allow-live", "--proposed-merge"]);
   for (let i = 0; i < argv.length; i++) {
     const raw = argv[i];
@@ -35,25 +60,12 @@ export function parseArgs(argv) {
     if (value === undefined || value.startsWith("--")) throw new Error(flag + " requires a value");
     if (flag !== "--allow-model" && present.has(flag)) throw new Error(flag + " may only be specified once");
     present.add(flag);
-    if (flag === "--profile") values.profile = value;
-    else if (flag === "--allow-model") values.allowModels.push(value);
-    else if (flag === "--max-requests-per-model" || flag === "--deadline-seconds") {
-      if (!/^[1-9]\d*$/.test(value)) throw new Error(flag + " must be a positive integer");
-      values[flag === "--max-requests-per-model" ? "maxRequestsPerModel" : "deadlineSeconds"] = Number(value);
-    }
+    setValueFlag(values, flag, value);
   }
   if (!PROFILES.has(values.profile)) throw new Error("Unknown acceptance profile: " + values.profile);
-  if (values.profile === "live") {
-    if (!values.allowLive) throw new Error("Live acceptance requires explicit --allow-live opt-in");
-    if (values.allowModels.length !== 1 || values.allowModels.some((model) => !/^[^/\s*?]+\/[^/\s*?]+(?:\/[^/\s*?]+)*$/.test(model))) {
-      throw new Error("Live acceptance requires exactly one exact --allow-model provider/model");
-    }
-    if (values.maxRequestsPerModel > 4) throw new Error("--max-requests-per-model may not exceed 4");
-    if (values.deadlineSeconds > 300) throw new Error("--deadline-seconds may not exceed 300");
-  } else if (present.has("--allow-live") || present.has("--allow-model") || present.has("--max-requests-per-model") || present.has("--deadline-seconds")) {
-    throw new Error("Live-only flags require --profile live");
-  }
+  validateLiveProfile(values, present);
   validateProposedMergeProfile(values);
+  if (values.verification && values.profile !== "deterministic") throw new Error("--verification requires --profile deterministic");
   return { help: false, ...values };
 }
 

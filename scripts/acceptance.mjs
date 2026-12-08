@@ -148,12 +148,13 @@ const SUPPORTING_TESTS = [
 function usage() {
   return [
     "Usage: npm run acceptance -- [--profile deterministic|contract|live]",
+    "Distributed qualification: --verification screenshots/verification/<run>/result.json",
     "Live only: --allow-live --allow-model provider/model (exactly one model)",
     "           [--max-requests-per-model 1..4] [--deadline-seconds 1..300]",
   ].join("\n");
 }
 
-function sanitize(text) {
+export function sanitize(text) {
   return text
     .replace(/((?:proxy-)?authorization|cookie|set-cookie|x-api-key)\s*[:=]\s*[^\r\n]+/gim, "$1: [REDACTED]")
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]")
@@ -323,7 +324,7 @@ export function runChild(command, args, {
   });
 }
 
-async function executeVerificationGate({ root, script, testEvents, artifactDir }) {
+export async function executeVerificationGate({ root, script, testEvents, artifactDir, files }) {
   const gateEnvironment = verificationGateEnvironment({ root, artifactDir, script });
   const testGate = NODE_TEST_GATES.get(script);
   if (!testGate) {
@@ -331,7 +332,9 @@ async function executeVerificationGate({ root, script, testEvents, artifactDir }
   }
   const reporterPath = join(root, "scripts", "acceptance", "test-event-reporter.mjs");
   let malformedEvent = false;
-  const result = await runChild(process.execPath, nodeTestArgs({ gate: testGate, reporterPath }), {
+  // A distributed partition runs the same reporter over its exact file inventory.
+  const selectedGate = Array.isArray(files) ? { ...testGate, paths: files } : testGate;
+  const result = await runChild(process.execPath, nodeTestArgs({ gate: selectedGate, reporterPath }), {
     cwd: root,
     env: gateEnvironment.env,
     onStdoutLine(line) {
@@ -460,19 +463,79 @@ function appendProposedMergeCase(cases, mergeManifest) {
   return mergeManifest.status === "failed";
 }
 
+/** Read a collector-validated manifest. Its identity was bound to the plan
+ *  and worker receipts; acceptance only consumes the resulting evidence. */
+export function readCollectedVerification({ root, path }) {
+  const filePath = resolve(root, path);
+  const relativePath = relative(root, filePath);
+  if (isAbsolute(relativePath) || relativePath === ".." || relativePath.startsWith(`..${sep}`)
+    || !relativePath.startsWith(`${join("screenshots", "verification")}${sep}`) || basename(relativePath) !== "result.json") {
+    throw new Error("--verification must name a collected result.json under screenshots/verification");
+  }
+  let manifest;
+  try { manifest = JSON.parse(readFileSync(filePath, "utf8")); }
+  catch (error) { throw new Error(`Collected verification manifest is unreadable: ${error instanceof Error ? error.message : String(error)}`); }
+  if (manifest?.version !== 1 || !Array.isArray(manifest.gates)) throw new Error("Collected verification manifest is not a version-1 gate manifest");
+  return { ...manifest, manifestPath: relativePath };
+}
+
+function readCollectedTestEvents(verificationPath) {
+  const path = join(dirname(verificationPath), "gates", "node-test-events.jsonl");
+  let text;
+  try { text = readFileSync(path, "utf8"); }
+  catch { return []; }
+  return text.split("\n").filter((line) => line.trim() !== "").map((line) => {
+    try { return JSON.parse(line); }
+    catch { throw new Error("Collected Node test-event inventory is malformed."); }
+  });
+}
+
+function collectedVerification({ root, options }) {
+  if (!options.verification) return null;
+  return {
+    verification: readCollectedVerification({ root, path: options.verification }),
+    testEvents: readCollectedTestEvents(resolve(root, options.verification)),
+  };
+}
+
+/** Consume collector-validated evidence, or run the gates in this process. */
+async function resolveVerification({ root, artifactDir, options, expectedMerge, runStartedMs }) {
+  const collected = collectedVerification({ root, options });
+  if (!collected) {
+    const testEvents = [];
+    const { runVerification } = await import("./verify-release.mjs");
+    const verification = await runVerification({
+      root,
+      proposedMerge: expectedMerge,
+      execute: ({ script }) => executeVerificationGate({ root, script, testEvents, artifactDir }),
+    });
+    return { verification, testEvents, captureFreshSinceMs: runStartedMs, rejected: false };
+  }
+  // Collected UI captures were produced by the UI lane before this job started.
+  // Their freshness and identity are bound by that lane's receipt.
+  return {
+    verification: collected.verification,
+    testEvents: collected.testEvents,
+    captureFreshSinceMs: 0,
+    rejected: collected.verification.exitCode !== 0,
+    caseRoot: dirname(resolve(root, options.verification)),
+  };
+}
+
 async function runDeterministic({ root, artifactDir, options }) {
-  const { REQUIRED_GATES, runVerification } = await import("./verify-release.mjs");
+  const { REQUIRED_GATES } = await import("./verify-release.mjs");
   const runStartedMs = Date.now();
-  const testEvents = [];
   const expectedMerge = proposedMergeIdentity(options);
-  const verification = await runVerification({
-    root,
-    proposedMerge: expectedMerge,
-    execute: ({ script }) => executeVerificationGate({ root, script, testEvents, artifactDir }),
+  const { verification, testEvents, captureFreshSinceMs, rejected, caseRoot } = await resolveVerification({
+    root, artifactDir, options, expectedMerge, runStartedMs,
   });
   const mergeManifest = validateProposedMergeManifest({
     root, verification, expected: expectedMerge, requiredGates: REQUIRED_GATES,
   });
+  if (rejected) {
+    verification.exitCode = 1;
+    verification.error ??= "The collected distributed evidence did not validate.";
+  }
   const testEventsArtifact = writeNodeTestEventsArtifact({ root, artifactDir, testEvents });
   if (receivedSignal) {
     return [{
@@ -493,7 +556,7 @@ async function runDeterministic({ root, artifactDir, options }) {
     const targetDir = join(artifactDir, "terminal");
     for (const name of readdirSync(uiCaptureDir)) {
       const source = join(uiCaptureDir, name);
-      if (!statSync(source).isFile() || statSync(source).mtimeMs < runStartedMs || !/\.(?:png|txt|ansi\.log)$/.test(name)) continue;
+      if (!statSync(source).isFile() || statSync(source).mtimeMs < captureFreshSinceMs || !/\.(?:png|txt|ansi\.log)$/.test(name)) continue;
       mkdirSync(targetDir, { recursive: true });
       const target = join(targetDir, name);
       if (/\.(?:txt|ansi\.log)$/.test(name)) writeFileSync(target, sanitize(readFileSync(source, "utf8")));
@@ -510,7 +573,7 @@ async function runDeterministic({ root, artifactDir, options }) {
   const pushRevision = pushRevisionCase({ root, revision: git(root, ["rev-parse", "HEAD"]) });
   if (pushRevision) cases.push({ ...pushRevision, artifacts: [eventPath] });
   for (const target of SUPPORTING_TESTS) {
-    cases.push(supportingTestCase({ target, testEvents, artifactDir, root, eventPath }));
+    cases.push(supportingTestCase({ target, testEvents, artifactDir, root, eventPath, caseRoot }));
   }
   cases.push({
     id: "deferred:r13:stable-versioned-api",
@@ -576,9 +639,14 @@ async function appendJourneyCases({ root, artifactDir, cases, stopDetail }) {
   }
 }
 
-export function supportingTestCase({ target, testEvents, artifactDir, root, eventPath }) {
+export function supportingTestCase({ target, testEvents, artifactDir, root, eventPath, caseRoot }) {
   const result = matchNamedTestEvent(testEvents, target, root);
-  const caseArtifact = target.caseArtifact ? join(artifactDir, target.caseArtifact) : undefined;
+  // Distributed runs collect case artifacts beside the scope manifest; the
+  // local path keeps its own run-owned artifact directory.
+  const caseArtifact = target.caseArtifact
+    ? [join(caseRoot ?? artifactDir, target.caseArtifact), join(artifactDir, target.caseArtifact)].find((path) => existsSync(path))
+      ?? join(artifactDir, target.caseArtifact)
+    : undefined;
   const hasCaseArtifact = caseArtifact ? existsSync(caseArtifact) : true;
   const status = !result ? "blocked" : !result.passed ? "failed" : !hasCaseArtifact ? "blocked" : "passed";
   return {
