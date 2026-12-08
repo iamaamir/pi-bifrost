@@ -4,7 +4,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, st
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sanitize } from "./acceptance.mjs";
-import { digestOf, executedFiles, planFromEnvironment, reportedFile, collectScope } from "./verification-plan.mjs";
+import { digestOf, planFromEnvironment, reportedFile, collectScope } from "./verification-plan.mjs";
 import { sourceHash, workingTreeClean } from "./verify-release.mjs";
 
 const MAX_RECEIPT_BYTES = 1024 * 1024;
@@ -194,13 +194,24 @@ function observedState(root) {
   };
 }
 
-function eventInventoryErrors(receipts, root) {
+/** Reporter paths may be absolute on another runner; match them to planned files. */
+function observedPlannedFiles(testEvents, planned) {
+  const observed = new Set();
+  for (const event of testEvents) {
+    const file = event?.file;
+    if (typeof file !== "string") continue;
+    const match = planned.find((entry) => file === entry || file.endsWith(`/${entry}`));
+    if (match) observed.add(match);
+  }
+  return [...observed].sort();
+}
+
+function eventInventoryErrors(receipts) {
   const errors = [];
   for (const { receipt, lane, testEvents } of receipts) {
     const partition = (receipt.gates ?? []).find((gate) => Array.isArray(gate.observedFiles));
     if (!partition) continue;
-    const planned = partition.files;
-    const observed = executedFiles(testEvents, root).filter((file) => planned.includes(file));
+    const observed = observedPlannedFiles(testEvents, partition.files);
     const expected = new Set(partition.observedFiles);
     if (observed.length !== expected.size || !observed.every((file) => expected.has(file))) {
       errors.push(`${lane}: observed test events do not match the receipt inventory`);
@@ -243,7 +254,7 @@ function main() {
     ...receiptErrors,
     ...(outcomeError ? [outcomeError] : []),
     ...errors,
-    ...eventInventoryErrors(receipts, root),
+    ...eventInventoryErrors(receipts),
     ...inventoryErrors(receipts, "cases", laneDir),
     ...inventoryErrors(receipts, "captures", laneDir),
   ])];

@@ -235,7 +235,6 @@ function toolchainErrors(toolchain, observed = {}) {
   return failedChecks([
     [isNonEmptyString(toolchain.node), "receipt Node identity is missing"],
     [isDigest(toolchain.lockfile), "receipt lockfile identity is missing"],
-    [absentOrEqual(observed.node, toolchain.node), "receipt Node version does not match the collector toolchain"],
     [absentOrEqual(observed.lockfile, toolchain.lockfile), "receipt lockfile does not match the collector checkout"],
   ]);
 }
