@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { REQUIRED_GATES } from "./verify-release.mjs";
 
 export const PLAN_VERSION = 1;
@@ -214,9 +214,16 @@ function parentsMatch(plan, parents) {
   return plan.scope !== "merge" || (parents.length === 2 && parents[0] === plan.baseSha && parents[1] === plan.headSha);
 }
 
+/** Reporter events may carry absolute paths; plans always use repo-relative files. */
+export function reportedFile(file, root) {
+  if (typeof file !== "string" || !root) return typeof file === "string" ? file : null;
+  const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
+  return file.startsWith(prefix) ? file.slice(prefix.length) : file;
+}
+
 /** Completed test files come from real reporter events, never from argv. */
-export function executedFiles(events = []) {
-  return [...new Set(events.map((event) => event?.file).filter((file) => typeof file === "string"))].sort();
+export function executedFiles(events = [], root) {
+  return [...new Set(events.map((event) => reportedFile(event?.file, root)).filter(Boolean))].sort();
 }
 
 const isDigest = (value) => typeof value === "string" && value.length === 64;
