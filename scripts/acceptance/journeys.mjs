@@ -4,6 +4,10 @@ import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { processGroupExists, terminateProcessGroup, verificationGateEnvironment } from "./core.mjs";
 
+// Bounded journey concurrency: each journey is a pinned-Pi child process.
+const JOURNEY_WORKERS_ENV = "BIFROST_ACCEPTANCE_JOURNEY_WORKERS";
+const MAX_JOURNEY_WORKERS = 6;
+
 const journeys = [
   {
     id: "r14-local-artifact-privacy",
@@ -559,27 +563,81 @@ function namedAttempt(output, title) {
       return { kind: "node-test", number: Number(match[2]), testName: match[3], result: match[1] === "ok" ? "passed" : "failed" };
     });
 }
+function blockedJourneyCase(journey, detail) {
+  return { id: journey.id, requirements: journey.requirements, boundary: journey.boundary, status: "blocked", required: true,
+    attempts: [], exclusions: [], artifacts: [], detail };
+}
 
-export async function runJourneys({ root, artifactDir, options = {} }) {
-  const cases = [];
+/**
+ * Journeys are independent: each child gets its own gate directory, HOME,
+ * Pi agent directory, fake-provider port and violation log. Concurrency
+ * therefore changes elapsed time only, never what is asserted. The pool is
+ * opt-in so local and unsharded runs keep the historical serial order, and it
+ * is bounded because each journey is a Pi process.
+ */
+export function journeyWorkers(sourceEnv = process.env) {
+  const raw = sourceEnv[JOURNEY_WORKERS_ENV];
+  if (raw === undefined || raw.trim() === "") return 1;
+  const count = Number(raw);
+  if (!Number.isInteger(count) || count < 1 || count > MAX_JOURNEY_WORKERS) {
+    throw new Error(`${JOURNEY_WORKERS_ENV} must be an integer between 1 and ${MAX_JOURNEY_WORKERS}, got ${raw}`);
+  }
+  return count;
+}
+
+export async function runJourneys({ root, artifactDir, options = {}, runTest = runAcceptanceTest }) {
+  const workers = Math.min(journeyWorkers(), journeys.length);
+  const cases = new Array(journeys.length);
+  let next = 0;
+  // Set once the run must stop admitting work: a received interrupt or an
+  // interrupted child. Rows already in flight still report their own result.
+  let stopDetail;
+  const claim = () => {
+    while (next < journeys.length) {
+      if (stopDetail) return -1;
+      if (options.shouldStop?.()) {
+        stopDetail = options.stopDetail ?? "Not run after the acceptance runner received an interrupt.";
+        return -1;
+      }
+      const index = next;
+      next += 1;
+      return index;
+    }
+    return -1;
+  };
+  const runWorker = async () => {
+    for (let index = claim(); index >= 0; index = claim()) {
+      const journey = journeys[index];
+      try {
+        const result = await runTest({ root, artifactDir, journey });
+        cases[index] = result;
+        if (result.interruptedBy) {
+          stopDetail ??= `Not run after journey runner received ${result.interruptedBy}.`;
+        }
+      } catch (error) {
+        // The failure belongs to this admitted row. Stop new claims and let
+        // the other admitted workers settle before publishing any results.
+        stopDetail ??= "Not run after a journey runner failed.";
+        const detail = redact(error instanceof Error ? error.message : String(error));
+        cases[index] = { ...blockedJourneyCase(journey, `Journey runner failed: ${detail}`), status: "failed" };
+      }
+    }
+  };
+  // Even an unexpected coordination error must not publish before siblings settle.
+  const settled = await Promise.allSettled(Array.from({ length: workers }, async () => {
+    try {
+      await runWorker();
+    } catch (error) {
+      stopDetail ??= "Not run after a journey worker failed.";
+      throw error;
+    }
+  }));
+  const rejected = settled.find((result) => result.status === "rejected");
+  if (rejected) throw rejected.reason;
+  // Cancellation must still account for every required journey, in manifest
+  // order, without starting a child for the rows that never ran.
   for (let index = 0; index < journeys.length; index++) {
-    const journey = journeys[index];
-    if (options.shouldStop?.()) {
-      for (const pending of journeys.slice(index)) {
-        cases.push({ id: pending.id, requirements: pending.requirements, boundary: pending.boundary, status: "blocked", required: true,
-          attempts: [], exclusions: [], artifacts: [], detail: options.stopDetail ?? "Not run after the acceptance runner received an interrupt." });
-      }
-      return { cases };
-    }
-    const result = await runAcceptanceTest({ root, artifactDir, journey });
-    cases.push(result);
-    if (result.interruptedBy) {
-      for (const pending of journeys.slice(index + 1)) {
-        cases.push({ id: pending.id, requirements: pending.requirements, boundary: pending.boundary, status: "blocked", required: true,
-          attempts: [], exclusions: [], artifacts: [], detail: `Not run after journey runner received ${result.interruptedBy}.` });
-      }
-      return { cases };
-    }
+    cases[index] ??= blockedJourneyCase(journeys[index], stopDetail ?? "Not run after the acceptance runner received an interrupt.");
   }
   return { cases };
 }

@@ -2168,6 +2168,93 @@ def run_capture(capture_spec, cancel: threading.Event) -> Path:
     return result
 
 
+SHARDS_ENV = "BIFROST_UI_SHARDS"
+SHARD_INDEX_ENV = "BIFROST_UI_SHARD_INDEX"
+MAX_SHARDS = 6
+# Allow the existing capture cleanup (reader, process group and provider) to finish.
+SHARD_STOP_TIMEOUT = 30.0
+
+
+def shard_count() -> int:
+    raw = os.environ.get(SHARDS_ENV, "1").strip()
+    try:
+        count = int(raw)
+    except ValueError as error:
+        raise SystemExit(f"{SHARDS_ENV} must be an integer, got {raw!r}") from error
+    if not 1 <= count <= MAX_SHARDS:
+        raise SystemExit(f"{SHARDS_ENV} must be between 1 and {MAX_SHARDS}, got {count}")
+    return count
+
+
+def shard_index(count: int) -> int:
+    """The slice this process owns, or -1 for the parent that spawns them."""
+    raw = os.environ.get(SHARD_INDEX_ENV, "").strip()
+    if raw == "":
+        return -1
+    try:
+        index = int(raw)
+    except ValueError as error:
+        raise SystemExit(f"{SHARD_INDEX_ENV} must be an integer, got {raw!r}") from error
+    if not 0 <= index < count:
+        raise SystemExit(f"{SHARD_INDEX_ENV} must be between 0 and {count - 1}, got {index}")
+    return index
+
+
+def stop_shards(shards: list[subprocess.Popen]) -> None:
+    """Request cooperative cleanup together, then reap within one shared bound."""
+    for process in shards:
+        if process.poll() is None:
+            process.terminate()
+    deadline = time.monotonic() + SHARD_STOP_TIMEOUT
+    for process in shards:
+        try:
+            process.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+    survivors = [process for process in shards if process.poll() is None]
+    for process in survivors:
+        print(f"[ui-smoke] shard {process.pid} exceeded cleanup grace", file=sys.stderr)
+        process.kill()
+    deadline = time.monotonic() + KILL_TIMEOUT
+    unreaped = []
+    for process in survivors:
+        try:
+            process.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            unreaped.append(process.pid)
+    if unreaped:
+        raise RuntimeError(f"ui-smoke shards did not terminate: {unreaped}")
+
+
+def run_shards(count: int, cancel: threading.Event) -> int:
+    """Join isolated capture shards; cancellation or any failed shard fails closed."""
+    script = str(Path(__file__).resolve())
+    shards: list[subprocess.Popen] = []
+    try:
+        for index in range(count):
+            if cancel.is_set():
+                return 1
+            print(f"[ui-smoke] starting shard {index + 1}/{count}", flush=True)
+            environment = dict(os.environ, **{SHARDS_ENV: str(count), SHARD_INDEX_ENV: str(index)})
+            shards.append(subprocess.Popen([sys.executable, script, *sys.argv[1:]], env=environment))
+        pending = list(shards)
+        while pending:
+            if cancel.is_set():
+                return 1
+            for process in list(pending):
+                code = process.poll()
+                if code is None:
+                    continue
+                pending.remove(process)
+                if code != 0:
+                    return code if code > 0 else 1
+            if pending:
+                time.sleep(0.25)
+        return 1 if cancel.is_set() else 0
+    finally:
+        stop_shards(shards)
+
+
 def run_captures(captures, cancel: threading.Event, *, workers: int) -> list[Path]:
     names = [spec[0] for spec in captures]
     outputs = [path for name in names for path in capture_outputs(name)]
@@ -2503,7 +2590,16 @@ def main() -> int:
             (60, 24),
         ),
     ]
-        results = run_captures(captures, cancel, workers=2)
+        shards = shard_count()
+        index = shard_index(shards)
+        if index < 0 and shards > 1:
+            # The shard processes rebuild the same capture list and take
+            # disjoint slices of it, so each publishes only its own outputs.
+            return run_shards(shards, cancel)
+        selected = captures if shards == 1 else captures[index::shards]
+        if not selected:
+            print(f"[ui-smoke] shard {index + 1}/{shards} owns no captures")
+        results = run_captures(selected, cancel, workers=1 if shards > 1 else 2)
         print("[ui-smoke] done")
         for p in results:
             print(p)
