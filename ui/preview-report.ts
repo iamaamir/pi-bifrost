@@ -277,6 +277,15 @@ function dimoutTraceLine(dimout: NonNullable<RouteDecisionSummary["dimout"]>): s
     : `Dimout: pressure reached; selection pool limited to ${alternatives}`;
 }
 
+/**
+ * Append without a spread argument. A valid tier can carry very many
+ * candidates or unresolved patterns, and `push(...items)` overflows the call
+ * stack with a RangeError instead of rendering the report.
+ */
+function appendLines(target: string[], items: readonly string[]): void {
+  for (const item of items) target.push(item);
+}
+
 type TracePool = RouteDecisionSummary["requested"] | RouteDecisionSummary["fallback"];
 
 function renderPool(label: string, pool: TracePool): string[] {
@@ -300,13 +309,15 @@ function renderPool(label: string, pool: TracePool): string[] {
 }
 
 function renderTracePools(trace: BifrostTracePreview): string[] {
+  const lines: string[] = [];
   if (trace.explicitBoundary && trace.attempted) {
-    return [
-      "fallback boundary: explicit",
-      ...trace.attempted.flatMap((pool, index) => renderPool(`attempt ${index + 1}`, pool)),
-    ];
+    lines.push("fallback boundary: explicit");
+    trace.attempted.forEach((pool, index) => appendLines(lines, renderPool(`attempt ${index + 1}`, pool)));
+    return lines;
   }
-  return [...renderPool("requested", trace.requested), ...renderPool("fallback", trace.fallback)];
+  appendLines(lines, renderPool("requested", trace.requested));
+  appendLines(lines, renderPool("fallback", trace.fallback));
+  return lines;
 }
 
 function renderAffinity(affinity: NonNullable<BifrostTracePreview["affinity"]>): string[] {
@@ -366,7 +377,7 @@ export function renderTracePreview(trace: BifrostTracePreview): string[] {
   }
   lines.push(...renderTracePools(trace));
   if (trace.fallbackReason) lines.push(`fallback reason: ${trace.fallbackReason}`);
-  if (trace.affinity) lines.push(...renderAffinity(trace.affinity));
+  if (trace.affinity) appendLines(lines, renderAffinity(trace.affinity));
   if (trace.selectedStrategy) lines.push(`selected strategy: ${trace.selectedStrategy}`);
   lines.push(`selected: ${trace.selected ? `${trace.selectedTier} → ${trace.selected}` : "none"}`);
   lines.push("----------------------");
@@ -385,26 +396,27 @@ function renderPreviewJudgment(report: BifrostPreviewSuccess): string[] {
 }
 
 function renderPreviewCandidates(report: BifrostPreviewSuccess): string[] {
-  const lines = [`requested candidates (${report.tier}):`, ...report.requestedCandidates];
+  const lines = [`requested candidates (${report.tier}):`];
+  appendLines(lines, report.requestedCandidates);
   if (
     report.fallbackCandidates.length > 0 &&
     report.defaultTier &&
     report.defaultTier !== report.tier
   ) {
-    lines.push(`fallback candidates (${report.defaultTier}):`, ...report.fallbackCandidates);
+    lines.push(`fallback candidates (${report.defaultTier}):`);
+    appendLines(lines, report.fallbackCandidates);
   }
   return lines;
 }
 
 function renderPreviewBoundary(report: BifrostPreviewSuccess): string[] {
   if (report.fallbackBoundary !== "explicit") return [];
-  return [
-    "fallback boundary: explicit",
-    ...(report.attemptedTiers ?? []).flatMap((attemptedTier, index) => [
-      `attempt ${index + 1} (${attemptedTier.tier}, ${attemptedTier.strategy}):`,
-      ...attemptedTier.candidates.map((candidate) => `  ${candidate}`),
-    ]),
-  ];
+  const lines = ["fallback boundary: explicit"];
+  (report.attemptedTiers ?? []).forEach((attemptedTier, index) => {
+    lines.push(`attempt ${index + 1} (${attemptedTier.tier}, ${attemptedTier.strategy}):`);
+    appendLines(lines, attemptedTier.candidates.map((candidate) => `  ${candidate}`));
+  });
+  return lines;
 }
 
 export function renderPreviewReport(report: BifrostPreviewSuccess): string[] {
