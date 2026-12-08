@@ -4,6 +4,7 @@ import type {
   ClassifierAttemptSummary,
   RouteDecisionSummary,
 } from "../classification-pipeline.ts";
+import { formatDiagnosticTimestamp } from "./format.ts";
 
 // ── Preview report ─────────────────────────────────────────
 
@@ -166,12 +167,18 @@ function reportJudgment(classification: Exclude<ClassificationResult, { kind: "u
 /**
  * The tier-selection fields. An unresolved selection arrives as an absent value,
  * so omitting the key is a true absence signal. A selection that resolved into a
- * tier named "none" keeps its key and reports the string.
+ * tier named "none" keeps its key and reports the string. The candidate arrays
+ * follow the selection keys so the serialized order matches the documented
+ * example.
  */
-function reportSelection(display: PreviewTierDisplay) {
+function reportSelection(
+  display: PreviewTierDisplay,
+  candidates: { requestedCandidates: string[]; fallbackCandidates: string[] },
+) {
   return {
     ...(display.selectedTier !== undefined ? { selectedTier: display.selectedTier } : {}),
     ...(display.fallbackReason !== undefined ? { fallbackReason: display.fallbackReason } : {}),
+    ...candidates,
     ...(display.signInNote !== undefined ? { signInNote: display.signInNote } : {}),
     ...(display.defaultTier !== undefined ? { defaultTier: display.defaultTier } : {}),
     ...(display.selected !== undefined ? { selected: display.selected } : {}),
@@ -199,9 +206,10 @@ export function buildPreviewReport(input: {
     ...(attempt ? { classifierAttempt: attempt } : {}),
     tier: classification.tier,
     strategy: display.strategy,
-    ...reportSelection(display),
-    requestedCandidates: display.requestedCandidateLines,
-    fallbackCandidates: display.fallbackCandidateLines,
+    ...reportSelection(display, {
+      requestedCandidates: display.requestedCandidateLines,
+      fallbackCandidates: display.fallbackCandidateLines,
+    }),
   };
 }
 
@@ -267,11 +275,6 @@ function dimoutTraceLine(dimout: NonNullable<RouteDecisionSummary["dimout"]>): s
   return dimout.status === "would_prefer"
     ? `Dimout: pressure reached; ${alternatives}; observe leaves selection unchanged`
     : `Dimout: pressure reached; selection pool limited to ${alternatives}`;
-}
-
-function formatDiagnosticTimestamp(timestamp: number): string {
-  const date = new Date(timestamp);
-  return Number.isNaN(date.getTime()) ? "unknown" : date.toISOString();
 }
 
 type TracePool = RouteDecisionSummary["requested"] | RouteDecisionSummary["fallback"];
