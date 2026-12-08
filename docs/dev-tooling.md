@@ -321,6 +321,7 @@ Ordinary measured-file edits do not automatically require duplicate qualificatio
 | adds or edits a file under a measured path (root `*.ts`, `*.mjs`, `*.cjs`, `ui/`, `scripts/`, `tests/`) | `npm run check:complexity`: a new file must stay within the absolute new-file budgets and target scope maxima. No baseline is regenerated or committed. |
 | changes a number the docs state | Every place that quotes it — the ADR, this guide, a committed audit — in the same commit. A stale quote is a defect, not a lag. |
 | adds a gate command | The gate inventory test, and a command-table row. A prose mention does not make a gate "documented". |
+| changes verification distribution, receipts, or the collector | `node --test tests/distributed-verification.test.mjs` (plan, partition, receipt and collector fault controls) plus `tests/verification-workflow.test.mjs`. There is no local substitute for hosted lane timing. |
 | runs full release verification | Use a clean, frozen candidate: the acceptance contract fails a dirty candidate by design (`candidate-stable`). |
 
 When a check can be wrong in two directions, prove it goes red before believing

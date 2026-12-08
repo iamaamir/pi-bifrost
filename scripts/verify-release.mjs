@@ -25,11 +25,11 @@ const GATE_LANES = [
 const MAX_LOG_BYTES = 256 * 1024;
 const MAX_STREAM_BYTES = (MAX_LOG_BYTES - 64) / 2;
 
-function git(root, args) {
+export function git(root, args) {
   return execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
 }
 
-function sourceHash(root) {
+export function sourceHash(root) {
   const files = [...new Set(
     git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean),
   )].sort()
@@ -83,7 +83,7 @@ function boundedOutput(result) {
   return `${stdout.text()}${result.stderr ? `\n[stderr]\n${stderr.text()}` : ""}`;
 }
 
-function preflight(root) {
+export function preflight(root) {
   const checkBinary = (name, envVar) => {
     try { resolveTestBinary({ envVar, name, root }); return `${name}: available`; }
     catch { throw new Error(`${name} is missing. Install project dependencies or set ${envVar} to its executable.`); }
@@ -172,7 +172,7 @@ function executeGate(root, script, signal) {
   });
 }
 
-function workingTreeClean(root) {
+export function workingTreeClean(root) {
   return git(root, ["status", "--porcelain=v1", "--untracked-files=all"]).length === 0;
 }
 

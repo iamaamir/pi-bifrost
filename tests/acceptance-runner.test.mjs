@@ -571,6 +571,16 @@ describe("acceptance runner boundary", () => {
     assert.equal(supportingTestCase(input).status, "passed");
     rmSync(artifact);
     assert.equal(supportingTestCase(input).status, "blocked");
+
+    // Distributed runs collect the case beside the scope manifest, not in the
+    // run-owned artifact directory.
+    const caseRoot = join(directory, "verification", "run");
+    const collected = join(caseRoot, target.caseArtifact);
+    mkdirSync(join(caseRoot, "cases", "artifact-case"), { recursive: true });
+    writeFileSync(collected, "{}\n");
+    assert.equal(supportingTestCase({ ...input, caseRoot }).status, "passed");
+    rmSync(collected);
+    assert.equal(supportingTestCase({ ...input, caseRoot }).status, "blocked");
   });
 
   it("bounds captured output while preserving every structured reporter event", async () => {

@@ -58,12 +58,73 @@ jobs:
   # and CRAP trend refresh run in parallel jobs; finalize-report joins them and
   # renders the candidate report, and release-gates waits for every required
   # stage.
-  head-acceptance:
+  # Distributed gate execution. One bounded matrix over the canonical scope
+  # plan: each worker runs only its assigned lane from a fresh pinned checkout
+  # and uploads a revision-bound receipt. fail-fast stays off so a failed lane
+  # cannot erase the receipts of its siblings; the collector fails closed on
+  # any missing, failed or foreign receipt.
+  head-gates:
     needs: [complexity, static-analysis]
     if: ${{ !cancelled() && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    # Each capture and journey owns isolated workspace, ports and output paths.
+    timeout-minutes: 45
+    env:
+      BIFROST_UI_SHARDS: "6"
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        lane: [core, integration-a, integration-b, ui, reliability-ui]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      # v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install Pillow==12.3.0
+      - run: npm ci
+      - name: Run the assigned verification lane
+        env:
+          BIFROST_GATE_SCOPE: head
+          BIFROST_GATE_EVENT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BIFROST_GATE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+          BIFROST_GATE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node scripts/verification-worker.mjs --lane "${{ matrix.lane }}" --out "$RUNNER_TEMP/receipt"
+      - name: Upload worker receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: head-receipt-${{ matrix.lane }}
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload lane UI captures
+        if: always() && (matrix.lane == 'ui' || matrix.lane == 'reliability-ui')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: head-ui-captures-${{ matrix.lane }}
+          path: screenshots/ui-smoke/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The scope collector validates every expected receipt against the plan, the
+  # GitHub job outcome and the exact file inventory, then renders the existing
+  # version-1 manifest. Acceptance journeys run only on that collected
+  # evidence, so reporting and gate case accounting stay unchanged.
+  head-acceptance:
+    needs: [head-gates, complexity, static-analysis]
+    if: ${{ !cancelled() && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    # Six bounded journey workers; UI captures were produced by the ui lane.
     env:
       BIFROST_UI_SHARDS: "6"
       BIFROST_ACCEPTANCE_JOURNEY_WORKERS: "6"
@@ -83,8 +144,34 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install Pillow==12.3.0
       - run: npm ci
-      - name: Run acceptance
+      - name: Download worker receipts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: head-receipt-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bifrost-receipts
+      - name: Download lane UI captures
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: head-ui-captures-*
+          merge-multiple: true
+          path: screenshots/ui-smoke
+      - name: Validate distributed gate evidence
+        id: collect
+        if: always()
+        env:
+          BIFROST_GATE_SCOPE: head
+          BIFROST_GATE_EVENT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BIFROST_GATE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+          BIFROST_GATE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node scripts/verification-collect.mjs --scope head --receipts "${{ runner.temp }}/bifrost-receipts" --out "screenshots/verification/${GITHUB_RUN_ID}-a${GITHUB_RUN_ATTEMPT}" --outcomes "{\"head-gates\":\"${{ needs.head-gates.result }}\"}"
+      - name: Run acceptance journeys on collected evidence
         id: acceptance
+        if: always()
         env:
           BIFROST_CI_REPORT: "1"
           BIFROST_CI_REPORT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -92,7 +179,7 @@ jobs:
           BIFROST_CI_REPORT_RUN_ATTEMPT: ${{ github.run_attempt }}
           BIFROST_CI_REPORT_REPOSITORY: ${{ github.repository }}
           BIFROST_CI_REPORT_SERVER_URL: ${{ github.server_url }}
-        run: npm run acceptance
+        run: npm run acceptance -- --verification "screenshots/verification/${GITHUB_RUN_ID}-a${GITHUB_RUN_ATTEMPT}/result.json"
       - name: Upload failure logs and UI screenshots
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -113,7 +200,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verification-manifest-${{ github.event.pull_request.head.sha || github.sha }}
-          path: screenshots/verification/**/result.json
+          path: |
+            screenshots/verification/**/result.json
+            screenshots/verification/**/cases/**
           if-no-files-found: ignore
       - name: Upload acceptance evidence
         if: always()
@@ -142,11 +231,65 @@ jobs:
   # The proposed-merge acceptance pins checkout to the event SHA and verifies
   # its expected base/head parents before running release gates. Its manifest
   # also records workflow run and attempt identity.
-  acceptance-merge:
+  # The proposed-merge scope runs the same bounded plan against the exact
+  # event SHA and verifies both merge parents before accepting any receipt.
+  merge-gates:
     needs: [complexity, static-analysis]
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
+    env:
+      BIFROST_UI_SHARDS: "6"
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        lane: [core, integration-a, integration-b, ui, reliability-ui]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      # v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install Pillow==12.3.0
+      - run: npm ci
+      - name: Run the assigned proposed-merge lane
+        env:
+          BIFROST_GATE_SCOPE: merge
+          BIFROST_GATE_EVENT_SHA: ${{ github.sha }}
+          BIFROST_GATE_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BIFROST_GATE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/verification-worker.mjs --lane "${{ matrix.lane }}" --out "$RUNNER_TEMP/receipt"
+      - name: Upload worker receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: merge-receipt-${{ matrix.lane }}
+          path: ${{ runner.temp }}/receipt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload lane UI captures
+        if: always() && matrix.lane == 'ui'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: merge-ui-captures-${{ matrix.lane }}
+          path: screenshots/ui-smoke/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  acceptance-merge:
+    needs: [merge-gates, complexity, static-analysis]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
     env:
       BIFROST_UI_SHARDS: "6"
       BIFROST_ACCEPTANCE_JOURNEY_WORKERS: "6"
@@ -167,13 +310,39 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install Pillow==12.3.0
       - run: npm ci
+      - name: Download worker receipts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: merge-receipt-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bifrost-receipts
+      - name: Download lane UI captures
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: merge-ui-captures-*
+          merge-multiple: true
+          path: screenshots/ui-smoke
+      - name: Validate distributed proposed-merge evidence
+        id: collect
+        if: always()
+        env:
+          BIFROST_GATE_SCOPE: merge
+          BIFROST_GATE_EVENT_SHA: ${{ github.sha }}
+          BIFROST_GATE_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BIFROST_GATE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/verification-collect.mjs --scope merge --receipts "${{ runner.temp }}/bifrost-receipts" --out "screenshots/verification/${GITHUB_RUN_ID}-merge-a${GITHUB_RUN_ATTEMPT}" --outcomes "{\"merge-gates\":\"${{ needs.merge-gates.result }}\"}"
       - name: Run acceptance on the proposed merge
         id: merge-acceptance
+        if: always()
         env:
           BIFROST_PROPOSED_MERGE_SHA: ${{ github.sha }}
           BIFROST_PROPOSED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BIFROST_PROPOSED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: npm run acceptance:deterministic -- --proposed-merge
+        run: npm run acceptance:deterministic -- --proposed-merge --verification "screenshots/verification/${GITHUB_RUN_ID}-merge-a${GITHUB_RUN_ATTEMPT}/result.json"
       - name: Upload merge failure logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -200,6 +369,7 @@ jobs:
           name: merge-result-evidence-${{ github.sha }}
           path: |
             screenshots/verification/**/result.json
+            screenshots/verification/**/cases/**
             screenshots/acceptance/**
           if-no-files-found: error
 
