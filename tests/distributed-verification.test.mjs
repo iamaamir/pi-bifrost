@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +19,7 @@ import {
   stableStringify,
   validateReceipt,
 } from "../scripts/verification-plan.mjs";
-import { REQUIRED_GATES } from "../scripts/verify-release.mjs";
+import { REQUIRED_GATES, sourceHash } from "../scripts/verify-release.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const A = "a".repeat(40);
@@ -73,43 +74,55 @@ function binding(plan) {
   };
 }
 
-function receiptFor(plan, laneId) {
+const SOURCE_HASH = "d".repeat(64);
+const LOCKFILE = "e".repeat(64);
+
+function eventsFor(lane) {
+  const partition = lane.gates.find((gate) => Array.isArray(gate.files));
+  return partition ? partition.files.map((file) => ({ file, name: `${file} runs`, passed: true })) : [];
+}
+
+function receiptFor(plan, laneId, identity = {}) {
   const lane = laneByName(plan, laneId);
   if (!lane) throw new Error(`unknown lane ${laneId}`);
+  const events = eventsFor(lane);
   return {
     version: RECEIPT_VERSION,
     kind: RECEIPT_KIND,
     plan: binding(plan),
     lane: lane.id,
-    events: { file: `events-${lane.id}.jsonl`, count: 0, digest: digestOf([]) },
+    events: { file: `events-${lane.id}.jsonl`, count: events.length, digest: digestOf(events) },
     state: "completed",
     exitCode: 0,
     preflight: { passed: true, output: "Pi 1.4.0, agent-tui, and Python Pillow are available." },
     checkout: {
       sha: plan.eventSha,
       parents: plan.scope === "merge" ? [plan.baseSha, plan.headSha] : [plan.baseSha],
-      sourceHashStart: "source-hash",
-      sourceHashEnd: "source-hash",
+      sourceHashStart: identity.sourceHash ?? SOURCE_HASH,
+      sourceHashEnd: identity.sourceHash ?? SOURCE_HASH,
       workingTreeCleanAtStart: true,
       workingTreeCleanAtEnd: true,
     },
+    toolchain: { node: identity.node ?? process.version, lockfile: identity.lockfile ?? LOCKFILE },
     producer: { job: plan.job, outcome: "success", startedAt: "2026-01-01T00:00:00.000Z", endedAt: "2026-01-01T00:01:00.000Z" },
     gates: lane.gates.map((gate) => ({
       id: gate.id,
       script: gate.script,
-      ...(Array.isArray(gate.files) ? { files: [...gate.files] } : {}),
+      ...(Array.isArray(gate.files) ? { files: [...gate.files], observedFiles: [...gate.files] } : {}),
       exitCode: 0,
       startedAt: "2026-01-01T00:00:05.000Z",
       endedAt: "2026-01-01T00:00:50.000Z",
       durationMs: 45_000,
       log: `lane ${lane.id} gate ${gate.id} passed`,
-      testEventCount: 0,
+      testEventCount: Array.isArray(gate.files) ? gate.files.length : 0,
     })),
+    cases: [],
+    captures: [],
   };
 }
 
-function receiptsFor(plan) {
-  return plan.lanes.map((lane) => ({ receipt: receiptFor(plan, lane.id), lane: lane.id }));
+function receiptsFor(plan, identity) {
+  return plan.lanes.map((lane) => ({ receipt: receiptFor(plan, lane.id, identity), lane: lane.id }));
 }
 
 function collect(plan, receipts, outcomes = { [plan.job]: "success" }) {
@@ -207,6 +220,28 @@ test("the collector rejects every incomplete or foreign evidence shape", () => {
   }
 });
 
+test("receipts must bind the exact script, observed files and collector fingerprint", () => {
+  const plan = headPlan();
+  const observed = { sourceHash: SOURCE_HASH, lockfile: LOCKFILE, node: process.version };
+  const cases = [
+    ["wrong gate script", (receipts) => tamperLane(receipts, "ui", (receipt) => { receipt.gates[0].script = "test:unit"; }), /script does not match/u],
+    ["argv-only file inventory", (receipts) => tamperLane(receipts, "integration-a", (receipt) => { receipt.gates[0].observedFiles = []; }), /observed files do not match/u],
+    ["missing observed inventory", (receipts) => tamperLane(receipts, "integration-a", (receipt) => { delete receipt.gates[0].observedFiles; }), /no observed file inventory/u],
+    ["blocked gate is not a pass", (receipts) => tamperLane(receipts, "core", (receipt) => { receipt.gates[1] = { id: "unit", script: "test", blocked: true, reason: "not run after typecheck failed" }; }), /did not run/u],
+  ];
+  for (const [name, mutate, expected] of cases) {
+    const { manifest, errors } = collectScope({ plan, receipts: mutate(receiptsFor(plan)), outcomes: { "head-gates": "success" }, observed });
+    assert.equal(manifest.exitCode, 1, `${name}: manifest must fail closed`);
+    assert.match(errors.join("; "), expected, `${name}: unexpected rejection reason: ${errors.join("; ")}`);
+  }
+  const stable = collectScope({ plan, receipts: receiptsFor(plan, observed), outcomes: { "head-gates": "success" }, observed });
+  assert.deepEqual(stable.errors, [], "matching collector identity is accepted");
+  const foreign = collectScope({ plan, receipts: receiptsFor(plan, { ...observed, sourceHash: "f".repeat(64) }), outcomes: { "head-gates": "success" }, observed });
+  assert.match(foreign.errors.join("; "), /source hash does not match the collector checkout/u);
+  const otherLock = collectScope({ plan, receipts: receiptsFor(plan, { ...observed, lockfile: "a".repeat(64) }), outcomes: { "head-gates": "success" }, observed });
+  assert.match(otherLock.errors.join("; "), /lockfile does not match the collector checkout/u);
+});
+
 test("merge receipts must prove both parent commits", () => {
   const plan = mergePlan();
   const receipts = tamperLane(receiptsFor(plan), "core", (receipt) => { receipt.checkout.parents = [B]; });
@@ -260,12 +295,25 @@ test("the collector CLI fails closed without receipts and accepts a complete sco
     assert.equal(rejectedManifest.exitCode, 1, "rejected evidence is still published for diagnostics");
 
     const plan = planFromEnvironment({ scope: "head", root, env });
-    mkdirSync(join(dir, "cases", "runtime-preview-router-parity"), { recursive: true });
-    writeFileSync(join(dir, "cases", "runtime-preview-router-parity", "parity.json"), "{}\n");
-    const laneReceipts = receiptsFor(plan);
+    const identity = {
+      sourceHash: sourceHash(root),
+      lockfile: createHash("sha256").update(readFileSync(join(root, "package-lock.json"))).digest("hex"),
+      node: process.version,
+    };
+    const laneReceipts = receiptsFor(plan, identity);
+    const caseBody = "{}\n";
+    const caseDigest = createHash("sha256").update(caseBody).digest("hex");
     for (const { receipt, lane } of laneReceipts) {
-      writeFileSync(join(dir, `receipt-${lane}.json`), JSON.stringify(receipt));
-      writeFileSync(join(dir, receipt.events.file), "");
+      const laneDir = join(dir, `head-receipt-${lane}`);
+      mkdirSync(laneDir, { recursive: true });
+      const events = eventsFor(laneByName(plan, lane));
+      writeFileSync(join(laneDir, receipt.events.file), `${events.map((event) => JSON.stringify(event)).join("\n")}\n`);
+      if (lane === "integration-a") {
+        mkdirSync(join(laneDir, "cases", "runtime-preview-router-parity"), { recursive: true });
+        writeFileSync(join(laneDir, "cases", "runtime-preview-router-parity", "parity.json"), caseBody);
+        receipt.cases = [{ name: "runtime-preview-router-parity/parity.json", digest: caseDigest }];
+      }
+      writeFileSync(join(laneDir, `receipt-${lane}.json`), JSON.stringify(receipt));
     }
     const accepted = run(dir);
     assert.equal(accepted.status, 0, accepted.stderr);
@@ -279,10 +327,17 @@ test("the collector CLI fails closed without receipts and accepts a complete sco
     // A receipt whose event artifact no longer matches its digest is rejected.
     const tamperedReceipt = structuredClone(laneReceipts[0].receipt);
     tamperedReceipt.events.digest = "0".repeat(64);
-    writeFileSync(join(dir, `receipt-${laneReceipts[0].lane}.json`), JSON.stringify(tamperedReceipt));
+    writeFileSync(join(dir, `head-receipt-${laneReceipts[0].lane}`, `receipt-${laneReceipts[0].lane}.json`), JSON.stringify(tamperedReceipt));
     const tampered = run(dir);
     assert.equal(tampered.status, 1, "a corrupt event inventory must fail closed");
     assert.match(tampered.stderr, /digest does not match/u);
+
+    // A substituted case artifact with the same name is rejected by digest.
+    writeFileSync(join(dir, `head-receipt-${laneReceipts[0].lane}`, `receipt-${laneReceipts[0].lane}.json`), JSON.stringify(laneReceipts[0].receipt));
+    writeFileSync(join(dir, "head-receipt-integration-a", "cases", "runtime-preview-router-parity", "parity.json"), "{\"substituted\":true}\n");
+    const substituted = run(dir);
+    assert.equal(substituted.status, 1, "a replaced case artifact must fail closed");
+    assert.match(substituted.stderr, /declared cases digest does not match/u);
   } finally {
     rmSync(empty, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
@@ -299,6 +354,10 @@ test("distributed verification is wired into the required workflow topology", ()
   assert.match(workflow, /acceptance-merge:\n {4}needs: \[merge-gates, complexity, static-analysis\]/u);
   assert.match(workflow, /needs: \[head-acceptance, acceptance-merge, crap-trend, complexity, static-analysis, finalize-report\]/u);
   assert.match(workflow, /scripts\/verification-collect\.mjs --scope merge/u);
+  assert.match(workflow, /node scripts\/verification-verdict\.mjs --head/u,
+    "the terminal verdict requires this attempt's collected evidence");
+  assert.doesNotMatch(workflow, /merge-multiple: true/u,
+    "lane artifact directories preserve producer identity");
   assert.match(workflow, /npm run acceptance -- --verification/u);
   assert.match(workflow, /--proposed-merge --verification/u);
   assert.doesNotMatch(workflow, /npm run acceptance:deterministic -- --proposed-merge\s*$/mu);

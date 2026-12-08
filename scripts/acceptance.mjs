@@ -490,17 +490,57 @@ function readCollectedTestEvents(verificationPath) {
   });
 }
 
-function collectedVerification({ root, options }) {
+/** One handoff contract: collected evidence must describe this checkout, this
+ *  run attempt and every required gate before acceptance may run a journey. */
+function gateCoverageErrors(verification, requiredGateIds) {
+  const gates = verification?.gates ?? [];
+  const ids = new Set(gates.map((gate) => gate.id));
+  const missing = ["preflight", ...requiredGateIds].filter((id) => !ids.has(id));
+  const failed = gates.filter((gate) => gate.exitCode !== 0).map((gate) => gate.id);
+  return [
+    ...(missing.length ? [`collected evidence is missing required gates: ${missing.join(", ")}`] : []),
+    ...(failed.length ? [`collected evidence has failed gates: ${failed.join(", ")}`] : []),
+  ];
+}
+
+function collectorIdentityErrors(distributed, { scope, runId, runAttempt }) {
+  if (!distributed?.plan || !distributed?.collector) return ["collected evidence has no distributed collector identity"];
+  const errors = [];
+  if (distributed.plan.scope !== scope) errors.push(`collected evidence scope ${distributed.plan.scope} is not ${scope}`);
+  if (runId && distributed.collector.runId !== runId) errors.push("collected evidence belongs to another workflow run");
+  if (runAttempt && distributed.collector.runAttempt !== runAttempt) errors.push("collected evidence belongs to another workflow attempt");
+  return errors;
+}
+
+export function collectedEvidenceErrors({ verification, testEvents, root, scope, runId, runAttempt, headSha, requiredGateIds }) {
+  const errors = [
+    ...gateCoverageErrors(verification, requiredGateIds),
+    ...(verification?.exitCode !== 0 ? ["collected evidence records a failed scope"] : []),
+    ...collectorIdentityErrors(verification?.distributed, { scope, runId, runAttempt }),
+  ];
+  if (scope === "head" && headSha && verification?.headSha !== headSha) errors.push("collected evidence belongs to another revision");
+  return errors;
+}
+
+function collectedVerification({ root, options, scope, runId, runAttempt, headSha, requiredGateIds }) {
   if (!options.verification) return null;
-  return {
-    verification: readCollectedVerification({ root, path: options.verification }),
-    testEvents: readCollectedTestEvents(resolve(root, options.verification)),
-  };
+  const verification = readCollectedVerification({ root, path: options.verification });
+  const testEvents = readCollectedTestEvents(resolve(root, options.verification));
+  const errors = collectedEvidenceErrors({ verification, testEvents, root, scope, runId, runAttempt, headSha, requiredGateIds });
+  return { verification, testEvents, errors };
 }
 
 /** Consume collector-validated evidence, or run the gates in this process. */
 async function resolveVerification({ root, artifactDir, options, expectedMerge, runStartedMs }) {
-  const collected = collectedVerification({ root, options });
+  const scope = options.proposedMerge ? "merge" : "head";
+  const { REQUIRED_GATES: requiredGates } = await import("./verify-release.mjs");
+  const collected = collectedVerification({
+    root, options, scope,
+    runId: process.env.GITHUB_RUN_ID,
+    runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+    headSha: git(root, ["rev-parse", "HEAD"]),
+    requiredGateIds: requiredGates.map(([id]) => id),
+  });
   if (!collected) {
     const testEvents = [];
     const { runVerification } = await import("./verify-release.mjs");
@@ -512,13 +552,38 @@ async function resolveVerification({ root, artifactDir, options, expectedMerge, 
     return { verification, testEvents, captureFreshSinceMs: runStartedMs, rejected: false };
   }
   // Collected UI captures were produced by the UI lane before this job started.
-  // Their freshness and identity are bound by that lane's receipt.
+  // Their names and digests are bound by that lane's receipt through the collector.
   return {
     verification: collected.verification,
     testEvents: collected.testEvents,
     captureFreshSinceMs: 0,
-    rejected: collected.verification.exitCode !== 0,
+    rejected: collected.errors.length > 0 || collected.verification.exitCode !== 0,
+    rejectionDetail: collected.errors.join("; "),
     caseRoot: dirname(resolve(root, options.verification)),
+    collectedCaptures: join(dirname(resolve(root, options.verification)), "captures"),
+  };
+}
+
+function captureSource({ root, collectedCaptures }) {
+  return collectedCaptures && existsSync(collectedCaptures) ? collectedCaptures : join(root, "screenshots", "ui-smoke");
+}
+
+function isBoundCapture(source, name, { collected, captureFreshSinceMs }) {
+  if (!statSync(source).isFile() || !/\.(?:png|txt|ansi\.log)$/.test(name)) return false;
+  return collected || statSync(source).mtimeMs >= captureFreshSinceMs;
+}
+
+function rejectedEvidenceCase({ verification, detail }) {
+  return {
+    id: "deterministic:collected-evidence-rejected",
+    requirements: ["R16"],
+    boundary: "distributed-evidence-handoff",
+    status: "failed",
+    required: true,
+    attempts: 0,
+    exclusions: [],
+    artifacts: verification.manifestPath ? [verification.manifestPath] : [],
+    detail: detail || "The collected distributed evidence did not validate.",
   };
 }
 
@@ -526,7 +591,7 @@ async function runDeterministic({ root, artifactDir, options }) {
   const { REQUIRED_GATES } = await import("./verify-release.mjs");
   const runStartedMs = Date.now();
   const expectedMerge = proposedMergeIdentity(options);
-  const { verification, testEvents, captureFreshSinceMs, rejected, caseRoot } = await resolveVerification({
+  const { verification, testEvents, captureFreshSinceMs, rejected, rejectionDetail, caseRoot, collectedCaptures } = await resolveVerification({
     root, artifactDir, options, expectedMerge, runStartedMs,
   });
   const mergeManifest = validateProposedMergeManifest({
@@ -534,7 +599,7 @@ async function runDeterministic({ root, artifactDir, options }) {
   });
   if (rejected) {
     verification.exitCode = 1;
-    verification.error ??= "The collected distributed evidence did not validate.";
+    verification.error ??= rejectionDetail || "The collected distributed evidence did not validate.";
   }
   const testEventsArtifact = writeNodeTestEventsArtifact({ root, artifactDir, testEvents });
   if (receivedSignal) {
@@ -551,12 +616,12 @@ async function runDeterministic({ root, artifactDir, options }) {
     }];
   }
   const terminalCaptures = [];
-  const uiCaptureDir = join(root, "screenshots", "ui-smoke");
+  const uiCaptureDir = captureSource({ root, collectedCaptures });
   try {
     const targetDir = join(artifactDir, "terminal");
     for (const name of readdirSync(uiCaptureDir)) {
       const source = join(uiCaptureDir, name);
-      if (!statSync(source).isFile() || statSync(source).mtimeMs < captureFreshSinceMs || !/\.(?:png|txt|ansi\.log)$/.test(name)) continue;
+      if (!isBoundCapture(source, name, { collected: Boolean(collectedCaptures), captureFreshSinceMs })) continue;
       mkdirSync(targetDir, { recursive: true });
       const target = join(targetDir, name);
       if (/\.(?:txt|ansi\.log)$/.test(name)) writeFileSync(target, sanitize(readFileSync(source, "utf8")));
@@ -564,7 +629,8 @@ async function runDeterministic({ root, artifactDir, options }) {
       terminalCaptures.push(relative(root, target));
     }
   } catch {}
-  const cases = buildGateEvidenceCases({ verification, root, artifactDir, terminalCaptures });
+  const cases = buildGateEvidenceCases({ verification, root, artifactDir, terminalCaptures, collectedRoot: caseRoot });
+  if (rejected) cases.push(rejectedEvidenceCase({ verification, detail: rejectionDetail }));
   if (appendProposedMergeCase(cases, mergeManifest)) {
     await appendJourneyCases({ root, artifactDir, cases, stopDetail: "Not run after proposed-merge qualification failed: " + [verification.error, ...mergeManifest.errors].filter(Boolean).join("; ") });
     return cases;
@@ -666,7 +732,7 @@ export function supportingTestCase({ target, testEvents, artifactDir, root, even
     };
 }
 
-export function buildGateEvidenceCases({ verification, root, artifactDir, terminalCaptures = [] }) {
+export function buildGateEvidenceCases({ verification, root, artifactDir, terminalCaptures = [], collectedRoot }) {
   return verification.gates.map((gate) => {
     if (gate.blocked) return { id: "gate:" + gate.id, requirements: ["R16"], boundary: "release-verification-gate", status: "blocked", required: true, attempts: [], exclusions: [], artifacts: [], detail: gate.blocked };
     const sourceLog = join(root, gate.logPath);
@@ -678,7 +744,7 @@ export function buildGateEvidenceCases({ verification, root, artifactDir, termin
       writeFileSync(target, logText);
       artifact = relative(root, target);
     } catch {}
-    const networkPath = gate.script ? join(gateDirectory(artifactDir, gate.script), "network-violations.log") : null;
+    const networkPath = gate.script ? join(gateDirectory(collectedRoot ?? artifactDir, gate.script), "network-violations.log") : null;
     return {
       id: "gate:" + gate.id,
       requirements: ["R16"],

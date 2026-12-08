@@ -13,8 +13,11 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { collectedEvidenceErrors } from "./acceptance.mjs";
+import { digestOf } from "./verification-plan.mjs";
+import { REQUIRED_GATES } from "./verify-release.mjs";
 
-const MAX_CONTROLS = 12;
+const MAX_CONTROLS = 16;
 const COLLECTOR_TIMEOUT_MS = 120_000;
 
 function parseArgs(argv) {
@@ -129,6 +132,41 @@ function corruptEvents(dir, index, lane) {
   writeFileSync(join(dir, events), `${readFileSync(join(dir, events), "utf8")}{"name":"injected","passed":true}\n`);
 }
 
+function wrongScript(dir, index, lane) {
+  editReceipt(dir, index, lane, (receipt) => { receipt.gates[0].script = "test:unit"; });
+}
+
+/** Digest-consistent, but nothing was observed: the declaration is not execution. */
+function emptyObservedInventory(dir, index, lane) {
+  const artifact = laneArtifact(index, lane);
+  editReceipt(dir, index, lane, (receipt) => {
+    const gate = receipt.gates.find((candidate) => Array.isArray(candidate.files));
+    gate.observedFiles = [];
+    receipt.events = { file: `events-${receipt.lane}.jsonl`, count: 0, digest: digestOf([]) };
+  });
+  writeFileSync(join(dir, artifact.events), "");
+}
+
+function blockedGate(dir, index, lane) {
+  editReceipt(dir, index, lane, (receipt) => {
+    receipt.state = "failed";
+    receipt.exitCode = 1;
+    receipt.producer.outcome = "failure";
+    receipt.gates[1] = { id: "unit", script: "test", blocked: true, reason: "not run after typecheck failed" };
+  });
+}
+
+function declaredFile(dir, receipt, field) {
+  return (receipt[field] ?? [])[0]?.name ?? null;
+}
+
+function dropDeclared(dir, index, lane, field) {
+  const receipt = JSON.parse(readFileSync(join(dir, index.get(lane)), "utf8"));
+  const name = declaredFile(dir, receipt, field);
+  if (!name) return;
+  rmSync(join(dir, dirname(index.get(lane)), field, name), { force: true });
+}
+
 function nextAttempt(dir, index, lane) {
   editReceipt(dir, index, lane, (receipt) => {
     receipt.plan.runAttempt = Number(receipt.plan.runAttempt) + 1;
@@ -146,7 +184,9 @@ function controlList(receipts, index) {
   const otherLanes = receipts
     .filter(({ receipt }) => receipt.lane !== integrationLane && (receipt.gates ?? []).some((gate) => Array.isArray(gate.files)))
     .map(({ receipt }) => receipt.lane);
-  return [
+  const withCases = receipts.find(({ receipt }) => (receipt.cases ?? []).length > 0);
+  const withCaptures = receipts.find(({ receipt }) => (receipt.captures ?? []).length > 0);
+  const controls = [
     { name: "valid", fault: "none", expect: "accepted", mutate: mutateNothing },
     { name: "missing-worker", fault: "the ui worker receipt and its event artifact are absent", expect: "rejected", error: /missing receipt for lane ui/u, mutate: (dir) => dropWorker(dir, index, uiLane) },
     { name: "failed-worker", fault: "a worker receipt records a failed gate and failed producer state", expect: "rejected", error: /receipt state is failed|exited 1/u, mutate: (dir) => failWorker(dir, index, uiLane) },
@@ -157,7 +197,13 @@ function controlList(receipts, index) {
     { name: "corrupt-events", fault: "the lane event artifact no longer matches its receipt digest", expect: "rejected", error: /event inventory count .* does not match|event inventory digest does not match/u, mutate: (dir) => corruptEvents(dir, index, uiLane) },
     { name: "partial-rerun", fault: "a receipt comes from an earlier workflow attempt", expect: "rejected", error: /plan digest does not match|runAttempt does not match/u, mutate: (dir) => nextAttempt(dir, index, uiLane) },
     { name: "skipped-job", fault: "GitHub reports the producing job as canceled", expect: "rejected", error: /job outcome for head-gates is cancelled/u, mutate: mutateNothing, outcomes: JSON.stringify({ "head-gates": "cancelled" }) },
-  ].slice(0, MAX_CONTROLS);
+    { name: "wrong-script", fault: "a receipt advertises a different command for a required gate", expect: "rejected", error: /script does not match the plan/u, mutate: (dir) => wrongScript(dir, index, uiLane) },
+    { name: "declared-only-inventory", fault: "the receipt keeps planned files but its digest-consistent event stream is empty", expect: "rejected", error: /observed files do not match|observed test events/u, mutate: (dir) => emptyObservedInventory(dir, index, integrationLane) },
+    { name: "blocked-gate", fault: "a later core gate is recorded as blocked, not failed", expect: "rejected", error: /did not run|receipt state is failed/u, mutate: (dir) => blockedGate(dir, index, "core") },
+    ...(withCases ? [{ name: "missing-case", fault: "a declared case artifact is removed from the producing lane", expect: "rejected", error: /declared cases file is missing/u, mutate: (dir) => dropDeclared(dir, index, withCases.receipt.lane, "cases") }] : []),
+    ...(withCaptures ? [{ name: "missing-capture", fault: "a declared UI capture is removed while other captures remain", expect: "rejected", error: /declared captures file is missing/u, mutate: (dir) => dropDeclared(dir, index, withCaptures.receipt.lane, "captures") }] : []),
+  ];
+  return controls.slice(0, MAX_CONTROLS);
 }
 
 function runCollector({ root, receipts, out, environment, outcomes }) {
@@ -226,17 +272,35 @@ function main() {
   const checkout = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
   if (checkout !== identity.eventSha) throw new Error(`this checkout is ${checkout}, but the evidence belongs to ${identity.eventSha}; fault controls require the matching revision`);
   const environment = collectorEnvironment(identity);
+  const requiredGateIds = REQUIRED_GATES.map(([id]) => id);
   const results = controlList(receipts, index).map((control) => {
     const result = evaluateControl({ control, root, source, out, environment });
     process.stdout.write(`[fault-controls] ${control.name}: ${result.problems.length ? "FAILED" : "as expected"} (collector exit ${result.collectorExit}, manifest exit ${result.retained.exitCode ?? "none"}, ${result.retained.logs} log(s))\n`);
     return result;
   });
+  const validScope = join(out, "valid", "scope");
+  const validManifest = JSON.parse(readFileSync(join(validScope, "result.json"), "utf8"));
+  const manifestEvents = readFileSync(join(validScope, "gates", "node-test-events.jsonl"), "utf8")
+    .split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line));
+  const consumerProblems = collectedEvidenceErrors({
+    verification: validManifest, testEvents: manifestEvents, root, scope: "head",
+    runId: String(identity.runId), runAttempt: String(identity.runAttempt), headSha: identity.eventSha, requiredGateIds,
+  });
+  if (consumerProblems.length) results.push({ control: "acceptance-consumer", fault: "the accepted scope is handed to the real consumer contract", expected: "accepted", collectorExit: null, retained: {}, problems: consumerProblems });
+  const invalidConsumer = collectedEvidenceErrors({
+    verification: { ...validManifest, distributed: undefined }, testEvents: manifestEvents, root, scope: "head",
+    runId: String(identity.runId), runAttempt: String(identity.runAttempt), headSha: identity.eventSha, requiredGateIds,
+  });
+  if (invalidConsumer.length === 0) results.push({ control: "consumer-rejects-stale", fault: "the consumer sees a manifest without distributed identity", expected: "rejected", collectorExit: null, retained: {}, problems: ["the consumer accepted evidence without a distributed collector identity"] });
   const failed = results.filter((result) => result.problems.length > 0);
   writeReport(out, {
     kind: "verification-fault-controls",
     revision: checkout,
     evidenceRun: identity.runId,
     evidenceAttempt: identity.runAttempt,
+    planDigest: validManifest.distributed?.plan?.digest ?? null,
+    consumerAccepted: consumerProblems.length === 0,
+    consumerRejectedStale: invalidConsumer.length > 0,
     controls: results,
     passed: failed.length === 0,
   });
