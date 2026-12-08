@@ -381,6 +381,20 @@ describe("experimental reliability v2 file transactions", () => {
     );
   });
 
+  it("rejects revoked proxy arrays at root and nested positions", () => {
+    const directory = tempDirectory();
+    const revocable = Proxy.revocable([1], {});
+    revocable.revoke();
+    const reader = new ReliabilityV2Store({ path: join(directory, "state.json"), config, io: { readState: () => revocable.proxy } });
+
+    assert.doesNotThrow(() => validateReliabilityV2State(revocable.proxy, config));
+    assert.equal(validateReliabilityV2State(revocable.proxy, config), false);
+    assert.throws(
+      () => reader.readSnapshot(),
+      (error: unknown) => error instanceof ReliabilityV2StoreError && error.code === "corrupt_state",
+    );
+  });
+
   it("rejects non-enumerable shadowed array accessors without invoking them", () => {
     const directory = tempDirectory();
     const shared = emptyReliabilityV2State();
