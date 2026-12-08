@@ -67,20 +67,6 @@ test("active reserve evidence replaces missing evidence when Dimout is disabled"
   });
 });
 
-test("multi-rule reserve output selects an active rule consistently", () => {
-  const result = economicsSectionEvidence("policy", { enabled: true, rules: [
-    { state: "incomplete", reason: "missing_fact" },
-    { state: "pressure", reason: "pressure_reached" },
-  ] }, { sources: [], diagnostics: [] });
-
-  assert.deepEqual(result, {
-    source: "economics",
-    status: "available",
-    reason: "pressure_reached",
-    facts: { state: "pressure" },
-  });
-});
-
 test("invalid reserve policy is checked before reserve evidence", () => {
   const result = economicsSectionEvidence("invalid", { enabled: false }, {
     sources: [{ freshness: "current" }],

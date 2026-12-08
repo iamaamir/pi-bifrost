@@ -270,6 +270,117 @@ describe("experimental reliability v2 file transactions", () => {
     }
   });
 
+  it("does not invoke caller-owned array methods", () => {
+    const directory = tempDirectory();
+    const shared = emptyReliabilityV2State();
+    const key = modelScopeKey("fake/agent");
+    shared.scopes[key] = { generation: 1, failures: [1] };
+    const scope = shared.scopes[key];
+    assert.ok(scope);
+    let calls = 0;
+    scope.failures = new Proxy([-1], {
+      get(target, key, receiver) {
+        if (key === "every") {
+          calls += 1;
+          return () => true;
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const reader = new ReliabilityV2Store({ path: join(directory, "state.json"), config, io: { readState: () => shared } });
+
+    assert.throws(
+      () => reader.readSnapshot(),
+      (error: unknown) => error instanceof ReliabilityV2StoreError && error.code === "corrupt_state",
+    );
+    assert.equal(calls, 0);
+    assert.equal(validateReliabilityV2State(shared, config), false);
+    assert.equal(admitReliabilityV2Dispatch(shared, {
+      ownerToken: "owner",
+      dispatchId: "d1",
+      outcomeId: "o1",
+      modelKeys: ["fake/agent"],
+      now: 1,
+    }, config).status, "invalid");
+    assert.equal(calls, 0);
+  });
+
+  it("rejects arbitrary own non-enumerable + symbol extras", () => {
+    const directory = tempDirectory();
+    const shared = emptyReliabilityV2State();
+    const key = modelScopeKey("fake/agent");
+    shared.scopes[key] = { generation: 1, failures: [1] };
+    const scope = shared.scopes[key];
+    assert.ok(scope);
+    const reader = new ReliabilityV2Store({ path: join(directory, "state.json"), config, io: { readState: () => shared } });
+
+    for (const extraKey of ["extra", "x", "foo", "__proto__", Symbol("extra")]) {
+      Object.defineProperty(scope.failures, extraKey, { value: undefined, enumerable: false, configurable: true });
+      assert.throws(
+        () => reader.readSnapshot(),
+        (error: unknown) => error instanceof ReliabilityV2StoreError && error.code === "corrupt_state",
+      );
+      delete (scope.failures as unknown as Record<PropertyKey, unknown>)[extraKey];
+      assert.ok(reader.readSnapshot());
+    }
+  });
+
+  it("rejects arbitrary own accessors without invoking them", () => {
+    const directory = tempDirectory();
+    const shared = emptyReliabilityV2State();
+    const key = modelScopeKey("fake/agent");
+    shared.scopes[key] = { generation: 1, failures: [1] };
+    const scope = shared.scopes[key];
+    assert.ok(scope);
+    let calls = 0;
+    Object.defineProperty(scope.failures, "extra", {
+      enumerable: false,
+      configurable: true,
+      get() { calls += 1; throw new Error("must not read extra"); },
+    });
+    const reader = new ReliabilityV2Store({ path: join(directory, "state.json"), config, io: { readState: () => shared } });
+
+    assert.throws(
+      () => reader.readSnapshot(),
+      (error: unknown) => error instanceof ReliabilityV2StoreError && error.code === "corrupt_state",
+    );
+    assert.equal(calls, 0);
+  });
+
+  it("rejects non-enumerable numeric array entries", () => {
+    const directory = tempDirectory();
+    const shared = emptyReliabilityV2State();
+    const key = modelScopeKey("fake/agent");
+    shared.scopes[key] = { generation: 1, failures: [1] };
+    const scope = shared.scopes[key];
+    assert.ok(scope);
+    Object.defineProperty(scope.failures, "0", { enumerable: false });
+    const reader = new ReliabilityV2Store({ path: join(directory, "state.json"), config, io: { readState: () => shared } });
+
+    assert.throws(
+      () => reader.readSnapshot(),
+      (error: unknown) => error instanceof ReliabilityV2StoreError && error.code === "corrupt_state",
+    );
+  });
+
+  it("rejects revoked proxy arrays", () => {
+    const directory = tempDirectory();
+    const shared = emptyReliabilityV2State();
+    const key = modelScopeKey("fake/agent");
+    shared.scopes[key] = { generation: 1, failures: [1] };
+    const scope = shared.scopes[key];
+    assert.ok(scope);
+    const revocable = Proxy.revocable([1], {});
+    scope.failures = revocable.proxy;
+    revocable.revoke();
+    const reader = new ReliabilityV2Store({ path: join(directory, "state.json"), config, io: { readState: () => shared } });
+
+    assert.throws(
+      () => reader.readSnapshot(),
+      (error: unknown) => error instanceof ReliabilityV2StoreError && error.code === "corrupt_state",
+    );
+  });
+
   it("rejects non-enumerable shadowed array accessors without invoking them", () => {
     const directory = tempDirectory();
     const shared = emptyReliabilityV2State();

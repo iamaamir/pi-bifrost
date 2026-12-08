@@ -144,9 +144,6 @@ const MODEL_KEY = /^[A-Za-z0-9][A-Za-z0-9._:+@-]*\/[A-Za-z0-9][A-Za-z0-9._:+@/-]
 
 type DataRecord = Record<string, unknown>;
 
-const arrayPrototypeKeys = Object.getOwnPropertyNames(Array.prototype).filter(key => key !== "length");
-const arrayPrototypeSymbols = Object.getOwnPropertySymbols(Array.prototype);
-
 function plainRecord(value: unknown): DataRecord | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   try {
@@ -188,24 +185,27 @@ function exactKeys(record: DataRecord, required: readonly string[], optional: re
 }
 
 function safeArray(value: unknown): unknown[] | undefined {
-  if (!Array.isArray(value)) return undefined;
   try {
+    if (!Array.isArray(value)) return undefined;
     if (Object.getPrototypeOf(value) !== Array.prototype) return undefined;
     const lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length");
-    if (!lengthDescriptor || !("value" in lengthDescriptor) || !safeInteger(lengthDescriptor.value)) return undefined;
-    for (let index = 0; index < lengthDescriptor.value; index += 1) {
-      const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
-      if (!descriptor || !("value" in descriptor)) return undefined;
+    if (!lengthDescriptor || !("value" in lengthDescriptor)) return undefined;
+    const length = lengthDescriptor.value;
+    if (!safeInteger(length)) return undefined;
+    const result: unknown[] = [];
+    for (let index = 0; index < length; index += 1) {
+      const key = String(index);
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) return undefined;
+      result.push(descriptor.value);
     }
-    // Reject caller-owned extras + shadowing; check prototype keys incl non-enumerable + symbol.
-    for (const key in value) {
-      if (!Object.hasOwn(value, key)) continue;
+    for (const key of Reflect.ownKeys(value)) {
+      if (key === "length") continue;
+      if (typeof key !== "string") return undefined;
       const index = Number(key);
-      if (!Number.isInteger(index) || index < 0 || index >= lengthDescriptor.value || String(index) !== key) return undefined;
+      if (!Number.isInteger(index) || index < 0 || index >= length || String(index) !== key) return undefined;
     }
-    for (const key of arrayPrototypeKeys) if (Object.hasOwn(value, key)) return undefined;
-    for (const key of arrayPrototypeSymbols) if (Object.hasOwn(value, key)) return undefined;
-    return value;
+    return result;
   } catch {
     return undefined;
   }
