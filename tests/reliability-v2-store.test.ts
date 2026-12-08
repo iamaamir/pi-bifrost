@@ -395,6 +395,28 @@ describe("experimental reliability v2 file transactions", () => {
     );
   });
 
+  it("store admit + readSnapshot reject revoked proxy arrays at root + nested", async () => {
+    const directory = tempDirectory();
+    const revocable = Proxy.revocable(["fake/agent"], {});
+    revocable.revoke();
+    const store = new ReliabilityV2Store({ path: join(directory, "admit.json"), config });
+    const request = { ownerToken: "owner", dispatchId: "d1", outcomeId: "o1", modelKeys: ["fake/agent"] };
+
+    const root = await store.admit(revocable.proxy as never);
+    assert.equal(root.status, "invalid");
+    assert.equal(root.reason, "invalid_admission_request");
+
+    const nested = await store.admit({ ...request, modelKeys: revocable.proxy } as never);
+    assert.equal(nested.status, "invalid");
+    assert.equal(nested.reason, "invalid_admission_request");
+
+    const reader = new ReliabilityV2Store({ path: join(directory, "read.json"), config, io: { readState: () => revocable.proxy } });
+    assert.throws(
+      () => reader.readSnapshot(),
+      (error: unknown) => error instanceof ReliabilityV2StoreError && error.code === "corrupt_state",
+    );
+  });
+
   it("rejects non-enumerable shadowed array accessors without invoking them", () => {
     const directory = tempDirectory();
     const shared = emptyReliabilityV2State();

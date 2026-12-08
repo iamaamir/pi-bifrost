@@ -118,8 +118,9 @@ const MAX_TIMESTAMP = 8.64e15;
 const OWNER_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 function plainRecord(value: unknown): DataRecord | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  if (typeof value !== "object" || value === null) return undefined;
   try {
+    if (Array.isArray(value)) return undefined;
     const prototype = Object.getPrototypeOf(value);
     return prototype === Object.prototype || prototype === null ? value as DataRecord : undefined;
   } catch {
