@@ -1,13 +1,14 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { classifierConfigErrors, validateConfig, type BifrostConfig } from "./config.ts";
 import type { ClassifierBackend } from "./classifier-backends.ts";
 import { validateEffectiveConfigStructure } from "./config-schema.ts";
-import { findCandidates, modelKey } from "./routing.ts";
+import { findCandidates, modelKey, type RoutingHostContext } from "./routing.ts";
 import { getCircuitState, type ReliabilityConfig, type ReliabilityState } from "./reliability.ts";
 import { REGISTRY_REFRESH_TTL_MS } from "./registry-refresh.ts";
 import { isVirtualModel } from "./virtual-model.ts";
 import { classifierReadiness, type ClassifierReadiness, type RuntimeStateIssue } from "./runtime-state.ts";
+import type { AffinityInspectEvidence } from "./affinity.ts";
+import type { ReliabilityV2InspectEvidence } from "./reliability-v2-inspect.ts";
 
 export type DiagnosticSeverity = "error" | "warning" | "info";
 
@@ -170,9 +171,8 @@ function modelPoolEntries(config: BifrostConfig, tier: string): readonly string[
   return entries.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
 }
 
-function registryContext(registry: DiagnosticRegistry): ExtensionContext {
-  // SAFETY: findCandidates only reads modelRegistry; this adapter supplies every registry method it uses.
-  return { modelRegistry: registry } as unknown as ExtensionContext;
+function registryContext(registry: DiagnosticRegistry): RoutingHostContext<Model<Api>> {
+  return { modelRegistry: registry };
 }
 
 function knownModelSnapshot(registry: DiagnosticRegistry, knownModels: readonly Model<Api>[]): DiagnosticRegistry {
@@ -443,12 +443,7 @@ export function inspectDiagnostics(input: InspectDiagnosticsInput): InspectDiagn
   };
 }
 
-export type AffinityInspectEvidence = {
-  mode: "off" | "observe" | "retain-within-tier";
-  source: "config" | "auto_default" | "physical_default";
-  status: "anchored" | "locality_unknown" | "disabled";
-  anchor?: { model: string; provider: string; lastSuccessfulAt: string; ageMs: number };
-};
+export type { AffinityInspectEvidence } from "./affinity.ts";
 
 export interface EconomicInspectEvidence {
   readonly mode: "off" | "observe" | "policy" | "invalid";
@@ -477,26 +472,11 @@ export interface EconomicInspectEvidence {
   }[];
 }
 
-export interface ReliabilityV2InspectEvidence {
-  readonly version: 2;
-  readonly status: "initialized" | "unavailable";
-  readonly revision?: number;
-  readonly observationsEnabled: boolean;
-  readonly cooldownOnAllowanceExhausted: boolean;
-  readonly scopes?: readonly {
-    readonly model: string;
-    readonly generation: number;
-    readonly recentFailureCount: number;
-    readonly openUntil?: number;
-  }[];
-  readonly observations?: readonly {
-    readonly model: string;
-    readonly category: string;
-    readonly categoryEvidence: string;
-    readonly observedAt: number;
-    readonly retryAt?: number;
-    readonly source: string;
-  }[];
-  readonly observationCount?: number;
-  readonly reasonCode?: string;
-}
+export type { ReliabilityV2InspectEvidence } from "./reliability-v2-inspect.ts";
+
+export type InspectReport = InspectDiagnosticsReport & {
+  economics?: EconomicInspectEvidence;
+  reliabilityV2?: ReliabilityV2InspectEvidence;
+  affinity?: AffinityInspectEvidence;
+  modelPoolSource?: "configured" | "session_catalog_in_memory";
+};

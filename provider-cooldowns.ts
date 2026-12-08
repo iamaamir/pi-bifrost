@@ -1,3 +1,4 @@
+import type { Evidence } from "./modules/diagnostics/report.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { modelScopeKey, type ReliabilityV2LeaseReference, type ReliabilityV2State } from "./reliability-v2.ts";
 import { ReliabilityV2Store, ReliabilityV2StoreError } from "./reliability-v2-store.ts";
@@ -44,7 +45,7 @@ function scope(state: ReliabilityV2State, key: string): ReliabilityV2State["scop
   return state.scopes[modelScopeKey(key)];
 }
 
-function providerView(state: Readonly<ReliabilityV2State>, providerId: string, includeUsagePause: boolean, now: number): ProviderCooldownView {
+export function providerCooldownView(state: Readonly<ReliabilityV2State>, providerId: string, includeUsagePause: boolean, now: number): ProviderCooldownView {
   const usage = includeUsagePause ? scope(state, providerScopeModelKey("usage", providerId)) : undefined;
   const rate = scope(state, providerScopeModelKey("rate", providerId));
   const trial = scope(state, providerScopeModelKey("trial", providerId));
@@ -75,14 +76,14 @@ export class ProviderCooldownStore {
   }
 
   read(providerId: string, includeUsagePause = true, now = Date.now()): ProviderCooldownView {
-    return providerView(this.store.readSnapshot(), providerId, includeUsagePause, now);
+    return providerCooldownView(this.store.readSnapshot(), providerId, includeUsagePause, now);
   }
 
   readMany(providerIds: readonly string[], includeUsagePause = true, now = Date.now()): Map<string, ProviderCooldownView> {
     const providers = new Set(providerIds);
     if (providers.size === 0) return new Map();
     const state = this.store.readSnapshot();
-    return new Map([...providers].map((providerId) => [providerId, providerView(state, providerId, includeUsagePause, now)]));
+    return new Map([...providers].map((providerId) => [providerId, providerCooldownView(state, providerId, includeUsagePause, now)]));
   }
 
   list(now = Date.now()): ProviderCooldownView[] {
@@ -286,4 +287,10 @@ export function projectProviderCooldownsForRouting(
     };
   }
   return { version: 1, models: projected };
+}
+
+export function providerEvidence(view: ProviderCooldownView, revision?: number): Evidence {
+  return { source: "provider_cooldown", status: "available", facts: { paused: view.openUntil !== undefined, trialActive: view.trialActive, recoveryPending: view.recoveryPending,
+    ...(revision === undefined ? {} : { revision }),
+    ...(view.openUntil === undefined ? {} : { openUntil: view.openUntil }) } };
 }

@@ -1,3 +1,5 @@
+import { inspectDimoutFields } from "./modules/dimout/diagnostics.ts";
+import { createDiagnosticsTool } from "./modules/pi/tools/diagnostics-tool.ts";
 import { registerBifrostNotices } from "./ui/notice.ts";
 import { createDimoutObservations } from "./runtime-dimout-observation.ts";
 import { createActiveAllowanceAcquisition, type ActiveAllowanceBinding, type ActiveAllowanceResult } from "./modules/allowance-acquisition/pi/acquisition.ts";
@@ -86,7 +88,7 @@ import {
   type AutoDispatchReceipt,
 } from "./runtime-reliability-v2.ts";
 import { loadRuntimeState, resolveClassifierEnablement, runtimeStatePath, saveRuntimeState, isPassiveModelSelection, createSelfSelectTracker } from "./runtime-state.ts";
-import { createCommandRouter, getBifrostCommandCompletions, reloadBifrostConfig, runBifrostCommand, dimoutInspectFields, log, uiBusy, uiDone, syncBifrostModeStatus, clearBifrostWidgets, type BifrostState } from "./commands.ts";
+import { createCommandRouter, getBifrostCommandCompletions, reloadBifrostConfig, runBifrostCommand, log, uiBusy, uiDone, syncBifrostModeStatus, clearBifrostWidgets, type BifrostState } from "./commands.ts";
 import { configAgentConfigDigest, createBifrostConfigTool, resolveProviderAuth, summarizeEconomicConfig } from "./config-agent.ts";
 import { reportText } from "./config-agent-report.ts";
 import { renderConfigAgentResult } from "./config-agent-renderer.ts";
@@ -3980,7 +3982,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       reload: (ctx) => reloadBifrostConfig(state, ctx),
       dimoutObservation: (ctx) => {
         const diagnostics = state.getAllowanceDiagnostics?.() ?? [];
-        const { dimout } = dimoutInspectFields(state.dimoutPolicy, state, Date.now(), diagnostics);
+        const { dimout } = inspectDimoutFields(state.dimoutPolicy, state.economicPolicy, state.economicSnapshot, Date.now(), diagnostics);
         return { ...dimoutObservations.inspect(ctx, state.configGeneration ?? 0), rules: dimout?.rules };
       },
       loadedEconomics: () => state.economicPolicyValid === false
@@ -4055,6 +4057,13 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       render: reportText,
     });
     pi.registerTool({ ...configTool, renderResult: renderConfigAgentResult });
+    pi.registerTool(createDiagnosticsTool(state, {
+      signInEntry: ctx => signInEligibilityBySession.get(ctx.sessionManager),
+      signInTtlMs: SIGN_IN_ELIGIBILITY_TTL_MS,
+      bootstrapActive: ctx => autoBootstrapBySession.has(ctx.sessionManager),
+      classifierSession: ctx => classifierSessions.get(ctx.sessionManager),
+    }));
+
   }
 
   pi.registerCommand("bifrost", {

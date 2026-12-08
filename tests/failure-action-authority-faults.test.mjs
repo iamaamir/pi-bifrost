@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const fixture = "tests/failure-action-authority.test.ts";
 const sources = [
   "failure-observations.ts", "reliability.ts", "reliability-v2.ts",
-  "storage.ts", "reliability-v1-fence.ts", fixture,
+  "storage.ts", "reliability-v1-fence.ts", "modules/diagnostics/report.ts", "modules/diagnostics/contracts.ts", fixture,
 ];
 
 const faults = [
@@ -40,7 +40,10 @@ function runAuthorityTests(fault) {
   try {
     mkdirSync(join(dir, "tests"));
     writeFileSync(join(dir, "package.json"), '{"type":"module"}');
-    for (const path of sources) copyFileSync(join(root, path), join(dir, path));
+    for (const path of sources) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      copyFileSync(join(root, path), join(dir, path));
+    }
     if (fault) applyFault(dir, fault);
     // Do not attribute coverage from deliberately mutated copies to the delivered source.
     const env = { ...process.env };

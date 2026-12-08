@@ -12,7 +12,8 @@ import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createDiagnosticWitness, writeV2WitnessCases } from "../fixtures/diagnostic-witness.mjs";
 import { runControlledFault } from "../fixtures/controlled-source-fault.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -34,6 +35,12 @@ let recoveryPhase = 0;
 let recoveryReports = [];
 let recoverySourcePath;
 let sourceAtStale;
+let diagnosticReports = [];
+let diagnosticSchema;
+let diagnosticCalls;
+let diagnosticToolName;
+let configParityCall = false;
+let configReportText;
 
 const PATCH = {
   schemaVersion: 2,
@@ -207,6 +214,32 @@ function scriptedConfigResponse(response, messages, text) {
 // The scripted model: turn 1 checks, turn 2 previews representative prompts,
 // turn 3 copies the check digests into apply, and turn 4 ends with plain text.
 // The preview path is offline and must not trigger any provider request.
+function scriptedDiagnosticResponse(response, payload) {
+  diagnosticSchema = payload.tools?.find(tool => tool.function?.name === "bifrost_diagnostics")?.function;
+  const last = payload.messages?.at(-1);
+  if (last?.role === "tool" && typeof last.content === "string") {
+    if (diagnosticToolName === "bifrost_config") {
+      configReportText = last.content;
+      diagnosticToolName = undefined;
+    } else {
+      try { diagnosticReports.push(JSON.parse(last.content)); }
+      catch { diagnosticReports.push({ error: last.content }); }
+    }
+  }
+  const calls = diagnosticCalls ?? [{ subject: "summary" }, { subject: "reliability", provider: "fake", model: "agentconfig" }, { subject: "classifier" }, { subject: "affinity" }, { subject: "inventory" }, { subject: "history" }, { subject: "economics", tier: "general" }];
+  const next = calls[diagnosticReports.length];
+  if (next) {
+    diagnosticToolName = "bifrost_diagnostics";
+    return toolCallSse(response, "bifrost_diagnostics", next);
+  }
+  if (configParityCall) {
+    configParityCall = false;
+    diagnosticToolName = "bifrost_config";
+    return toolCallSse(response, "bifrost_config", { operation: "inspect" });
+  }
+  return textSse(response, "diagnostics complete");
+}
+
 function serveSetupGet(request, response) {
   if (request.url === "/v1/models") {
     return json(response, 200, { object: "list", data: [{ id: "agentconfig", object: "model" }] });
@@ -264,6 +297,8 @@ function startFakeProvider() {
     request.on("end", () => {
       const payload = JSON.parse(body || "{}");
       requests.push({ model: payload.model });
+      const text = JSON.stringify(payload.messages ?? []);
+      if (text.includes("e2e-diagnostics-marker")) return scriptedDiagnosticResponse(response, payload);
       return routeScriptedResponse(response, payload.messages);
     });
   });
@@ -461,8 +496,7 @@ async function jsonReport(preview, liveStderr, deadlineMs = 15_000) {
   return JSON.parse(line.slice("[bifrost-json] ".length));
 }
 
-async function assertDimoutInspect(port, model, parentMode = "observe") {
-  const env = fixture(port);
+function configureDimoutFixture(env, parentMode = "observe") {
   const configPath = join(env.work, ".pi", "bifrost.json");
   const now = Date.now();
   writeFileSync(configPath, JSON.stringify({
@@ -482,6 +516,11 @@ async function assertDimoutInspect(port, model, parentMode = "observe") {
   const registry = JSON.parse(readFileSync(modelsPath, "utf8"));
   registry.providers.fake.models.push({ ...registry.providers.fake.models[0], id: "relief" });
   writeFileSync(modelsPath, JSON.stringify(registry));
+}
+
+async function assertDimoutInspect(port, model, parentMode = "observe") {
+  const env = fixture(port);
+  configureDimoutFixture(env, parentMode);
   const rpc = startRpc({ ...env, port, model });
   const start = requests.length;
   try {
@@ -867,6 +906,150 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
   before(async () => { port = await startFakeProvider(); });
   after(async () => { await new Promise((resolve) => server?.close(resolve)); });
 
+  it("exposes bounded current diagnostics through the registered Pi tool", async () => {
+    const env = fixture(port);
+    configureDimoutFixture(env);
+    const witness = createDiagnosticWitness(env.work, pathToFileURL(EXTENSION).href);
+    const rpc = startRpc({ ...env, port, extension: witness.extension });
+    const start = requests.length;
+    const configPath = join(env.work, ".pi", "bifrost.json");
+    const before = readFileSync(configPath, "utf8");
+    try {
+      diagnosticReports = [];
+      diagnosticSchema = undefined;
+      configReportText = undefined;
+      configParityCall = true;
+      await rpc.userTurn("inspect current state e2e-diagnostics-marker");
+      const trace = witness.read();
+      assert.equal(trace.length, 7, "each registered diagnostic invocation must be witnessed");
+      assert.ok(trace.every(entry => entry.guarded.length === 5 && entry.forbidden.length === 0), "diagnostic invocation must not enumerate registry, resolve auth or materialize history");
+      assert.equal(trace[0].storeReads, 0, "summary must not read reliability sidecars");
+      assert.ok(diagnosticSchema?.parameters);
+      assert.equal(diagnosticReports.length, 7);
+      assert.deepEqual(diagnosticReports.map(report => report.subject), ["summary", "reliability", "classifier", "affinity", "inventory", "history", "economics"]);
+      assert.equal(diagnosticReports[0].evidence[0].facts.model, "fake/agentconfig");
+      assert.equal(diagnosticReports[1].provider, "fake");
+      assert.equal(diagnosticReports[1].evidence.find(entry => entry.source === "cached_sign_in")?.status, "unknown");
+      assert.equal(diagnosticReports[4].evidence[0].status, "unavailable");
+      assert.equal(diagnosticReports[5].evidence[0].status, "unknown");
+      assert.equal(diagnosticReports[6].tier, "general");
+      assert.equal(diagnosticReports[6].evidence[0].facts?.state, "pressure");
+      assert.equal(diagnosticReports[6].evidence[0].reason, "pressure_reached");
+      assert.ok(Number.isSafeInteger(diagnosticReports[6].generation));
+      assert.ok(diagnosticReports.every(report => Buffer.byteLength(JSON.stringify(report)) <= 16384));
+      const inspected = await jsonReport(await rpc.prompt("/bifrost inspect --json"), () => rpc.stderr);
+      assert.equal(inspected.kind, "inspection");
+      const rule = inspected.economics.dimout.rules.find(rule => rule.tier === "general");
+      assert.ok(rule, "human inspection must retain the exact-tier Dimout assessment");
+      assert.equal(rule.state, diagnosticReports[6].evidence[0].facts.state);
+      assert.equal(rule.reason, diagnosticReports[6].evidence[0].reason);
+      assert.equal(inspected.classifier.configuredEnabled, diagnosticReports[2].evidence[0].facts.configured);
+      assert.equal(inspected.affinity.mode, diagnosticReports[3].evidence[0].facts.mode);
+      assert.equal(inspected.affinity.source, diagnosticReports[3].evidence[0].facts.modeSource);
+      assert.match(configReportText ?? "", /Dimout: observe \(inherited\)/, "config consumer must report the loaded Dimout mode");
+      assert.match(configReportText ?? "", new RegExp(`classifier runtime \\(loaded generation ${diagnosticReports[6].generation}\\)`));
+      assert.match(configReportText ?? "", new RegExp(`affinity: ${diagnosticReports[3].evidence[0].facts.mode}`));
+      assert.equal(requests.length - start, 9);
+      assert.equal(readFileSync(configPath, "utf8"), before);
+      assert.equal((await rpc.close()).violations, "");
+      writeEvidence("diagnostics.json", { reports: diagnosticReports, inspected, configReportText, trace, schemaBytes: Buffer.byteLength(JSON.stringify(diagnosticSchema)), requests: requests.length - start });
+    } finally {
+      configParityCall = false;
+      configReportText = undefined;
+      diagnosticToolName = undefined;
+      await rpc.close();
+      requests.splice(start);
+      rmSync(env.home, { recursive: true, force: true });
+      rmSync(env.work, { recursive: true, force: true });
+    }
+  });
+
+  it("reports authority modes and bounded subject limitations through the registered tool", { timeout: 180_000 }, async () => {
+    const cases = [
+      { name: "physical", model: "fake/agentconfig", expected: "physical" },
+      { name: "auto", model: "bifrost/auto", expected: "auto" },
+      { name: "off", model: "fake/agentconfig", control: "/bifrost off", expected: "off" },
+      { name: "pinned", model: "fake/agentconfig", control: "/bifrost pin", expected: "pinned" },
+    ];
+    const results = [];
+    for (const testCase of cases) {
+      const env = fixture(port);
+      const rpc = startRpc({ ...env, port, model: testCase.model });
+      const start = requests.length;
+      try {
+        if (testCase.control) await rpc.prompt(testCase.control);
+        diagnosticReports = [];
+        diagnosticCalls = [{ subject: "summary" }, { subject: "inventory" }, { subject: "history" }, { subject: "affinity" }];
+        await rpc.userTurn("e03 authority matrix e2e-diagnostics-marker");
+        assert.deepEqual(diagnosticReports.map(report => report.subject), ["summary", "inventory", "history", "affinity"]);
+        assert.equal(diagnosticReports[0].evidence[0].facts.mode, testCase.expected, `${testCase.name} authority mode`);
+        assert.equal(diagnosticReports[1].evidence[0].status, "unavailable", "inventory stays explicitly unavailable");
+        assert.equal(diagnosticReports[2].evidence[0].status, "unknown", "history stays explicitly unknown");
+        assert.equal(diagnosticReports[3].evidence[0].facts.modeSource, testCase.expected === "auto" ? "auto_default" : "physical_default");
+        results.push({ name: testCase.name, mode: diagnosticReports[0].evidence[0].facts.mode, requests: requests.length - start });
+      } finally {
+        diagnosticCalls = undefined;
+        await rpc.close();
+        requests.splice(start);
+        rmSync(env.home, { recursive: true, force: true });
+        rmSync(env.work, { recursive: true, force: true });
+      }
+    }
+    assert.deepEqual(results.map(result => result.mode), ["physical", "auto", "off", "pinned"]);
+    writeEvidence("diagnostics-authority-matrix.json", { results });
+  });
+
+  it("reads valid and failed reliability V2 sources independently through native diagnostics", { timeout: 180_000 }, async () => {
+    const env = fixture(port);
+    const configPath = join(env.work, ".pi", "bifrost.json");
+    const config = JSON.parse(readFileSync(configPath, "utf8"));
+    writeFileSync(configPath, JSON.stringify({ ...config, schemaVersion: 2, reliability: { enabled: true, stateVersion: 2 } }));
+    const cases = writeV2WitnessCases(env.work);
+    const witness = createDiagnosticWitness(env.work, pathToFileURL(EXTENSION).href, cases);
+    const rpc = startRpc({ ...env, port, extension: witness.extension, timeoutMs: 120_000, model: "bifrost/auto" });
+    const start = requests.length;
+    try {
+      diagnosticReports = [];
+      diagnosticCalls = ["near-limit", "missing", "corrupt", "oversize", "cancel-before", "cancel-between"].map(model => ({ subject: "reliability", provider: "fake", model }));
+      diagnosticCalls.push({ subject: "reliability" }, { subject: "summary" });
+      await rpc.userTurn("inspect reliability e2e-diagnostics-marker");
+      assert.equal(diagnosticReports.length, 8);
+      const good = diagnosticReports[0].evidence.find(entry => entry.source === "model_v2");
+      assert.equal(good.status, "available");
+      assert.equal(good.facts.paused, true, "a paused valid V2 model must not become healthy");
+      assert.equal(good.facts.revision, 7);
+      for (const report of diagnosticReports.slice(1, 4)) {
+        const model = report.evidence.find(entry => entry.source === "model_v2");
+        const provider = report.evidence.find(entry => entry.source === "provider_cooldown");
+        assert.equal(model?.status, "unavailable");
+        assert.equal(model.facts, undefined);
+        assert.equal(provider?.status, "available", "independent provider evidence must survive V2 source failure");
+        assert.equal(provider.facts.revision, 11);
+        assert.ok(!report.evidence.some(entry => entry.source === "model_v1"));
+      }
+      for (const report of diagnosticReports.slice(4, 6)) {
+        assert.deepEqual(report.evidence, [{ source: "request", status: "unavailable", reason: "cancelled" }]);
+      }
+      assert.match(diagnosticReports[6].error, /Invalid diagnostic subject or selectors/);
+      assert.equal(diagnosticReports[7].subject, "summary");
+      assert.equal(requests.length - start, 9);
+      const trace = witness.read();
+      assert.equal(trace.length, 8);
+      assert.ok(trace.every(entry => entry.forbidden.length === 0 && entry.unchanged));
+      assert.deepEqual(trace.map(entry => entry.storeReads), [2, 2, 2, 2, 0, 1, 0, 0]);
+      assert.ok(trace[0].sourceBytes > 31 * 1024 * 1024 && trace[0].sourceBytes <= 32 * 1024 * 1024);
+      assert.ok(trace[0].elapsedMs >= 0 && trace[0].maxRssAfterKiB >= trace[0].maxRssBeforeKiB);
+      assert.equal((await rpc.close()).violations, "");
+      writeEvidence("diagnostics-v2-resources.json", { reports: diagnosticReports, trace, requests: requests.length - start });
+    } finally {
+      diagnosticCalls = undefined;
+      await rpc.close();
+      requests.splice(start);
+      rmSync(env.home, { recursive: true, force: true });
+      rmSync(env.work, { recursive: true, force: true });
+    }
+  });
+
   it("D498 config-agent enables automatic Dimout and remains neutral on unsupported binding", async () => {
     await assertDimoutSetup(port);
   });
@@ -1078,6 +1261,26 @@ it("fault control: old host observation gate suppresses explicit child observe",
       const needle = 'state.dimoutPolicy?.mode === "observe" && !routingPolicyInvalid(state)';
       assert.ok(source.includes(needle));
       return source.replaceAll(needle, 'state.economicPolicy?.mode === "observe" && !routingPolicyInvalid(state)');
+    },
+  });
+  assert.equal(proof.baseline.code, 0);
+  assert.notEqual(proof.red.code, 0);
+  assert.equal(proof.restored.code, 0);
+});
+
+
+it("fault control: native diagnostics detects a forbidden branch read", { timeout: 240_000 }, async () => {
+  const testName = "exposes bounded current diagnostics through the registered Pi tool";
+  const proof = await runControlledFault({
+    root: ROOT,
+    testFile: "tests/integration/config-agent-acceptance.test.mjs",
+    targetFile: "index.ts",
+    testName,
+    expectedRed: "diagnostic invocation must not enumerate registry, resolve auth or materialize history",
+    mutation(source) {
+      const needle = "classifierSession: ctx => classifierSessions.get(ctx.sessionManager),";
+      assert.equal(source.split(needle).length, 2);
+      return source.replace(needle, "classifierSession: ctx => { ctx.sessionManager.getBranch(); return classifierSessions.get(ctx.sessionManager); },");
     },
   });
   assert.equal(proof.baseline.code, 0);

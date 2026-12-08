@@ -134,6 +134,7 @@ import {
   reliabilityV2Path,
 } from "./runtime-reliability-v2.ts";
 import { projectReliabilityV2ForRouting } from "./reliability-v2-routing.ts";
+import { inspectReliabilityV2Facts } from "./reliability-v2-inspect.ts";
 import {
   classifierMetricsEnabled,
   type ClassifierMetricsState,
@@ -154,16 +155,16 @@ import {
   safeInteractiveDiagnosticPath,
   validateDiagnostics,
   type BifrostDiagnostic,
-  type InspectDiagnosticsReport,
+  type InspectReport,
   type ValidateDiagnosticsReport,
 } from "./diagnostics.ts";
 import type { EconomicDiagnostic, EconomicSnapshot, ReservePolicy } from "./economic-signals.ts";
-import { assessDimoutRule } from "./modules/dimout/projection.ts";
+import { inspectDimoutFields } from "./modules/dimout/diagnostics.ts";
 import { effectiveWindowStamp, isRuntimeEconomicSource, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
 import { reconcileComposedEconomics } from "./economic-composition.ts";
 import type { DimoutPolicy } from "./modules/dimout/configuration.ts";
 import type { DimoutIntent } from "./modules/dimout/projection.ts";
-import { resolvePiAffinityMode, type AffinityAnchor } from "./affinity.ts";
+import { inspectAffinityFacts, resolvePiAffinityMode, type AffinityAnchor } from "./affinity.ts";
 import {
   buildInitOwnershipReceipt,
   buildInitMembershipPlan,
@@ -190,7 +191,6 @@ import { getCostReportData } from "./cost-report.ts";
 import { formatCostText, showCostView } from "./ui/cost-view.ts";
 import { showInspectView } from "./ui/inspect-view.ts";
 import { dimoutRuleLine } from "./ui/dimout-diagnostics.ts";
-import { allowanceScopeReason } from "./runtime-allowance-composition.ts";
 
 // ── Mutable state shared across commands ────────────────────
 
@@ -565,21 +565,7 @@ function inspectAffinity(
 ): AffinityInspectEvidence | undefined {
   const surface = isBifrostAuto(ctx.model) && state.enabled && !state.pinned ? "auto" : "physical";
   const { mode, source } = resolvePiAffinityMode(state.config.affinity?.mode, surface);
-  if (mode === "off") return { mode, source, status: "disabled" };
-  const anchor = state.getAffinityAnchor?.(ctx);
-  if (!anchor) return { mode, source, status: "locality_unknown" };
-  const now = Date.now();
-  return {
-    mode,
-    source,
-    status: "anchored",
-    anchor: {
-      model: anchor.modelKey,
-      provider: anchor.provider,
-      lastSuccessfulAt: formatDiagnosticTimestamp(anchor.lastSuccessfulDispatchAt),
-      ageMs: Math.max(0, now - anchor.lastSuccessfulDispatchAt),
-    },
-  };
+  return inspectAffinityFacts(mode, source, mode === "off" ? undefined : state.getAffinityAnchor?.(ctx));
 }
 
 export function resolveTierDisplay(
@@ -3704,46 +3690,7 @@ function inspectReliabilityV2(state: BifrostState): ReliabilityV2InspectEvidence
     if (!state.reliabilityV2Store)
       throw new ReliabilityV2StoreError("uninitialized_state", "unavailable");
     const snapshot = state.reliabilityV2Store.readSnapshot();
-    const projected = Object.entries(snapshot.scopes).flatMap(([scopeKey, scope]) => {
-      const match = /^model:(\d+):(.+)$/.exec(scopeKey);
-      const model = match && Number(match[1]) === match[2]!.length ? match[2] : undefined;
-      return model
-        ? [
-            {
-              model,
-              generation: scope.generation,
-              recentFailureCount: scope.failures.length,
-              ...(scope.openUntil === undefined ? {} : { openUntil: scope.openUntil }),
-            },
-          ]
-        : [];
-    });
-    const observations = Object.values(snapshot.settledOutcomes).flatMap((outcome) =>
-      outcome.observation
-        ? [
-            {
-              model: outcome.observation.modelKey,
-              category: outcome.observation.category,
-              categoryEvidence: outcome.observation.categoryEvidence,
-              observedAt: outcome.observation.observedAt,
-              ...(outcome.observation.retryAt === undefined
-                ? {}
-                : { retryAt: outcome.observation.retryAt }),
-              source: outcome.observation.source,
-            },
-          ]
-        : [],
-    );
-    return {
-      version: 2,
-      status: "initialized",
-      revision: snapshot.revision,
-      observationsEnabled,
-      cooldownOnAllowanceExhausted: state.config.reliability?.cooldownOnAllowanceExhausted ?? true,
-      scopes: projected.slice(0, 200),
-      observations: observations.slice(0, 200),
-      observationCount: observations.length,
-    };
+    return inspectReliabilityV2Facts(snapshot, observationsEnabled, state.config.reliability?.cooldownOnAllowanceExhausted ?? true);
   } catch (error) {
     const code = error instanceof ReliabilityV2StoreError ? error.code : "state_unavailable";
     return {
@@ -3764,16 +3711,7 @@ function dimoutInspectLines(value?: EconomicInspectEvidence["dimout"]): string[]
 }
 
 export function dimoutInspectFields(dimout: DimoutPolicy | undefined, state: BifrostState, now: number, diagnostics: readonly EconomicDiagnostic[]): Pick<EconomicInspectEvidence, "dimout"> {
-  if (!dimout) return {};
-  const policy = state.economicPolicy, snapshot = state.economicSnapshot;
-  const rules = dimout.enabled && policy && snapshot ? Object.entries(dimout.tiers).map(([tier, rule]) => {
-    const fact = assessDimoutRule({ policy, snapshot, now }, rule);
-    const acquisitionReason = allowanceScopeReason(diagnostics, rule.scopeRef);
-    return { tier, scopeRef: rule.scopeRef, state: fact.state, reason: fact.reason,
-      ...(acquisitionReason ? { acquisitionReason } : {}), windowIds: fact.windowIds,
-      triggeringWindowIds: fact.pressured.map(({ fact }) => fact.window.id) };
-  }) : undefined;
-  return { dimout: { enabled: dimout.enabled, tierCount: Object.keys(dimout.tiers).length, mode: dimout.mode, modeSource: dimout.modeSource, ...(rules ? { rules } : {}) } };
+  return inspectDimoutFields(dimout, state.economicPolicy, state.economicSnapshot, now, diagnostics);
 }
 
 function inspectEconomicEvidence(state: BifrostState, now = Date.now()): EconomicInspectEvidence {
@@ -3933,11 +3871,7 @@ function classifierStatusFacts(state: BifrostState, ctx: ExtensionContext): Clas
 function renderDiagnosticLines(
   report:
     | ValidateDiagnosticsReport
-    | (InspectDiagnosticsReport & {
-        economics?: EconomicInspectEvidence;
-        reliabilityV2?: ReliabilityV2InspectEvidence;
-        affinity?: AffinityInspectEvidence;
-      }),
+    | InspectReport,
 ): string[] {
   const lines = [
     report.kind === "validation"

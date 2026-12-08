@@ -2044,7 +2044,7 @@ def validate_capture_assertions(name: str) -> None:
             raise AssertionError("inspect did not show the interactive local snapshot")
     if name == "inspect-expanded":
         text = (OUT / "inspect-expanded.txt").read_text(errors="ignore")
-        for required in ("Classification", "Setting source:", "Readiness:"):
+        for required in ("Classification", "Setting source:", "Readiness:", "Evidence:", "Read at:"):
             if required not in text:
                 raise AssertionError(f"expanded inspect missing {required}")
     if name == "inspect-config":

@@ -1,3 +1,4 @@
+import { identifier, type Evidence } from "./modules/diagnostics/report.ts";
 import type { ModelSelectSource } from "@earendil-works/pi-coding-agent";
 import { lstatSync, readFileSync } from "node:fs";
 import { resolveStoragePath, readJsonFile, writeJsonFile } from "./storage.ts";
@@ -178,4 +179,28 @@ export function saveRuntimeState(path: string, state: PersistedModeState): boole
     console.error(`[bifrost] failed to save runtime state: ${err}`);
     return false;
   }
+}
+
+function diagnosticAuthorityMode(enabled: boolean, pinned: boolean, auto: boolean, hasModel: boolean): string {
+  if (!enabled) return "off";
+  if (pinned) return "pinned";
+  if (auto) return "auto";
+  return hasModel ? "physical" : "unknown";
+}
+
+export function authorityEvidence(enabled: boolean, pinned: boolean, auto: boolean, model?: { provider: string; id: string }): Evidence {
+  const key = model && model.provider + "/" + model.id;
+  const mode = diagnosticAuthorityMode(enabled, pinned, auto, model !== undefined);
+  const known = identifier(key);
+  return { source: "runtime", status: known ? "available" : "partial",
+    ...(!known ? { reason: "model_identity_unavailable" } : {}),
+    facts: { enabled, pinned, mode, ...(known ? { model: key } : {}) } };
+}
+
+export function classifierEvidence(configured: boolean, effective?: ClassifierEnablement, observedBackend?: string): Evidence {
+  if (!effective) return { source: "classifier", status: "unknown", reason: "session_not_observed", facts: { configured } };
+  const backend = identifier(observedBackend) ? observedBackend : undefined;
+  return { source: "classifier", status: backend ? "available" : "partial",
+    ...(!backend ? { reason: "backend_not_observed" } : {}),
+    facts: { configured, enabled: effective.enabled, enablementSource: effective.source, ...(backend ? { backend } : {}) } };
 }

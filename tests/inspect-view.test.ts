@@ -186,3 +186,58 @@ test("dimout row reports configuration with correct tier plural", async () => {
   const many = { ...economics, dimout: { enabled: false, tierCount: 2, mode: "policy", modeSource: "inherited" } };
   assert.match(flatten([diagnosticsRow({ ...report, economics: many } as never)]), /Dimout: disabled \(2 configured tiers\)/);
 });
+
+
+test("reserve evidence is not disabled merely because Dimout is disabled", async () => {
+  const { diagnosticsRow } = await import("../ui/inspect-diagnostics.ts");
+  const economics = {
+    mode: "observe" as const,
+    dimout: { enabled: false, tierCount: 1, mode: "observe" as const, modeSource: "inherited" as const },
+    sources: [{ source: "source", scope: "scope", authority: "authoritative", freshness: "current" as const, periods: [] }],
+    diagnostics: [],
+  };
+  const rows = diagnosticsRow({ ...report, economics }).children!;
+  const reserve = rows.find(row => row.id === "reserve")!;
+  const rendered = reserve.children?.map(child => `${child.label}\n${child.children?.map(grandchild => grandchild.label).join("\n") ?? ""}`).join("\n") ?? "";
+  assert.match(rendered, /Evidence: partial/);
+  assert.doesNotMatch(rendered, /Evidence: disabled/);
+});
+
+test("diagnostic sections use domain-owned evidence for status, source, state and limitation", async () => {
+  const { diagnosticsRow, classifierRow } = await import("../ui/inspect-diagnostics.ts");
+  const sample = { ...report,
+    reliabilityV2: { version: 2 as const, status: "unavailable" as const, observationsEnabled: false, cooldownOnAllowanceExhausted: true, reasonCode: "state_unavailable" },
+    affinity: { mode: "observe" as const, source: "config" as const, status: "locality_unknown" as const } };
+  const rows = diagnosticsRow(sample).children!;
+  const labels = (row: { readonly children?: readonly { readonly label: string }[] }) => row.children?.map(child => child.label) ?? [];
+  const expected = [
+    [classifierRow(sample), ["Evidence: partial", "Source: classifier", "Reason: backend_not_observed", "Read at: 1970-01-01T00:00:01.000Z"]],
+    [rows.find(r => r.id === "reliability")!, ["Evidence: available", "Source: reliability", "State: enabled", "Read at: 1970-01-01T00:00:01.000Z"]],
+    [rows.find(r => r.id === "reliability-v2")!, ["Evidence: unavailable", "Source: reliability_v2", "State: unavailable", "Reason: state_unavailable", "Read at: 1970-01-01T00:00:01.000Z"]],
+    [rows.find(r => r.id === "affinity")!, ["Evidence: unknown", "Source: affinity", "State: locality_unknown", "Reason: anchor_not_collected", "Read at: 1970-01-01T00:00:01.000Z"]],
+  ] as const;
+  for (const [row, wanted] of expected) {
+    const present = labels(row);
+    for (const label of wanted) assert.ok(present.includes(label), `missing ${label}: ${present.join(" | ")}`);
+  }
+});
+
+test("disabled affinity omits an inapplicable anchor reason", async () => {
+  const { diagnosticsRow } = await import("../ui/inspect-diagnostics.ts");
+  const sample = { ...report, affinity: { mode: "off" as const, source: "config" as const, status: "disabled" as const } };
+  const rows = diagnosticsRow(sample).children!;
+  const affinity = rows.find(r => r.id === "affinity")!;
+  assert.ok(affinity.children?.some(r => r.label === "Evidence: disabled"));
+  assert.ok(!affinity.children?.some(r => r.label === "Reason: anchor_not_collected"));
+});
+
+test("diagnostic sections share explicit evidence status and read time without changing legacy facts", async () => {
+  const { diagnosticsRow, classifierRow } = await import("../ui/inspect-diagnostics.ts");
+  const sample = { ...report, reliabilityV2: { version: 2 as const, status: "unavailable" as const, observationsEnabled: false, cooldownOnAllowanceExhausted: true, reasonCode: "state_unavailable" },
+    affinity: { mode: "observe" as const, source: "config" as const, status: "locality_unknown" as const } };
+  const rows = diagnosticsRow(sample).children!;
+  for (const [row, status] of [[classifierRow(sample), "partial"], [rows.find(r => r.id === "reliability")!, "available"], [rows.find(r => r.id === "reliability-v2")!, "unavailable"], [rows.find(r => r.id === "affinity")!, "unknown"]] as const) {
+    assert.ok(row.children?.some(r => r.label === "Evidence: " + status));
+    assert.ok(row.children?.some(r => r.label === "Read at: 1970-01-01T00:00:01.000Z"));
+  }
+});

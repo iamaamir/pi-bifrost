@@ -168,18 +168,26 @@ function sameIdentity(left: FileIdentity, right: FileIdentity): boolean {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
-function readBoundedBytes(fd: number, maxBytes: number, kind: "state" | "lock"): Buffer {
-  const chunks: Buffer[] = [];
+function readBoundedBytes(fd: number, maxBytes: number, kind: "state" | "lock", sizeHint = maxBytes): Buffer {
+  const sizeError = kind === "state" ? "corrupt_state" : "invalid_lock";
+  const message = "Reliability v2 file exceeds its size limit";
+  let output = Buffer.allocUnsafe(Math.max(1, Math.min(maxBytes + 1, sizeHint + 1)));
   let total = 0;
-  while (total <= maxBytes) {
-    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1 - total));
-    const count = fs.readSync(fd, chunk, 0, chunk.length, null);
-    if (count === 0) break;
-    chunks.push(chunk.subarray(0, count));
-    total += count;
+  while (true) {
+    if (total > maxBytes) throw new ReliabilityV2StoreError(sizeError, message);
+    if (total < output.length) {
+      const count = fs.readSync(fd, output, total, output.length - total, null);
+      if (count === 0) break;
+      total += count;
+    } else if (output.length === maxBytes + 1) {
+      throw new ReliabilityV2StoreError(sizeError, message);
+    } else {
+      const expanded = Buffer.allocUnsafe(Math.min(maxBytes + 1, output.length * 2));
+      output.copy(expanded, 0, 0, total);
+      output = expanded;
+    }
   }
-  if (total > maxBytes) throw new ReliabilityV2StoreError(kind === "state" ? "corrupt_state" : "invalid_lock", "Reliability v2 file exceeds its size limit");
-  return Buffer.concat(chunks, total);
+  return output.subarray(0, total);
 }
 
 function targetStat(path: string, kind: "state" | "lock" = "state"): fs.Stats | undefined {
@@ -210,7 +218,7 @@ function readRegularFile(path: string, kind: "state" | "lock"): { text: string; 
     if (opened.size > maxBytes) {
       throw new ReliabilityV2StoreError(kind === "state" ? "corrupt_state" : "invalid_lock", "Reliability v2 file exceeds its size limit");
     }
-    const bytes = readBoundedBytes(fd, maxBytes, kind);
+    const bytes = readBoundedBytes(fd, maxBytes, kind, opened.size);
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     return { text, bytes, identity: { dev: opened.dev, ino: opened.ino } };
   } catch (error) {
@@ -499,8 +507,8 @@ function safeDataArray(value: unknown, validItem: (item: unknown) => boolean): u
   }
 }
 
-function immutableStateCopy(state: ReliabilityV2State): Readonly<ReliabilityV2State> {
-  const copy = JSON.parse(JSON.stringify(state)) as ReliabilityV2State;
+function immutableStateCopy(state: ReliabilityV2State, clone = true): Readonly<ReliabilityV2State> {
+  const copy = clone ? structuredClone(state) : state;
   const seen = new WeakSet<object>();
   const freeze = (value: unknown): void => {
     if (typeof value !== "object" || value === null || seen.has(value)) return;
@@ -546,7 +554,8 @@ export class ReliabilityV2Store {
 
   /** Read the latest validated sidecar without locking, writing, or reserving admission. */
   readSnapshot(): Readonly<ReliabilityV2State> {
-    return immutableStateCopy(this.loadState());
+    // `defaultReadState` returns exclusively owned JSON; custom readers require cloning.
+    return immutableStateCopy(this.loadState(), this.io.readState !== DEFAULT_IO.readState);
   }
 
   async admit(requestValue: Omit<ReliabilityV2Admission, "now">): Promise<ReliabilityV2Result> {

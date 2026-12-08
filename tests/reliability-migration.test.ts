@@ -78,6 +78,7 @@ describe("reliability v1 migration foundation", () => {
       if (!entry.endsWith(".ts") && entry !== "schema.json" && entry !== "package.json") continue;
       fs.copyFileSync(join(ROOT, entry), join(scratch, entry));
     }
+    fs.cpSync(join(ROOT, "modules", "diagnostics"), join(scratch, "modules", "diagnostics"), { recursive: true });
     fs.symlinkSync(join(ROOT, "node_modules"), join(scratch, "node_modules"));
     for (const [file, text] of Object.entries(replacements)) fs.writeFileSync(join(scratch, file), text);
     return scratch;

@@ -433,6 +433,10 @@ test("every committed boundary rule fires on a minimal violating fixture", () =>
       "router.ts": 'import { probe } from "./scripts/probe.mjs";\nexport const value = probe;\n',
       "scripts/probe.mjs": "export const probe = 1;\n",
     }],
+    ["diagnostics-core-independent", {
+      "modules/diagnostics/report.ts": 'import { marker } from "../dimout/projection";\nexport const fact = marker;\n',
+      "modules/dimout/projection.ts": "export const marker = 1;\n",
+    }],
     ["economics-no-dimout", {
       "modules/economics/facts.ts": 'import { marker } from "../dimout/projection";\nexport const fact = marker;\n',
       "modules/dimout/projection.ts": "export const marker = 1;\n",

@@ -166,7 +166,7 @@ describe("bifrost_config tool registration", () => {
     const registered: string[] = [];
     let description = "";
     const pi = {
-      registerTool: (tool: { name: string; description: string }) => { registered.push(tool.name); description = tool.description; },
+      registerTool: (tool: { name: string; description: string }) => { registered.push(tool.name); if (tool.name === BIFROST_CONFIG_TOOL_NAME) description = tool.description; },
       registerVirtualModel: () => {},
       registerCommand: () => {},
       on: () => () => {},
@@ -186,7 +186,7 @@ describe("bifrost_config tool registration", () => {
     } finally {
       process.chdir(cwd);
     }
-    assert.deepEqual(registered, [BIFROST_CONFIG_TOOL_NAME]);
+    assert.deepEqual(registered, [BIFROST_CONFIG_TOOL_NAME, "bifrost_diagnostics"]);
     assert.match(description, /user explicitly requests a change/);
     assert.match(description, /inspect, explain, and recommend requests do not authorize writes/);
     assert.match(description, /intent, layer, or material consequences are unclear/);

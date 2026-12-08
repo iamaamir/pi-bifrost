@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { EconomicDiagnostic, EconomicSnapshot, ReservePolicy } from "../modules/economics/contracts.ts";
+import type { DimoutPolicy } from "../modules/dimout/configuration.ts";
+import { emptyReliabilityState } from "../reliability.ts";
+import { affinityEvidence } from "../affinity.ts";
+import { createDiagnosticsTool } from "../modules/pi/tools/diagnostics-tool.ts";
+
+type DiagnosticState = Parameters<typeof createDiagnosticsTool>[0];
+type DiagnosticPeeks = Parameters<typeof createDiagnosticsTool>[1];
+
+const peeks: DiagnosticPeeks = {
+  signInEntry: () => undefined,
+  signInTtlMs: 1_000,
+  bootstrapActive: () => false,
+  classifierSession: () => undefined,
+};
+
+const policy: ReservePolicy = {
+  mode: "observe",
+  scopes: { quota: { kind: "provider", provider: "fake" } },
+  sources: [],
+  admission: [],
+};
+
+const snapshot: EconomicSnapshot = { revision: 1, signals: [], watermarks: [] };
+
+const dimout: DimoutPolicy = {
+  enabled: true,
+  mode: "observe",
+  modeSource: "explicit",
+  tiers: {
+    general: {
+      scopeRef: "quota",
+      alternatives: ["fake/relief"],
+      remainingRatioAtOrBelow: 1,
+      minimumAuthority: "declared",
+    },
+  },
+};
+
+const acquisitionDiagnostic: EconomicDiagnostic = {
+  code: "allowance.observer_fault",
+  severity: "warning",
+  repair: "private diagnostic prose is not projected",
+  scopeRef: "quota",
+};
+
+test("economics reuses allowance diagnostics supplied by the economics owner", async () => {
+  let reads = 0;
+  const state = {
+    enabled: true,
+    pinned: false,
+    config: {},
+    reliabilityStore: { getState: () => { throw new Error("unused reliability source"); } },
+    economicPolicyValid: true,
+    economicPolicy: policy,
+    economicSnapshot: snapshot,
+    dimoutPolicy: dimout,
+    economicDiagnostics: [],
+    getAllowanceDiagnostics: () => { reads++; return [acquisitionDiagnostic]; },
+  } as unknown as DiagnosticState;
+  const tool = createDiagnosticsTool(state, peeks);
+  const result = await tool.execute("diagnostic", { subject: "economics", tier: "general" }, undefined, undefined, {} as never);
+  const content = result.content[0] as { readonly type: "text"; readonly text: string };
+  const report = JSON.parse(content.text) as { evidence: { facts?: { acquisition?: string } }[] };
+
+  assert.equal(report.evidence[0]?.facts?.acquisition, "allowance.observer_fault");
+  assert.equal(reads, 1);
+  assert.doesNotMatch(content.text, /private diagnostic prose/u);
+});
+
+test("evidence collected across a loaded-generation change is discarded", async () => {
+  const providerSnapshot = { version: 2, revision: 11, scopes: {}, dispatches: {}, settledOutcomes: {} };
+  const state = {
+    enabled: true,
+    pinned: false,
+    configGeneration: 1,
+    config: { reliability: { enabled: true } },
+    reliabilityStore: { getState: () => emptyReliabilityState() },
+    economicPolicyValid: true,
+  } as unknown as DiagnosticState;
+  (state as { providerCooldownStore: unknown }).providerCooldownStore = {
+    store: { readSnapshot: () => { (state as { configGeneration?: number }).configGeneration = 2; return providerSnapshot; } },
+  };
+  const tool = createDiagnosticsTool(state, peeks);
+  const result = await tool.execute("diagnostic", { subject: "reliability", provider: "fake" }, undefined, undefined, {} as never);
+  const content = result.content[0] as { readonly type: "text"; readonly text: string };
+  const report = JSON.parse(content.text) as { evidence: unknown[] };
+
+  assert.deepEqual(report.evidence, [{ source: "request", status: "unavailable", reason: "scope_changed" }]);
+});
+
+test("uncollected affinity anchor remains unknown", () => {
+  assert.equal(affinityEvidence("observe", "config").status, "unknown");
+  assert.equal(affinityEvidence("observe", "config").reason, "anchor_not_collected");
+});
+
+test("V2 source failure never becomes V1 healthy", async () => {
+  const providerSnapshot = { version: 2, revision: 11, scopes: {}, dispatches: {}, settledOutcomes: {} };
+  const state = {
+    enabled: true,
+    pinned: false,
+    config: { reliability: { enabled: true, stateVersion: 2 } },
+    reliabilityV2ConfigValid: true,
+    reliabilityStore: { getState: () => { throw new Error("V1 fallback must not be read"); } },
+    reliabilityV2Store: { path: "v2", readSnapshot: () => { throw new Error("PRIVATE_V2_READ_FAILURE"); } },
+    providerCooldownStore: { store: { path: "provider", readSnapshot: () => providerSnapshot } },
+  } as unknown as DiagnosticState;
+  const tool = createDiagnosticsTool(state, peeks);
+  const result = await tool.execute("diagnostic", { subject: "reliability", provider: "fake", model: "demo" }, undefined, undefined, {} as never);
+  const content = result.content[0] as { readonly type: "text"; readonly text: string };
+  const report = JSON.parse(content.text) as { evidence: { source: string; status: string; facts?: { revision?: number } }[] };
+  const source = (name: string) => report.evidence.find(entry => entry.source === name);
+
+  assert.equal(source("model_v2")?.status, "unavailable", "V2 failure is not V1 health");
+  assert.equal(source("model_v1"), undefined, "V1 fallback is not admitted for a V2 subject");
+  assert.equal(source("provider_cooldown")?.status, "available");
+  assert.equal(source("provider_cooldown")?.facts?.revision, 11);
+  assert.doesNotMatch(content.text, /PRIVATE_V2_READ_FAILURE/u);
+});
+
+test("reliability disabled preserves current cached sign-in exclusion without reliability reads", async () => {
+  let modelReads = 0;
+  let providerReads = 0;
+  let providerV2Reads = 0;
+  const state = {
+    enabled: true,
+    pinned: false,
+    configGeneration: 1,
+    config: { reliability: { enabled: false }, signInEligibility: "exclude" },
+    reliabilityStore: { getState: () => { modelReads++; return emptyReliabilityState(); } },
+    providerCooldownStore: { store: { readSnapshot: () => { providerReads++; return {}; } } },
+    reliabilityV2Store: { readSnapshot: () => { providerV2Reads++; return {}; } },
+  } as unknown as DiagnosticState;
+  const signInAt = Date.now() - 1;
+  const tool = createDiagnosticsTool(state, {
+    ...peeks,
+    signInEntry: () => ({ at: signInAt, generation: 1, excluded: new Set(["fake"]) }),
+  });
+  const result = await tool.execute("diagnostic", { subject: "reliability", provider: "fake", model: "demo" }, undefined, undefined, {} as never);
+  const content = result.content[0] as { readonly type: "text"; readonly text: string };
+  const report = JSON.parse(content.text) as { evidence: { source: string; status: string; facts?: { excluded?: boolean } }[] };
+  const source = (name: string) => report.evidence.find((entry) => entry.source === name);
+
+  assert.equal(source("cached_sign_in")?.status, "available");
+  assert.equal(source("cached_sign_in")?.facts?.excluded, true);
+  assert.equal(source("reliability")?.status, "disabled");
+  assert.equal(modelReads, 0);
+  assert.equal(providerReads, 0);
+  assert.equal(providerV2Reads, 0);
+});
+
+test("failed cached exclusion reads do not suppress independent reliability evidence", async () => {
+  const providerSnapshot = { version: 2, revision: 11, scopes: {}, dispatches: {}, settledOutcomes: {} };
+  const state = {
+    enabled: true,
+    pinned: false,
+    config: { reliability: { enabled: true } },
+    reliabilityStore: { getState: () => emptyReliabilityState() },
+    providerCooldownStore: { store: { readSnapshot: () => providerSnapshot } },
+    economicPolicyValid: true,
+  } as unknown as DiagnosticState;
+  const tool = createDiagnosticsTool(state, {
+    ...peeks,
+    signInEntry: () => { throw new Error("private cache read failure"); },
+  });
+  const result = await tool.execute("diagnostic", { subject: "reliability", provider: "fake", model: "demo" }, undefined, undefined, {} as never);
+  const content = result.content[0] as { readonly type: "text"; readonly text: string };
+  const report = JSON.parse(content.text) as { evidence: { source: string; status: string; facts?: { revision?: number } }[] };
+  const source = (name: string) => report.evidence.find((entry) => entry.source === name);
+
+  assert.equal(source("cached_sign_in")?.status, "unavailable");
+  assert.equal(source("model_v1")?.status, "available");
+  assert.equal(source("provider_cooldown")?.status, "available");
+  assert.equal(source("provider_cooldown")?.facts?.revision, 11);
+  assert.doesNotMatch(content.text, /private cache read failure/u);
+});

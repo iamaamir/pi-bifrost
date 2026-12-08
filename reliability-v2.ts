@@ -1,3 +1,4 @@
+import type { Evidence } from "./modules/diagnostics/report.ts";
 /** Pure experimental reliability transitions. No filesystem or Pi runtime wiring. */
 
 import { isNormalizedFailureObservation, type CategoryEvidence, type FailureCategory, type FailureObservation, type FailureSource } from "./failure-observations.ts";
@@ -144,8 +145,9 @@ const MODEL_KEY = /^[A-Za-z0-9][A-Za-z0-9._:+@-]*\/[A-Za-z0-9][A-Za-z0-9._:+@/-]
 type DataRecord = Record<string, unknown>;
 
 function plainRecord(value: unknown): DataRecord | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  if (typeof value !== "object" || value === null) return undefined;
   try {
+    if (Array.isArray(value)) return undefined;
     const prototype = Object.getPrototypeOf(value);
     return prototype === Object.prototype || prototype === null ? value as DataRecord : undefined;
   } catch {
@@ -184,16 +186,25 @@ function exactKeys(record: DataRecord, required: readonly string[], optional: re
 }
 
 function safeArray(value: unknown): unknown[] | undefined {
-  if (!Array.isArray(value)) return undefined;
   try {
+    if (!Array.isArray(value)) return undefined;
     if (Object.getPrototypeOf(value) !== Array.prototype) return undefined;
     const lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length");
-    if (!lengthDescriptor || !("value" in lengthDescriptor) || !safeInteger(lengthDescriptor.value)) return undefined;
+    if (!lengthDescriptor || !("value" in lengthDescriptor)) return undefined;
+    const length = lengthDescriptor.value;
+    if (!safeInteger(length)) return undefined;
     const result: unknown[] = [];
-    for (let index = 0; index < lengthDescriptor.value; index += 1) {
-      const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
-      if (!descriptor || !("value" in descriptor)) return undefined;
+    for (let index = 0; index < length; index += 1) {
+      const key = String(index);
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) return undefined;
       result.push(descriptor.value);
+    }
+    for (const key of Reflect.ownKeys(value)) {
+      if (key === "length") continue;
+      if (typeof key !== "string") return undefined;
+      const index = Number(key);
+      if (!Number.isInteger(index) || index < 0 || index >= length || String(index) !== key) return undefined;
     }
     return result;
   } catch {
@@ -1283,4 +1294,20 @@ export function abandonReliabilityV2Dispatch(
   }, checked.config);
   if (cancelled.status !== "settled") return cancelled;
   return { ...cancelled, status: "abandoned" };
+}
+
+/** Canonical scalar projection of one exact scope; no traversal or state mutation. */
+export function inspectV2ModelScope(model: string, scope: ReliabilityV2Scope) {
+  return { model, generation: scope.generation, recentFailureCount: scope.failures.length,
+    ...(scope.openUntil === undefined ? {} : { openUntil: scope.openUntil }) };
+}
+
+export function modelV2Evidence(snapshot: Readonly<ReliabilityV2State>, key: string, now: number): Evidence {
+  const scope = snapshot.scopes[modelScopeKey(key)];
+  const observed = scope ? inspectV2ModelScope(key, scope) : undefined;
+  return { source: "model_v2", status: "available", facts: { revision: snapshot.revision,
+    paused: (observed?.openUntil ?? 0) > now,
+    trialActive: !!scope?.lease && scope.lease.generation === scope.generation && scope.lease.expiresAt > now,
+    ...(observed ? { generation: observed.generation, recentFailures: observed.recentFailureCount } : {}),
+    ...(observed?.openUntil === undefined ? {} : { openUntil: observed.openUntil }) } };
 }
