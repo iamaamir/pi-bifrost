@@ -4,7 +4,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, st
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sanitize } from "./acceptance.mjs";
-import { digestOf, executedFiles, laneByName, planFromEnvironment, collectScope } from "./verification-plan.mjs";
+import { digestOf, executedFiles, planFromEnvironment, reportedFile, collectScope } from "./verification-plan.mjs";
 import { sourceHash, workingTreeClean } from "./verify-release.mjs";
 
 const MAX_RECEIPT_BYTES = 1024 * 1024;
@@ -179,11 +179,10 @@ function writeNetworkEvidence({ root, outDir, receipts }) {
 function writeEvidence({ root, outDir, evidence }) {
   mkdirSync(join(outDir, "gates"), { recursive: true });
   for (const log of evidence.logs) writeFileSync(join(root, log.logPath), sanitize(log.text));
-  const events = evidence.testEvents.map((event) => sanitize(JSON.stringify({
-    ...event,
-    file: typeof event.file === "string" && event.file.startsWith(root) ? relative(root, event.file) : event.file,
-  })));
-  writeFileSync(join(outDir, "gates", "node-test-events.jsonl"), `${events.join("\n")}\n`);
+  const normalized = evidence.testEvents.map((event) => ({ ...event, file: reportedFile(event.file, root) }));
+  const lines = normalized.map((event) => sanitize(JSON.stringify(event)));
+  writeFileSync(join(outDir, "gates", "node-test-events.jsonl"), `${lines.join("\n")}\n`);
+  return normalized;
 }
 
 function observedState(root) {
@@ -195,13 +194,13 @@ function observedState(root) {
   };
 }
 
-function eventInventoryErrors(receipts) {
+function eventInventoryErrors(receipts, root) {
   const errors = [];
   for (const { receipt, lane, testEvents } of receipts) {
     const partition = (receipt.gates ?? []).find((gate) => Array.isArray(gate.observedFiles));
     if (!partition) continue;
     const planned = partition.files;
-    const observed = executedFiles(testEvents).filter((file) => planned.includes(file));
+    const observed = executedFiles(testEvents, root).filter((file) => planned.includes(file));
     const expected = new Set(partition.observedFiles);
     if (observed.length !== expected.size || !observed.every((file) => expected.has(file))) {
       errors.push(`${lane}: observed test events do not match the receipt inventory`);
@@ -244,7 +243,7 @@ function main() {
     ...receiptErrors,
     ...(outcomeError ? [outcomeError] : []),
     ...errors,
-    ...eventInventoryErrors(receipts),
+    ...eventInventoryErrors(receipts, root),
     ...inventoryErrors(receipts, "cases", laneDir),
     ...inventoryErrors(receipts, "captures", laneDir),
   ])];
@@ -252,7 +251,8 @@ function main() {
   if (Buffer.byteLength(evidence.testEvents.map((event) => JSON.stringify(event)).join("\n")) > MAX_EVENT_BYTES) allErrors.push("combined Node test-event inventory exceeds its size bound");
   allErrors.push(...copyArtifacts({ receipts, laneDir, outDir, manifest }));
   markRejected(manifest, allErrors);
-  writeEvidence({ root, outDir, evidence });
+  const writtenEvents = writeEvidence({ root, outDir, evidence });
+  manifest.distributed.collector.eventDigest = digestOf(writtenEvents);
   writeNetworkEvidence({ root, outDir, receipts });
   writeFileSync(join(outDir, "result.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   process.stdout.write(`[collector] ${plan.scope}: ${manifest.exitCode === 0 ? "validated" : "rejected"} ${receipts.length} receipt(s) against plan ${plan.digest.slice(0, 12)}\n`);

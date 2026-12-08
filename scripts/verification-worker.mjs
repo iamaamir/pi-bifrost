@@ -84,8 +84,8 @@ function gateLog(outcome, notes) {
 }
 
 /** Only completed reporter events establish which files actually ran. */
-function observedInventory(gate, events) {
-  const observed = executedFiles(events);
+function observedInventory(gate, events, root) {
+  const observed = executedFiles(events, root);
   const planned = Array.isArray(gate.files) ? gate.files : null;
   const missing = planned ? planned.filter((file) => !observed.includes(file)) : [];
   return { observed: planned ? observed.filter((file) => planned.includes(file)) : observed, missing };
@@ -146,7 +146,7 @@ async function runGate({ root, gate, artifactDir, testEvents }) {
     outcome = { status: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
   }
   const gateEvents = testEvents.slice(before);
-  const observed = observedInventory(gate, gateEvents);
+  const observed = observedInventory(gate, gateEvents, root);
   const inventoryFailure = observed.missing.length > 0
     ? `Observed test events are missing planned files: ${observed.missing.join(", ")}`
     : null;
