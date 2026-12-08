@@ -195,6 +195,7 @@ jobs:
           name: verification-manifest-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             screenshots/verification/**/result.json
+            screenshots/verification/**/gates/**
             screenshots/verification/**/cases/**
             screenshots/verification/**/captures/**
           if-no-files-found: ignore
@@ -354,6 +355,7 @@ jobs:
           name: merge-result-evidence-${{ github.sha }}
           path: |
             screenshots/verification/**/result.json
+            screenshots/verification/**/gates/**
             screenshots/verification/**/cases/**
             screenshots/verification/**/captures/**
             screenshots/acceptance/**
