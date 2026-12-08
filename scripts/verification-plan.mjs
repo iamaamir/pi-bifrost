@@ -214,25 +214,49 @@ function parentsMatch(plan, parents) {
   return plan.scope !== "merge" || (parents.length === 2 && parents[0] === plan.baseSha && parents[1] === plan.headSha);
 }
 
-function checkoutErrors(receipt, plan) {
-  const checkout = receipt?.checkout ?? {};
-  const parents = Array.isArray(checkout.parents) ? checkout.parents : [];
-  const sourceHash = typeof checkout.sourceHashStart === "string" && checkout.sourceHashStart.length > 0;
+/** Completed test files come from real reporter events, never from argv. */
+export function executedFiles(events = []) {
+  return [...new Set(events.map((event) => event?.file).filter((file) => typeof file === "string"))].sort();
+}
+
+const isDigest = (value) => typeof value === "string" && value.length === 64;
+const isNonEmptyString = (value) => typeof value === "string" && value.length > 0;
+const isCount = (value) => Number.isInteger(value) && value >= 0;
+const absentOrEqual = (observed, actual) => observed === undefined || observed === actual;
+
+function toolchainErrors(toolchain, observed = {}) {
   return failedChecks([
-    [checkout.sha === plan.eventSha, "receipt checkout SHA does not match the expected revision"],
-    [parentsMatch(plan, parents), "receipt checkout parents do not match the event base and head"],
-    [checkout.workingTreeCleanAtStart === true && checkout.workingTreeCleanAtEnd === true, "receipt checkout was not clean at both ends"],
-    [sourceHash, "receipt source hash is missing"],
-    [checkout.sourceHashStart === checkout.sourceHashEnd, "receipt source changed during execution"],
+    [isNonEmptyString(toolchain.node), "receipt Node identity is missing"],
+    [isDigest(toolchain.lockfile), "receipt lockfile identity is missing"],
+    [absentOrEqual(observed.node, toolchain.node), "receipt Node version does not match the collector toolchain"],
+    [absentOrEqual(observed.lockfile, toolchain.lockfile), "receipt lockfile does not match the collector checkout"],
   ]);
 }
 
-function gateErrors(gate) {
+function checkoutErrors(receipt, plan, observed = {}) {
+  const checkout = receipt?.checkout ?? {};
+  const parents = Array.isArray(checkout.parents) ? checkout.parents : [];
+  const clean = checkout.workingTreeCleanAtStart === true && checkout.workingTreeCleanAtEnd === true;
+  return [
+    ...failedChecks([
+      [checkout.sha === plan.eventSha, "receipt checkout SHA does not match the expected revision"],
+      [parentsMatch(plan, parents), "receipt checkout parents do not match the event base and head"],
+      [clean, "receipt checkout was not clean at both ends"],
+      [isDigest(checkout.sourceHashStart), "receipt source hash is missing"],
+      [checkout.sourceHashStart === checkout.sourceHashEnd, "receipt source changed during execution"],
+      [absentOrEqual(observed.sourceHash, checkout.sourceHashStart), "receipt source hash does not match the collector checkout"],
+    ]),
+    ...toolchainErrors(receipt?.toolchain ?? {}, observed),
+  ];
+}
+
+function gateErrors(gate, expected) {
+  if (gate.blocked === true) return [`gate ${gate.id} did not run: ${gate.reason ?? "blocked after an earlier failure"}`];
   return failedChecks([
     [gate.exitCode === 0, `gate ${gate.id} exited ${gate.exitCode}`],
-    [typeof gate.script === "string", `gate ${gate.id} has no script identity`],
-    [typeof gate.log === "string", `gate ${gate.id} has no bounded log`],
-    [Number.isInteger(gate.testEventCount) && gate.testEventCount >= 0, `gate ${gate.id} has no test-event count`],
+    [isNonEmptyString(gate.script) && gate.script === expected.script, `gate ${gate.id} script does not match the plan`],
+    [isNonEmptyString(gate.log), `gate ${gate.id} has no bounded log`],
+    [isCount(gate.testEventCount), `gate ${gate.id} has no test-event count`],
   ]);
 }
 
@@ -250,20 +274,31 @@ function eventInventoryErrors(receipt, lane) {
 function gateInventoryErrors(receipt, lane) {
   const gates = Array.isArray(receipt?.gates) ? receipt.gates : [];
   const expected = lane.gates.map((gate) => gate.id);
-  const missing = expected.filter((id) => !gates.some((gate) => gate.id === id));
-  if (gates.length !== expected.length || missing.length) return [`receipt gates must be exactly: ${expected.join(", ")}`];
-  return gates.flatMap(gateErrors);
+  const exact = gates.length === expected.length && gates.every((gate, index) => gate.id === expected[index]);
+  if (!exact) return [`receipt gates must be exactly: ${expected.join(", ")}`];
+  return gates.flatMap((gate, index) => gateErrors(gate, lane.gates[index]));
+}
+
+function sameFileSet(left, right) {
+  const expected = new Set(right);
+  return left.length === right.length && left.every((file) => expected.has(file));
 }
 
 function partitionErrors(receipt, lane) {
   const expected = lane.gates.find((gate) => Array.isArray(gate.files));
   if (!expected) return [];
   const gate = (receipt?.gates ?? []).find((candidate) => candidate.id === expected.id);
-  if (!Array.isArray(gate?.files)) return [`gate ${expected.id} receipt has no executed file inventory`];
-  if (new Set(gate.files).size !== gate.files.length) return [`gate ${expected.id} receipt duplicates a file`];
-  const expectedSet = new Set(expected.files);
-  if (gate.files.length === expected.files.length && gate.files.every((file) => expectedSet.has(file))) return [];
-  return [`gate ${expected.id} receipt file inventory does not match its partition`];
+  const planned = gate?.files;
+  if (!Array.isArray(planned)) return [`gate ${expected.id} receipt has no executed file inventory`];
+  const unique = new Set(planned).size === planned.length;
+  const declaredMatch = sameFileSet(planned, expected.files);
+  const observed = gate.observedFiles;
+  return failedChecks([
+    [unique, `gate ${expected.id} receipt duplicates a file`],
+    [declaredMatch, `gate ${expected.id} receipt file inventory does not match its partition`],
+    [Array.isArray(observed), `gate ${expected.id} receipt has no observed file inventory`],
+    [Array.isArray(observed) && sameFileSet(observed, expected.files), `gate ${expected.id} observed files do not match its partition`],
+  ]);
 }
 
 function producerErrors(receipt, lane, outcomes) {
@@ -279,14 +314,14 @@ function producerErrors(receipt, lane, outcomes) {
 }
 
 /** Validate one worker receipt against the expected plan and its GitHub job outcome. */
-export function validateReceipt({ receipt, plan, laneId, outcomes = {} }) {
+export function validateReceipt({ receipt, plan, laneId, outcomes = {}, observed = {} }) {
   const lane = laneByName(plan, laneId);
   if (!lane) return [`lane ${laneId} is not part of this plan`];
   const errors = [...bindingErrors(receipt, plan)];
   if (receipt?.lane !== lane.id) errors.push("receipt lane does not match its artifact name");
   return [
     ...errors,
-    ...checkoutErrors(receipt, plan),
+    ...checkoutErrors(receipt, plan, observed),
     ...producerErrors(receipt, lane, outcomes),
     ...eventInventoryErrors(receipt, lane),
     ...gateInventoryErrors(receipt, lane),
@@ -322,7 +357,8 @@ function mergedGate(receipts, gateId, required, logPath) {
 function preflightRecord(receipts, logPath) {
   const started = receipts.map(({ receipt }) => receipt.producer?.startedAt).filter(Boolean).sort()[0] ?? null;
   const ended = receipts.map(({ receipt }) => receipt.producer?.endedAt).filter(Boolean).sort().at(-1) ?? null;
-  const passed = receipts.every(({ receipt }) => receipt.preflight?.passed === true);
+  // An empty inventory must never read as a passed preflight.
+  const passed = receipts.length > 0 && receipts.every(({ receipt }) => receipt.preflight?.passed === true);
   return {
     id: "preflight",
     script: null,
@@ -427,26 +463,54 @@ function proposedMergeBlock(plan, errors, clean) {
  * report and journey consumers stay unchanged, plus a distributed evidence block.
  * `evidence` holds the artifacts the caller must persist before publishing.
  */
-export function collectScope({ plan, receipts, outcomes = {}, logPathFor }) {
+function resolvedLogPath(logPathFor, runId) {
+  return logPathFor ?? ((gateId) => `screenshots/verification/${runId}/gates/${gateId}.log`);
+}
+
+function manifestGates(ordered, logPath) {
+  return [
+    preflightRecord(ordered, logPath("preflight")),
+    ...REQUIRED_GATES.map((required) => mergedGate(ordered, required[0], required, logPath(required[0]))),
+  ];
+}
+
+function observedSourceHash(observed, ordered) {
+  return observed.sourceHash ?? ordered[0]?.receipt.checkout?.sourceHashStart ?? null;
+}
+
+function collectorIdentity(plan, observed, evidence, sourceHash) {
+  return {
+    runId: plan.runId,
+    runAttempt: plan.runAttempt,
+    sourceHash,
+    node: observed.node ?? null,
+    lockfile: observed.lockfile ?? null,
+    eventDigest: digestOf(evidence.testEvents),
+  };
+}
+
+export function collectScope({ plan, receipts, outcomes = {}, logPathFor, observed = {} }) {
   const errors = inventoryErrors(plan, receipts);
   for (const { receipt, lane } of receipts) {
-    for (const error of validateReceipt({ receipt, plan, laneId: lane, outcomes })) errors.push(`${lane}: ${error}`);
+    for (const error of validateReceipt({ receipt, plan, laneId: lane, outcomes, observed })) errors.push(`${lane}: ${error}`);
   }
-  const logPath = logPathFor ?? ((gateId) => `screenshots/verification/${plan.runId}/gates/${gateId}.log`);
+  const logPath = resolvedLogPath(logPathFor, plan.runId);
   const ordered = orderedReceipts(plan, receipts);
-  const gates = [preflightRecord(ordered, logPath("preflight"))];
-  for (const required of REQUIRED_GATES) gates.push(mergedGate(ordered, required[0], required, logPath(required[0])));
+  const gates = manifestGates(ordered, logPath);
   const clean = errors.length === 0;
   const exitCode = clean && gates.every((gate) => gate.exitCode === 0) ? 0 : 1;
+  const evidence = scopeEvidence(ordered, gates);
+  const sourceHash = observedSourceHash(observed, ordered);
   const manifest = {
     version: 1,
     headSha: plan.eventSha,
     headShaAtEnd: plan.eventSha,
-    workingTreeCleanAtStart: true,
-    workingTreeCleanAtEnd: true,
+    // These flags report what the collector observed, not what a worker claims.
+    workingTreeCleanAtStart: observed.clean ?? true,
+    workingTreeCleanAtEnd: observed.clean ?? true,
     revisionChangedDuringRun: false,
-    sourceHashAtStart: ordered[0]?.receipt.checkout?.sourceHashStart ?? null,
-    sourceHashAtEnd: ordered[0]?.receipt.checkout?.sourceHashStart ?? null,
+    sourceHashAtStart: sourceHash,
+    sourceHashAtEnd: sourceHash,
     sourceChangedDuringRun: false,
     ...proposedMergeBlock(plan, errors, clean),
     startedAt: gates[0].startedAt,
@@ -454,7 +518,10 @@ export function collectScope({ plan, receipts, outcomes = {}, logPathFor }) {
     exitCode,
     ...(clean ? {} : { error: errors.join("; ") }),
     gates,
-    distributed: distributedBlock(plan, ordered, errors),
+    distributed: {
+      ...distributedBlock(plan, ordered, errors),
+      collector: collectorIdentity(plan, observed, evidence, sourceHash),
+    },
   };
-  return { manifest, errors, evidence: scopeEvidence(ordered, gates) };
+  return { manifest, errors, evidence };
 }

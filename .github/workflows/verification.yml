@@ -149,17 +149,10 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          # Keep each lane artifact in its own directory: the artifact name is
+          # the producer identity the collector checks against the receipt.
           pattern: head-receipt-*
-          merge-multiple: true
           path: ${{ runner.temp }}/bifrost-receipts
-      - name: Download lane UI captures
-        if: always()
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: head-ui-captures-*
-          merge-multiple: true
-          path: screenshots/ui-smoke
       - name: Validate distributed gate evidence
         id: collect
         if: always()
@@ -192,7 +185,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-smoke-screenshots-${{ github.event.pull_request.head.sha || github.sha }}-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
-          path: screenshots/ui-smoke/*.png
+          path: screenshots/verification/**/captures/*.png
           if-no-files-found: error
           retention-days: 14
       - name: Upload candidate-bound manifest
@@ -203,6 +196,7 @@ jobs:
           path: |
             screenshots/verification/**/result.json
             screenshots/verification/**/cases/**
+            screenshots/verification/**/captures/**
           if-no-files-found: ignore
       - name: Upload acceptance evidence
         if: always()
@@ -316,16 +310,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: merge-receipt-*
-          merge-multiple: true
           path: ${{ runner.temp }}/bifrost-receipts
-      - name: Download lane UI captures
-        if: always()
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: merge-ui-captures-*
-          merge-multiple: true
-          path: screenshots/ui-smoke
       - name: Validate distributed proposed-merge evidence
         id: collect
         if: always()
@@ -370,6 +355,7 @@ jobs:
           path: |
             screenshots/verification/**/result.json
             screenshots/verification/**/cases/**
+            screenshots/verification/**/captures/**
             screenshots/acceptance/**
           if-no-files-found: error
 
@@ -594,10 +580,45 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Dependency conclusions cannot distinguish this attempt from an earlier
+      # one. Download this attempt's own collected manifests; the verdict
+      # rejects a job-only or mixed-attempt rerun.
+      - name: Download this attempt's collected evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: verification-manifest-*
+          path: ${{ runner.temp }}/verdict-head
+      - name: Download this attempt's proposed-merge evidence
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: merge-result-evidence-*
+          path: ${{ runner.temp }}/verdict-merge
+      - name: Require this attempt's collected evidence
+        if: always() && github.event_name == 'pull_request'
+        env:
+          BIFROST_GATE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          head="$(find "$RUNNER_TEMP/verdict-head" -name result.json -print -quit)"
+          merge="$(find "$RUNNER_TEMP/verdict-merge" -name result.json -path '*verification*' -print -quit)"
+          node scripts/verification-verdict.mjs --head "$head" --merge "$merge"
+      - name: Require this attempt's head evidence
+        if: always() && github.event_name != 'pull_request'
+        env:
+          BIFROST_GATE_HEAD_SHA: ${{ github.sha }}
+        run: |
+          head="$(find "$RUNNER_TEMP/verdict-head" -name result.json -print -quit)"
+          node scripts/verification-verdict.mjs --head "$head"
       - name: Require release stages for this event to succeed
         env:
           HEAD_RESULT: ${{ needs.head-acceptance.result }}
