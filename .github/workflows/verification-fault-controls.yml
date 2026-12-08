@@ -1,0 +1,50 @@
+name: Verification fault controls
+
+# Negative qualification for the distributed verification evidence contract.
+# Dispatched by a maintainer against a completed verification run; it replays
+# that run's real lane receipts through the real collector with one fault per
+# control and requires every control to fail closed. It never qualifies a
+# release and never runs on pull_request, push or a schedule.
+on:
+  workflow_dispatch:
+    inputs:
+      evidence_run:
+        description: "Completed verification run ID whose head-receipt artifacts are the control input"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: verification-fault-controls-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fault-controls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Download the evidence run's lane receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE_RUN: ${{ inputs.evidence_run }}
+        run: gh run download "$EVIDENCE_RUN" --pattern 'head-receipt-*' --pattern 'head-ui-captures-*' --dir "$RUNNER_TEMP/receipts"
+      - name: Run the fault controls
+        run: node scripts/verification-fault-controls.mjs --receipts "$RUNNER_TEMP/receipts" --out canary-report
+      - name: Upload the fault-control report and retained evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification-fault-controls-${{ github.sha }}
+          path: canary-report
+          if-no-files-found: error
