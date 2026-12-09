@@ -323,11 +323,12 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install Pillow==12.3.0
       - run: npm ci
+      - name: Resolve proposed-merge base revision
+        run: printf 'BIFROST_GATE_BASE_SHA=%s\n' "$(git rev-parse HEAD^1)" >> "$GITHUB_ENV"
       - name: Run the assigned proposed-merge lane
         env:
           BIFROST_GATE_SCOPE: merge
           BIFROST_GATE_EVENT_SHA: ${{ github.sha }}
-          BIFROST_GATE_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BIFROST_GATE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/verification-worker.mjs --lane "${{ matrix.lane }}" --out "$RUNNER_TEMP/receipt"
       - name: Upload worker receipt
@@ -445,13 +446,17 @@ jobs:
         with:
           artifact-ids: ${{ steps.merge-receipt-reliability-ui.outputs.artifact-id }}
           path: ${{ runner.temp }}/bifrost-receipts/merge-receipt-reliability-ui
+      - name: Resolve proposed-merge base revision
+        if: always()
+        run: |
+          printf 'BIFROST_GATE_BASE_SHA=%s\n' "$(git rev-parse HEAD^1)" >> "$GITHUB_ENV"
+          printf 'BIFROST_PROPOSED_BASE_SHA=%s\n' "$(git rev-parse HEAD^1)" >> "$GITHUB_ENV"
       - name: Validate distributed proposed-merge evidence
         id: collect
         if: always()
         env:
           BIFROST_GATE_SCOPE: merge
           BIFROST_GATE_EVENT_SHA: ${{ github.sha }}
-          BIFROST_GATE_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BIFROST_GATE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/verification-collect.mjs --scope merge --receipts "${{ runner.temp }}/bifrost-receipts" --out "screenshots/verification/${GITHUB_RUN_ID}-merge-a${GITHUB_RUN_ATTEMPT}" --outcomes "{\"merge-gates\":\"${{ needs.merge-gates.result }}\"}"
@@ -460,7 +465,6 @@ jobs:
         if: always()
         env:
           BIFROST_PROPOSED_MERGE_SHA: ${{ github.sha }}
-          BIFROST_PROPOSED_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BIFROST_PROPOSED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: npm run acceptance:deterministic -- --proposed-merge --verification "screenshots/verification/${GITHUB_RUN_ID}-merge-a${GITHUB_RUN_ATTEMPT}/result.json"
       - name: Upload merge failure logs

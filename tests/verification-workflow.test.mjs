@@ -181,7 +181,7 @@ test("the proposed-merge acceptance runs beside release-gates", () => {
   assert.equal(jobCondition(block), "${{ !cancelled() && github.event_name == 'pull_request' && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}");
   assert.match(block, /ref: \$\{\{ github\.sha \}\}/u, "the merge job must check out the immutable event SHA");
   assert.match(block, /BIFROST_PROPOSED_MERGE_SHA: \$\{\{ github\.sha \}\}/u);
-  assert.match(block, /BIFROST_PROPOSED_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/u);
+  assert.match(block, /BIFROST_PROPOSED_BASE_SHA=%s\\n.*git rev-parse HEAD\^1/u, "proposed base resolves from the immutable merge commit, not the stale payload base");
   assert.match(block, /BIFROST_PROPOSED_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/u);
   assert.match(block, /id: merge-acceptance\n/u);
   assert.match(block, /run: npm run acceptance:deterministic -- --proposed-merge --verification "screenshots\/verification\/\$\{GITHUB_RUN_ID\}-merge-a\$\{GITHUB_RUN_ATTEMPT\}\/result\.json"\n/u);
