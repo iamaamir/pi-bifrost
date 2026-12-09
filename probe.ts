@@ -4,9 +4,8 @@
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { constants } from "node:fs";
+import { constants, closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { promptWithMinimalSession } from "./session-fallback.ts";
 import { writeJsonFile } from "./storage.ts";

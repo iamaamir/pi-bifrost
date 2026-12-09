@@ -5,7 +5,7 @@ import { createDimoutObservations } from "./runtime-dimout-observation.ts";
 import { createActiveAllowanceAcquisition, type ActiveAllowanceBinding, type ActiveAllowanceResult } from "./modules/allowance-acquisition/pi/acquisition.ts";
 import { configuredModelIds, usageProviders } from "./modules/allowance-acquisition/pi/providers.ts";
 import type { ExtensionAPI, ExtensionContext, TurnEndEvent, AgentBeforeSettleEvent, SessionMessageEntry, ModelRouteRequest, InputEvent, InputEventResult } from "@earendil-works/pi-coding-agent";
-import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, getAgentDir, readStoredCredential } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
@@ -103,7 +103,6 @@ import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_API_KEY_ENV } from "./classifier-back
 import { createTypeSafeClassifier, resolveTypeSafeApiKey } from "./typesafe-classifier.ts";
 import { createPiNativeClassifier, piClassificationSupported } from "./classifier-pi-native.ts";
 import { collectDetectionFacts, createDetectionEngine, createDetectionNoticeGate, effectiveBackendOf, piNativeCredentialMissing, selectEffectiveBackend, type EffectiveBackend } from "./classifier-detection.ts";
-import { readStoredCredential } from "@earendil-works/pi-coding-agent";
 import {
   REGISTRY_REFRESH_TTL_MS,
   setBifrostStatus,

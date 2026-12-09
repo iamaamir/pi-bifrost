@@ -1,9 +1,8 @@
 import { runtimeEconomicSource } from "../../economics/immutability.ts";
-import { publishSparseEconomicEvidence } from "../../economics/publication.ts";
+import { publishSparseEconomicEvidence, emptyEconomicSnapshot, publishEconomicEvidence } from "../../economics/publication.ts";
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { EconomicSignal, ReservePolicy } from "../../economics/contracts.ts";
-import { emptyEconomicSnapshot, publishEconomicEvidence } from "../../economics/publication.ts";
 import { inspectDimoutConfig } from "../configuration.ts";
 import { assessDimoutRule, projectDimout } from "../projection.ts";
 

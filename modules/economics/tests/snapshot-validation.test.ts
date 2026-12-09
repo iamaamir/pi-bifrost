@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { EconomicDiagnostic, EconomicSignal, EconomicSnapshot, ReservePolicy } from "../contracts.ts";
-import { validateEconomicSnapshotShape } from "../snapshot-validation.ts";
+import { validateEconomicSnapshotShape, validateEconomicSnapshot } from "../snapshot-validation.ts";
 import { validateEconomicPolicy } from "../policy-validation.ts";
-import { validateEconomicSnapshot } from "../snapshot-validation.ts";
 
 const policy: ReservePolicy = {
   mode: "observe",

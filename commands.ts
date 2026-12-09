@@ -43,11 +43,11 @@ import {
   setProbeProgress,
   withProgressCancellation,
 } from "./ui/probe-progress.ts";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   CONFIG_DIR_NAME,
   ModelSelectorComponent,
   getAgentDir,
+  type ExtensionContext,
   type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
 import { type SelectItem } from "@earendil-works/pi-tui";
@@ -120,7 +120,7 @@ import {
   readRecentCompleteProbeReportCacheHit,
   describeProbeReportCacheAge,
 } from "./probe.ts";
-import { setBifrostStatus } from "./ux-status.ts";
+import { REGISTRY_REFRESH_TTL_MS, setBifrostStatus } from "./ux-status.ts";
 import {
   findCandidates,
   buildTierResolutionOptions,
@@ -133,8 +133,7 @@ import {
   type AffinityRoutingContext,
 } from "./routing.ts";
 import { reasonLabel } from "./virtual-routing.ts";
-import type { ReliabilityV2Store } from "./reliability-v2-store.ts";
-import { ReliabilityV2StoreError } from "./reliability-v2-store.ts";
+import { ReliabilityV2StoreError, type ReliabilityV2Store } from "./reliability-v2-store.ts";
 import type { ProviderCooldownStore } from "./provider-cooldowns.ts";
 import { projectProviderCooldownsForRouting, providerScopeModelKey } from "./provider-cooldowns.ts";
 import {
@@ -185,7 +184,6 @@ import {
   ReconciliationStoreError,
 } from "./reconciliation-store.ts";
 import { projectProviderRefreshEvidence, waitForRegistryRefresh } from "./registry-refresh.ts";
-import { REGISTRY_REFRESH_TTL_MS } from "./ux-status.ts";
 import { isBifrostAuto, isVirtualModel } from "./virtual-model.ts";
 import { hasExplicitExtensionRoutingFile, hasUserBootstrapFiles } from "./auto-setup.ts";
 

@@ -1,14 +1,12 @@
-import { publishReportedAllowance, publishEconomicEvidence, publishSparseEconomicEvidence, retireRuntimeEconomicEvidence } from "../publication.ts";
+import { publishReportedAllowance, publishEconomicEvidence, publishSparseEconomicEvidence, retireRuntimeEconomicEvidence, emptyEconomicSnapshot, publishEconomicObservation } from "../publication.ts";
 import { runtimeEconomicSource, runtimeAllowanceBinding, retireRuntimeEconomicSource, effectiveWindowStamp, cloneEconomicSignal } from "../immutability.ts";
 import { selectWindowFact, windowEvidenceDeadline } from "../allowance-window-selection.ts";
-import { validateEconomicEvidenceSnapshot } from "../snapshot-validation.ts";
+import { MAX_ECONOMIC_SIGNALS, MAX_ECONOMIC_WATERMARKS, validateEconomicEvidenceSnapshot } from "../snapshot-validation.ts";
 import { candidateFact } from "../billing-facts.ts";
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { AllowanceWindow, EconomicSignal, EconomicSnapshot, ReservePolicy } from "../contracts.ts";
-import { emptyEconomicSnapshot, publishEconomicObservation } from "../publication.ts";
 import { MAX_WINDOWS_PER_ECONOMIC_SIGNAL } from "../observation-validation.ts";
-import { MAX_ECONOMIC_SIGNALS, MAX_ECONOMIC_WATERMARKS } from "../snapshot-validation.ts";
 import { validateEconomicPolicy } from "../policy-validation.ts";
 
 const policy: ReservePolicy = {
