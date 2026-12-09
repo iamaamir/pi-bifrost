@@ -477,22 +477,22 @@ function startRpc({ home, work, port, timeoutMs = 60_000, model = "fake/agentcon
   };
 }
 
-// The preview marker is written to the child's stderr, which races the RPC
-// response record arriving on stdout: the snapshot captured when the response
-// landed can predate the marker on a loaded machine (seen only under CI load).
-// Poll the live stderr for the marker with a bounded deadline instead of
-// asserting on the snapshot; the `--json` contract guarantees the line.
-async function jsonReport(preview, liveStderr, deadlineMs = 15_000) {
+// RPC responses and JSON reports use different streams. Capture only bytes
+// after this command starts, and wait for its complete report before sending
+// the next command. Never reuse a previous command's report.
+async function jsonReport(rpc, command, deadlineMs = 15_000) {
+  const offset = rpc.stderr.length;
+  await rpc.prompt(command);
   const deadline = Date.now() + deadlineMs;
-  const find = (text) => `${text}\n`.split("\n").find((item) => item.startsWith("[bifrost-json] "));
-  let stderr = preview.stderr;
+  const find = (text) => text.split("\n").slice(0, -1).find((item) => item.startsWith("[bifrost-json] "));
+  let stderr = rpc.stderr.slice(offset);
   let line = find(stderr);
   while (!line && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 25));
-    stderr = liveStderr();
+    stderr = rpc.stderr.slice(offset);
     line = find(stderr);
   }
-  assert.ok(line, `expected a bifrost JSON report; stderr was:\n${stderr}`);
+  assert.ok(line, `expected a bifrost JSON report for ${command}; stderr was:\n${stderr}`);
   return JSON.parse(line.slice("[bifrost-json] ".length));
 }
 
@@ -681,12 +681,13 @@ async function assertUnsupportedCodexBindingSetup(port) {
     assert.match(notice()[0].message, /Dimout protection inactive for general, secondary:.*configure manual allowance facts/);
     const inspectStart = requests.length;
     for (let index = 0; index < 2; index++) {
-      const result = await rpc.prompt("/bifrost inspect --json");
-      const report = await jsonReport(result, () => rpc.stderr);
+      const report = await jsonReport(rpc, "/bifrost inspect --json");
+      assert.equal(report.kind, "inspection");
       assert.equal(report.economics.sources.length, 0);
       assert.deepEqual(report.economics.dimout.rules.map(rule => rule.acquisitionReason),
         ["allowance.unsupported_binding", "allowance.unsupported_binding"]);
-      await rpc.prompt("/bifrost preview --json ordinary work");
+      const preview = await jsonReport(rpc, "/bifrost preview --json ordinary work");
+      assert.notEqual(preview.kind, "inspection", "preview must not reuse the inspect report");
     }
     assert.equal(requests.length, inspectStart, "inspection and preview cannot generate inference");
     assert.equal(notice().length, 1, "repeated read-only commands cannot repeat the grouped notice");
@@ -718,9 +719,8 @@ async function inspectAcquiredSetup(rpc, accepted = () => true) {
   const deadline = Date.now() + 5000;
   let report;
   do {
-    const offset = rpc.stderr.length;
-    const result = await rpc.prompt("/bifrost inspect --json");
-    report = await jsonReport(result, () => rpc.stderr.slice(offset));
+    report = await jsonReport(rpc, "/bifrost inspect --json");
+    assert.equal(report.kind, "inspection");
     if (report.economics?.dimout?.rules?.some(rule => rule.scopeRef === "quota" && rule.state === "pressure") && accepted(report.economics)) return report;
     await new Promise(resolve => setTimeout(resolve, 20));
   } while (Date.now() < deadline);
@@ -937,7 +937,7 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
       assert.equal(diagnosticReports[6].evidence[0].reason, "pressure_reached");
       assert.ok(Number.isSafeInteger(diagnosticReports[6].generation));
       assert.ok(diagnosticReports.every(report => Buffer.byteLength(JSON.stringify(report)) <= 16384));
-      const inspected = await jsonReport(await rpc.prompt("/bifrost inspect --json"), () => rpc.stderr);
+      const inspected = await jsonReport(rpc, "/bifrost inspect --json");
       assert.equal(inspected.kind, "inspection");
       const rule = inspected.economics.dimout.rules.find(rule => rule.tier === "general");
       assert.ok(rule, "human inspection must retain the exact-tier Dimout assessment");
@@ -1153,8 +1153,7 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
       assert.equal(readFileSync(statePath, "utf8"), stateBefore, "config inspection and apply must preserve legacy runtime bytes");
 
       // Offline inspection confirms the saved policy is active.
-      const preview = await rpc.prompt("/bifrost preview --json route this prompt e2e");
-      const report = await jsonReport(preview, () => rpc.stderr);
+      const report = await jsonReport(rpc, "/bifrost preview --json route this prompt e2e");
       assert.equal(report.tier, "agentrole", JSON.stringify(report));
       assert.equal(report.source, "fallback", JSON.stringify(report));
 
