@@ -32,7 +32,7 @@ it("routes real AgentSession request to configured physical faux model behind pr
 
 // The reload journey is independent of the child-host bypass check.
 it("keeps native preview and dispatch on the admitted policy after reload", { skip: expectedModel !== "physical-capable" }, async () => {
-  const harness = await startFixture();
+  const harness = await startFixture(join(scratch, "reload-session"));
   try {
     await harness.session.prompt("native faux dispatch marker");
     await assertReload(harness, harness.providers.get("faux"));
@@ -41,9 +41,9 @@ it("keeps native preview and dispatch on the admitted policy after reload", { sk
   }
 });
 
-function startFixture() {
+function startFixture(directory = scratch) {
   return startFauxHarness({
-    scratch,
+    scratch: directory,
     bifrost: {
       enabled: true,
       models: { quick: ["faux/physical-fast"], general: ["faux/physical-capable"], frontier: ["faux/physical-capable"] },

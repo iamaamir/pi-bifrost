@@ -49,7 +49,7 @@ it("routes real AgentSession behind tested HTTP, HTTPS, TCP, and UDP outbound fe
       writeFileSync(violations, "");
       const childEnv = {
         ...env,
-        BIFROST_NATIVE_FAUX_SCRATCH: scratch,
+        BIFROST_NATIVE_FAUX_SCRATCH: mkdtempSync(join(scratch, "session-")),
         BIFROST_EXPECTED_MODEL: testCase.expectedModel,
       };
       // Keep obsolete run IDs out of this fixture so only the verified child
