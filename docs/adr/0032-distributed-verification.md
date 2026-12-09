@@ -2,12 +2,11 @@
 
 ## Status
 
-**Proposed.** Delivery of #519; independent Crux challenge, owner adjudication
-and Axiom review are still required before this evidence contract is accepted.
-The execution topology in this record is implemented on the delivery branch.
-Historical hosted measurements are recorded below; corrected-revision hosted
-qualification is recorded under Revision-bound evidence, with acceptance
-pending owner adjudication.
+**Accepted** (2026-12-09). Delivery of #519. Independent Crux challenge and
+Axiom review were completed on the corrected head; their material findings
+(dispatch PR-head resolution, residual diagnostic coercion, and this record's
+completeness) are addressed below, and the owner adjudication recorded under
+Revision-bound evidence accepts the timing record as final.
 
 ## Context
 
@@ -134,7 +133,24 @@ and Axiom `CHANGES REQUIRED` (residual diagnostic coercion — addressed;
 recheck pending). Performance remains **PARTIAL**: the historical n=3 median
 (489 s) plus this 531 s corrected-head sample; the five-sample and 8-minute
 criteria are unmet pending owner adjudication, including the runner-minutes
-increase. Status remains Proposed pending that adjudication and acceptance.
+increase. The next paragraph records the adjudication.
+
+Acceptance record (owner adjudication, 2026-12-09): head
+`3035fc02e3e838c803cc63c1692f97f408bd4065`, base
+`0e527bbbcdc304e971660e2e54e0fe80081b01bd`, proposed merge
+`932fb3518fce326248d5b250864a00c2d213310b`. Verification run `48354821330`
+attempt 2 succeeded on that head; head manifest artifact `16311242529`, merge
+evidence artifact `16311727610`. Fault-controls replay against that run's
+receipts: 15/15 controls as expected, acceptance consumer accepted and stale
+rejected, plan digest
+`95cf4d10a3050aa243f29c36d49170b3ea841e7d2d39958e7af7a215c938ae3d`.
+The owner accepts the timing record as final — historical n=3 median 489 s
+(9 s over the 8-minute target, five-sample criterion unmet) plus corrected-head
+samples, with the +23% runner-minutes increase accepted as the price of the
+wall-clock reduction — without a further five-sample campaign. Distinct
+auto-virtual test failures observed across hosted attempts (each green on
+rerun) are recorded as residual hosted-load flake risk. This acceptance commit
+changes only this record and the status index.
 
 ## Consequences
 
