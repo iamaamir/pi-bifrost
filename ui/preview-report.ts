@@ -388,9 +388,11 @@ function renderPreviewJudgment(report: BifrostPreviewSuccess): string[] {
 }
 
 function renderPreviewCandidates(report: BifrostPreviewSuccess): string[] {
+  // Truthiness on defaultTier preserves the original renderer contract: an
+  // empty-string tier name is treated as absent rather than rendered as a header.
   const showsFallback =
     report.fallbackCandidates.length > 0 &&
-    report.defaultTier !== undefined &&
+    Boolean(report.defaultTier) &&
     report.defaultTier !== report.tier;
   // Array-literal concatenation, never push(...rows), so a very large pool
   // still renders instead of overflowing the argument limit.

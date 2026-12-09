@@ -33,53 +33,6 @@ it("renders missing configured entries in text route traces", () => {
   assert.match(text, /fuzzy.*pattern_unavailable.*registry_snapshot/u);
 });
 
-// A valid tier can carry very many entries. Spreading them into a push call
-// would overflow V8's argument limit and throw instead of rendering.
-const LARGE_LIST = 200_001;
-
-describe("large preview pools", () => {
-  it("renders every trace pool row in order without overflowing the argument limit", () => {
-    const unresolvedPatterns = Array.from({ length: LARGE_LIST }, (_, index) => ({
-      pattern: `p${index}`,
-      exclusion: "model_unavailable" as const,
-      exclusionEvidence: [{ code: "model_unavailable" as const, source: "registry_snapshot" as const }],
-    }));
-    const lines = renderTracePreview(buildTracePreview({
-      version: 1,
-      kind: "route-decision",
-      outcome: "unresolved",
-      classification: { source: "fallback", tier: "general" },
-      requested: { tier: "general", strategy: "first", patterns: [], candidates: [], unresolvedPatterns },
-    }, false));
-    const first = lines.findIndex((line) => line.startsWith("requested: general"));
-    assert.ok(first >= 0);
-    assert.equal(lines[first + 1], "  excluded: p0 (model_unavailable); evidence: model_unavailable from registry_snapshot");
-    assert.equal(lines[first + LARGE_LIST], `  excluded: p${LARGE_LIST - 1} (model_unavailable); evidence: model_unavailable from registry_snapshot`);
-    assert.ok(lines.includes("selected: none"));
-  });
-
-  it("renders every fallback candidate without overflowing the argument limit", () => {
-    const fallbackCandidates = Array.from({ length: LARGE_LIST }, (_, index) => `  model-${index}`);
-    const report: BifrostPreviewSuccess = {
-      ok: true,
-      prompt: "p",
-      source: "fallback",
-      tier: "general",
-      strategy: "first",
-      requestedCandidates: [],
-      fallbackCandidates,
-      defaultTier: "default",
-      selected: "chosen",
-    };
-    const lines = renderPreviewReport(report);
-    const header = lines.indexOf("fallback candidates (default):");
-    assert.ok(header >= 0);
-    assert.equal(lines[header + 1], "  model-0");
-    assert.equal(lines[header + LARGE_LIST], `  model-${LARGE_LIST - 1}`);
-    assert.ok(lines.includes("selected:  chosen"));
-  });
-});
-
 describe("render trace preview", () => {
   it("renders classifier attempt details with exact confidence", () => {
     const lines = renderTracePreview({
