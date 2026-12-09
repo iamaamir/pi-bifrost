@@ -23,13 +23,13 @@ routing policy.
 - `commands/session.ts` - session mode handlers (`on`/`off`/`pin`/`unpin`):
   manual-control attribution, virtual-model hand-off, mode persistence and the
   matching status/widget effects.
-- `commands/<family>.ts` - the remaining command families move here one per
-  module (classifier, diagnostics, preview shell, reliability, ...). Each
-  exports Pi host handlers; the explicit `exact()` / `prefix()` / `spaced()`
-  route table and `createCommandRouter` stay in root `commands.ts` until the
-  final router move. Import family files directly; no barrel. Transactional
-  Init/reconciliation work stays under #235 ownership and is not bundled into
-  the generic extraction.
+- `commands/<family>.ts` - the convention for command families: future families
+  land here one per module (classifier, diagnostics, preview shell, reliability,
+  ...). Each exports Pi host handlers; the explicit `exact()` / `prefix()` /
+  `spaced()` route table and `createCommandRouter` stay in root `commands.ts`
+  until the final router move. Import family files directly; no barrel.
+  Transactional Init/reconciliation work stays under #235 ownership and is not
+  bundled into the generic extraction.
 
 ## Boundaries
 
