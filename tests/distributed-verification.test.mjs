@@ -18,9 +18,10 @@ import {
   RECEIPT_VERSION,
   stableStringify,
   validateReceipt,
+  VERIFICATION_NODE_VERSION,
 } from "../scripts/verification-plan.mjs";
 import { sanitizeJsonEvent } from "../scripts/acceptance.mjs";
-import { REQUIRED_GATES, sourceHash } from "../scripts/verify-release.mjs";
+import { REQUIRED_GATES, sourceHash, workingTreeClean } from "../scripts/verify-release.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const A = "a".repeat(40);
@@ -107,7 +108,7 @@ function receiptFor(plan, laneId, identity = {}) {
       workingTreeCleanAtStart: true,
       workingTreeCleanAtEnd: true,
     },
-    toolchain: { node: identity.node ?? process.version, lockfile: identity.lockfile ?? LOCKFILE },
+    toolchain: { node: identity.node ?? `v${VERIFICATION_NODE_VERSION}`, lockfile: identity.lockfile ?? LOCKFILE },
     producer: { job: plan.job, outcome: "success", startedAt: "2026-01-01T00:00:00.000Z", endedAt: "2026-01-01T00:01:00.000Z" },
     gates: lane.gates.map((gate) => ({
       id: gate.id,
@@ -241,7 +242,7 @@ test("the collector rejects every incomplete or foreign evidence shape", () => {
 
 test("receipts must bind the exact script, observed files and collector fingerprint", () => {
   const plan = headPlan();
-  const observed = { sourceHash: SOURCE_HASH, lockfile: LOCKFILE, node: process.version };
+  const observed = { sourceHash: SOURCE_HASH, lockfile: LOCKFILE, node: `v${VERIFICATION_NODE_VERSION}` };
   const cases = [
     ["wrong gate script", (receipts) => tamperLane(receipts, "ui", (receipt) => { receipt.gates[0].script = "test:unit"; }), /script does not match/u],
     ["argv-only file inventory", (receipts) => tamperLane(receipts, "integration-a", (receipt) => { receipt.gates[0].observedFiles = []; }), /observed files do not match/u],
@@ -271,7 +272,7 @@ test("receipts match independently observed checkout revision, parents and event
     parents: matchingParents,
     sourceHash: SOURCE_HASH,
     lockfile: LOCKFILE,
-    node: process.version,
+    node: `v${VERIFICATION_NODE_VERSION}`,
   };
   const run = (patch) => collectScope({ plan, receipts, outcomes: { [plan.job]: "success" }, observed: { ...observed, ...patch } }).errors.join("; ");
   assert.equal(run({}), "");
@@ -347,6 +348,9 @@ test("the collector CLI fails closed without receipts and accepts a complete sco
     BIFROST_GATE_BASE_SHA: B,
     BIFROST_GATE_HEAD_SHA: checkoutSha,
   };
+  // Synthetic run 4242 has no hosted producer API; hosted-mode lookup must not
+  // be inherited from a coverage job's environment.
+  delete env.GITHUB_ACTIONS;
   const run = (receipts) => spawnSync(process.execPath, [
     join(root, "scripts", "verification-collect.mjs"),
     "--scope", "head",
@@ -381,19 +385,28 @@ test("the collector CLI fails closed without receipts and accepts a complete sco
       }
       writeFileSync(join(laneDir, `receipt-${lane}.json`), JSON.stringify(receipt));
     }
+    rmSync(outAbs, { recursive: true, force: true });
     const accepted = run(dir);
-    assert.equal(accepted.status, 0, accepted.stderr);
-    const manifest = JSON.parse(readFileSync(join(outAbs, "result.json"), "utf8"));
-    assert.equal(manifest.exitCode, 0);
-    assert.equal(manifest.distributed.receipts.length, plan.lanes.length);
-    assert.ok(readFileSync(join(outAbs, "gates", "pinned-pi-integration.log"), "utf8").length > 0);
-    assert.ok(existsSync(join(outAbs, "cases", "runtime-preview-router-parity", "parity.json")),
-      "worker case artifacts travel with the collected scope");
+    if (!workingTreeClean(root)) {
+      // Hosted collector checkouts are clean; a dirty local checkout must
+      // reject here rather than silently collect.
+      assert.equal(accepted.status, 1, accepted.stderr);
+      assert.match(accepted.stderr, /collector checkout working tree was not clean/u);
+    } else {
+      assert.equal(accepted.status, 0, accepted.stderr);
+      const manifest = JSON.parse(readFileSync(join(outAbs, "result.json"), "utf8"));
+      assert.equal(manifest.exitCode, 0);
+      assert.equal(manifest.distributed.receipts.length, plan.lanes.length);
+      assert.ok(readFileSync(join(outAbs, "gates", "pinned-pi-integration.log"), "utf8").length > 0);
+      assert.ok(existsSync(join(outAbs, "cases", "runtime-preview-router-parity", "parity.json")),
+        "worker case artifacts travel with the collected scope");
+    }
 
     // A receipt whose event artifact no longer matches its digest is rejected.
     const tamperedReceipt = structuredClone(laneReceipts[0].receipt);
     tamperedReceipt.events.digest = "0".repeat(64);
     writeFileSync(join(dir, `head-receipt-${laneReceipts[0].lane}`, `receipt-${laneReceipts[0].lane}.json`), JSON.stringify(tamperedReceipt));
+    rmSync(outAbs, { recursive: true, force: true });
     const tampered = run(dir);
     assert.equal(tampered.status, 1, "a corrupt event inventory must fail closed");
     assert.match(tampered.stderr, /digest does not match/u);
@@ -401,6 +414,7 @@ test("the collector CLI fails closed without receipts and accepts a complete sco
     // A substituted case artifact with the same name is rejected by digest.
     writeFileSync(join(dir, `head-receipt-${laneReceipts[0].lane}`, `receipt-${laneReceipts[0].lane}.json`), JSON.stringify(laneReceipts[0].receipt));
     writeFileSync(join(dir, "head-receipt-integration-a", "cases", "runtime-preview-router-parity", "parity.json"), "{\"substituted\":true}\n");
+    rmSync(outAbs, { recursive: true, force: true });
     const substituted = run(dir);
     assert.equal(substituted.status, 1, "a replaced case artifact must fail closed");
     assert.match(substituted.stderr, /declared cases digest does not match/u);

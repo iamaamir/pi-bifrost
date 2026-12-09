@@ -176,7 +176,7 @@ test("full, coverage, quick, and acceptance unit gates all include module tests"
     assert.match(pkg.scripts[script], /modules\/\*\/tests\/\*\.test\.ts/u, `${script} must include TS module tests`);
     assert.match(pkg.scripts[script], /modules\/\*\/tests\/\*\.test\.mjs/u, `${script} must include MJS module tests`);
   }
-  assert.match(pkg.scripts["test:integration"], /^node --test --experimental-strip-types tests\/integration\/\*\*\/\*\.test\.mjs$/u,
+  assert.match(pkg.scripts["test:integration"], /^node --test --experimental-strip-types "tests\/integration\/\*\*\/\*\.test\.mjs"$/u,
     "integration selection stays separate");
 
   const quick = readFileSync(new URL("scripts/test-quick.mjs", ROOT), "utf8");

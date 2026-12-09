@@ -147,15 +147,78 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install Pillow==12.3.0
       - run: npm ci
-      - name: Download worker receipts
+      # Select each lane artifact by exact ID for this attempt, then download
+      # that ID: the collector validates the archive it actually reads.
+      - name: Find core receipt artifact
         if: always()
+        continue-on-error: true
+        id: head-receipt-core
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verification-artifact-id.mjs "head-receipt-core" "head-gates (core)" "$GITHUB_OUTPUT"
+      - name: Download core receipt
+        if: always() && steps.head-receipt-core.outputs.artifact-id != ''
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          # Keep each lane artifact in its own directory: the artifact name is
-          # the producer identity the collector checks against the receipt.
-          pattern: head-receipt-*
-          path: ${{ runner.temp }}/bifrost-receipts
+          artifact-ids: ${{ steps.head-receipt-core.outputs.artifact-id }}
+          path: ${{ runner.temp }}/bifrost-receipts/head-receipt-core
+      - name: Find integration-a receipt artifact
+        if: always()
+        continue-on-error: true
+        id: head-receipt-integration-a
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verification-artifact-id.mjs "head-receipt-integration-a" "head-gates (integration-a)" "$GITHUB_OUTPUT"
+      - name: Download integration-a receipt
+        if: always() && steps.head-receipt-integration-a.outputs.artifact-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.head-receipt-integration-a.outputs.artifact-id }}
+          path: ${{ runner.temp }}/bifrost-receipts/head-receipt-integration-a
+      - name: Find integration-b receipt artifact
+        if: always()
+        continue-on-error: true
+        id: head-receipt-integration-b
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verification-artifact-id.mjs "head-receipt-integration-b" "head-gates (integration-b)" "$GITHUB_OUTPUT"
+      - name: Download integration-b receipt
+        if: always() && steps.head-receipt-integration-b.outputs.artifact-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.head-receipt-integration-b.outputs.artifact-id }}
+          path: ${{ runner.temp }}/bifrost-receipts/head-receipt-integration-b
+      - name: Find ui receipt artifact
+        if: always()
+        continue-on-error: true
+        id: head-receipt-ui
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verification-artifact-id.mjs "head-receipt-ui" "head-gates (ui)" "$GITHUB_OUTPUT"
+      - name: Download ui receipt
+        if: always() && steps.head-receipt-ui.outputs.artifact-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.head-receipt-ui.outputs.artifact-id }}
+          path: ${{ runner.temp }}/bifrost-receipts/head-receipt-ui
+      - name: Find reliability-ui receipt artifact
+        if: always()
+        continue-on-error: true
+        id: head-receipt-reliability-ui
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verification-artifact-id.mjs "head-receipt-reliability-ui" "head-gates (reliability-ui)" "$GITHUB_OUTPUT"
+      - name: Download reliability-ui receipt
+        if: always() && steps.head-receipt-reliability-ui.outputs.artifact-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.head-receipt-reliability-ui.outputs.artifact-id }}
+          path: ${{ runner.temp }}/bifrost-receipts/head-receipt-reliability-ui
       - name: Validate distributed gate evidence
         id: collect
         if: always()
@@ -312,13 +375,76 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install Pillow==12.3.0
       - run: npm ci
-      - name: Download worker receipts
+      - name: Find core receipt artifact
         if: always()
+        continue-on-error: true
+        id: merge-receipt-core
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verification-artifact-id.mjs "merge-receipt-core" "merge-gates (core)" "$GITHUB_OUTPUT"
+      - name: Download core receipt
+        if: always() && steps.merge-receipt-core.outputs.artifact-id != ''
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: merge-receipt-*
-          path: ${{ runner.temp }}/bifrost-receipts
+          artifact-ids: ${{ steps.merge-receipt-core.outputs.artifact-id }}
+          path: ${{ runner.temp }}/bifrost-receipts/merge-receipt-core
+      - name: Find integration-a receipt artifact
+        if: always()
+        continue-on-error: true
+        id: merge-receipt-integration-a
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verification-artifact-id.mjs "merge-receipt-integration-a" "merge-gates (integration-a)" "$GITHUB_OUTPUT"
+      - name: Download integration-a receipt
+        if: always() && steps.merge-receipt-integration-a.outputs.artifact-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.merge-receipt-integration-a.outputs.artifact-id }}
+          path: ${{ runner.temp }}/bifrost-receipts/merge-receipt-integration-a
+      - name: Find integration-b receipt artifact
+        if: always()
+        continue-on-error: true
+        id: merge-receipt-integration-b
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verification-artifact-id.mjs "merge-receipt-integration-b" "merge-gates (integration-b)" "$GITHUB_OUTPUT"
+      - name: Download integration-b receipt
+        if: always() && steps.merge-receipt-integration-b.outputs.artifact-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.merge-receipt-integration-b.outputs.artifact-id }}
+          path: ${{ runner.temp }}/bifrost-receipts/merge-receipt-integration-b
+      - name: Find ui receipt artifact
+        if: always()
+        continue-on-error: true
+        id: merge-receipt-ui
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verification-artifact-id.mjs "merge-receipt-ui" "merge-gates (ui)" "$GITHUB_OUTPUT"
+      - name: Download ui receipt
+        if: always() && steps.merge-receipt-ui.outputs.artifact-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.merge-receipt-ui.outputs.artifact-id }}
+          path: ${{ runner.temp }}/bifrost-receipts/merge-receipt-ui
+      - name: Find reliability-ui receipt artifact
+        if: always()
+        continue-on-error: true
+        id: merge-receipt-reliability-ui
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verification-artifact-id.mjs "merge-receipt-reliability-ui" "merge-gates (reliability-ui)" "$GITHUB_OUTPUT"
+      - name: Download reliability-ui receipt
+        if: always() && steps.merge-receipt-reliability-ui.outputs.artifact-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.merge-receipt-reliability-ui.outputs.artifact-id }}
+          path: ${{ runner.temp }}/bifrost-receipts/merge-receipt-reliability-ui
       - name: Validate distributed proposed-merge evidence
         id: collect
         if: always()
@@ -656,6 +782,8 @@ jobs:
         if: always() && github.event_name != 'pull_request'
         env:
           BIFROST_GATE_HEAD_SHA: ${{ github.sha }}
+          BIFROST_GATE_EVENT_SHA: ${{ github.sha }}
+          BIFROST_GATE_BASE_SHA: ${{ github.event.before || github.sha }}
         run: |
           mapfile -d '' -t matches < <(find "$RUNNER_TEMP/verdict-head" -name result.json -print0)
           if (( ${#matches[@]} != 1 )); then printf 'expected one head result.json, found %s\n' "${#matches[@]}"; exit 1; fi

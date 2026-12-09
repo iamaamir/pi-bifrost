@@ -49,12 +49,15 @@ test("actual verification-verdict CLI accepts complete evidence and rechecks ver
     command("git", ["config", "user.email", "test@example.invalid"], checkout);
     writeFileSync(join(checkout, ".gitignore"), "screenshots/\n");
     writeFileSync(join(checkout, "README.md"), "fixture\n");
-    command("git", ["add", ".gitignore", "README.md"], checkout);
+    mkdirSync(join(checkout, "tests", "integration"), { recursive: true });
+    writeFileSync(join(checkout, "tests", "integration", "a.test.mjs"), "");
+    writeFileSync(join(checkout, "tests", "integration", "b.test.mjs"), "");
+    command("git", ["add", ".gitignore", "README.md", "tests/integration/a.test.mjs", "tests/integration/b.test.mjs"], checkout);
     command("git", ["commit", "-q", "-m", "fixture"], checkout);
     const eventSha = command("git", ["rev-parse", "HEAD"], checkout);
     const source = sourceHash(checkout);
     const plan = buildExecutionPlan({
-      scope: "head", repository: "iamaamir/pi-bifrost", runId: "4242", runAttempt: "2", eventName: "pull_request",
+      scope: "head", repository: "iamaamir/pi-bifrost", runId: "4242", runAttempt: "2", eventName: "push",
       eventSha, baseSha: B, headSha: eventSha, job: "head-gates", integrationFiles: ["tests/integration/a.test.mjs", "tests/integration/b.test.mjs"],
     });
     const producerEvidence = Object.fromEntries(plan.lanes.map((lane, index) => [lane.id, {
@@ -92,7 +95,7 @@ test("actual verification-verdict CLI accepts complete evidence and rechecks ver
     const runVerdict = (value) => {
       writeVerification(value);
       return spawnSync(process.execPath, [SCRIPT, "--head", resultFile, "--head-root", checkout], {
-        cwd: checkout, encoding: "utf8", env: { ...process.env, GITHUB_RUN_ID: "4242", GITHUB_RUN_ATTEMPT: "2", GITHUB_REPOSITORY: "iamaamir/pi-bifrost", GITHUB_SHA: eventSha, BIFROST_GATE_HEAD_SHA: eventSha, GITHUB_EVENT_NAME: "pull_request" },
+        cwd: checkout, encoding: "utf8", env: { ...process.env, GITHUB_RUN_ID: "4242", GITHUB_RUN_ATTEMPT: "2", GITHUB_REPOSITORY: "iamaamir/pi-bifrost", GITHUB_SHA: eventSha, BIFROST_GATE_HEAD_SHA: eventSha, BIFROST_GATE_BASE_SHA: B, GITHUB_EVENT_NAME: "push" },
       });
     };
 
@@ -106,6 +109,7 @@ test("actual verification-verdict CLI accepts complete evidence and rechecks ver
       assert.match(result.stderr, pattern);
     };
     rejects((v) => { v.version = 2; }, /version is not 1/u);
+    rejects((v) => { v.distributed.plan.lanes = v.distributed.plan.lanes.filter((lane) => lane !== "ui"); }, /lanes do not match the recomputed plan/u);
     rejects((v) => { v.distributed.receipts[0].artifactId = ""; }, /artifact ID/u);
     rejects((v) => { v.distributed.receipts[0].producerOutcome = "failure"; }, /producer GitHub job did not succeed/u);
     rejects((v) => { v.distributed.plan.repository = "other/repo"; }, /another repository/u);

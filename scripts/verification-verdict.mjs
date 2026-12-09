@@ -10,6 +10,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { collectedEvidenceErrors, readCollectedTestEvents } from "./acceptance.mjs";
+import { planFromEnvironment } from "./verification-plan.mjs";
 import { REQUIRED_GATES, git } from "./verify-release.mjs";
 
 function parseArgs(argv) {
@@ -35,6 +36,26 @@ function readManifest(path) {
   return { manifest, dir: dirname(file), file };
 }
 
+function recomputeExpectedPlan(scope, checkoutRoot, sha) {
+  const env = {
+    ...process.env,
+    BIFROST_GATE_SCOPE: scope,
+    BIFROST_GATE_EVENT_SHA: scope === "merge" ? sha : (process.env.BIFROST_GATE_HEAD_SHA ?? sha),
+    BIFROST_GATE_HEAD_SHA: scope === "merge" ? (process.env.BIFROST_GATE_HEAD_SHA ?? sha) : sha,
+  };
+  try { return { plan: planFromEnvironment({ scope, root: checkoutRoot, env }), error: null }; }
+  catch (error) { return { plan: null, error: error instanceof Error ? error.message : String(error) }; }
+}
+
+function expectedPlanErrors(manifest, expectedPlan) {
+  const plan = manifest?.distributed?.plan && typeof manifest.distributed.plan === "object" ? manifest.distributed.plan : {};
+  const errors = [];
+  if (plan.digest !== expectedPlan.digest) errors.push("distributed plan digest does not match the recomputed plan");
+  const expectedLanes = expectedPlan.lanes.map((lane) => lane.id);
+  if (!sameStrings(Array.isArray(plan.lanes) ? plan.lanes : [], expectedLanes)) errors.push("distributed plan lanes do not match the recomputed plan");
+  return errors;
+}
+
 function scopeErrors({ manifest, dir, file, checkoutRoot, scope, requiredGateIds, runId, runAttempt, sha, repository }) {
   const testEvents = readCollectedTestEvents(join(dir, "result.json"));
   const errors = collectedEvidenceErrors({
@@ -44,8 +65,11 @@ function scopeErrors({ manifest, dir, file, checkoutRoot, scope, requiredGateIds
   });
   if (manifest.version !== 1) errors.push("collected verification version is not 1");
   if (!Array.isArray(manifest.gates)) errors.push("collected verification gates are not an array");
-  errors.push(...producerRecheckErrors(manifest, { scope, runId, runAttempt, repository }));
-  errors.push(...integrationPartitionErrors(manifest));
+  const { plan: expectedPlan, error: planError } = recomputeExpectedPlan(scope, checkoutRoot, sha);
+  if (expectedPlan) errors.push(...expectedPlanErrors(manifest, expectedPlan));
+  else errors.push(`cannot recompute expected plan from checkout: ${planError}`);
+  errors.push(...producerRecheckErrors(manifest, { scope, runId, runAttempt, repository }, expectedPlan));
+  errors.push(...integrationPartitionErrors(manifest, expectedPlan));
   if (scope === "merge") errors.push(...proposedMergeErrors(manifest, { runId, runAttempt, eventSha: sha, checkoutSha: sha }, checkoutRoot));
   return errors;
 }
@@ -96,11 +120,11 @@ function producerLaneCoverageErrors(receipts, laneIds, verification, { scope, ru
   return errors;
 }
 
-function producerRecheckErrors(manifest, { scope, runId, runAttempt, repository }) {
+function producerRecheckErrors(manifest, { scope, runId, runAttempt, repository }, expectedPlan = null) {
   const distributed = manifest?.distributed;
   const plan = distributed?.plan && typeof distributed.plan === "object" && !Array.isArray(distributed.plan) ? distributed.plan : {};
   const receipts = Array.isArray(distributed?.receipts) ? distributed.receipts : [];
-  const laneIds = Array.isArray(plan.lanes) ? plan.lanes.filter((lane) => typeof lane === "string") : [];
+  const laneIds = expectedPlan ? expectedPlan.lanes.map((lane) => lane.id) : (Array.isArray(plan.lanes) ? plan.lanes.filter((lane) => typeof lane === "string") : []);
   const errors = producerPlanErrors(plan, repository);
   if (!Array.isArray(distributed?.receipts)) return [...errors, "distributed producer receipts are missing or malformed"];
   if (!Array.isArray(plan.lanes)) return [...errors, "distributed plan lane inventory is malformed"];
@@ -124,9 +148,11 @@ function integrationPartitionMatchErrors(expected, actualParts) {
   return sameFileInventory(matches[0].files, expected.files) ? [] : [`integration partition ${expected.lane} file inventory does not match the plan`];
 }
 
-function integrationPartitionErrors(manifest) {
+function integrationPartitionErrors(manifest, expectedPlan = null) {
   const distributed = manifest?.distributed ?? {};
-  const expectedParts = Array.isArray(distributed.integrationPartitions) ? distributed.integrationPartitions : [];
+  const expectedParts = expectedPlan
+    ? expectedPlan.integration.partitions.map((part) => ({ lane: part.id, files: part.files }))
+    : (Array.isArray(distributed.integrationPartitions) ? distributed.integrationPartitions : []);
   const integration = Array.isArray(manifest?.gates) ? manifest.gates.find((gate) => gate?.id === "pinned-pi-integration") : undefined;
   const actualParts = Array.isArray(integration?.partitions) ? integration.partitions : [];
   const errors = [];
@@ -185,6 +211,7 @@ try {
   const repository = process.env.GITHUB_REPOSITORY;
   const sha = process.env.BIFROST_GATE_HEAD_SHA ?? process.env.GITHUB_SHA;
   if (!runId || !runAttempt || !sha || !repository) throw new Error("verification-verdict requires GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_REPOSITORY and the expected head SHA");
+  if (process.env.GITHUB_EVENT_NAME === "pull_request" && !options.merge) throw new Error("verification-verdict requires --merge for pull_request events");
   const checkoutRoot = options.headRoot ? resolve(options.headRoot) : root;
   const head = readManifest(options.head);
   const errors = [...scopeErrors({ ...head, checkoutRoot, scope: "head", requiredGateIds, runId, runAttempt, sha, repository })];
@@ -197,7 +224,7 @@ try {
     for (const error of errors) process.stderr.write(`verification verdict: ${error}\n`);
     process.exitCode = 1;
   } else {
-    process.stdout.write(`verification verdict: head and proposed-merge evidence belong to run ${runId} attempt ${runAttempt} at ${sha}\n`);
+    process.stdout.write(`verification verdict: ${options.merge ? "head and proposed-merge" : "head"} evidence belongs to run ${runId} attempt ${runAttempt} at ${sha}\n`);
   }
 } catch (error) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

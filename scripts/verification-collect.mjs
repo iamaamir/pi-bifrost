@@ -385,8 +385,12 @@ function writeEvidence({ root, outDir, evidence }) {
   const errors = [];
   if (normalized.length > MAX_EVENT_LINES) errors.push("combined Node test-event inventory exceeds its line bound");
   if (Buffer.byteLength(serialized) > MAX_EVENT_BYTES) errors.push("combined Node test-event inventory exceeds its size bound");
-  writeFileSync(join(outDir, "gates", "node-test-events.jsonl"), serialized);
-  return { events: normalized, errors };
+  // On overflow publish an empty bounded inventory (digest matches below);
+  // the full payload must not reach consumers beside a rejected manifest.
+  const persistedEvents = errors.length ? [] : normalized;
+  const persistedLines = persistedEvents.map((event) => JSON.stringify(event));
+  writeFileSync(join(outDir, "gates", "node-test-events.jsonl"), `${persistedLines.join("\n")}\n`);
+  return { events: persistedEvents, errors };
 }
 
 function hasMergeCheckoutParents(parents, baseSha, headSha) {
@@ -485,6 +489,7 @@ async function main() {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const receiptsRoot = resolve(options.receipts);
   const outDir = resolve(root, options.out);
+  if (existsSync(join(outDir, "result.json"))) throw new Error(`refusing to reuse collected evidence directory: ${outDir}`);
   mkdirSync(outDir, { recursive: true });
   const plan = planFromEnvironment({ scope: options.scope, root });
   const { receipts, errors: receiptErrors } = readReceipts(receiptsRoot);

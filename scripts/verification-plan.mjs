@@ -426,6 +426,9 @@ function preflightRecord(receipts, logPath) {
   // An empty inventory must never read as a passed preflight.
   const passed = receipts.length > 0 && receipts.every(({ receipt }) => receipt.preflight?.passed === true);
   const notRun = receipts.filter(({ receipt }) => receipt.preflight?.ran === false);
+  // Blocked only when no worker ran preflight; a worker that ran and failed
+  // makes the aggregate a failure, with admission reasons kept per worker.
+  const noneRan = receipts.length > 0 && receipts.every(({ receipt }) => receipt.preflight?.ran === false);
   return {
     id: "preflight",
     script: null,
@@ -433,7 +436,7 @@ function preflightRecord(receipts, logPath) {
     startedAt: started,
     endedAt: ended,
     logPath,
-    ...(!passed && notRun.length > 0 ? { blocked: true, reason: notRun.map(({ receipt }) => receipt.preflight?.reason ?? "not run").join("; ") } : {}),
+    ...(!passed && noneRan ? { blocked: true, reason: notRun.map(({ receipt }) => receipt.preflight?.reason ?? "not run").join("; ") } : {}),
     workers: receipts.map(({ receipt, lane }) => ({
       lane,
       passed: receipt.preflight?.passed === true,
@@ -574,6 +577,9 @@ function collectorIdentity(plan, observed, evidence, sourceHash) {
 
 export function collectScope({ plan, receipts, outcomes = {}, logPathFor, observed = {}, producerEvidence = {}, producerEvidenceRequired = false }) {
   const errors = inventoryErrors(plan, receipts);
+  // Omitted observation is valid for offline fixtures; a supplied dirty
+  // collector checkout is not (staged changes can hide from sourceHash).
+  if (observed.clean === false) errors.push("collector checkout working tree was not clean");
   for (const { receipt, lane } of receipts) {
     for (const error of validateReceipt({ receipt, plan, laneId: lane, outcomes, observed, producerEvidence, producerEvidenceRequired })) errors.push(`${lane}: ${error}`);
   }
