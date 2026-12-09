@@ -1,8 +1,7 @@
 import { classifyCompiled, compileRules, type CompiledRule, type RouteRule } from "./modules/rules/rules.ts";
-import { type CandidateDiscoveryExclusion, type RoutingModelBase, type RoutedModelResolution, type RoutingStrategy, type SkippedCandidate, type TierResolutionOptions, type UnresolvedCandidatePattern } from "./routing.ts";
+import { type CandidateDiscoveryExclusion, type RoutingModelBase, type RoutedModelResolution, type RoutingStrategy, type SkippedCandidate, type TierResolutionOptions, type UnresolvedCandidatePattern, type EconomicCandidateEvaluation } from "./routing.ts";
 import { debug, debugMeasure } from "./debug.ts";
 import { CLASSIFIER_BACKEND_IDS, type ClassificationJudgment, type ClassifierOutput, type ClassifierBackend } from "./classifier-backends.ts";
-import type { EconomicCandidateEvaluation } from "./routing.ts";
 import type { BillingPreferenceProjection } from "./economic-preferences.ts";
 import type { AffinityRouteObservation } from "./affinity.ts";
 import type { TypeSafeOutcome } from "./classifier-metrics.ts";
