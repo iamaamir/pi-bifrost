@@ -446,6 +446,34 @@ fi
       }
     });
 
+    it("rejects unterminated verdicts instead of admitting an incomplete result", () => {
+      const directory = mkdtempSync(join(tmpdir(), "bifrost-incomplete-verdict-"));
+      try {
+        const probe = join(directory, "probe");
+        writeFileSync(probe, '#!/bin/sh\nprintf "0\\n0"\n', { mode: 0o755 });
+        withEnv({ BIFROST_PROBE_NODE: probe }, () => {
+          assert.deepEqual([...verifyRulePatterns(["first", "second"])], ["first"]);
+        });
+      } finally { rmSync(directory, { recursive: true, force: true }); }
+    });
+
+    it("bounds repeated timeouts by the aggregate verifier budget", () => {
+      const directory = mkdtempSync(join(tmpdir(), "bifrost-budget-"));
+      try {
+        const probe = join(directory, "probe");
+        writeFileSync(probe, '#!/bin/sh\nprintf "1" >> "$0.calls"\nexec sleep 30\n', { mode: 0o755 });
+        const patterns = Array.from({ length: 256 }, (_, index) => freshPattern(`budget-${index}`));
+        const started = performance.now();
+        withEnv({ BIFROST_PROBE_NODE: probe }, () => {
+          assert.equal(verifyRulePatterns(patterns).size, 0);
+        });
+        const elapsed = performance.now() - started;
+        const calls = readFileSync(probe + ".calls", "utf8").length;
+        assert.ok(calls > 1 && calls <= 10, `unexpected verifier calls: ${calls}`);
+        assert.ok(elapsed < 14_000, `aggregate verifier took ${elapsed} ms`);
+      } finally { rmSync(directory, { recursive: true, force: true }); }
+    });
+
     it("retains only operation-local verdicts, including transient rejection", () => {
       const directory = mkdtempSync(join(tmpdir(), "bifrost-seam-probe-"));
       try {

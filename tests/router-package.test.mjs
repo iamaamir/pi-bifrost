@@ -602,6 +602,9 @@ describe("packed experimental router consumer", () => {
         }
         assert.equal(reads, 0, "SDK must not read verifier selection");
         assert.equal(spawns, 0, "SDK must not invoke verifier");
+        const legacy = await import("pi-bifrost/dist/router/routing.js");
+        assert.deepEqual(legacy.compileRules([{ pattern: "^(a+)+$", model: "quick" }]), []);
+        assert.equal(legacy.classify("AAAA", [{ pattern: "^(a+)+$", model: "quick" }]), undefined);
       `);
       execFileSync(process.execPath, [witness], { cwd: consumer, encoding: "utf8", timeout: 30000,
         env: { ...process.env, BIFROST_PROBE_NODE: join(consumer, "missing-verifier") } });

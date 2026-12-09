@@ -35,8 +35,7 @@ instead of a tier.
 ## Where rules participate in routing
 
 [`config-load.ts`](../../config-load.ts) loads the effective rule list from the route-file
-override or the configuration. [`classification-pipeline.ts`](../../classification-pipeline.ts)
-compiles that list when it constructs a pipeline and reuses it for matching.
+override or the configuration. [`classification-host.ts`](../../classification-host.ts) verifies and compiles that list for the host. The pipeline reuses compiled rules for matching.
 The standalone router compiles its supplied rules without a verifier. The SDK caller owns regex execution safety.
 
 ```mermaid
@@ -78,9 +77,7 @@ It owns nothing else. Rule discovery and route-file precedence (`config-load.ts`
 rule set (`config.ts`), live probe enablement (`config-agent.ts`), tier resolution, provider
 scope, reliability, fallback and dispatch (`routing.ts`) stay with their existing owners.
 
-`routing.ts` re-exports the five public names, so `pi-bifrost/routing` keeps every published
-signature. `classification-pipeline.ts`, `config-agent.ts`, `config.ts`, `config-load.ts` and
-`scripts/jev-benchmark.ts` import this owner file directly.
+The `routing-legacy.ts` compatibility entry retains the published `routing.ts` package subpaths. `classification-host.ts` and `config-agent.ts` use host verification. The SDK and shared pipeline import the pure `compiled.ts` leaf.
 
 ## Contract
 
@@ -201,8 +198,7 @@ capability boundary.
 
 ## Compatibility
 
-`routing.ts` re-exports `RouteRule`, `CompiledRule`, `compileRules`, `classifyCompiled` and
-`classify`. Legacy verified entry points remain callable. Host policy limits and failed executable behavior change as described above. The SDK uses the pure compiled leaf; `safety.ts` remains internal.
+The legacy routing package subpaths re-export `RouteRule`, `CompiledRule`, `compileRules`, `classifyCompiled` and `classify`. Legacy verified entry points remain callable. Host policy limits and failed executable behavior change as described above. The SDK uses the pure compiled leaf; `safety.ts` remains internal.
 
 ## Verification
 

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { assertCredentialsAbsent, startFauxHarness } from "./faux-harness.mjs";
 
 const scratch = process.env.BIFROST_NATIVE_FAUX_SCRATCH;
@@ -41,6 +44,31 @@ it("routes real AgentSession request to configured physical faux model behind pr
     assert.deepEqual(harness.invocations, [`faux/${expectedModel}`]);
     assert.equal(faux.getPendingResponseCount(), 0);
     assert.deepEqual(harness.runtime.getModels("faux").map(({ id }) => id), ["physical-fast", "physical-capable"]);
+    if (expectedModel === "physical-capable") {
+      writeFileSync(join(harness.paths.cwd, ".pi", "bifrost-routes.json"), JSON.stringify([
+        { pattern: "^((native reload marker)+)+$", model: "general" },
+        { pattern: "native reload marker", model: "quick" },
+      ]));
+      await harness.session.prompt("/bifrost reload");
+      const lines = [];
+      const originalError = console.error;
+      console.error = (...args) => { lines.push(args.join(" ")); };
+      try { await harness.session.prompt("/bifrost preview --json native reload marker"); }
+      finally { console.error = originalError; }
+      const reportLine = lines.find((line) => line.startsWith("[bifrost-json] "));
+      assert.ok(reportLine, lines.join("\n"));
+      const report = JSON.parse(reportLine.slice("[bifrost-json] ".length));
+      assert.equal(report.tier, "quick", "reload preview must reject the unsafe first rule");
+      assert.equal(report.source, "regex");
+      assert.equal(faux.state.callCount, 1, "preview must not dispatch");
+      faux.setResponses([(_context, _options, _state, model) => {
+        harness.invocations.push(`${model.provider}/${model.id}`);
+        return fauxAssistantMessage(fauxText("reloaded response"));
+      }]);
+      await harness.session.prompt("native reload marker");
+      assert.equal(harness.session.getLastAssistantText(), "reloaded response");
+      assert.deepEqual(harness.invocations, ["faux/physical-capable", "faux/physical-fast"], "reload dispatch must use the same admitted rule as preview");
+    }
   } finally {
     harness.dispose();
   }

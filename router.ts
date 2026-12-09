@@ -769,6 +769,6 @@ export function createRouterWithRuleCompiler(
 }
 
 /** Resolve-only SDK. Callers own regex execution safety. */
-export function createRouter(snapshot: RouterSnapshot, options: RouterOptions = {}) {
+export function createRouter(snapshot: RouterSnapshot, options: RouterOptions = {}): Router {
   return createRouterWithRuleCompiler(snapshot, options, (rules) => rules.map(compileRule));
 }
