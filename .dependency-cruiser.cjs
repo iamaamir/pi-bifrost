@@ -11,8 +11,8 @@
  * A rule only belongs here when the current tree passes it. `npm run check:arch`
  * is the enforcement point; `npm run check:arch:json` produces the raw graph.
  */
-const HOST_ADAPTERS = "^(index|commands|ux-status|result-viewer|probe)\\.ts$";
-const ADAPTER_OWNERS = "^(?:(index|commands)\\.ts$|modules/pi/tools/)";
+const HOST_ADAPTERS = "^(?:(index|commands|ux-status|result-viewer|probe)\\.ts$|modules/pi/commands/)";
+const ADAPTER_OWNERS = "^(?:(index|commands)\\.ts$|modules/pi/tools/|modules/pi/commands/)";
 // Capability production files join the shipped-root protections. The reserved
 // `tests/` subtree stays a test location and never becomes production.
 const PRODUCTION_ROOTS = "^(?:[^/]+|ui/[^/]+|modules/(?!.*(?:^|/)tests/).+)\\.ts$";
@@ -70,7 +70,7 @@ module.exports = {
       name: "host-ui-imports-only-from-adapter-entry",
       severity: "error",
       comment:
-        "Status, result, probe, and command modules are Pi adapter layer. Only Pi adapter owners may import them; policy modules must not depend on host UI.",
+        "Status, result, probe, and command modules are Pi adapter layer. Only Pi adapter owners may import them; policy modules must not depend on host UI, including the shared host-ops adapter module that re-exports it.",
       from: { pathNot: ADAPTER_OWNERS },
       to: { path: HOST_ADAPTERS },
     },
