@@ -4217,13 +4217,18 @@ describe("route dispatch", () => {
     assert.ok(calls.some((c) => c.kind === "notify" && String(c.value).includes("cache:")));
   });
 
-  it("routes cache clear to its own handler", async () => {
+  it("routes cache clear to its own handler and invalidates session cache state", async () => {
     const { ctx, calls } = makeCtx();
     const state = makeState();
+    state.cacheEntries = [{ key: "k" } as never];
+    let invalidations = 0;
+    state.invalidatePipeline = () => { invalidations++; };
     await inTempDir(async () => {
       await createCommandRouter(state as never)("cache clear", ctx as never);
     });
     assert.ok(calls.some((c) => c.kind === "notify" && String(c.value).includes("cache cleared")));
+    assert.deepEqual(state.cacheEntries, []);
+    assert.equal(invalidations, 1);
   });
 
   // debug uses uiOutput, which reaches the fake as ctx.ui.setWidget and is
