@@ -17,9 +17,9 @@ routing policy.
   adapter and its handlers work against. Pi types appear only as erased type
   positions, so it loads without the host SDK. Prefer narrow `Pick`s over the
   whole mutable object at call sites.
-- `commands/context.ts` - shared command operations: output helpers, widget
-  clearing, mode-status sync and timestamp formatting. Not a state owner and not
-  a presentation module: panels and views stay in `ui/`.
+- `commands/host-ops.ts` - shared command host operations: output helpers,
+  widget clearing and mode-status sync. Not a state owner and not a presentation
+  module: panels and views stay in `ui/`, pure text formatters in `ui/format.ts`.
 
 ## Boundaries
 
