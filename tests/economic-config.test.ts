@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { validateEconomicConfig, type BifrostConfig } from "../config.ts";
+import { validateEconomicConfig, type BifrostConfig, type EconomicConfig } from "../config.ts";
 import { normalizeEconomicPolicy, reconcileEconomicSnapshot } from "../economic-config.ts";
 import type { EconomicSnapshotReconciliation as RootReconciliation } from "../economic-config.ts";
 import { normalizeEconomicPolicy as normalizeEconomicPolicyOwner } from "../modules/economics/normalize.ts";
 import { reconcileEconomicSnapshot as reconcileEconomicSnapshotOwner } from "../modules/economics/reconciliation.ts";
 import type { EconomicSnapshotReconciliation as ModuleReconciliation } from "../modules/economics/reconciliation.ts";
-import type { EconomicConfig } from "../config.ts";
 import type { EconomicSignal } from "../economic-signals.ts";
 import { inspectEconomicComposition } from "../economic-composition.ts";
 import { hasHardEconomicAdmission } from "../economic-signals.ts";

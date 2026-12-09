@@ -11,8 +11,7 @@
 //   6. npm publish (only with --publish; otherwise publish manually)
 
 import { execSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 

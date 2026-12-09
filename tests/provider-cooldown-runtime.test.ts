@@ -8,11 +8,10 @@ import type { ExtensionAPI, ExtensionContext, ModelRouteRequest, VirtualModelDef
 import bifrostExtension from "../index.ts";
 import { ReliabilityStore } from "../reliability-store.ts";
 import { reliabilityPath } from "../reliability.ts";
-import { ProviderCooldownStore } from "../provider-cooldowns.ts";
+import { ProviderCooldownStore, providerScopeModelKey } from "../provider-cooldowns.ts";
 import { ReliabilityV2Store } from "../reliability-v2-store.ts";
 import { createProviderCooldownStore, providerReliabilityPath, reliabilityV2Config } from "../runtime-reliability-v2.ts";
 import { modelScopeKey } from "../reliability-v2.ts";
-import { providerScopeModelKey } from "../provider-cooldowns.ts";
 import { BIFROST_AUTO_ID, BIFROST_AUTO_PROVIDER } from "../virtual-model.ts";
 import { makeModel } from "./helpers.ts";
 

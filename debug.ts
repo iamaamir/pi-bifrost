@@ -5,11 +5,10 @@
 //
 // Configure: { "debug": { "enabled": true, "path": ".pi/bifrost-debug.jsonl" } }
 
-import { mkdirSync } from "node:fs";
+import { mkdirSync, appendFileSync } from "node:fs";
 import { appendFile, rename, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { performance } from "node:perf_hooks";
-import { appendFileSync } from "node:fs";
 
 export interface DebugConfig {
   enabled?: boolean;

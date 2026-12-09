@@ -7,6 +7,11 @@
   // deliberately contain rule violations (for example eval) for semgrep --test;
   // linting them would report intentional fixtures as findings.
   "ignorePatterns": ["dist/**", "coverage/**", "reports/**", ".worktrees/**", "tests/semgrep/targets/**"],
+  // Import plugin is enabled only so the single `import/no-duplicates` rule
+  // below can run; the other import rules stay off (issue #531 Tier 1). The
+  // default unicorn/typescript/oxc plugins are listed explicitly because this
+  // field replaces, rather than extends, oxlint's defaults.
+  "plugins": ["unicorn", "typescript", "oxc", "import"],
   "overrides": [
     {
       "files": ["**/*.js", "**/*.mjs", "**/*.cjs"],
@@ -24,5 +29,12 @@
     // default `no-control-regex` warning has no way to distinguish intent, so the
     // rule is off repository-wide rather than suppressed per line.
     "eslint/no-control-regex": "off",
+    // One import statement per module. Only this single import-plugin rule is
+    // enabled; the full import-plugin set is not adopted (issue #531 Tier 1).
+    // ESLint's equivalent `no-duplicate-imports` is intentionally NOT also
+    // enabled: two rules for one intent only double-report. The oxlint fixer
+    // merges value specifiers only (type-only/namespace imports stay separate
+    // and still error), so its output needs a hand review before committing.
+    "import/no-duplicates": "error",
   },
 }
