@@ -743,7 +743,7 @@ export function createRouter(snapshot: RouterSnapshot, options: RouterOptions = 
         random ?? capturedOptions.random,
         {
           ...(affinity?.targetOrigin !== undefined ? { targetOrigin: affinity.targetOrigin } : {}),
-          ...((request.forcedTier !== undefined || inline.forcedTier !== undefined) ? { intrinsicOrigin: "explicit_tier" } : {}),
+          ...((forcedTier !== undefined || inline.forcedTier !== undefined) ? { intrinsicOrigin: "explicit_tier" } : {}),
           ...(affinity?.anchor ? { anchor: affinity.anchor } : {}),
         },
       );
