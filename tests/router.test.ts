@@ -896,6 +896,53 @@ describe("experimental resolve-only router", () => {
     if (rngResult.status === "completed") assert.equal(rngResult.decision.selected, "fixture/b");
   });
 
+  it("uses the captured forced tier for affinity origin when the request mutates during classification (CRUX-462-05)", async () => {
+    const build = (registerRelease: (resolvePromise: (value: { tier: string; backend: string }) => void) => void, onStart: () => void) => createRouter(snapshot({
+      config: {
+        schemaVersion: 2,
+        models: { quick: ["fixture/a", "fixture/b"], general: ["fixture/b"] },
+        default: "quick",
+        strategy: "first",
+        rules: [],
+        classifier: { enabled: true },
+        affinity: { mode: "retain-within-tier" },
+      },
+      registry: {
+        knownModels: [model("fixture", "a"), model("fixture", "b")],
+        availableModels: [model("fixture", "a"), model("fixture", "b")],
+      },
+      affinity: {
+        targetOrigin: "automatic",
+        anchor: { modelKey: "fixture/b", provider: "fixture", lastSuccessfulDispatchAt: 500 },
+      },
+    }), { networkClassifierGrant: true, networkClassifier: {
+      classify: async () => {
+        onStart();
+        return await new Promise<{ tier: string; backend: string }>((resolvePromise) => { registerRelease(resolvePromise); });
+      },
+    } });
+    const run = async (mutate: boolean) => {
+      let releaseClassifier!: (value: { tier: string; backend: string }) => void;
+      let started = false;
+      const pendingRouter = build((resolvePromise) => { releaseClassifier = resolvePromise; }, () => { started = true; });
+      const request: { prompt: string; forcedTier?: string } = { prompt: "request" };
+      const pending = pendingRouter.resolve(request);
+      await waitUntil(() => started);
+      if (mutate) request.forcedTier = "general";
+      releaseClassifier({ tier: "quick", backend: "external" });
+      return await pending;
+    };
+    const mutated = await run(true);
+    const control = await run(false);
+    assert.equal(mutated.status, "completed");
+    assert.equal(control.status, "completed");
+    if (mutated.status !== "completed" || control.status !== "completed") return;
+    assert.deepEqual(mutated.decision.affinity, control.decision.affinity);
+    assert.equal(mutated.decision.selected, control.decision.selected);
+    assert.equal(mutated.decision.affinity?.selection, "retained_anchor");
+    assert.equal(mutated.decision.selected, "fixture/b");
+  });
+
   it("returns an aborted result immediately when cancelled before classification", async () => {
     const controller = new AbortController();
     controller.abort();
