@@ -27,6 +27,9 @@ function parseArgs(argv) {
 }
 
 function receiptFiles(dir) {
+  // A missing receipts root (every lookup failed) is an empty inventory,
+  // recorded as missing lanes below rather than an unhandled throw.
+  if (!existsSync(dir)) return [];
   return readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.startsWith("receipt-") && entry.name.endsWith(".json"))
     .map((entry) => join(entry.parentPath ?? entry.path, entry.name));
@@ -445,8 +448,8 @@ function eventInventoryErrors(receipts) {
   const errors = [];
   for (const { receipt, lane, testEvents } of receipts) {
     const partition = (receipt.gates ?? []).find((gate) => Array.isArray(gate.observedFiles));
-    if (!partition) continue;
-    const observed = observedEventFiles(testEvents, partition.files ?? []);
+    if (!partition || !Array.isArray(partition.files)) continue;
+    const observed = observedEventFiles(testEvents, partition.files);
     const expected = new Set(partition.observedFiles ?? []);
     if (observed.length !== expected.size || !observed.every((file) => expected.has(file))) {
       errors.push(`${lane}: observed test events do not match the receipt inventory`);

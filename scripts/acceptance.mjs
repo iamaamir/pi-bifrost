@@ -881,7 +881,11 @@ async function runDeterministic({ root, artifactDir, options }) {
   const pushRevision = pushRevisionCase({ root, revision: git(root, ["rev-parse", "HEAD"]) });
   if (pushRevision) cases.push({ ...pushRevision, artifacts: [eventPath] });
   for (const target of SUPPORTING_TESTS) {
-    cases.push(supportingTestCase({ target, testEvents, artifactDir, root, eventPath, caseRoot }));
+    // Rejected collected evidence earns no supporting-case credit and its
+    // case artifacts are not attached as proof.
+    cases.push(rejected
+      ? { ...supportingTestCase({ target, testEvents: [], artifactDir, root, eventPath, caseRoot }), status: "blocked", attempts: [], artifacts: [eventPath], detail: "Not credited: collected evidence was rejected." }
+      : supportingTestCase({ target, testEvents, artifactDir, root, eventPath, caseRoot }));
   }
   cases.push({
     id: "deferred:r13:stable-versioned-api",

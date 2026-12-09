@@ -39,9 +39,10 @@ jobs:
           # the PR head, which the run object carries under pull_requests.
           if [[ "$(printf '%s' "$evidence_json" | jq -r '.event // empty')" == "pull_request" ]]; then
             pr_count="$(printf '%s' "$evidence_json" | jq -r '.pull_requests | length')"
-            pr_repo="$(printf '%s' "$evidence_json" | jq -r '.pull_requests[0].head.repo.full_name // empty')"
+            pr_repo_id="$(printf '%s' "$evidence_json" | jq -r '.pull_requests[0].head.repo.id // empty')"
+            run_repo_id="$(printf '%s' "$evidence_json" | jq -r '.repository.id // empty')"
             pr_head_sha="$(printf '%s' "$evidence_json" | jq -r '.pull_requests[0].head.sha // empty')"
-            if [[ "$pr_count" != "1" || "$pr_repo" != "$repository" ]]; then echo "Evidence run does not resolve to exactly one same-repository pull request."; exit 1; fi
+            if [[ "$pr_count" != "1" || -z "$pr_repo_id" || "$pr_repo_id" != "$run_repo_id" ]]; then echo "Evidence run does not resolve to exactly one same-repository pull request."; exit 1; fi
             head_sha="$pr_head_sha"
           fi
           attempt="$(printf '%s' "$evidence_json" | jq -r '.run_attempt // empty')"

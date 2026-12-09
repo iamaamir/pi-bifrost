@@ -150,7 +150,11 @@ function sameFileInventory(actual, expected) {
 function integrationPartitionMatchErrors(expected, actualParts) {
   const matches = actualParts.filter((actual) => actual?.lane === expected?.lane);
   if (matches.length !== 1) return [`integration partition ${expected?.lane ?? "unknown"} is missing, duplicate, or malformed`];
-  return sameFileInventory(matches[0].files, expected.files) ? [] : [`integration partition ${expected.lane} file inventory does not match the plan`];
+  const errors = [];
+  if (matches[0].exitCode !== 0) errors.push(`integration partition ${expected.lane} did not exit successfully`);
+  if (matches[0].blocked === true) errors.push(`integration partition ${expected.lane} was blocked`);
+  if (!sameFileInventory(matches[0].files, expected.files)) errors.push(`integration partition ${expected.lane} file inventory does not match the plan`);
+  return errors;
 }
 
 function integrationPartitionErrors(manifest, expectedPlan = null) {

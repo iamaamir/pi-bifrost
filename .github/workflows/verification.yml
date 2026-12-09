@@ -159,10 +159,12 @@ jobs:
       - name: Download core receipt
         if: always() && steps.head-receipt-core.outputs.artifact-id != ''
         continue-on-error: true
+        id: head-dl-core
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ steps.head-receipt-core.outputs.artifact-id }}
-          path: ${{ runner.temp }}/bifrost-receipts/head-receipt-core
+          digest-mismatch: error
+          path: ${{ runner.temp }}/receipt-staging/head-receipt-core
       - name: Find integration-a receipt artifact
         if: always()
         continue-on-error: true
@@ -173,10 +175,12 @@ jobs:
       - name: Download integration-a receipt
         if: always() && steps.head-receipt-integration-a.outputs.artifact-id != ''
         continue-on-error: true
+        id: head-dl-integration-a
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ steps.head-receipt-integration-a.outputs.artifact-id }}
-          path: ${{ runner.temp }}/bifrost-receipts/head-receipt-integration-a
+          digest-mismatch: error
+          path: ${{ runner.temp }}/receipt-staging/head-receipt-integration-a
       - name: Find integration-b receipt artifact
         if: always()
         continue-on-error: true
@@ -187,10 +191,12 @@ jobs:
       - name: Download integration-b receipt
         if: always() && steps.head-receipt-integration-b.outputs.artifact-id != ''
         continue-on-error: true
+        id: head-dl-integration-b
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ steps.head-receipt-integration-b.outputs.artifact-id }}
-          path: ${{ runner.temp }}/bifrost-receipts/head-receipt-integration-b
+          digest-mismatch: error
+          path: ${{ runner.temp }}/receipt-staging/head-receipt-integration-b
       - name: Find ui receipt artifact
         if: always()
         continue-on-error: true
@@ -201,10 +207,12 @@ jobs:
       - name: Download ui receipt
         if: always() && steps.head-receipt-ui.outputs.artifact-id != ''
         continue-on-error: true
+        id: head-dl-ui
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ steps.head-receipt-ui.outputs.artifact-id }}
-          path: ${{ runner.temp }}/bifrost-receipts/head-receipt-ui
+          digest-mismatch: error
+          path: ${{ runner.temp }}/receipt-staging/head-receipt-ui
       - name: Find reliability-ui receipt artifact
         if: always()
         continue-on-error: true
@@ -215,10 +223,28 @@ jobs:
       - name: Download reliability-ui receipt
         if: always() && steps.head-receipt-reliability-ui.outputs.artifact-id != ''
         continue-on-error: true
+        id: head-dl-reliability-ui
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ steps.head-receipt-reliability-ui.outputs.artifact-id }}
-          path: ${{ runner.temp }}/bifrost-receipts/head-receipt-reliability-ui
+          digest-mismatch: error
+          path: ${{ runner.temp }}/receipt-staging/head-receipt-reliability-ui
+      - name: Publish verified head receipt downloads
+        if: always()
+        env:
+          DL_HEAD_CORE: ${{ steps.head-dl-core.outcome }}
+          DL_HEAD_INTEGRATION_A: ${{ steps.head-dl-integration-a.outcome }}
+          DL_HEAD_INTEGRATION_B: ${{ steps.head-dl-integration-b.outcome }}
+          DL_HEAD_UI: ${{ steps.head-dl-ui.outcome }}
+          DL_HEAD_RELIABILITY_UI: ${{ steps.head-dl-reliability-ui.outcome }}
+        run: |
+          mkdir -p "${{ runner.temp }}/bifrost-receipts"
+          publish() { if [[ "$2" == "success" && -d "$3" ]]; then mv "$3" "${{ runner.temp }}/bifrost-receipts/$1"; fi; }
+          publish head-receipt-core "$DL_HEAD_CORE" "${{ runner.temp }}/receipt-staging/head-receipt-core"
+          publish head-receipt-integration-a "$DL_HEAD_INTEGRATION_A" "${{ runner.temp }}/receipt-staging/head-receipt-integration-a"
+          publish head-receipt-integration-b "$DL_HEAD_INTEGRATION_B" "${{ runner.temp }}/receipt-staging/head-receipt-integration-b"
+          publish head-receipt-ui "$DL_HEAD_UI" "${{ runner.temp }}/receipt-staging/head-receipt-ui"
+          publish head-receipt-reliability-ui "$DL_HEAD_RELIABILITY_UI" "${{ runner.temp }}/receipt-staging/head-receipt-reliability-ui"
       - name: Validate distributed gate evidence
         id: collect
         if: always()
@@ -386,10 +412,12 @@ jobs:
       - name: Download core receipt
         if: always() && steps.merge-receipt-core.outputs.artifact-id != ''
         continue-on-error: true
+        id: merge-dl-core
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ steps.merge-receipt-core.outputs.artifact-id }}
-          path: ${{ runner.temp }}/bifrost-receipts/merge-receipt-core
+          digest-mismatch: error
+          path: ${{ runner.temp }}/receipt-staging/merge-receipt-core
       - name: Find integration-a receipt artifact
         if: always()
         continue-on-error: true
@@ -400,10 +428,12 @@ jobs:
       - name: Download integration-a receipt
         if: always() && steps.merge-receipt-integration-a.outputs.artifact-id != ''
         continue-on-error: true
+        id: merge-dl-integration-a
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ steps.merge-receipt-integration-a.outputs.artifact-id }}
-          path: ${{ runner.temp }}/bifrost-receipts/merge-receipt-integration-a
+          digest-mismatch: error
+          path: ${{ runner.temp }}/receipt-staging/merge-receipt-integration-a
       - name: Find integration-b receipt artifact
         if: always()
         continue-on-error: true
@@ -414,10 +444,12 @@ jobs:
       - name: Download integration-b receipt
         if: always() && steps.merge-receipt-integration-b.outputs.artifact-id != ''
         continue-on-error: true
+        id: merge-dl-integration-b
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ steps.merge-receipt-integration-b.outputs.artifact-id }}
-          path: ${{ runner.temp }}/bifrost-receipts/merge-receipt-integration-b
+          digest-mismatch: error
+          path: ${{ runner.temp }}/receipt-staging/merge-receipt-integration-b
       - name: Find ui receipt artifact
         if: always()
         continue-on-error: true
@@ -428,10 +460,12 @@ jobs:
       - name: Download ui receipt
         if: always() && steps.merge-receipt-ui.outputs.artifact-id != ''
         continue-on-error: true
+        id: merge-dl-ui
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ steps.merge-receipt-ui.outputs.artifact-id }}
-          path: ${{ runner.temp }}/bifrost-receipts/merge-receipt-ui
+          digest-mismatch: error
+          path: ${{ runner.temp }}/receipt-staging/merge-receipt-ui
       - name: Find reliability-ui receipt artifact
         if: always()
         continue-on-error: true
@@ -442,15 +476,33 @@ jobs:
       - name: Download reliability-ui receipt
         if: always() && steps.merge-receipt-reliability-ui.outputs.artifact-id != ''
         continue-on-error: true
+        id: merge-dl-reliability-ui
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ steps.merge-receipt-reliability-ui.outputs.artifact-id }}
-          path: ${{ runner.temp }}/bifrost-receipts/merge-receipt-reliability-ui
+          digest-mismatch: error
+          path: ${{ runner.temp }}/receipt-staging/merge-receipt-reliability-ui
       - name: Resolve proposed-merge base revision
         if: always()
         run: |
           printf 'BIFROST_GATE_BASE_SHA=%s\n' "$(git rev-parse HEAD^1)" >> "$GITHUB_ENV"
           printf 'BIFROST_PROPOSED_BASE_SHA=%s\n' "$(git rev-parse HEAD^1)" >> "$GITHUB_ENV"
+      - name: Publish verified merge receipt downloads
+        if: always()
+        env:
+          DL_MERGE_CORE: ${{ steps.merge-dl-core.outcome }}
+          DL_MERGE_INTEGRATION_A: ${{ steps.merge-dl-integration-a.outcome }}
+          DL_MERGE_INTEGRATION_B: ${{ steps.merge-dl-integration-b.outcome }}
+          DL_MERGE_UI: ${{ steps.merge-dl-ui.outcome }}
+          DL_MERGE_RELIABILITY_UI: ${{ steps.merge-dl-reliability-ui.outcome }}
+        run: |
+          mkdir -p "${{ runner.temp }}/bifrost-receipts"
+          publish() { if [[ "$2" == "success" && -d "$3" ]]; then mv "$3" "${{ runner.temp }}/bifrost-receipts/$1"; fi; }
+          publish merge-receipt-core "$DL_MERGE_CORE" "${{ runner.temp }}/receipt-staging/merge-receipt-core"
+          publish merge-receipt-integration-a "$DL_MERGE_INTEGRATION_A" "${{ runner.temp }}/receipt-staging/merge-receipt-integration-a"
+          publish merge-receipt-integration-b "$DL_MERGE_INTEGRATION_B" "${{ runner.temp }}/receipt-staging/merge-receipt-integration-b"
+          publish merge-receipt-ui "$DL_MERGE_UI" "${{ runner.temp }}/receipt-staging/merge-receipt-ui"
+          publish merge-receipt-reliability-ui "$DL_MERGE_RELIABILITY_UI" "${{ runner.temp }}/receipt-staging/merge-receipt-reliability-ui"
       - name: Validate distributed proposed-merge evidence
         id: collect
         if: always()
@@ -751,10 +803,11 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/verification-artifact-id.mjs "verification-manifest-${{ github.event.pull_request.head.sha || github.sha }}" head-acceptance "$GITHUB_OUTPUT"
       - name: Download this attempt's collected evidence
-        if: always()
+        if: always() && steps.head-artifact.outputs.artifact-id != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ steps.head-artifact.outputs.artifact-id }}
+          digest-mismatch: error
           path: ${{ runner.temp }}/verdict-head
       - name: Find this attempt's proposed-merge artifact
         if: always() && github.event_name == 'pull_request'
@@ -763,10 +816,11 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/verification-artifact-id.mjs "merge-result-evidence-${{ github.sha }}" acceptance-merge "$GITHUB_OUTPUT"
       - name: Download this attempt's proposed-merge evidence
-        if: always() && github.event_name == 'pull_request'
+        if: always() && github.event_name == 'pull_request' && steps.merge-artifact.outputs.artifact-id != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ steps.merge-artifact.outputs.artifact-id }}
+          digest-mismatch: error
           path: ${{ runner.temp }}/verdict-merge
       - name: Require this attempt's collected evidence
         if: always() && github.event_name == 'pull_request'
