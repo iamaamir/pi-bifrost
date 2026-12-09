@@ -48,7 +48,10 @@ keep one evidence authority. Three new owners split the work:
   with the plan digest and identity, checkout SHA and parents, source hashes at
   both ends, producer job/outcome, real gate exit codes, executed file
   inventory, bounded logs, bounded test events, blocked network requests and an
-  explicit completed/failed state.
+  explicit completed/failed state. Receipts record each gate's duration and
+  file inventory; the separate event artifact records individual test
+  durations, not elapsed time per file, so measured per-file integration
+  weights need a separate timing measurement and are not read from receipts directly.
 - `scripts/verification-collect.mjs` rebuilds the plan from event identity (not
   from a candidate artifact), then validates exactly one receipt per planned
   lane against that plan and the GitHub job outcome. It rejects missing,

@@ -65,6 +65,7 @@ export function parseArgs(argv) {
   if (!PROFILES.has(values.profile)) throw new Error("Unknown acceptance profile: " + values.profile);
   validateLiveProfile(values, present);
   validateProposedMergeProfile(values);
+  if (present.has("--verification") && !values.verification) throw new Error("--verification requires a nonempty path");
   if (values.verification && values.profile !== "deterministic") throw new Error("--verification requires --profile deterministic");
   return { help: false, ...values };
 }

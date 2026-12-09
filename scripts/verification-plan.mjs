@@ -411,7 +411,10 @@ function mergedGate(receipts, gateId, required, logPath) {
   const executed = entries.filter(({ gate }) => gate.blocked !== true);
   const blockedEntry = entries.find(({ gate }) => gate.blocked === true);
   const passed = entries.length > 0 && entries.every(({ gate }) => gate.exitCode === 0);
-  const blocked = !passed && blockedEntry ? blockedEntry : undefined;
+  // An executed partition failure outranks a blocked sibling: the gate ran
+  // and failed; blocked only when nothing executed failed.
+  const executedFailed = executed.some(({ gate }) => gate.exitCode !== 0);
+  const blocked = !passed && !executedFailed && blockedEntry ? blockedEntry : undefined;
   const partitionRows = (list) => list.map(({ gate, lane }) => ({
     lane,
     ...(Array.isArray(gate.observedFiles ?? gate.files) ? { files: gate.observedFiles ?? gate.files } : {}),

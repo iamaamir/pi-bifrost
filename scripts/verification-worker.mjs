@@ -5,8 +5,9 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { executeVerificationGate, registerTerminationHandlers, sanitize, sanitizeJsonEvent } from "./acceptance.mjs";
 import { git, preflight, sourceHash, workingTreeClean } from "./verify-release.mjs";
-import { digestOf, executedFiles, laneByName, MAX_CASE_BYTES, MAX_CASE_FILES, planFromEnvironment, RECEIPT_KIND, RECEIPT_VERSION } from "./verification-plan.mjs";
+import { digestOf, executedFiles, laneByName, MAX_CASE_BYTES, MAX_CASE_FILES, planFromEnvironment, RECEIPT_KIND, RECEIPT_VERSION, reportedFile } from "./verification-plan.mjs";
 
+const MAX_RECEIPT_BYTES = 1024 * 1024;
 const MAX_TEST_EVENTS = 20_000;
 const MAX_EVENT_BYTES = 16 * 1024 * 1024;
 const CAPTURE = /\.(?:png|txt|ansi\.log)$/u;
@@ -168,10 +169,10 @@ function bundleCaptures(root, outDir, inventory) {
 }
 
 /** Events live in their own digested artifact so a receipt stays small. */
-function writeEventInventory(outDir, laneId, events) {
+function writeEventInventory(outDir, laneId, events, root) {
   const file = `events-${laneId}.jsonl`;
   const bounded = boundedEvents(events);
-  const persistedEvents = bounded.overflow ? [] : bounded.events;
+  const persistedEvents = bounded.overflow ? [] : bounded.events.map((event) => ({ ...event, file: reportedFile(event?.file, root) }));
   const lines = persistedEvents.map((event) => JSON.stringify(event));
   writeFileSync(join(outDir, file), `${lines.join("\n")}\n`);
   return { file, count: persistedEvents.length, digest: digestOf(persistedEvents) };
@@ -292,6 +293,23 @@ function buildReceipt({ plan, lane, toolchain, state, cases, captures, interrupt
   };
 }
 
+function boundReceiptLogs(receipt) {
+  // The collector rejects receipts over 1 MiB unread; keep gate statuses and
+  // a useful error by truncating log bodies to a serialized-size budget.
+  const budget = MAX_RECEIPT_BYTES - 64 * 1024;
+  let serialized = JSON.stringify(receipt, null, 2);
+  while (Buffer.byteLength(serialized) > budget) {
+    let longest = null;
+    for (const gate of receipt.gates ?? []) {
+      if (typeof gate.log === "string" && gate.log.length > 0 && (!longest || gate.log.length > longest.log.length)) longest = gate;
+    }
+    if (!longest) break;
+    longest.log = `${longest.log.slice(0, Math.floor(longest.log.length / 2))}\n[log truncated to receipt bound]`;
+    serialized = JSON.stringify(receipt, null, 2);
+  }
+  return receipt;
+}
+
 function laneArtifactOutcome({ root, artifactDir, outDir }) {
   // Oversized/nonregular artifacts reject their inventory (unbundled) but
   // never prevent the failed lane receipt from being written.
@@ -361,8 +379,8 @@ async function main() {
       },
     },
   });
-  const inventory = writeEventInventory(outDir, lane.id, laneRun.testEvents);
-  writeFileSync(join(outDir, `receipt-${lane.id}.json`), `${JSON.stringify({ ...receipt, events: inventory }, null, 2)}\n`);
+  const inventory = writeEventInventory(outDir, lane.id, laneRun.testEvents, root);
+  writeFileSync(join(outDir, `receipt-${lane.id}.json`), `${JSON.stringify(boundReceiptLogs({ ...receipt, events: inventory }), null, 2)}\n`);
   process.stdout.write(`[worker] ${plan.scope}/${lane.id}: ${failure || interrupted ? `failed — ${failure ?? `interrupted by ${interrupted}`}` : "completed"}\n`);
   if (failure || interrupted) process.exitCode = 1;
 }
