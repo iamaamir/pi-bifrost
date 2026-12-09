@@ -14,6 +14,8 @@ import type {
   ReliabilityV2InspectEvidence,
 } from "../../../diagnostics.ts";
 import { inspectDimoutFields } from "../../../modules/dimout/diagnostics.ts";
+import type { DimoutPolicy } from "../../dimout/configuration.ts";
+import type { EconomicDiagnostic } from "../../../economic-signals.ts";
 import { effectiveWindowStamp } from "../../../modules/economics/immutability.ts";
 import { dimoutRuleLine } from "../../../ui/dimout-diagnostics.ts";
 import { formatDiagnosticTimestamp } from "../../../ui/format.ts";
@@ -37,8 +39,13 @@ import { classifierConflictNote, classifierEnablementFor, log, uiResult } from "
 // family because it shares classifierStatusFacts with /bifrost classifier
 // status.)
 
-/** State the diagnostics handlers read; no writes, no install/init authority. */
-export type DiagnosticsState = Pick<
+/**
+ * State the diagnostics handlers read; no writes, no install/init authority.
+ * Top-level `Readonly<>` makes accidental assignment to a picked property a
+ * compile error; nested objects (e.g. `state.config`) stay mutable by owner
+ * convention, so treat this as a shallow guard, not deep immutability.
+ */
+export type DiagnosticsState = Readonly<Pick<
   BifrostState,
   | "config"
   | "enabled"
@@ -58,7 +65,7 @@ export type DiagnosticsState = Pick<
   | "getAffinityAnchor"
   | "effectiveClassifierBackend"
   | "getClassifierEnablementForSession"
->;
+>>;
 
 // -- Evidence probe ---------------------------------------------------------------
 
@@ -111,6 +118,21 @@ function dimoutInspectLines(value?: EconomicInspectEvidence["dimout"]): string[]
   const tiers = `${value.tierCount} configured tier${value.tierCount === 1 ? "" : "s"}`;
   const rules = value.enabled ? (value.rules ?? []).map((rule) => `  ${dimoutRuleLine(rule)}`) : [];
   return [`Dimout: ${state} (${tiers}) · ${value.mode} (${value.modeSource})`, ...rules];
+}
+
+/**
+ * Compatibility export: this exact name/signature was exported from
+ * `commands.ts` before the #525 diagnostics extraction and the package
+ * wildcard export (`./*`) makes it reachable. Kept so existing importers
+ * do not break; new code should call `inspectDimoutFields` directly.
+ */
+export function dimoutInspectFields(
+  dimout: DimoutPolicy | undefined,
+  state: DiagnosticsState,
+  now: number,
+  diagnostics: readonly EconomicDiagnostic[],
+): Pick<EconomicInspectEvidence, "dimout"> {
+  return inspectDimoutFields(dimout, state.economicPolicy, state.economicSnapshot, now, diagnostics);
 }
 
 type EconomicSignal = NonNullable<DiagnosticsState["economicSnapshot"]>["signals"][number];

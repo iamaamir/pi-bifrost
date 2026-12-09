@@ -229,6 +229,9 @@ import { handleCacheClear, handleCacheStats } from "./modules/pi/commands/cache.
 import { handleProviders } from "./modules/pi/commands/providers.ts";
 import { handleCost } from "./modules/pi/commands/cost.ts";
 import { handleDiagnosticsCommand } from "./modules/pi/commands/diagnostics.ts";
+// `dimoutInspectFields` was exported from here before the #525 extraction;
+// re-exported for compatibility (see modules/pi/commands/diagnostics.ts).
+export { dimoutInspectFields } from "./modules/pi/commands/diagnostics.ts";
 
 function installConfigIfTierPoliciesValid(
   state: BifrostState,
