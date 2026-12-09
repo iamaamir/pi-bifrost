@@ -12,9 +12,10 @@ Follow the root [AGENTS.md](../../AGENTS.md) and [README.md](README.md).
 - Host UI imports are permitted in `modules/pi/commands/` only as an adapter
   owner; never import host UI from a policy module, directly or through
   `commands/host-ops.ts` (enforced by `host-ui-imports-only-from-adapter-entry`).
-- Nested `modules/pi/commands/` is production only. Module tests live in the
-  reserved one-level location `modules/pi/tests/*.test.ts`; deeper test paths
-  are not discovered.
+- Nested `modules/pi/commands/` is production only; deeper test paths are not
+  discovered. Command tests currently live in the root `tests/` suite
+  (`tests/bifrost-commands.test.ts`, `tests/preview-report.test.ts`);
+  `modules/pi/tests/` is the reserved future colocated location.
 
 Verify with:
 

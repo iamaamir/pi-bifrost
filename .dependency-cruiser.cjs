@@ -70,7 +70,7 @@ module.exports = {
       name: "host-ui-imports-only-from-adapter-entry",
       severity: "error",
       comment:
-        "Status, result, probe, and command modules are Pi adapter layer. Only Pi adapter owners may import them; policy modules must not depend on host UI, including the shared adapter context that re-exports it.",
+        "Status, result, probe, and command modules are Pi adapter layer. Only Pi adapter owners may import them; policy modules must not depend on host UI, including the shared host-ops adapter module that re-exports it.",
       from: { pathNot: ADAPTER_OWNERS },
       to: { path: HOST_ADAPTERS },
     },
