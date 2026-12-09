@@ -10,7 +10,7 @@ import { ReliabilityStore } from "../reliability-store.ts";
 import { reliabilityPath } from "../reliability.ts";
 import { ProviderCooldownStore, providerScopeModelKey } from "../provider-cooldowns.ts";
 import { ReliabilityV2Store } from "../reliability-v2-store.ts";
-import { createProviderCooldownStore, providerReliabilityPath, reliabilityV2Config } from "../runtime-reliability-v2.ts";
+import { createProviderCooldownStore, createReliabilityV2Store, providerReliabilityPath, reliabilityV2Config } from "../runtime-reliability-v2.ts";
 import { modelScopeKey } from "../reliability-v2.ts";
 import { BIFROST_AUTO_ID, BIFROST_AUTO_PROVIDER } from "../virtual-model.ts";
 import { makeModel } from "./helpers.ts";
@@ -441,7 +441,7 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
           ReliabilityV2Store.prototype.admit = async function (...args) {
             const result = await originalAdmit.apply(this, args);
             if (args[0].modelKeys?.includes(`${selected.provider}/${selected.id}`)) {
-              admissionStore = this;
+              admissionStore = createReliabilityV2Store(h.cwd, reliability);
               dispatchId = args[0].dispatchId;
               assert.equal(result.status, "admitted");
               reached();
@@ -564,7 +564,7 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
     try {
       ReliabilityStore.prototype.tryClaimTrial = function (...args) {
         const result = originalTryTrial.apply(this, args);
-        if (args[0] === reliefKey && result.claimed) modelStore = this;
+        if (args[0] === reliefKey && result.claimed) modelStore = new ReliabilityStore({ cwd: h.cwd });
         return result;
       };
       ProviderCooldownStore.prototype.claimTrial = async function (...args) {

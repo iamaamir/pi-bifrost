@@ -166,7 +166,7 @@ export function parseAstGrep(stdout) {
 
 function scopeGlobProblem(globs) {
   for (const glob of [...(globs.files ?? []), ...globs.ignores]) {
-    if (/[{}\[\]]/u.test(glob)) return "brace or character-class glob";
+    if (/[{}[\]]/u.test(glob)) return "brace or character-class glob";
   }
   return null;
 }

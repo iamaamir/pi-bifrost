@@ -36,5 +36,13 @@
     // merges value specifiers only (type-only/namespace imports stay separate
     // and still error), so its output needs a hand review before committing.
     "import/no-duplicates": "error",
+    // Tier 1 baseline rules (issue #531): findings cleared at baseline, so
+    // these now error on regression instead of warning. Each rule is a
+    // correctness/clarity fix with a mechanical autofix-safe rewrite.
+    "unicorn/no-useless-spread": "error",
+    "unicorn/no-new-array": "error",
+    "eslint/no-useless-escape": "error",
+    "eslint/no-unused-vars": "error",
+    "typescript/no-this-alias": "error",
   },
 }
