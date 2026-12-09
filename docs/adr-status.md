@@ -30,7 +30,7 @@ A status describes the decision recorded in the ADR. It does not prove that curr
 | [0027 Quality gates](adr/0027-quality-gates.md) | Accepted |
 | [0030 Native Auto model failover](adr/0030-native-auto-failover.md) | Accepted for the narrow native Auto path; release qualification pending |
 | [0031 Apply Dimout before affinity](adr/0031-dimout-allowance-pressure.md) | Accepted design; delivery qualification pending |
-| [0032 Distributed verification with revision-bound receipts](adr/0032-distributed-verification.md) | Proposed; implementation delivered, historical hosted timing recorded, independent review and corrected-revision qualification pending |
+| [0032 Distributed verification with revision-bound receipts](adr/0032-distributed-verification.md) | Proposed; implementation delivered, corrected-revision hosted qualification recorded, owner acceptance pending |
 
 ## Numbers without a published ADR
 

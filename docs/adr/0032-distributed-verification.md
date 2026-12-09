@@ -5,8 +5,9 @@
 **Proposed.** Delivery of #519; independent Crux challenge, owner adjudication
 and Axiom review are still required before this evidence contract is accepted.
 The execution topology in this record is implemented on the delivery branch.
-Historical hosted measurements are recorded below; final qualification on the
-corrected exact-head and proposed-merge revisions is still pending.
+Historical hosted measurements are recorded below; corrected-revision hosted
+qualification is recorded under Revision-bound evidence, with acceptance
+pending owner adjudication.
 
 ## Context
 
@@ -115,6 +116,25 @@ bounds and cleanup. Run `npm run check:pr-evidence -- 520`, independent review,
 and hosted verification on that exact revision. `npm run verify:release`
 evidence from this workspace or earlier revisions cannot substitute. No merge
 is implied by this record.
+
+Corrected-revision hosted qualification, recorded 2026-12-09: repository
+`iamaamir/pi-bifrost`, head `9563d653d37cebdf5c8d6f5de1c353b04263ebdb`, base
+`0e527bbbcdc304e971660e2e54e0fe80081b01bd`, proposed merge
+`407865c86e2e164b4126d49a6793c0ce5f788212`. Verification run `48352196770`
+attempt 1 succeeded (wall clock 531 s); head manifest artifact `16309486998`,
+merge evidence artifact `16307739228`. Fault-controls replay against that
+run's real head receipts (same harness and collector CLI, hosted producer
+lookup enabled): 15/15 controls behaved as expected, the acceptance consumer
+accepted the valid scope and rejected the stale one; plan digest
+`f04ba579d69d3acc6206753083453d6abc5436ccc0c82264ed5a4d0d07e4357b`. The hosted
+`workflow_dispatch` itself is unavailable before merge because the workflow
+is not yet on the default branch. Independent review on this head: Crux
+`NEEDS_REVISION` (branch-only dispatch resolution and this record — addressed)
+and Axiom `CHANGES REQUIRED` (residual diagnostic coercion — addressed;
+recheck pending). Performance remains **PARTIAL**: the historical n=3 median
+(489 s) plus this 531 s corrected-head sample; the five-sample and 8-minute
+criteria are unmet pending owner adjudication, including the runner-minutes
+increase. Status remains Proposed pending that adjudication and acceptance.
 
 ## Consequences
 
