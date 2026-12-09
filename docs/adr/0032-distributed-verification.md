@@ -150,7 +150,15 @@ samples, with the +23% runner-minutes increase accepted as the price of the
 wall-clock reduction — without a further five-sample campaign. Distinct
 auto-virtual test failures observed across hosted attempts (each green on
 rerun) are recorded as residual hosted-load flake risk. This acceptance commit
-changes only this record and the status index.
+changes only this record and the status index. Post-acceptance, the stale-base
+race fix `9b792e5d82c279c5465344023bdd2c121f49fce3` (proposed-merge base derived
+from the immutable merge commit's first parent in the merge lanes, merge
+collector, proposed-merge acceptance, and verdict recompute) was qualified by
+Verification run `48361196094` attempt 2 success on that head (head manifest
+artifact `16313442966`, merge evidence artifact `16313432495`) and a
+fault-controls replay against that run's receipts (15/15 controls, consumer
+accepted/stale rejected, plan digest
+`5a342b998dad91f27db1c6f5763e946e5fdf3adf539afdf449686f3205aba5d0`).
 
 ## Consequences
 
