@@ -275,16 +275,22 @@ function checkoutErrors(receipt, plan, observed = {}) {
   ];
 }
 
+function diagnosticLabel(value, fallback) {
+  return typeof value === "string" && value ? value : fallback;
+}
+
 function gateErrors(gate, expected) {
+  const gateLabel = diagnosticLabel(gate.id, expected.id);
   if (gate.blocked === true) {
-    const reason = typeof gate.reason === "string" && gate.reason ? gate.reason : "blocked after an earlier failure";
-    return [`gate ${gate.id} did not run: ${reason}`];
+    const reason = diagnosticLabel(gate.reason, "blocked after an earlier failure");
+    return [`gate ${gateLabel} did not run: ${reason}`];
   }
+  const exitLabel = Number.isInteger(gate.exitCode) ? gate.exitCode : "missing";
   return failedChecks([
-    [gate.exitCode === 0, `gate ${gate.id} exited ${gate.exitCode}`],
-    [isNonEmptyString(gate.script) && gate.script === expected.script, `gate ${gate.id} script does not match the plan`],
-    [isNonEmptyString(gate.log), `gate ${gate.id} has no bounded log`],
-    [isCount(gate.testEventCount), `gate ${gate.id} has no test-event count`],
+    [gate.exitCode === 0, `gate ${gateLabel} exited ${exitLabel}`],
+    [isNonEmptyString(gate.script) && gate.script === expected.script, `gate ${gateLabel} script does not match the plan`],
+    [isNonEmptyString(gate.log), `gate ${gateLabel} has no bounded log`],
+    [isCount(gate.testEventCount), `gate ${gateLabel} has no test-event count`],
   ]);
 }
 
@@ -335,9 +341,9 @@ function producerReceiptErrors(receipt, lane, outcomes) {
   const producer = receipt?.producer ?? {};
   return failedChecks([
     [producer.job === lane.job, "receipt producer job does not match the plan lane job"],
-    [producer.outcome === "success", `receipt producer outcome is ${producer.outcome ?? "missing"}`],
-    [receipt?.state === "completed", `receipt state is ${receipt?.state ?? "missing"}`],
-    [receipt?.exitCode === 0, `receipt exit code is ${receipt?.exitCode ?? "missing"}`],
+    [producer.outcome === "success", `receipt producer outcome is ${diagnosticLabel(producer.outcome, "missing")}`],
+    [receipt?.state === "completed", `receipt state is ${diagnosticLabel(receipt?.state, "missing")}`],
+    [receipt?.exitCode === 0, `receipt exit code is ${Number.isInteger(receipt?.exitCode) ? receipt.exitCode : "missing"}`],
     [receipt?.preflight?.passed === true, "receipt preflight did not pass on this worker"],
     [outcomes[lane.job] === "success", `GitHub job outcome for ${lane.job} is ${outcomes[lane.job] ?? "missing"}`],
   ]);
@@ -351,7 +357,7 @@ function producerJobBindingErrors(receipt, lane, bound) {
     [bound.job === lane.job, "receipt producer job identity does not match GitHub"],
     [bound.jobName === `${lane.job} (${lane.id})`, "receipt producer GitHub job name does not match its lane"],
     [isNonEmptyString(bound.jobId), "receipt producer has no attempt-specific GitHub job ID"],
-    [bound.jobOutcome === "success", `receipt producer GitHub job outcome is ${bound.jobOutcome ?? "missing"}`],
+    [bound.jobOutcome === "success", `receipt producer GitHub job outcome is ${diagnosticLabel(bound.jobOutcome, "missing")}`],
   ]);
 }
 
@@ -392,7 +398,9 @@ export function validateReceipt({ receipt, plan, laneId, outcomes = {}, observed
 }
 
 function gateLogText(gate, lane) {
-  return `===== lane ${lane} gate ${gate.id} =====\n${gate.log}`;
+  const gateLabel = diagnosticLabel(gate?.id, "unknown");
+  const log = typeof gate?.log === "string" ? gate.log : "";
+  return `===== lane ${lane} gate ${gateLabel} =====\n${log}`;
 }
 
 function mergedGate(receipts, gateId, required, logPath) {
@@ -401,8 +409,16 @@ function mergedGate(receipts, gateId, required, logPath) {
   const started = entries.map(({ gate }) => gate.startedAt).filter(Boolean).sort()[0] ?? null;
   const ended = entries.map(({ gate }) => gate.endedAt).filter(Boolean).sort().at(-1) ?? null;
   const executed = entries.filter(({ gate }) => gate.blocked !== true);
-  const blocked = executed.length === 0 ? entries.find(({ gate }) => gate.blocked === true) : undefined;
+  const blockedEntry = entries.find(({ gate }) => gate.blocked === true);
   const passed = entries.length > 0 && entries.every(({ gate }) => gate.exitCode === 0);
+  const blocked = !passed && blockedEntry ? blockedEntry : undefined;
+  const partitionRows = (list) => list.map(({ gate, lane }) => ({
+    lane,
+    ...(Array.isArray(gate.observedFiles ?? gate.files) ? { files: gate.observedFiles ?? gate.files } : {}),
+    ...(gate.blocked === true ? { blocked: true, reason: diagnosticLabel(gate.reason, "blocked after an earlier failure") } : {}),
+    exitCode: gate.blocked === true ? null : (gate.exitCode ?? null),
+    durationMs: gate.durationMs ?? null,
+  }));
   return {
     id: gateId,
     script: required[1],
@@ -410,13 +426,8 @@ function mergedGate(receipts, gateId, required, logPath) {
     startedAt: started,
     endedAt: ended,
     logPath,
-    ...(blocked ? { blocked: true, reason: typeof blocked.gate.reason === "string" && blocked.gate.reason ? blocked.gate.reason : "blocked after an earlier failure" } : {}),
-    partitions: executed.map(({ gate, lane }) => ({
-      lane,
-      ...(Array.isArray(gate.observedFiles ?? gate.files) ? { files: gate.observedFiles ?? gate.files } : {}),
-      exitCode: gate.exitCode ?? null,
-      durationMs: gate.durationMs ?? null,
-    })),
+    ...(blocked ? { blocked: true, reason: diagnosticLabel(blocked.gate.reason, "blocked after an earlier failure") } : {}),
+    partitions: partitionRows(entries.length === executed.length ? executed : entries),
   };
 }
 
@@ -436,12 +447,12 @@ function preflightRecord(receipts, logPath) {
     startedAt: started,
     endedAt: ended,
     logPath,
-    ...(!passed && noneRan ? { blocked: true, reason: notRun.map(({ receipt }) => receipt.preflight?.reason ?? "not run").join("; ") } : {}),
+    ...(!passed && noneRan ? { blocked: true, reason: notRun.map(({ receipt }) => diagnosticLabel(receipt.preflight?.reason, "not run")).join("; ") } : {}),
     workers: receipts.map(({ receipt, lane }) => ({
       lane,
       passed: receipt.preflight?.passed === true,
       ran: receipt.preflight?.ran ?? true,
-      output: receipt.preflight?.output ?? null,
+      output: typeof receipt.preflight?.output === "string" ? receipt.preflight.output : null,
     })),
   };
 }
@@ -480,7 +491,7 @@ function scopeEvidence(receipts, gates) {
       const entries = ordered.flatMap(({ receipt, lane }) => (Array.isArray(receipt?.gates) ? receipt.gates : [])
         .filter((candidate) => candidate?.id === gate.id).map((candidate) => ({ gate: candidate, lane })));
       const text = gate.id === "preflight"
-        ? ordered.map(({ receipt, lane }) => `===== lane ${lane} preflight =====\n${receipt.preflight?.output ?? ""}\n`).join("")
+        ? ordered.map(({ receipt, lane }) => `===== lane ${lane} preflight =====\n${typeof receipt.preflight?.output === "string" ? receipt.preflight.output : ""}\n`).join("")
         : entries.map(({ gate: entry, lane }) => gateLogText(entry, lane)).join("");
       return { id: gate.id, logPath: gate.logPath, text };
     }),

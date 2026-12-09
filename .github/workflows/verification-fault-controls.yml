@@ -35,6 +35,15 @@ jobs:
           evidence_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${EVIDENCE_RUN}")"
           repository="$(printf '%s' "$evidence_json" | jq -r '.repository.full_name // empty')"
           head_sha="$(printf '%s' "$evidence_json" | jq -r '.head_sha // empty')"
+          # PR runs report the merge commit as .head_sha; head receipts bind
+          # the PR head, which the run object carries under pull_requests.
+          if [[ "$(printf '%s' "$evidence_json" | jq -r '.event // empty')" == "pull_request" ]]; then
+            pr_count="$(printf '%s' "$evidence_json" | jq -r '.pull_requests | length')"
+            pr_repo="$(printf '%s' "$evidence_json" | jq -r '.pull_requests[0].head.repo.full_name // empty')"
+            pr_head_sha="$(printf '%s' "$evidence_json" | jq -r '.pull_requests[0].head.sha // empty')"
+            if [[ "$pr_count" != "1" || "$pr_repo" != "$repository" ]]; then echo "Evidence run does not resolve to exactly one same-repository pull request."; exit 1; fi
+            head_sha="$pr_head_sha"
+          fi
           attempt="$(printf '%s' "$evidence_json" | jq -r '.run_attempt // empty')"
           database_id="$(printf '%s' "$evidence_json" | jq -r '.id // empty')"
           status="$(printf '%s' "$evidence_json" | jq -r '.status // empty')"
