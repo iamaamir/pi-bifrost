@@ -44,9 +44,10 @@ routing policy.
 
 Nested `modules/pi/commands/` is production only; deeper test paths are not
 discovered. Command behavior is currently covered by the root suites
-(`tests/bifrost-commands.test.ts`, `tests/preview-report.test.ts`) and native
-journeys in `tests/integration/`; `modules/pi/tests/` is the reserved future
-colocated location.
+(`tests/bifrost-commands.test.ts` for route behavior) and native journeys in
+`tests/integration/`; `tests/preview-report.test.ts` covers the pure
+`ui/preview-report.ts` renderer, not a route. `modules/pi/tests/` is the
+reserved future colocated location.
 
-Verify with `npm run check:arch`, `npm run test:quick` and
+Verify with `npm run typecheck`, `npm run check:arch`, `npm run test:quick` and
 `npm run test:integration`.
