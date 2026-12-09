@@ -188,7 +188,13 @@ describe("bifrost integration", { timeout: 300_000, concurrency: 1 }, () => {
   });
 
   it("clears and reports an isolated cache", async () => {
+    const cacheDir = join(integrationDir, ".pi");
+    const cacheFile = join(cacheDir, "bifrost-cache.jsonl");
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(cacheFile, JSON.stringify({ normalized: "seed", category: "general", lastUsed: 1, hits: 1 }) + "\n");
+    assert.ok(readFileSync(cacheFile, "utf8").trim().length > 0);
     await runPi("/bifrost cache clear", integrationDir);
+    assert.equal(readFileSync(cacheFile, "utf8").trim(), "");
     const out = combined(await runPi("/bifrost cache stats", integrationDir));
     assert.ok(out.includes("cache: 0 entries"));
   });

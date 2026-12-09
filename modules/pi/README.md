@@ -20,6 +20,16 @@ routing policy.
 - `commands/host-ops.ts` - shared command host operations: output helpers,
   widget clearing and mode-status sync. Not a state owner and not a presentation
   module: panels and views stay in `ui/`, pure text formatters in `ui/format.ts`.
+- `commands/session.ts` - session mode handlers (`on`/`off`/`pin`/`unpin`):
+  manual-control attribution, virtual-model hand-off, mode persistence and the
+  matching status/widget effects.
+- `commands/<family>.ts` - the convention for command families: future families
+  land here one per module (classifier, diagnostics, preview shell, reliability,
+  ...). Each exports Pi host handlers; the explicit `exact()` / `prefix()` /
+  `spaced()` route table and `createCommandRouter` stay in root `commands.ts`
+  until the final router move. Import family files directly; no barrel.
+  Transactional Init/reconciliation work stays under #235 ownership and is not
+  bundled into the generic extraction.
 
 ## Boundaries
 
@@ -32,8 +42,12 @@ routing policy.
 
 ## Tests
 
-Nested `modules/pi/commands/` is production only. Module-owned tests live in the
-reserved one-level location `modules/pi/tests/*.test.ts`; root-level integration
-stays in `tests/`.
+Nested `modules/pi/commands/` is production only; deeper test paths are not
+discovered. Command behavior is currently covered by the root suites
+(`tests/bifrost-commands.test.ts` for route behavior) and native journeys in
+`tests/integration/`; `tests/preview-report.test.ts` covers the pure
+`ui/preview-report.ts` renderer, not a route. `modules/pi/tests/` is the
+reserved future colocated location.
 
-Verify with `npm run check:arch` and `npm run test:integration`.
+Verify with `npm run typecheck`, `npm run check:arch`, `npm run test:quick` and
+`npm run test:integration`.

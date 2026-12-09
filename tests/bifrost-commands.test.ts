@@ -2,11 +2,11 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { BIFROST_COMMAND_OPTIONS, BIFROST_JSON_PREFIX, buildClassifierTestReport, buildPreviewFailure, buildPreviewReport, buildTracePreview, createCommandRouter, describeInitCommitFailure, initRecoveryCommand, log, nextClassifierConfig, parsePreviewArgs, renderPreviewReport, renderTracePreview, resolveTierDisplay, runBifrostCommand, serializePreviewReport, syncBifrostModeStatus, type BifrostPreviewSuccess } from "../commands.ts";
 import { makeModel, makePiClassifierModel, makeRegistry } from "./helpers.ts";
 import { buildRouteDecisionSummary, createPipeline } from "../classification-pipeline.ts";
-import { DEFAULT_THRESHOLD, lookupCache, touchCacheEntry, updateCache, type CacheEntry } from "../cache.ts";
+import { DEFAULT_THRESHOLD, cachePath, loadCache, lookupCache, saveCache, touchCacheEntry, updateCache, type CacheEntry } from "../cache.ts";
 import { reliabilityPath } from "../reliability.ts";
 import { providerReliabilityPath, reliabilityV2Path } from "../runtime-reliability-v2.ts";
 import { createProviderCooldownStore } from "../runtime-reliability-v2.ts";
@@ -4217,13 +4217,24 @@ describe("route dispatch", () => {
     assert.ok(calls.some((c) => c.kind === "notify" && String(c.value).includes("cache:")));
   });
 
-  it("routes cache clear to its own handler", async () => {
+  it("routes cache clear to its own handler and invalidates session cache state", async () => {
     const { ctx, calls } = makeCtx();
     const state = makeState();
+    state.cacheEntries = [{ key: "k" } as never];
+    let invalidations = 0;
+    state.invalidatePipeline = () => { invalidations++; };
     await inTempDir(async () => {
+      const path = cachePath(process.cwd());
+      mkdirSync(dirname(path), { recursive: true });
+      const entry: CacheEntry = { normalized: "seed", category: "general", lastUsed: 1, hits: 1 };
+      saveCache(path, [entry]);
+      assert.equal(loadCache(path).length, 1);
       await createCommandRouter(state as never)("cache clear", ctx as never);
+      assert.equal(loadCache(path).length, 0);
     });
     assert.ok(calls.some((c) => c.kind === "notify" && String(c.value).includes("cache cleared")));
+    assert.deepEqual(state.cacheEntries, []);
+    assert.equal(invalidations, 1);
   });
 
   // debug uses uiOutput, which reaches the fake as ctx.ui.setWidget and is

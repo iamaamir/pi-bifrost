@@ -105,7 +105,6 @@ import {
 import {
   cachePath,
   loadCache,
-  saveCache,
   DEFAULT_MAX_ENTRIES,
   DEFAULT_THRESHOLD,
 } from "./cache.ts";
@@ -204,8 +203,6 @@ import { projectProviderRefreshEvidence, waitForRegistryRefresh } from "./regist
 import { REGISTRY_REFRESH_TTL_MS } from "./ux-status.ts";
 import { isBifrostAuto, isVirtualModel } from "./virtual-model.ts";
 import { hasExplicitExtensionRoutingFile, hasUserBootstrapFiles } from "./auto-setup.ts";
-import { getCostReportData } from "./cost-report.ts";
-import { formatCostText, showCostView } from "./ui/cost-view.ts";
 import { showInspectView } from "./ui/inspect-view.ts";
 import { dimoutRuleLine } from "./ui/dimout-diagnostics.ts";
 
@@ -243,6 +240,10 @@ import {
   uiSummary,
 } from "./modules/pi/commands/host-ops.ts";
 import { displayPath, formatDiagnosticTimestamp } from "./ui/format.ts";
+import { handleModeOff, handleModeOn, handleModePin, handleModeUnpin } from "./modules/pi/commands/session.ts";
+import { handleCacheClear, handleCacheStats } from "./modules/pi/commands/cache.ts";
+import { handleProviders } from "./modules/pi/commands/providers.ts";
+import { handleCost } from "./modules/pi/commands/cost.ts";
 
 function installConfigIfTierPoliciesValid(
   state: BifrostState,
@@ -4089,44 +4090,11 @@ export function createCommandRouter(
   state: BifrostState,
 ): (args: string, ctx: ExtensionContext) => Promise<void> {
   const routes: CommandEntry[] = [
-    exact("cost", async (_, ctx) => {
-      const entries = ctx.sessionManager.getEntries();
-      const data = getCostReportData(ctx.sessionManager.getBranch(), entries);
-      if (!(await showCostView(ctx, data)))
-        await uiResult(ctx, "Session usage", formatCostText(data));
-    }),
-    exact("on", (_, ctx) => {
-      state.onManualControl?.(ctx.sessionManager, "on");
-      state.enabled = true;
-      state.saveModeState();
-      syncBifrostModeStatus(ctx, state);
-      clearBifrostWidgets(ctx);
-      log(ctx, "Bifrost enabled");
-    }),
-    exact("off", async (_, ctx) => {
-      if (state.selectPhysicalFromVirtual && !(await state.selectPhysicalFromVirtual(ctx))) return;
-      state.onManualControl?.(ctx.sessionManager, "off");
-      state.enabled = false;
-      state.saveModeState();
-      syncBifrostModeStatus(ctx, state);
-      clearBifrostWidgets(ctx);
-      log(ctx, "Bifrost disabled");
-    }),
-    exact("pin", async (_, ctx) => {
-      if (state.selectPhysicalFromVirtual && !(await state.selectPhysicalFromVirtual(ctx))) return;
-      state.onManualControl?.(ctx.sessionManager, "pin");
-      state.pinned = true;
-      syncBifrostModeStatus(ctx, state);
-      clearBifrostWidgets(ctx);
-      log(ctx, "Bifrost pinned");
-    }),
-    exact("unpin", (_, ctx) => {
-      state.onManualControl?.(ctx.sessionManager, "unpin");
-      state.pinned = false;
-      syncBifrostModeStatus(ctx, state);
-      clearBifrostWidgets(ctx);
-      log(ctx, "Bifrost unpinned");
-    }),
+    exact("cost", (_args, ctx) => handleCost(ctx)),
+    exact("on", (_args, ctx) => handleModeOn(ctx, state)),
+    exact("off", (_args, ctx) => handleModeOff(ctx, state)),
+    exact("pin", (_args, ctx) => handleModePin(ctx, state)),
+    exact("unpin", (_args, ctx) => handleModeUnpin(ctx, state)),
     exact("reload", (_, ctx) => {
       if (!reloadBifrostConfig(state, ctx)) return;
       log(ctx, "Bifrost config reloaded");
@@ -4138,21 +4106,7 @@ export function createCommandRouter(
     spaced("reliability", (args, ctx) => handleReliabilityCommand(args, ctx, state)),
 
     // Providers
-    exact("providers", (_, ctx) => {
-      uiBusy(ctx, "Loading providers...");
-      const available = ctx.modelRegistry.getAvailable();
-      const counts = new Map<string, number>();
-      for (const m of available) {
-        counts.set(m.provider, (counts.get(m.provider) ?? 0) + 1);
-      }
-      uiDone(ctx);
-      uiOutput(ctx, [
-        "available providers:",
-        ...Array.from(counts.entries()).map(
-          ([provider, count]) => `  ${provider}: ${count} model(s)`,
-        ),
-      ]);
-    }),
+    exact("providers", (_args, ctx) => handleProviders(ctx)),
 
     // Probe — test every model with a tiny prompt
     exact("probe", async (_, ctx) => {
@@ -4236,21 +4190,8 @@ export function createCommandRouter(
     prefix("benchmark", (args, ctx) => handleBenchmark(args, ctx, state)),
 
     // Cache
-    exact("cache stats", (_, ctx) => {
-      const path = cachePath(process.cwd(), state.config.cache?.path);
-      const entries = loadCache(path);
-      log(
-        ctx,
-        `cache: ${entries.length} entries (cap ${state.config.cache?.maxEntries ?? DEFAULT_MAX_ENTRIES}, retention ${state.config.cache?.ttlHours ?? 720}h, threshold ${state.config.cache?.threshold ?? DEFAULT_THRESHOLD})`,
-      );
-    }),
-    exact("cache clear", (_, ctx) => {
-      const path = cachePath(process.cwd(), state.config.cache?.path);
-      saveCache(path, []);
-      state.cacheEntries = [];
-      state.invalidatePipeline();
-      log(ctx, "cache cleared");
-    }),
+    exact("cache stats", (_args, ctx) => handleCacheStats(ctx, state)),
+    exact("cache clear", (_args, ctx) => handleCacheClear(ctx, state)),
 
     // Classifier
     exact("classifier test", (_, ctx) => handleClassifierTest(ctx, state)),
