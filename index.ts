@@ -2394,7 +2394,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   }
 
   async function cleanupAllProviderTrials(): Promise<void> {
-    for (const reference of [...providerTrialSessionRefs]) {
+    for (const reference of providerTrialSessionRefs) {
       const session = reference.deref();
       if (session) await cleanupProviderTrials(session);
       else providerTrialSessionRefs.delete(reference);
@@ -2403,7 +2403,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
 
   async function cleanupV2Receipts(session: IdentityObject, kind: "cancelled" = "cancelled"): Promise<void> {
     const owner = v2Receipts.forSession(session);
-    for (const receipt of [...owner.receipts.values()]) {
+    for (const receipt of owner.receipts.values()) {
       receipt.finalizing = true;
       try {
         await serializeReceiptOperation(receipt, async () => {
@@ -3290,7 +3290,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             rejectionCategory = "duplicate_turn_receipt";
             throw new Error("Bifrost reliability v2 already owns this user turn; it will not create a second dispatch receipt.");
           }
-          for (const previous of [...owner.receipts.values()]) {
+          for (const previous of owner.receipts.values()) {
             if (previous.userEntryId === autoBoundary.entryId) continue;
             const stale = previous.branchEpoch !== owner.branchEpoch
               || previous.configGeneration !== (state.configGeneration ?? 0)
@@ -4395,7 +4395,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     overrideFor(ctx).clear();
     if (reliabilityV2Enabled()) {
       const owner = v2Receipts.forSession(ctx.sessionManager);
-      for (const receipt of [...owner.receipts.values()]) {
+      for (const receipt of owner.receipts.values()) {
         const stale = receipt.sessionId !== ctx.sessionManager.getHeader()?.id
           || receipt.branchEpoch !== owner.branchEpoch
           || receipt.manualGeneration !== owner.manualGeneration;
@@ -5153,7 +5153,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       const actualKey = modelKey(activeModel);
       const claims = providerClaimsBySession.get(admissionSession);
       const claimsReference = providerTrialSessionRefBySession.get(admissionSession);
-      for (const [key, claim] of [...(claims ?? [])]) {
+      for (const [key, claim] of claims ?? []) {
         if (key === actualKey) continue;
         stopProviderTrialHeartbeat(admissionSession, key);
         try { await claim.ownerStore.releaseTrial(claim); }

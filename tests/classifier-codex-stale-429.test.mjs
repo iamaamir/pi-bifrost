@@ -16,7 +16,6 @@ const codexModel = {
   api: "openai-codex-responses", baseUrl: "https://example.invalid/backend-api",
 };
 const token = `e30.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "synthetic-account" } })).toString("base64url")}.synthetic-signature`;
-const context = { messages: [{ role: "user", content: "fixture", timestamp: 0 }], tools: [] };
 
 function failure(status, retryAfter = "0", extra = {}) {
   const code = status === 429 ? "rate_limit_exceeded" : "server_error";

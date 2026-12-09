@@ -8,7 +8,7 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createServer } from "node:http";
 import { gateDirectory, gitTruth, installedToolVersions, matchNamedTestEvent, parseArgs, sourceFingerprint, summarizeCases } from "../scripts/acceptance/core.mjs";
-import { buildGateEvidenceCases, collectedEvidenceErrors, runChild, supportingTestCase, terminateProcessGroup, validateProposedMergeManifest, verificationGateEnvironment, writeNodeTestEventsArtifact } from "../scripts/acceptance.mjs";
+import { buildGateEvidenceCases, runChild, supportingTestCase, terminateProcessGroup, validateProposedMergeManifest, verificationGateEnvironment, writeNodeTestEventsArtifact } from "../scripts/acceptance.mjs";
 import { REQUIRED_GATES } from "../scripts/verify-release.mjs";
 import { fixtureGitEnv, withFixtureEnv } from "./fixtures/git-env.mjs";
 

@@ -232,7 +232,7 @@ function startRpc({ home, work, model = "bifrost/auto", extensionPath = EXTENSIO
   let incompleteLine = "";
   let stderr = "";
   const waiters = new Set();
-  const notifyWaiters = () => { for (const wake of [...waiters]) wake(); };
+  const notifyWaiters = () => { for (const wake of waiters) wake(); };
   let closeInfo;
   let spawnError;
   const childClosed = new Promise((resolve) => child.once("close", (code) => {

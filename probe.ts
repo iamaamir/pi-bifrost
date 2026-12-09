@@ -249,7 +249,7 @@ export async function runProbe(
   const catalog = ctx.modelRegistry.getAvailable().filter(isGenerativeModel);
   const available = (options.models ?? catalog).filter(isGenerativeModel);
   const total = available.length;
-  const results: ProbeResult[] = new Array(total);
+  const results: ProbeResult[] = Array.from({ length: total });
   const providerCounts: Record<string, number> = Object.create(null) as Record<string, number>;
   let inputPricedModels = 0;
   let outputPricedModels = 0;
