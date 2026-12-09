@@ -216,13 +216,12 @@ import { dimoutRuleLine } from "./ui/dimout-diagnostics.ts";
 export type { BifrostState } from "./modules/pi/state.ts";
 import type { BifrostState } from "./modules/pi/state.ts";
 
-// Shared command operations (output, widgets, mode status) are owned by the Pi
-// command adapter module; re-exported here for existing consumers.
+// Shared command host operations (output, widgets, mode status) live in the Pi
+// command adapter; pure text formatters live in ui/format. Re-exported here for
+// existing consumers.
 export {
   clearBifrostWidgets,
   classifierEnablementFor,
-  displayPath,
-  formatDiagnosticTimestamp,
   log,
   syncBifrostModeStatus,
   uiBusy,
@@ -230,12 +229,11 @@ export {
   uiOutput,
   uiResult,
   uiSummary,
-} from "./modules/pi/commands/context.ts";
+} from "./modules/pi/commands/host-ops.ts";
+export { displayPath, formatDiagnosticTimestamp } from "./ui/format.ts";
 import {
   clearBifrostWidgets,
   classifierEnablementFor,
-  displayPath,
-  formatDiagnosticTimestamp,
   log,
   syncBifrostModeStatus,
   uiBusy,
@@ -243,7 +241,8 @@ import {
   uiOutput,
   uiResult,
   uiSummary,
-} from "./modules/pi/commands/context.ts";
+} from "./modules/pi/commands/host-ops.ts";
+import { displayPath, formatDiagnosticTimestamp } from "./ui/format.ts";
 
 function installConfigIfTierPoliciesValid(
   state: BifrostState,

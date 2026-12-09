@@ -72,20 +72,6 @@ export function uiSummary(ctx: ExtensionContext, content: SummaryPanelContent) {
   }
 }
 
-/**
- * Render a filesystem path on one line. Backslashes double so output escapes
- * cannot be confused with literal backslashes; newlines and other control
- * characters cannot split the status line or reach the terminal raw.
- */
-export function displayPath(value: string): string {
-  return value
-    .replace(/\\/g, "\\\\")
-    .replace(
-      /[\u0000-\u001f\u007f]/g,
-      (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
-    );
-}
-
 export async function uiResult(ctx: ExtensionContext, title: string, lines: string[]): Promise<void> {
   if (await showBifrostResult(ctx, title, lines)) return;
   for (const line of lines) console.error(`[bifrost] ${line}`);
@@ -108,6 +94,3 @@ export function syncBifrostModeStatus(ctx: ExtensionContext, state: BifrostModeS
     economicPolicyValid: state.economicPolicyValid,
   });
 }
-
-/** Render a timestamp as ISO text, or `unknown` for an invalid value. */
-export { formatDiagnosticTimestamp } from "../../../ui/format.ts";
