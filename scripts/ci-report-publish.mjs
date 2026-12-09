@@ -45,6 +45,28 @@ async function assertCurrent({ api, repo, initialRun, prNumber }) {
   return { run, pr };
 }
 
+export function admissionResultsFromJobs(jobs) {
+  if (!Array.isArray(jobs)) return undefined;
+  const complexity = jobs.find((job) => job?.name === "complexity")?.conclusion;
+  const staticConclusions = jobs
+    .filter((job) => typeof job?.name === "string" && job.name.startsWith("static-analysis /"))
+    .map((job) => job.conclusion)
+    .filter((conclusion) => typeof conclusion === "string" && conclusion.length > 0);
+  const staticAnalysis = staticConclusions.length
+    ? (staticConclusions.every((conclusion) => conclusion === "success") ? "success" : staticConclusions.find((conclusion) => conclusion !== "success"))
+    : undefined;
+  const results = {};
+  if (typeof complexity === "string" && complexity) results.complexity = complexity;
+  if (typeof staticAnalysis === "string" && staticAnalysis) results.staticAnalysis = staticAnalysis;
+  return Object.keys(results).length ? results : undefined;
+}
+
+async function resolveAdmissionResults(api, repository, run, action) {
+  if (action !== "completed" || typeof api.listJobs !== "function") return undefined;
+  try { return admissionResultsFromJobs(await api.listJobs(repository, run.id, run.run_attempt)); }
+  catch { return undefined; }
+}
+
 export async function publishWorkflowRun({ event, repository, serverUrl, api, reportData, artifactError }) {
   const eventRun = event?.workflow_run;
   if (!safeRepo(repository) || event?.repository?.full_name !== repository || !isObject(eventRun)
@@ -75,6 +97,7 @@ export async function publishWorkflowRun({ event, repository, serverUrl, api, re
   for (const prNumber of targets) {
     const confirmed = await assertCurrent({ api, repo: repository, initialRun, prNumber });
     if (!confirmed) { results.push({ status: "stale", prNumber }); continue; }
+    const admissionResults = await resolveAdmissionResults(api, repository, confirmed.run, event.action);
     const rendered = renderCiReport(report, {
       trusted: true,
       sha: confirmed.run.head_sha,
@@ -84,6 +107,7 @@ export async function publishWorkflowRun({ event, repository, serverUrl, api, re
       serverUrl,
       conclusion: event.action === "in_progress" ? "in_progress" : confirmed.run.conclusion ?? "failure",
       crapHistory: Array.isArray(reportData?.crapHistory) ? reportData.crapHistory : undefined,
+      admissionResults,
     });
     const body = `${COMMENT_MARKER}\n${rendered.markdown}`;
     if (Buffer.byteLength(body) > 65_000) throw new Error("Rendered CI report exceeds the GitHub comment limit");
@@ -160,6 +184,10 @@ export function createGitHubApi({ token, apiBase = process.env.GITHUB_API_URL ??
   };
   return {
     getRun: (repo, id) => getJson(`/repos/${repoPath(repo)}/actions/runs/${id}`),
+    async listJobs(repo, runId, attempt) {
+      const result = await getJson(`/repos/${repoPath(repo)}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`);
+      return result.jobs ?? [];
+    },
     getPullRequest: (repo, number) => getJson(`/repos/${repoPath(repo)}/pulls/${number}`),
     async listWorkflowRuns(repo, workflowId, sha) {
       const result = await getJson(`/repos/${repoPath(repo)}/actions/workflows/${workflowId}/runs?head_sha=${encodeURIComponent(sha)}&event=pull_request&per_page=100`);
