@@ -84,7 +84,7 @@ jobs:
       # v7.1.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version: 24
+          node-version: 24.14.0
           cache: npm
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -122,6 +122,9 @@ jobs:
   head-acceptance:
     needs: [head-gates, complexity, static-analysis]
     if: ${{ !cancelled() && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 50
     # Six bounded journey workers; UI captures were produced by the ui lane.
@@ -137,7 +140,7 @@ jobs:
       # v7.1.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version: 24
+          node-version: 24.14.0
           cache: npm
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -161,6 +164,7 @@ jobs:
           BIFROST_GATE_EVENT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           BIFROST_GATE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
           BIFROST_GATE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/verification-collect.mjs --scope head --receipts "${{ runner.temp }}/bifrost-receipts" --out "screenshots/verification/${GITHUB_RUN_ID}-a${GITHUB_RUN_ATTEMPT}" --outcomes "{\"head-gates\":\"${{ needs.head-gates.result }}\"}"
       - name: Run acceptance journeys on collected evidence
         id: acceptance
@@ -249,7 +253,7 @@ jobs:
       # v7.1.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version: 24
+          node-version: 24.14.0
           cache: npm
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -283,6 +287,9 @@ jobs:
   acceptance-merge:
     needs: [merge-gates, complexity, static-analysis]
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.complexity.result == 'success' && (needs.static-analysis.result == 'success' || (github.event_name == 'schedule' && needs.static-analysis.result == 'skipped')) }}
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 50
     env:
@@ -297,7 +304,7 @@ jobs:
       # v7.1.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version: 24
+          node-version: 24.14.0
           cache: npm
       # test:ui preflight requires Pillow, exactly like the release-gates job.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -320,6 +327,7 @@ jobs:
           BIFROST_GATE_EVENT_SHA: ${{ github.sha }}
           BIFROST_GATE_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BIFROST_GATE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/verification-collect.mjs --scope merge --receipts "${{ runner.temp }}/bifrost-receipts" --out "screenshots/verification/${GITHUB_RUN_ID}-merge-a${GITHUB_RUN_ATTEMPT}" --outcomes "{\"merge-gates\":\"${{ needs.merge-gates.result }}\"}"
       - name: Run acceptance on the proposed merge
         id: merge-acceptance
@@ -377,7 +385,7 @@ jobs:
       # v7.1.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version: 24
+          node-version: 24.14.0
           cache: npm
       - run: npm ci
       - name: Refresh CRAP trend history
@@ -418,7 +426,7 @@ jobs:
       # v7.1.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version: 24
+          node-version: 24.14.0
           cache: npm
       - run: npm ci
       - name: Fetch the base revision
@@ -479,7 +487,7 @@ jobs:
       # v7.1.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version: 24
+          node-version: 24.14.0
       - name: Download head report data
         if: always()
         continue-on-error: true
@@ -589,38 +597,70 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: verdict-head-checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: always() && github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          path: verdict-merge-checkout
       # Dependency conclusions cannot distinguish this attempt from an earlier
       # one. Download this attempt's own collected manifests; the verdict
       # rejects a job-only or mixed-attempt rerun.
+      - name: Find this attempt's collected artifact
+        if: always()
+        id: head-artifact
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verification-artifact-id.mjs "verification-manifest-${{ github.event.pull_request.head.sha || github.sha }}" head-acceptance "$GITHUB_OUTPUT"
       - name: Download this attempt's collected evidence
         if: always()
-        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: verification-manifest-*
+          artifact-ids: ${{ steps.head-artifact.outputs.artifact-id }}
           path: ${{ runner.temp }}/verdict-head
+      - name: Find this attempt's proposed-merge artifact
+        if: always() && github.event_name == 'pull_request'
+        id: merge-artifact
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verification-artifact-id.mjs "merge-result-evidence-${{ github.sha }}" acceptance-merge "$GITHUB_OUTPUT"
       - name: Download this attempt's proposed-merge evidence
         if: always() && github.event_name == 'pull_request'
-        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: merge-result-evidence-*
+          artifact-ids: ${{ steps.merge-artifact.outputs.artifact-id }}
           path: ${{ runner.temp }}/verdict-merge
       - name: Require this attempt's collected evidence
         if: always() && github.event_name == 'pull_request'
         env:
           BIFROST_GATE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BIFROST_GATE_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BIFROST_GATE_EVENT_SHA: ${{ github.sha }}
         run: |
-          head="$(find "$RUNNER_TEMP/verdict-head" -name result.json -print -quit)"
-          merge="$(find "$RUNNER_TEMP/verdict-merge" -name result.json -path '*verification*' -print -quit)"
-          node scripts/verification-verdict.mjs --head "$head" --merge "$merge"
+          mapfile -d '' -t matches < <(find "$RUNNER_TEMP/verdict-head" -name result.json -print0)
+          if (( ${#matches[@]} != 1 )); then printf 'expected one head result.json, found %s\n' "${#matches[@]}"; exit 1; fi
+          head="${matches[0]}"
+          mapfile -d '' -t merge_matches < <(find "$RUNNER_TEMP/verdict-merge" -name result.json -print0)
+          if (( ${#merge_matches[@]} != 1 )); then printf 'expected one merge result.json, found %s\n' "${#merge_matches[@]}"; exit 1; fi
+          merge="${merge_matches[0]}"
+          node scripts/verification-verdict.mjs --head "$head" --merge "$merge" --head-root "$GITHUB_WORKSPACE/verdict-head-checkout" --merge-root "$GITHUB_WORKSPACE/verdict-merge-checkout"
       - name: Require this attempt's head evidence
         if: always() && github.event_name != 'pull_request'
         env:
           BIFROST_GATE_HEAD_SHA: ${{ github.sha }}
         run: |
-          head="$(find "$RUNNER_TEMP/verdict-head" -name result.json -print -quit)"
-          node scripts/verification-verdict.mjs --head "$head"
+          mapfile -d '' -t matches < <(find "$RUNNER_TEMP/verdict-head" -name result.json -print0)
+          if (( ${#matches[@]} != 1 )); then printf 'expected one head result.json, found %s\n' "${#matches[@]}"; exit 1; fi
+          head="${matches[0]}"
+          node scripts/verification-verdict.mjs --head "$head" --head-root "$GITHUB_WORKSPACE/verdict-head-checkout"
       - name: Require release stages for this event to succeed
         env:
           HEAD_RESULT: ${{ needs.head-acceptance.result }}

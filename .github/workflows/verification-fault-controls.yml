@@ -26,25 +26,54 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Resolve immutable evidence-run revision
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE_RUN: ${{ inputs.evidence_run }}
+        run: |
+          evidence_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${EVIDENCE_RUN}")"
+          repository="$(printf '%s' "$evidence_json" | jq -r '.repository.full_name // empty')"
+          head_sha="$(printf '%s' "$evidence_json" | jq -r '.head_sha // empty')"
+          attempt="$(printf '%s' "$evidence_json" | jq -r '.run_attempt // empty')"
+          database_id="$(printf '%s' "$evidence_json" | jq -r '.id // empty')"
+          status="$(printf '%s' "$evidence_json" | jq -r '.status // empty')"
+          if [[ "$repository" != "$GITHUB_REPOSITORY" ]]; then echo "Evidence repository does not match this repository."; exit 1; fi
+          if [[ "$database_id" != "$EVIDENCE_RUN" ]]; then echo "Evidence run identity does not match."; exit 1; fi
+          if [[ ! "$head_sha" =~ ^[a-f0-9]{40}$ ]]; then echo "Evidence run has no immutable head revision."; exit 1; fi
+          if [[ ! "$attempt" =~ ^[1-9][0-9]*$ ]]; then echo "Evidence run has no valid attempt."; exit 1; fi
+          if [[ "$status" != "completed" ]]; then echo "Evidence run is not completed."; exit 1; fi
+          {
+            printf 'head_sha=%s\n' "$head_sha"
+            printf 'repository=%s\n' "$repository"
+            printf 'attempt=%s\n' "$attempt"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ steps.evidence.outputs.head_sha }}
+          repository: ${{ steps.evidence.outputs.repository }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 24.14.0
           cache: npm
       - run: npm ci
       - name: Download the evidence run's lane receipts
         env:
           GH_TOKEN: ${{ github.token }}
           EVIDENCE_RUN: ${{ inputs.evidence_run }}
-        run: gh run download "$EVIDENCE_RUN" --pattern 'head-receipt-*' --pattern 'head-ui-captures-*' --dir "$RUNNER_TEMP/receipts"
+        run: gh run download "$EVIDENCE_RUN" --repo "${{ steps.evidence.outputs.repository }}" --pattern 'head-receipt-*' --pattern 'head-ui-captures-*' --dir "$RUNNER_TEMP/receipts"
       - name: Run the fault controls
-        run: node scripts/verification-fault-controls.mjs --receipts "$RUNNER_TEMP/receipts" --out canary-report
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVIDENCE_RUN: ${{ inputs.evidence_run }}
+          EVIDENCE_ATTEMPT: ${{ steps.evidence.outputs.attempt }}
+          EVIDENCE_REPOSITORY: ${{ steps.evidence.outputs.repository }}
+        run: node scripts/verification-fault-controls.mjs --receipts "$RUNNER_TEMP/receipts" --out "$RUNNER_TEMP/canary-report"
       - name: Upload the fault-control report and retained evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verification-fault-controls-${{ github.sha }}
-          path: canary-report
+          path: ${{ runner.temp }}/canary-report
           if-no-files-found: error

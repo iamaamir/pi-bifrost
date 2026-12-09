@@ -4,8 +4,9 @@
 
 **Proposed.** Delivery of #519; independent Crux challenge, owner adjudication
 and Axiom review are still required before this evidence contract is accepted.
-The execution topology in this record is implemented on the delivery branch;
-hosted timing samples are not yet recorded.
+The execution topology in this record is implemented on the delivery branch.
+Historical hosted measurements are recorded below; final qualification on the
+corrected exact-head and proposed-merge revisions is still pending.
 
 ## Context
 
@@ -55,7 +56,12 @@ keep one evidence authority. Three new owners split the work:
   stale, corrupt, dirty, failed, skipped and inventory-mismatched evidence.
   It merges the integration partitions into the single required gate record,
   aggregates per-worker preflight, and writes the existing version-1 manifest
-  plus a `distributed` block with plan digest and receipt digests.
+  plus a `distributed` block with plan digest and receipt digests. In GitHub
+  Actions, the collector reads metadata for each lane. It binds the job ID,
+  artifact ID, artifact name, artifact digest, artifact URL, attempt, and result.
+  For each case and capture file, it checks the name, digest, size, and real
+  path. Blocked gates retain their reason. The manifest records source,
+  revision, and working-tree drift from workers.
 
 Acceptance journeys and the report are unchanged in purpose: acceptance reads
 the collected manifest with `--verification <result.json>` and runs only the
@@ -68,6 +74,47 @@ two integration partitions, `ui`, `reliability-ui`), `fail-fast: false` and
 (`head-acceptance`, `acceptance-merge`). `release-gates` still requires those
 names, CRAP, complexity, static analysis and the finalizer, so the required
 context and fail-closed verdict are preserved.
+
+## Historical measured evidence
+
+The preliminary hosted measurements in [PR #520](https://github.com/iamaamir/pi-bifrost/pull/520)
+are **PARTIAL**, not final qualification of this correction. They compare three
+matched successful samples per side (n=3 per side; five per variant remains
+unmet) on revision `adb647e` (`adb647ea7dab25729c8b8b46054236171df27a20`),
+against baseline revision `fd761e7`. The candidate source was a historical
+`adb647e` run, not the corrected revision under review.
+
+| Median | Baseline `fd761e7` | Candidate `adb647e` | Change |
+| --- | --- | --- | --- |
+| Wall clock | 871 s (14m31s) | 489 s (`8m09s`) | 43.9% reduction; 382 s less |
+| Runner-minutes | 34.2 | 42.1 | +23%; 7.9 runner-minutes more |
+
+[Run `48063435730`](https://github.com/iamaamir/pi-bifrost/actions/runs/48063435730)
+was a successful `8m09s` candidate sample. The `8-minute` target was missed by
+nine seconds. The `43.9%` wall-clock reduction meets the `30%` threshold, but
+the sample shortfall and runner-minutes cost remain explicit; throughput, not
+total work, is the gain. Queue time was at most one second in the recorded
+sample. The five-sample requirement was not reached.
+
+## Revision-bound evidence
+
+The consolidated correction ledger reviews original head
+`be7b6fb7403a827863f3c01ded164bcf26ee682d`, base
+`f85eb36e039f09c350642c106e19b8f9c627f68f`, and proposed merge
+`75c602917e2a7fe4a74a0670dd723c53b099c47a`; see
+[AX520-01–AX520-06](https://github.com/iamaamir/pi-bifrost/pull/520#issuecomment-7544265149).
+Earlier green runs, including recovery run `48102494296`, belong to their
+recorded revision and attempt and do not qualify corrected source.
+
+Final evidence must name the actual corrected repository, exact head and base,
+proposed merge, run, attempt, producing jobs, artifact IDs and receipt digests;
+recheck clean stable source, checkout/parents, producer outcomes, complete gate
+inventory, event digests, case/capture inventory, integration/file/case/capture
+parity, rejected-input fault controls, applicable event profiles, resource
+bounds and cleanup. Run `npm run check:pr-evidence -- 520`, independent review,
+and hosted verification on that exact revision. `npm run verify:release`
+evidence from this workspace or earlier revisions cannot substitute. No merge
+is implied by this record.
 
 ## Consequences
 

@@ -185,7 +185,7 @@ export function normalizedTestPath(root, file) {
 
 export function matchNamedTestEvent(events, { file, name }, root) {
   const target = normalizedTestPath(root, file);
-  const matches = events.filter((event) => typeof event.file === "string"
+  const matches = events.filter((event) => typeof event?.file === "string"
     && normalizedTestPath(root, event.file) === target && event.name === name);
   return matches.length === 1 ? matches[0] : undefined;
 }

@@ -105,7 +105,7 @@ export function makeReportData(evidence) {
       attempts: Array.isArray(item?.attempts) ? item.attempts.slice(0, 20).map(normalizeAttempt) : Number.isFinite(item?.attempts) ? item.attempts : [],
       exclusions: Array.isArray(item?.exclusions) ? item.exclusions.slice(0, 20).map((value) => boundedText(value, 300)) : [],
       artifacts: Array.isArray(item?.artifacts) ? item.artifacts.slice(0, 30).map((value) => boundedText(value, 1_000)) : [],
-      ...(item?.detail ? { detail: boundedText(String(item.detail), 2_000) } : {}),
+      ...(typeof item?.detail === "string" && item.detail ? { detail: boundedText(item.detail, 2_000) } : {}),
     })),
     ...(truncatedCases > 0 ? { truncatedCases } : {}),
   };

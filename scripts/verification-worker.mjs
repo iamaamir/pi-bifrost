@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { executeVerificationGate, registerTerminationHandlers, sanitize } from "./acceptance.mjs";
+import { executeVerificationGate, registerTerminationHandlers, sanitize, sanitizeJsonEvent } from "./acceptance.mjs";
 import { git, preflight, sourceHash, workingTreeClean } from "./verify-release.mjs";
-import { digestOf, executedFiles, laneByName, planFromEnvironment, RECEIPT_KIND, RECEIPT_VERSION } from "./verification-plan.mjs";
+import { digestOf, executedFiles, laneByName, MAX_CASE_BYTES, MAX_CASE_FILES, planFromEnvironment, RECEIPT_KIND, RECEIPT_VERSION } from "./verification-plan.mjs";
 
 const MAX_TEST_EVENTS = 20_000;
 const MAX_EVENT_BYTES = 16 * 1024 * 1024;
@@ -25,8 +25,13 @@ function parseArgs(argv) {
   return values;
 }
 
-function fileDigest(path) {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
+function fileDigest(path, maxBytes = Infinity) {
+  const stats = lstatSync(path);
+  if (!stats.isFile()) throw new Error(`artifact is not a regular file: ${path}`);
+  if (stats.size > maxBytes) throw new Error(`artifact exceeds its size bound: ${path}`);
+  const bytes = readFileSync(path);
+  if (bytes.length > maxBytes) throw new Error(`artifact exceeds its size bound: ${path}`);
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 function toolchainState(root) {
@@ -59,9 +64,10 @@ function admissionErrors(root, plan, lane, checkout) {
 }
 
 function boundedEvents(events) {
-  const encoded = events.map((event) => sanitize(JSON.stringify(event)));
-  const bytes = encoded.reduce((total, line) => total + line.length + 1, 0);
-  return { events, overflow: events.length > MAX_TEST_EVENTS || bytes > MAX_EVENT_BYTES };
+  const normalizedEvents = events.map((event) => sanitizeJsonEvent(event));
+  const encoded = normalizedEvents.map((event) => JSON.stringify(event));
+  const bytes = encoded.reduce((total, line) => total + Buffer.byteLength(line) + 1, 0);
+  return { events: normalizedEvents, overflow: events.length > MAX_TEST_EVENTS || bytes > MAX_EVENT_BYTES };
 }
 
 function readViolations(path) {
@@ -84,11 +90,19 @@ function gateLog(outcome, notes) {
 }
 
 /** Only completed reporter events establish which files actually ran. */
+function observedInventoryFailure(observed) {
+  return [
+    ...(observed.missing.length ? [`Observed test events are missing planned files: ${observed.missing.join(", ")}`] : []),
+    ...(observed.unexpected.length ? [`Observed test events include unexpected files: ${observed.unexpected.join(", ")}`] : []),
+  ].join("; ") || null;
+}
+
 function observedInventory(gate, events, root) {
   const observed = executedFiles(events, root);
   const planned = Array.isArray(gate.files) ? gate.files : null;
   const missing = planned ? planned.filter((file) => !observed.includes(file)) : [];
-  return { observed: planned ? observed.filter((file) => planned.includes(file)) : observed, missing };
+  const unexpected = planned ? observed.filter((file) => !planned.includes(file)) : [];
+  return { observed, missing, unexpected };
 }
 
 /** Structured case artifacts belong to the run that produced them; move them
@@ -96,43 +110,71 @@ function observedInventory(gate, events, root) {
 function bundleCaseArtifacts(artifactDir, outDir) {
   const source = join(artifactDir, "cases");
   if (!existsSync(source)) return;
-  cpSync(source, join(outDir, "cases"), { recursive: true, dereference: false, force: true });
+  cpSync(source, join(outDir, "cases"), { recursive: true, dereference: false, force: false, errorOnExist: true });
+}
+
+function checkFileBounds(files, sourceRoot, label) {
+  if (files.length > MAX_CASE_FILES) throw new Error(`${label} exceeds its file bound`);
+  let bytes = 0;
+  for (const { name, path } of files) {
+    if (!realContainedFile(sourceRoot, name)) throw new Error(`${label} escapes its artifact directory: ${name}`);
+    const stats = lstatSync(path);
+    if (!stats.isFile()) throw new Error(`${label} is not a regular file: ${name}`);
+    bytes += stats.size;
+    if (stats.size > MAX_CASE_BYTES) throw new Error(`${label} file exceeds its size bound: ${name}`);
+  }
+  if (bytes > MAX_CASE_BYTES) throw new Error(`${label} exceeds its size bound`);
+}
+
+function realContainedFile(dir, name) {
+  const realBase = realpathSync(dir);
+  const realFile = realpathSync(join(dir, name));
+  return realFile.startsWith(`${realBase}${sep}`);
 }
 
 function caseInventory(artifactDir) {
   const source = join(artifactDir, "cases");
   if (!existsSync(source)) return [];
-  return readdirSync(source, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => {
-      const path = join(entry.parentPath ?? entry.path, entry.name);
-      return { name: relative(source, path), digest: fileDigest(path) };
-    })
-    .sort((left, right) => left.name.localeCompare(right.name));
+  if (!lstatSync(source).isDirectory()) throw new Error(`case artifact root is not a directory: ${source}`);
+  const files = [];
+  for (const entry of readdirSync(source, { recursive: true, withFileTypes: true })) {
+    if (entry.isDirectory()) continue;
+    const path = join(entry.parentPath ?? entry.path, entry.name);
+    const name = relative(source, path).replaceAll("\\", "/");
+    if (!entry.isFile()) throw new Error(`case artifact is not a regular file: ${name}`);
+    files.push({ name, path });
+  }
+  checkFileBounds(files, source, "case artifact inventory");
+  return files.map(({ name, path }) => ({ name, digest: fileDigest(path, MAX_CASE_BYTES) })).sort((left, right) => left.name.localeCompare(right.name));
 }
 
 function captureInventory(root) {
   const source = join(root, "screenshots", "ui-smoke");
   if (!existsSync(source)) return [];
-  return readdirSync(source)
-    .filter((name) => CAPTURE.test(name))
-    .sort()
-    .map((name) => ({ name, digest: fileDigest(join(source, name)) }));
+  const entries = readdirSync(source, { withFileTypes: true }).filter((entry) => CAPTURE.test(entry.name)).sort((left, right) => left.name.localeCompare(right.name));
+  const files = entries.map((entry) => {
+    if (!entry.isFile()) throw new Error(`capture artifact is not a regular file: ${entry.name}`);
+    return { name: entry.name, path: join(source, entry.name) };
+  });
+  checkFileBounds(files, source, "capture artifact inventory");
+  return files.map(({ name, path }) => ({ name, digest: fileDigest(path, MAX_CASE_BYTES) }));
 }
 
 function bundleCaptures(root, outDir, inventory) {
   if (inventory.length === 0) return;
   const target = join(outDir, "captures");
   mkdirSync(target, { recursive: true });
-  for (const { name } of inventory) cpSync(join(root, "screenshots", "ui-smoke", name), join(target, name));
+  for (const { name } of inventory) cpSync(join(root, "screenshots", "ui-smoke", name), join(target, name), { dereference: false, force: false, errorOnExist: true });
 }
 
 /** Events live in their own digested artifact so a receipt stays small. */
 function writeEventInventory(outDir, laneId, events) {
   const file = `events-${laneId}.jsonl`;
-  const lines = events.map((event) => sanitize(JSON.stringify(event)));
+  const bounded = boundedEvents(events);
+  const persistedEvents = bounded.overflow ? [] : bounded.events;
+  const lines = persistedEvents.map((event) => JSON.stringify(event));
   writeFileSync(join(outDir, file), `${lines.join("\n")}\n`);
-  return { file, count: events.length, digest: digestOf(events) };
+  return { file, count: persistedEvents.length, digest: digestOf(persistedEvents) };
 }
 
 async function runGate({ root, gate, artifactDir, testEvents }) {
@@ -147,9 +189,7 @@ async function runGate({ root, gate, artifactDir, testEvents }) {
   }
   const gateEvents = testEvents.slice(before);
   const observed = observedInventory(gate, gateEvents, root);
-  const inventoryFailure = observed.missing.length > 0
-    ? `Observed test events are missing planned files: ${observed.missing.join(", ")}`
-    : null;
+  const inventoryFailure = observedInventoryFailure(observed);
   const events = boundedEvents(testEvents);
   const networkViolations = readViolations(outcome.networkGuardArtifact);
   const notes = gateNotes(events, networkViolations);
@@ -170,9 +210,9 @@ async function runGate({ root, gate, artifactDir, testEvents }) {
 
 function preflightResult(root) {
   try {
-    return { passed: true, output: sanitize(preflight(root)) };
+    return { passed: true, ran: true, output: sanitize(preflight(root)) };
   } catch (error) {
-    return { passed: false, output: sanitize(error instanceof Error ? error.message : String(error)) };
+    return { passed: false, ran: true, output: sanitize(error instanceof Error ? error.message : String(error)) };
   }
 }
 
@@ -190,7 +230,14 @@ function blockedGate(gate, after) {
 async function executeLane({ root, lane, artifactDir, testEvents }) {
   const preflightState = preflightResult(root);
   const gates = [];
-  if (!preflightState.passed) return { preflight: preflightState, gates, testEvents, failure: "Worker preflight failed; assigned gates were not executed." };
+  if (!preflightState.passed) {
+    return {
+      preflight: preflightState,
+      gates: lane.gates.map((gate) => blockedGate(gate, "preflight")),
+      testEvents,
+      failure: "Worker preflight failed; assigned gates were not executed.",
+    };
+  }
   for (const [index, gate] of lane.gates.entries()) {
     const result = await runGate({ root, gate, artifactDir, testEvents });
     gates.push(result);
@@ -213,7 +260,7 @@ function evaluatedFailure({ laneRun, checkout, root, cleanAtEnd }) {
   return laneRun.failure ?? drift ?? dirty;
 }
 
-function buildReceipt({ plan, lane, checkout, toolchain, state, cases, captures, interrupted }) {
+function buildReceipt({ plan, lane, toolchain, state, cases, captures, interrupted }) {
   const success = !state.failure && !interrupted;
   return {
     version: RECEIPT_VERSION,
@@ -261,11 +308,20 @@ async function main() {
   const toolchain = toolchainState(root);
   const admitted = admissionErrors(root, plan, lane, checkout);
   const laneRun = admitted.length > 0
-    ? { preflight: preflightResult(root), gates: [], testEvents: [], failure: `Worker admission failed: ${admitted.join("; ")}` }
+    ? {
+        preflight: { passed: false, ran: false, output: `Not run after worker admission failed: ${admitted.join("; ")}`, reason: "worker admission failed" },
+        gates: lane.gates.map((gate) => blockedGate(gate, "admission")),
+        testEvents: [],
+        failure: `Worker admission failed: ${admitted.join("; ")}`,
+      }
     : await executeLane({ root, lane, artifactDir, testEvents: [] });
   const cleanAtEnd = workingTreeClean(root);
   const interrupted = finishTermination();
   const failure = evaluatedFailure({ laneRun, checkout, root, cleanAtEnd });
+  const sourceHashEnd = sourceHash(root);
+  const headShaAtEnd = git(root, ["rev-parse", "HEAD"]);
+  const sourceChangedDuringRun = sourceHashEnd !== checkout.sourceHashStart;
+  const revisionChangedDuringRun = headShaAtEnd !== checkout.sha;
   const cases = caseInventory(artifactDir);
   const captures = captureInventory(root);
   bundleCaseArtifacts(artifactDir, outDir);
@@ -277,7 +333,6 @@ async function main() {
     cases,
     captures,
     interrupted,
-    checkout,
     state: {
       preflight: laneRun.preflight,
       gates: laneRun.gates,
@@ -287,9 +342,12 @@ async function main() {
         sha: checkout.sha,
         parents: checkout.parents,
         sourceHashStart: checkout.sourceHashStart,
-        sourceHashEnd: sourceHash(root),
+        sourceHashEnd,
+        sourceChangedDuringRun,
         workingTreeCleanAtStart: checkout.workingTreeCleanAtStart,
         workingTreeCleanAtEnd: cleanAtEnd,
+        headShaAtEnd,
+        revisionChangedDuringRun,
       },
     },
   });

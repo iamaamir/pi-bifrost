@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -19,6 +19,7 @@ import {
   stableStringify,
   validateReceipt,
 } from "../scripts/verification-plan.mjs";
+import { sanitizeJsonEvent } from "../scripts/acceptance.mjs";
 import { REQUIRED_GATES, sourceHash } from "../scripts/verify-release.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -100,6 +101,9 @@ function receiptFor(plan, laneId, identity = {}) {
       parents: plan.scope === "merge" ? [plan.baseSha, plan.headSha] : [plan.baseSha],
       sourceHashStart: identity.sourceHash ?? SOURCE_HASH,
       sourceHashEnd: identity.sourceHash ?? SOURCE_HASH,
+      sourceChangedDuringRun: false,
+      revisionChangedDuringRun: false,
+      headShaAtEnd: plan.eventSha,
       workingTreeCleanAtStart: true,
       workingTreeCleanAtEnd: true,
     },
@@ -141,6 +145,21 @@ test("integration discovery is stable and every discovered file lands in exactly
   assert.deepEqual([...flattened].sort(), discovered);
   assert.ok(shards.every((shard) => shard.files.length > 0), "a shard must not be empty");
   assert.deepEqual(partitionIntegrationFiles(discovered), shards, "the partition is deterministic");
+});
+
+test("canonical discovery includes recursive non-hidden tests and excludes hidden or helper files", () => {
+  const temporary = mkdtempSync(join(tmpdir(), "bifrost-recursive-discovery-"));
+  try {
+    spawnSync("git", ["init", "-q"], { cwd: temporary });
+    mkdirSync(join(temporary, "tests", "integration", "nested"), { recursive: true });
+    mkdirSync(join(temporary, "tests", "integration", ".hidden"), { recursive: true });
+    writeFileSync(join(temporary, "tests", "integration", "a.test.mjs"), "");
+    writeFileSync(join(temporary, "tests", "integration", "nested", "b.test.mjs"), "");
+    writeFileSync(join(temporary, "tests", "integration", "nested", ".c.test.mjs"), "");
+    writeFileSync(join(temporary, "tests", "integration", ".hidden", "d.test.mjs"), "");
+    writeFileSync(join(temporary, "tests", "integration", "nested", "helper.mjs"), "");
+    assert.deepEqual(discoverIntegrationFiles(temporary), ["tests/integration/a.test.mjs", "tests/integration/nested/b.test.mjs"]);
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
 });
 
 test("the plan binds event identity, gate authority and a stable digest", () => {
@@ -242,11 +261,56 @@ test("receipts must bind the exact script, observed files and collector fingerpr
   assert.match(otherLock.errors.join("; "), /lockfile does not match the collector checkout/u);
 });
 
+test("receipts match independently observed checkout revision, parents and event identity", () => {
+  const plan = headPlan();
+  const receipts = receiptsFor(plan);
+  const matchingParents = ["d".repeat(40), "e".repeat(40)];
+  for (const entry of receipts) entry.receipt.checkout.parents = [...matchingParents];
+  const observed = {
+    checkoutSha: plan.eventSha,
+    parents: matchingParents,
+    sourceHash: SOURCE_HASH,
+    lockfile: LOCKFILE,
+    node: process.version,
+  };
+  const run = (patch) => collectScope({ plan, receipts, outcomes: { [plan.job]: "success" }, observed: { ...observed, ...patch } }).errors.join("; ");
+  assert.equal(run({}), "");
+  assert.match(run({ checkoutSha: B }), /actual checkout revision/u);
+  assert.match(run({ checkoutSha: plan.eventSha, parents: [B] }), /actual checkout parents/u);
+});
+
 test("merge receipts must prove both parent commits", () => {
   const plan = mergePlan();
   const receipts = tamperLane(receiptsFor(plan), "core", (receipt) => { receipt.checkout.parents = [B]; });
   const { errors } = collect(plan, receipts);
   assert.match(errors.join("; "), /parents do not match/u);
+});
+
+test("malformed nested gate diagnostics retain rejected output without aborting or promotion", () => {
+  const dir = mkdtempSync(join(tmpdir(), "bifrost-malformed-nested-"));
+  const outRel = join("screenshots", "verification", `malformed-nested-${process.pid}-${Date.now()}`);
+  const outAbs = join(root, outRel);
+  const laneDir = join(dir, "head-receipt-core");
+  mkdirSync(laneDir, { recursive: true });
+  const checkoutSha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+  writeFileSync(join(laneDir, "events-core.jsonl"), "");
+  writeFileSync(join(laneDir, "receipt-core.json"), JSON.stringify({
+    version: 1, kind: RECEIPT_KIND, lane: "core", checkout: {}, producer: {}, preflight: {}, toolchain: {},
+    gates: [{ id: {}, script: {}, reason: {}, log: {}, files: {}, observedFiles: {}, blocked: {}, networkViolations: "Cookie: session=secret\ncredential-like diagnostic" }],
+    events: { file: "events-core.jsonl", count: 0, digest: digestOf([]) }, cases: [], captures: [],
+  }));
+  try {
+    const result = spawnSync(process.execPath, [join(root, "scripts", "verification-collect.mjs"), "--scope", "head", "--receipts", dir, "--out", outRel], {
+      cwd: root, encoding: "utf8", env: { ...process.env, GITHUB_REPOSITORY: "iamaamir/pi-bifrost", GITHUB_RUN_ID: "4242", GITHUB_RUN_ATTEMPT: "2", GITHUB_EVENT_NAME: "pull_request", BIFROST_GATE_EVENT_SHA: checkoutSha, BIFROST_GATE_HEAD_SHA: checkoutSha, BIFROST_GATE_BASE_SHA: B },
+    });
+    assert.equal(result.status, 1, `rejected result expected, got ${result.status}: ${result.stderr}`);
+    const retained = readFileSync(join(outAbs, "result.json"), "utf8");
+    assert.ok(!retained.includes("[object Object]"), JSON.parse(retained).error);
+    const diagnostic = readFileSync(join(outAbs, "gates", "unknown", "network-violations.log"), "utf8");
+    assert.ok(!diagnostic.includes("session=secret"));
+    assert.ok(diagnostic.includes("[REDACTED]"));
+    assert.equal(existsSync(join(outAbs, "cases")) ? readdirSync(join(outAbs, "cases")).length : 0, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(outAbs, { recursive: true, force: true }); }
 });
 
 test("corrupt receipt structure is rejected instead of trusted", () => {
@@ -268,6 +332,8 @@ test("an unplanned integration file in the tree cannot be silently skipped", () 
 
 test("the collector CLI fails closed without receipts and accepts a complete scope", () => {
   const empty = mkdtempSync(join(tmpdir(), "bifrost-collect-empty-"));
+  const checkoutSha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+  const checkoutParents = spawnSync("git", ["show", "-s", "--format=%P", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim().split(" ").filter(Boolean);
   const dir = mkdtempSync(join(tmpdir(), "bifrost-collect-"));
   const outRel = join("screenshots", "verification", `test-${process.pid}-${Date.now()}`);
   const outAbs = join(root, outRel);
@@ -277,9 +343,9 @@ test("the collector CLI fails closed without receipts and accepts a complete sco
     GITHUB_RUN_ID: "4242",
     GITHUB_RUN_ATTEMPT: "2",
     GITHUB_EVENT_NAME: "pull_request",
-    BIFROST_GATE_EVENT_SHA: A,
+    BIFROST_GATE_EVENT_SHA: checkoutSha,
     BIFROST_GATE_BASE_SHA: B,
-    BIFROST_GATE_HEAD_SHA: A,
+    BIFROST_GATE_HEAD_SHA: checkoutSha,
   };
   const run = (receipts) => spawnSync(process.execPath, [
     join(root, "scripts", "verification-collect.mjs"),
@@ -300,7 +366,7 @@ test("the collector CLI fails closed without receipts and accepts a complete sco
       lockfile: createHash("sha256").update(readFileSync(join(root, "package-lock.json"))).digest("hex"),
       node: process.version,
     };
-    const laneReceipts = receiptsFor(plan, identity);
+    const laneReceipts = receiptsFor(plan, identity).map((entry) => ({ ...entry, receipt: { ...entry.receipt, checkout: { ...entry.receipt.checkout, parents: checkoutParents } } }));
     const caseBody = "{}\n";
     const caseDigest = createHash("sha256").update(caseBody).digest("hex");
     for (const { receipt, lane } of laneReceipts) {
@@ -363,6 +429,27 @@ test("distributed verification is wired into the required workflow topology", ()
   assert.doesNotMatch(workflow, /npm run acceptance:deterministic -- --proposed-merge\s*$/mu);
   assert.match(workflow, /runs-on: ubuntu-latest\n {4}timeout-minutes: 45\n(?: {4}#.*\n)? {4}env:\n {6}BIFROST_UI_SHARDS: "6"\n {4}strategy:\n {6}fail-fast: false/u,
     "gate workers keep #507's six-shard UI fan-out");
+});
+
+test("event sanitization preserves valid JSON, identity fields, matching digests and failed cases", () => {
+  const secret = "credential-value-that-must-not-escape";
+  const event = {
+    type: "test:complete",
+    name: "keeps event identity",
+    file: "tests/integration/failed.test.mjs",
+    passed: false,
+    durationMs: 1,
+    failure: { message: `Authorization: ${secret}`, stack: `Cookie: session=${secret}`, cause: { message: `x-api-key=${secret}` } },
+  };
+  const normalized = sanitizeJsonEvent(event);
+  const serialized = JSON.stringify(normalized) + "\n";
+  const parsed = serialized.trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(parsed[0].name, event.name);
+  assert.equal(parsed[0].file, event.file);
+  assert.equal(parsed[0].passed, false);
+  assert.ok(!serialized.includes(secret));
+  assert.equal(digestOf(parsed), digestOf([normalized]));
+  assert.equal(parsed[0].failure.message, "Authorization: [REDACTED]");
 });
 
 function tamperLane(receipts, laneId, mutate) {
