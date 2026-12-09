@@ -45,6 +45,16 @@ async function assertCurrent({ api, repo, initialRun, prNumber }) {
   return { run, pr };
 }
 
+function staticAnalysisResult(conclusions) {
+  // Order-independent reduction: a known failure outranks cancellation,
+  // which outranks ambiguity. Success is inferred only when every known
+  // child succeeded; skipped/neutral/unknown inventory proves nothing.
+  if (conclusions.includes("failure")) return "failure";
+  if (conclusions.includes("cancelled")) return "cancelled";
+  if (conclusions.length > 0 && conclusions.every((conclusion) => conclusion === "success")) return "success";
+  return undefined;
+}
+
 export function admissionResultsFromJobs(jobs) {
   if (!Array.isArray(jobs)) return undefined;
   const complexity = jobs.find((job) => job?.name === "complexity")?.conclusion;
@@ -52,9 +62,7 @@ export function admissionResultsFromJobs(jobs) {
     .filter((job) => typeof job?.name === "string" && job.name.startsWith("static-analysis /"))
     .map((job) => job.conclusion)
     .filter((conclusion) => typeof conclusion === "string" && conclusion.length > 0);
-  const staticAnalysis = staticConclusions.length
-    ? (staticConclusions.every((conclusion) => conclusion === "success") ? "success" : staticConclusions.find((conclusion) => conclusion !== "success"))
-    : undefined;
+  const staticAnalysis = staticAnalysisResult(staticConclusions);
   const results = {};
   if (typeof complexity === "string" && complexity) results.complexity = complexity;
   if (typeof staticAnalysis === "string" && staticAnalysis) results.staticAnalysis = staticAnalysis;
@@ -185,8 +193,14 @@ export function createGitHubApi({ token, apiBase = process.env.GITHUB_API_URL ??
   return {
     getRun: (repo, id) => getJson(`/repos/${repoPath(repo)}/actions/runs/${id}`),
     async listJobs(repo, runId, attempt) {
-      const result = await getJson(`/repos/${repoPath(repo)}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`);
-      return result.jobs ?? [];
+      const jobs = [];
+      for (let page = 1; page <= 10; page += 1) {
+        const result = await getJson(`/repos/${repoPath(repo)}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`);
+        const rows = result.jobs ?? [];
+        jobs.push(...rows);
+        if (rows.length < 100 || jobs.length >= (result.total_count ?? jobs.length)) return jobs;
+      }
+      throw new Error("GitHub job listing exceeded its pagination bound.");
     },
     getPullRequest: (repo, number) => getJson(`/repos/${repoPath(repo)}/pulls/${number}`),
     async listWorkflowRuns(repo, workflowId, sha) {

@@ -63,7 +63,7 @@ describe("CI report", () => {
       admissionResults: { complexity: "success", staticAnalysis: "success" },
     });
     assert.equal(rendered.counts.blocked, 0);
-    assert.equal(rendered.counts.missing, 0);
+    assert.equal(rendered.counts.missing, 7);
     assert.match(rendered.markdown, /Unit tests \| ⬜ MISSING/u);
   });
 

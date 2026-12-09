@@ -279,8 +279,13 @@ function admissionBlockedReason(context) {
 }
 
 function effectiveCases(evidence, context) {
-  const reason = admissionBlockedReason(context);
-  if (!reason) return evidence.cases;
+  const blockedReason = admissionBlockedReason(context);
+  // Pending reports stay unsynthesized; completed absent gates are BLOCKED
+  // only with an admission explanation, otherwise honestly MISSING.
+  const synthesis = blockedReason
+    ? { status: "blocked", detail: blockedReason }
+    : context?.conclusion === "in_progress" ? null : { status: "missing", detail: "No evidence recorded for this gate." };
+  if (!synthesis) return evidence.cases;
   const present = new Set(evidence.cases.map((item) => item.id));
   const synthetic = REQUIRED_GATES
     .filter((id) => !present.has(`gate:${id}`))
@@ -289,7 +294,7 @@ function effectiveCases(evidence, context) {
       id: `gate:${id}`,
       requirements: ["R16"],
       boundary: id === "preflight" ? "installed-tool-preflight" : "release-verification-gate",
-      status: "blocked",
+      status: synthesis.status,
       required: true,
       startedAt: null,
       endedAt: null,
@@ -297,7 +302,7 @@ function effectiveCases(evidence, context) {
       attempts: [],
       exclusions: [],
       artifacts: [],
-      detail: reason,
+      detail: synthesis.detail,
     }));
   return [...evidence.cases, ...synthetic];
 }
