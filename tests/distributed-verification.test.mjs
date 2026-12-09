@@ -296,7 +296,7 @@ test("malformed nested gate diagnostics retain rejected output without aborting 
   const checkoutSha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
   writeFileSync(join(laneDir, "events-core.jsonl"), "");
   writeFileSync(join(laneDir, "receipt-core.json"), JSON.stringify({
-    version: 1, kind: RECEIPT_KIND, lane: "core", checkout: {}, producer: {}, preflight: {}, toolchain: {},
+    version: 1, kind: RECEIPT_KIND, lane: "core", checkout: {}, producer: { outcome: {} }, preflight: { ran: false, passed: false, reason: {}, output: {} }, toolchain: {},
     gates: [{ id: {}, script: {}, reason: {}, log: {}, files: {}, observedFiles: {}, blocked: {}, networkViolations: "Cookie: session=secret\ncredential-like diagnostic" }],
     events: { file: "events-core.jsonl", count: 0, digest: digestOf([]) }, cases: [], captures: [],
   }));
@@ -307,6 +307,10 @@ test("malformed nested gate diagnostics retain rejected output without aborting 
     assert.equal(result.status, 1, `rejected result expected, got ${result.status}: ${result.stderr}`);
     const retained = readFileSync(join(outAbs, "result.json"), "utf8");
     assert.ok(!retained.includes("[object Object]"), JSON.parse(retained).error);
+    for (const logFile of readdirSync(join(outAbs, "gates"), { recursive: true }).filter((name) => name.endsWith(".log"))) {
+      const text = readFileSync(join(outAbs, "gates", logFile), "utf8");
+      assert.ok(!text.includes("[object Object]"), `${logFile}: ${text.slice(0, 200)}`);
+    }
     const diagnostic = readFileSync(join(outAbs, "gates", "unknown", "network-violations.log"), "utf8");
     assert.ok(!diagnostic.includes("session=secret"));
     assert.ok(diagnostic.includes("[REDACTED]"));
