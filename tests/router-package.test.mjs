@@ -583,7 +583,10 @@ describe("packed experimental router consumer", () => {
         process.env = new Proxy(process.env, { get(target, key) { if (key === "BIFROST_PROBE_NODE") reads++; return Reflect.get(target, key); } });
         childProcess.spawnSync = () => { spawns++; throw new Error("SDK invoked verifier"); };
         syncBuiltinESMExports();
-        const { createRouter } = await import("pi-bifrost/router");
+        const sdk = await import("pi-bifrost/router");
+        assert.deepEqual(Object.keys(sdk), ["createRouter"], "the SDK must not expose the host compilation seam");
+        const { createRouter } = sdk;
+        assert.equal((await import("pi-bifrost/dist/router/router.js")).createRouter, createRouter, "legacy SDK path must resolve the same facade");
         const model = { provider: "fixture", id: "large", cost: { input: 1, output: 1 }, contextWindow: 32000 };
         const small = { ...model, id: "small" };
         const input = {
