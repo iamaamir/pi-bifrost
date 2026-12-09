@@ -43,6 +43,11 @@ function recomputeExpectedPlan(scope, checkoutRoot, sha) {
     BIFROST_GATE_EVENT_SHA: scope === "merge" ? sha : (process.env.BIFROST_GATE_HEAD_SHA ?? sha),
     BIFROST_GATE_HEAD_SHA: scope === "merge" ? (process.env.BIFROST_GATE_HEAD_SHA ?? sha) : sha,
   };
+  if (scope === "merge") {
+    // Bind the recomputation to the base tip inside the immutable merge
+    // commit, not the payload base which can go stale mid-run.
+    try { env.BIFROST_GATE_BASE_SHA = git(checkoutRoot, ["rev-parse", "HEAD^1"]); } catch { /* keep payload base; plan errors will surface */ }
+  }
   try { return { plan: planFromEnvironment({ scope, root: checkoutRoot, env }), error: null }; }
   catch (error) { return { plan: null, error: error instanceof Error ? error.message : String(error) }; }
 }
@@ -179,7 +184,9 @@ function proposedMergeErrors(manifest, identity, checkoutRoot) {
   const proposed = manifest.proposedMerge && typeof manifest.proposedMerge === "object" ? manifest.proposedMerge : {};
   const proposedParents = Array.isArray(proposed.parents) ? proposed.parents : [];
   const actualParents = checkoutParents(checkoutRoot);
-  const baseSha = process.env.BIFROST_GATE_BASE_SHA ?? process.env.BIFROST_PROPOSED_BASE_SHA;
+  // The merge commit's first parent is the base tip GitHub actually used;
+  // the payload base can go stale when the base branch moves mid-run.
+  const baseSha = actualParents?.[0] ?? process.env.BIFROST_GATE_BASE_SHA ?? process.env.BIFROST_PROPOSED_BASE_SHA;
   const headSha = process.env.BIFROST_GATE_HEAD_SHA ?? process.env.BIFROST_PROPOSED_HEAD_SHA;
   const errors = failedChecks([
     [proposed.status === "passed", "proposed merge qualification did not pass"],
