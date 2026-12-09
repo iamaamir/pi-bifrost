@@ -72,8 +72,16 @@ test("pins every external action reference to a full commit SHA", () => {
 
 test("full-tree SARIF uploads keep secret redaction and distinct categories", () => {
   const source = workflows.find((workflow) => workflow.name === "security-audit.yml").source;
-  const gitleaks = /name: Render Gitleaks findings as SARIF[\s\S]*?(?=\n      - name:)/u.exec(source)?.[0] ?? "";
-  assert.match(gitleaks, /--redact/u, "a SARIF upload must not carry unredacted secret material");
+  // The vendor action runs `gitleaks detect --redact` itself (#329), so the
+  // redaction guarantee is guarded here by its pin and inputs: the pinned
+  // full-history scan must use this repo's tool version and config, and
+  // must not also upload a job artifact with the same SARIF.
+  const scan = stepBlocks(source).find((block) => block.some((line) => /uses:\s*gitleaks\/gitleaks-action@[a-f0-9]{40}\b/u.test(line)));
+  assert.ok(scan, "security-audit must run the pinned official gitleaks-action");
+  const scanText = scan.join("\n");
+  assert.match(scanText, /GITLEAKS_VERSION:\s*"8\.30\.1"/, "the action must keep the pinned tool version, not its 8.24.3 default");
+  assert.match(scanText, /GITLEAKS_CONFIG:.*\.gitleaks\.toml/, "the scan must use the repository config");
+  assert.match(scanText, /GITLEAKS_ENABLE_UPLOAD_ARTIFACT:\s*"false"/, "the action must not upload a duplicate SARIF artifact");
   const uploads = stepBlocks(source).filter((block) => block.some((line) => /uses:\s*github\/codeql-action\/upload-sarif@/u.test(line)));
   assert.equal(uploads.length, 2);
   assert.deepEqual(uploads.map((block) => /category:\s*(\S+)/u.exec(block.join("\n"))?.[1]), ["gitleaks", "semgrep"]);
@@ -328,7 +336,7 @@ test("Renovate pins action digests and requires approval for major upgrades", ()
 test("the dispatch-only security audit runs history secrets, full SAST, dependencies, and workflow audits", () => {
   const workflow = readFileSync(join(workflowDirectory, "security-audit.yml"), "utf8");
   assert.doesNotMatch(workflow, /schedule:/);
-  assert.match(workflow, /check:secrets:history/);
+  assert.match(workflow, /gitleaks\/gitleaks-action@[a-f0-9]{40}/);
   assert.match(workflow, /semgrep scan --config semgrep\//);
   assert.match(workflow, /osv-scanner-reusable\.yml@[a-f0-9]{40}/);
   assert.match(workflow, /zizmor --format plain/);
