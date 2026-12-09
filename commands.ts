@@ -203,8 +203,6 @@ import { projectProviderRefreshEvidence, waitForRegistryRefresh } from "./regist
 import { REGISTRY_REFRESH_TTL_MS } from "./ux-status.ts";
 import { isBifrostAuto, isVirtualModel } from "./virtual-model.ts";
 import { hasExplicitExtensionRoutingFile, hasUserBootstrapFiles } from "./auto-setup.ts";
-import { getCostReportData } from "./cost-report.ts";
-import { formatCostText, showCostView } from "./ui/cost-view.ts";
 import { showInspectView } from "./ui/inspect-view.ts";
 import { dimoutRuleLine } from "./ui/dimout-diagnostics.ts";
 
@@ -245,6 +243,7 @@ import { displayPath, formatDiagnosticTimestamp } from "./ui/format.ts";
 import { handleModeOff, handleModeOn, handleModePin, handleModeUnpin } from "./modules/pi/commands/session.ts";
 import { handleCacheClear, handleCacheStats } from "./modules/pi/commands/cache.ts";
 import { handleProviders } from "./modules/pi/commands/providers.ts";
+import { handleCost } from "./modules/pi/commands/cost.ts";
 
 function installConfigIfTierPoliciesValid(
   state: BifrostState,
@@ -4091,12 +4090,7 @@ export function createCommandRouter(
   state: BifrostState,
 ): (args: string, ctx: ExtensionContext) => Promise<void> {
   const routes: CommandEntry[] = [
-    exact("cost", async (_, ctx) => {
-      const entries = ctx.sessionManager.getEntries();
-      const data = getCostReportData(ctx.sessionManager.getBranch(), entries);
-      if (!(await showCostView(ctx, data)))
-        await uiResult(ctx, "Session usage", formatCostText(data));
-    }),
+    exact("cost", (_args, ctx) => handleCost(ctx)),
     exact("on", (_args, ctx) => handleModeOn(ctx, state)),
     exact("off", (_args, ctx) => handleModeOff(ctx, state)),
     exact("pin", (_args, ctx) => handleModePin(ctx, state)),
