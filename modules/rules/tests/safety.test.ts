@@ -42,6 +42,8 @@ function sequenceProbe(directory: string, first: string[], later: string[]): { p
   const payload = (lines: string[]): string => (lines.length === 0 ? "" : `${lines.join("\n")}\n`);
   const script = `#!${process.execPath}
 const { readFileSync, writeFileSync } = require("node:fs");
+// Consume the request before emitting verdicts, as the real verifier does.
+readFileSync(0, "utf8");
 const counter = ${JSON.stringify(counter)};
 let calls = 0;
 try { calls = Number(readFileSync(counter, "utf8")); } catch {}
@@ -249,6 +251,7 @@ describe("rule safety verification", () => {
       try {
         const probe = join(directory, "hung-node");
         writeFileSync(probe, `#!${process.execPath}
+require("node:fs").readFileSync(0, "utf8");
 setTimeout(() => {}, 5000);
 `, { mode: 0o755 });
         const messages: string[] = [];
@@ -406,6 +409,7 @@ process.stdout.write("0" + String.fromCharCode(10));
         // Use a shell fixture so Node startup under coverage cannot consume
         // the production probe timeout before the later verdict is emitted.
         const script = `#!/bin/sh
+cat >/dev/null
 if [ -f "$0.calls" ]; then
   printf "2" > "$0.calls"
   printf "0\\n"
@@ -450,7 +454,7 @@ fi
       const directory = mkdtempSync(join(tmpdir(), "bifrost-incomplete-verdict-"));
       try {
         const probe = join(directory, "probe");
-        writeFileSync(probe, '#!/bin/sh\nprintf "0\\n0"\n', { mode: 0o755 });
+        writeFileSync(probe, '#!/bin/sh\ncat >/dev/null\nprintf "0\\n0"\n', { mode: 0o755 });
         withEnv({ BIFROST_PROBE_NODE: probe }, () => {
           assert.deepEqual([...verifyRulePatterns(["first", "second"])], ["first"]);
         });
@@ -461,7 +465,7 @@ fi
       const directory = mkdtempSync(join(tmpdir(), "bifrost-budget-"));
       try {
         const probe = join(directory, "probe");
-        writeFileSync(probe, '#!/bin/sh\nprintf "1" >> "$0.calls"\nexec sleep 30\n', { mode: 0o755 });
+        writeFileSync(probe, '#!/bin/sh\ncat >/dev/null\nprintf "1" >> "$0.calls"\nexec sleep 30\n', { mode: 0o755 });
         const patterns = Array.from({ length: 256 }, (_, index) => freshPattern(`budget-${index}`));
         const started = performance.now();
         const moduleUrl = new URL("../safety.ts", import.meta.url).href;
