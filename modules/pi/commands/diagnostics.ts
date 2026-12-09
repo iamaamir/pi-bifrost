@@ -4,14 +4,12 @@ import {
   inspectDiagnostics,
   safeInteractiveDiagnosticPath,
   validateDiagnostics,
+  type AffinityInspectEvidence,
   type BifrostDiagnostic,
+  type EconomicInspectEvidence,
   type InspectReport,
+  type ReliabilityV2InspectEvidence,
   type ValidateDiagnosticsReport,
-} from "../../../diagnostics.ts";
-import type {
-  AffinityInspectEvidence,
-  EconomicInspectEvidence,
-  ReliabilityV2InspectEvidence,
 } from "../../../diagnostics.ts";
 import { inspectDimoutFields } from "../../../modules/dimout/diagnostics.ts";
 import type { DimoutPolicy } from "../../dimout/configuration.ts";
@@ -502,13 +500,13 @@ function buildDiagnosticsReport(
           effectiveClassifierBackend: state.effectiveClassifierBackend(state.config, ctx).backend,
           ...classifierFields,
         }),
-          economics: inspectEconomicEvidence(state),
-          ...(affinityEvidence ? { affinity: affinityEvidence } : {}),
-          ...(v2Evidence ? { reliabilityV2: v2Evidence } : {}),
-          modelPoolSource: state.bootstrapModelsInMemory
-            ? "session_catalog_in_memory" as const
-            : "configured" as const,
-        };
+        economics: inspectEconomicEvidence(state),
+        ...(affinityEvidence ? { affinity: affinityEvidence } : {}),
+        ...(v2Evidence ? { reliabilityV2: v2Evidence } : {}),
+        modelPoolSource: state.bootstrapModelsInMemory
+          ? "session_catalog_in_memory" as const
+          : "configured" as const,
+      };
 }
 
 export async function handleDiagnosticsCommand(
