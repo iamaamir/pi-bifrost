@@ -217,7 +217,7 @@ export function verifyRulePatterns(patterns: readonly string[]): ReadonlySet<str
     // A verdict is complete only after the child writes its newline.
     lines.pop();
     let completed = 0;
-    for (const line of lines.filter(Boolean)) {
+    for (const line of lines) {
       if (completed >= batch.length || (line !== "0" && line !== "1")) break;
       const pattern = pending[completed++]!;
       if (line === "1") reject(pattern);

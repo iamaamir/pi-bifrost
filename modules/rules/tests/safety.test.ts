@@ -433,7 +433,7 @@ fi
     it("keeps the decoded prefix of a malformed verdict stream", () => {
       const directory = mkdtempSync(join(tmpdir(), "bifrost-malformed-prefix-"));
       try {
-        const { probe, calls } = sequenceProbe(directory, ["0", "not-a-verdict"], ["0", "0"]);
+        const { probe, calls } = sequenceProbe(directory, ["0", "", "0"], ["0", "0"]);
         const patterns = Array.from({ length: 34 }, (_, index) => freshPattern(`prefix-${index}`));
         let compiled: ReturnType<typeof compileRules> = [];
         withEnv({ BIFROST_PROBE_NODE: probe }, () => {
