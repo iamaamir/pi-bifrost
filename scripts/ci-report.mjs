@@ -186,6 +186,13 @@ function elapsedMs(evidence) {
   return Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : null;
 }
 
+function missingGatesReason(missingGates, context) {
+  const blockedReason = admissionBlockedReason(context);
+  return blockedReason
+    ? `Required gates were ${blockedReason}: ${missingGates.join(", ")}.`
+    : `Required gates are missing: ${missingGates.join(", ")}.`;
+}
+
 function determineConfidence(data, context, counts) {
   const evidence = data.evidence;
   if (context.conclusion === "in_progress") return { state: "INCOMPLETE", reasons: ["Workflow is still in progress; final acceptance evidence is pending."] };
@@ -217,7 +224,7 @@ function determineConfidence(data, context, counts) {
   });
   if (missingGates.length || badGates.length) {
     const reasons = [];
-    if (missingGates.length) reasons.push(`Required gates are missing: ${missingGates.join(", ")}.`);
+    if (missingGates.length) reasons.push(missingGatesReason(missingGates, context));
     if (badGates.length) reasons.push(`Required gates did not pass: ${badGates.join(", ")}.`);
     return { state: "BLOCKED", reasons };
   }
@@ -260,6 +267,41 @@ function resolveCrapHistory(context) {
   return [];
 }
 
+function admissionBlockedReason(context) {
+  const results = context?.admissionResults;
+  if (!results || typeof results !== "object" || Array.isArray(results)) return null;
+  const phrases = [];
+  for (const [key, label] of [["complexity", "complexity"], ["staticAnalysis", "static analysis"]]) {
+    const result = results[key];
+    if (result === "failure" || result === "cancelled") phrases.push(`${label} ${result}`);
+  }
+  return phrases.length ? `not run after ${phrases.join(" and ")}` : null;
+}
+
+function effectiveCases(evidence, context) {
+  const reason = admissionBlockedReason(context);
+  if (!reason) return evidence.cases;
+  const present = new Set(evidence.cases.map((item) => item.id));
+  const synthetic = REQUIRED_GATES
+    .filter((id) => !present.has(`gate:${id}`))
+    .map((id, index) => ({
+      order: 1000 + index,
+      id: `gate:${id}`,
+      requirements: ["R16"],
+      boundary: id === "preflight" ? "installed-tool-preflight" : "release-verification-gate",
+      status: "blocked",
+      required: true,
+      startedAt: null,
+      endedAt: null,
+      durationMs: null,
+      attempts: [],
+      exclusions: [],
+      artifacts: [],
+      detail: reason,
+    }));
+  return [...evidence.cases, ...synthetic];
+}
+
 export function renderCiReport(inputData, context = {}) {
   context ??= {};
   let data;
@@ -271,7 +313,8 @@ export function renderCiReport(inputData, context = {}) {
     data = makeReportData({ schemaVersion: 1, cases: [] });
   }
   const evidence = data.evidence;
-  const counts = countStatuses(evidence.cases);
+  const renderedCases = effectiveCases(evidence, context);
+  const counts = countStatuses(renderedCases);
   const confidence = determineConfidence(data, context, counts);
   const runUrl = trustedRunUrl(context);
   const sha = /^[a-f\d]{7,64}$/i.test(String(context.sha ?? "")) ? context.sha : "unknown";
@@ -279,9 +322,9 @@ export function renderCiReport(inputData, context = {}) {
   const attempt = /^\d{1,10}$/.test(String(context.attempt ?? "")) ? String(context.attempt) : "unknown";
   const duration = elapsedMs(evidence);
   const durationText = duration === null ? "unknown" : `${(duration / 1000).toFixed(1)} s`;
-  const gates = REQUIRED_GATES.map((id) => caseStatusMap(evidence.cases).get(`gate:${id}`));
-  const issues = issueRows(evidence.cases);
-  const deferred = evidence.cases.filter((item) => item.status === "deferred");
+  const gates = REQUIRED_GATES.map((id) => caseStatusMap(renderedCases).get(`gate:${id}`));
+  const issues = issueRows(renderedCases);
+  const deferred = renderedCases.filter((item) => item.status === "deferred");
 
   const crapRecords = resolveCrapHistory(context);
   let crapSection;

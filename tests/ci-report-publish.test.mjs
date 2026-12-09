@@ -233,6 +233,21 @@ test("creates a low-confidence incomplete report when report data is missing", a
   assert.match(value.calls.create[0].body, /INCOMPLETE|MISSING/);
 });
 
+test("renders admission-blocked gates as BLOCKED with reasons when evidence is absent", async () => {
+  const value = fixture({ conclusion: "failure" });
+  value.api.listJobs = async () => [
+    { name: "complexity", conclusion: "failure" },
+    { name: "static-analysis / workflow-lint", conclusion: "success" },
+    { name: "static-analysis / architecture-and-structure", conclusion: "failure" },
+  ];
+  const result = await publishWorkflowRun({ ...value, serverUrl: "https://github.com", artifactError: "The named report artifact is missing." });
+  assert.equal(result.status, "published");
+  const body = value.calls.create[0].body;
+  assert.match(body, /Unit tests \| 🟨 BLOCKED/u);
+  assert.match(body, /not run after complexity failure and static analysis failure/u);
+  assert.doesNotMatch(body, /⬜ MISSING/u);
+});
+
 test("rejects spoofed repository association and malformed evidence", async () => {
   const wrongRepository = fixture();
   wrongRepository.event.repository.full_name = "attacker/fork";
