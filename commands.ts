@@ -243,6 +243,7 @@ import {
   uiSummary,
 } from "./modules/pi/commands/host-ops.ts";
 import { displayPath, formatDiagnosticTimestamp } from "./ui/format.ts";
+import { handleModeOff, handleModeOn, handleModePin, handleModeUnpin } from "./modules/pi/commands/session.ts";
 
 function installConfigIfTierPoliciesValid(
   state: BifrostState,
@@ -4095,38 +4096,10 @@ export function createCommandRouter(
       if (!(await showCostView(ctx, data)))
         await uiResult(ctx, "Session usage", formatCostText(data));
     }),
-    exact("on", (_, ctx) => {
-      state.onManualControl?.(ctx.sessionManager, "on");
-      state.enabled = true;
-      state.saveModeState();
-      syncBifrostModeStatus(ctx, state);
-      clearBifrostWidgets(ctx);
-      log(ctx, "Bifrost enabled");
-    }),
-    exact("off", async (_, ctx) => {
-      if (state.selectPhysicalFromVirtual && !(await state.selectPhysicalFromVirtual(ctx))) return;
-      state.onManualControl?.(ctx.sessionManager, "off");
-      state.enabled = false;
-      state.saveModeState();
-      syncBifrostModeStatus(ctx, state);
-      clearBifrostWidgets(ctx);
-      log(ctx, "Bifrost disabled");
-    }),
-    exact("pin", async (_, ctx) => {
-      if (state.selectPhysicalFromVirtual && !(await state.selectPhysicalFromVirtual(ctx))) return;
-      state.onManualControl?.(ctx.sessionManager, "pin");
-      state.pinned = true;
-      syncBifrostModeStatus(ctx, state);
-      clearBifrostWidgets(ctx);
-      log(ctx, "Bifrost pinned");
-    }),
-    exact("unpin", (_, ctx) => {
-      state.onManualControl?.(ctx.sessionManager, "unpin");
-      state.pinned = false;
-      syncBifrostModeStatus(ctx, state);
-      clearBifrostWidgets(ctx);
-      log(ctx, "Bifrost unpinned");
-    }),
+    exact("on", (_args, ctx) => handleModeOn(ctx, state)),
+    exact("off", (_args, ctx) => handleModeOff(ctx, state)),
+    exact("pin", (_args, ctx) => handleModePin(ctx, state)),
+    exact("unpin", (_args, ctx) => handleModeUnpin(ctx, state)),
     exact("reload", (_, ctx) => {
       if (!reloadBifrostConfig(state, ctx)) return;
       log(ctx, "Bifrost config reloaded");
