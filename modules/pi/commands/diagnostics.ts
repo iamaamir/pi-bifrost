@@ -271,11 +271,20 @@ function tierCandidateLines(report: InspectReport): string[] {
   return lines;
 }
 
+/**
+ * Append lines without spreading: a spread passes every line as a separate
+ * argument and throws RangeError past the engine argument limit on large
+ * reports; the loop form has no such bound.
+ */
+function pushLines(target: string[], lines: string[]): void {
+  for (const line of lines) target.push(line);
+}
+
 function economicsReportLines(report: InspectReport): string[] {
   const lines: string[] = [];
   if (report.economics) {
     lines.push(`reserve policy: ${report.economics.mode}`);
-    lines.push(...dimoutInspectLines(report.economics.dimout));
+    pushLines(lines, dimoutInspectLines(report.economics.dimout));
     for (const source of report.economics.sources) {
       const age = source.observedAgeMs === undefined ? "" : ` age=${source.observedAgeMs}ms`;
       const periods =
@@ -339,7 +348,7 @@ function reliabilityV2ReportLines(report: InspectReport): string[] {
       `reliability v2: ${reliability.status}${revision} observations=${observations} ` +
         `allowanceCooldown=${allowanceCooldown}`,
     );
-    lines.push(...reliabilityV2ScopeLines(reliability));
+    pushLines(lines, reliabilityV2ScopeLines(reliability));
   }
   return lines;
 }
@@ -390,10 +399,10 @@ function renderDiagnosticLines(
     if (report.registry.forceRegistryRefresh) {
       lines.push("Model catalog: refresh needed");
     }
-    lines.push(...tierCandidateLines(report));
-    lines.push(...economicsReportLines(report));
-    lines.push(...reliabilityV2ReportLines(report));
-    lines.push(...affinityReportLines(report));
+    pushLines(lines, tierCandidateLines(report));
+    pushLines(lines, economicsReportLines(report));
+    pushLines(lines, reliabilityV2ReportLines(report));
+    pushLines(lines, affinityReportLines(report));
   }
   if (report.diagnostics.length === 0) lines.push("diagnostics: none");
   else lines.push("diagnostics:", ...report.diagnostics.map(renderDiagnostic));
