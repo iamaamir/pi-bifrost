@@ -60,27 +60,31 @@ it("routes real AgentSession behind tested HTTP, HTTPS, TCP, and UDP outbound fe
       await runFauxFixtureChild({ child: CHILD, env: childEnv });
       assertNoViolations(violations, "faux AgentSession made a blocked outbound attempt");
     }
-    // The fault uses a private source copy and the same native Pi journey.
-    const faultRoot = join(scratch, "rule-fault");
-    cpSync(REPO_ROOT, faultRoot, { recursive: true, filter: (path) => !path.includes("/.git") && !path.includes("/node_modules") && !path.includes("/coverage") });
-    symlinkSync(join(REPO_ROOT, "node_modules"), join(faultRoot, "node_modules"));
-    const hostPath = join(faultRoot, "classification-host.ts");
-    const original = readFileSync(hostPath, "utf8");
-    const mutant = 'import { compileRule } from "./modules/rules/compiled.ts";\n' +
-      original.replace("const compiled = compileRules(deps.regexRules);", "const compiled = deps.regexRules.map(compileRule);");
-    assert.notEqual(mutant.split("\n").slice(1).join("\n"), original, "fault must bypass host verification");
-    writeFileSync(hostPath, mutant);
-    const childEnv = { ...env, BIFROST_NATIVE_FAUX_SCRATCH: join(scratch, "fault-session"), BIFROST_EXPECTED_MODEL: "physical-capable" };
-    delete childEnv.PI_SUBAGENT_CHILD;
-    delete childEnv.PI_SUBAGENT_RUN_ID;
-    writeFileSync(violations, "");
-    const result = await runOwnedNode(["--test", "--experimental-strip-types", join(faultRoot, "tests", "fixtures", "native-faux-provider-child.mjs")], { cwd: faultRoot, env: childEnv });
-    assert.notEqual(result.status, 0, "unchecked host rule must fail the native journey");
-    assert.match(result.stdout + result.stderr, /unsafe first rule must not override verified later rule/, "fault must reach the dispatch assertion");
-    assertNoViolations(violations, "fault must not use network");
+    await assertVerifierFault(scratch, env, violations);
   } finally {
     restoreCredentials();
     await new Promise((resolve) => server.close(resolve));
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+async function assertVerifierFault(scratch, env, violations) {
+  // The fault uses a private source copy and the same native Pi journey.
+  const faultRoot = join(scratch, "rule-fault");
+  cpSync(REPO_ROOT, faultRoot, { recursive: true, filter: (path) => !path.includes("/.git") && !path.includes("/node_modules") && !path.includes("/coverage") });
+  symlinkSync(join(REPO_ROOT, "node_modules"), join(faultRoot, "node_modules"));
+  const hostPath = join(faultRoot, "classification-host.ts");
+  const original = readFileSync(hostPath, "utf8");
+  const mutant = 'import { compileRule } from "./modules/rules/compiled.ts";\n' +
+    original.replace("const compiled = compileRules(deps.regexRules);", "const compiled = deps.regexRules.map(compileRule);");
+  assert.notEqual(mutant.split("\n").slice(1).join("\n"), original, "fault must bypass host verification");
+  writeFileSync(hostPath, mutant);
+  const childEnv = { ...env, BIFROST_NATIVE_FAUX_SCRATCH: join(scratch, "fault-session"), BIFROST_EXPECTED_MODEL: "physical-capable" };
+  delete childEnv.PI_SUBAGENT_CHILD;
+  delete childEnv.PI_SUBAGENT_RUN_ID;
+  writeFileSync(violations, "");
+  const result = await runOwnedNode(["--test", "--experimental-strip-types", join(faultRoot, "tests", "fixtures", "native-faux-provider-child.mjs")], { cwd: faultRoot, env: childEnv });
+  assert.notEqual(result.status, 0, "unchecked host rule must fail the native journey");
+  assert.match(result.stdout + result.stderr, /unsafe first rule must not override verified later rule/, "fault must reach the dispatch assertion");
+  assertNoViolations(violations, "fault must not use network");
+}

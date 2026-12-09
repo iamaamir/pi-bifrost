@@ -11,14 +11,26 @@ const MAX_TARGET_CHARS = 512;
 export function rulePolicyLimitIssue(rules: readonly RouteRule[]): string | undefined {
   if (rules.length > MAX_RULES) return "Rule policy exceeds 256 rules.";
   for (const rule of rules) {
-    if (typeof rule?.pattern === "string" && rule.pattern.length > MAX_PATTERN_CHARS) {
-      return "Rule policy exceeds 4096 characters per pattern.";
-    }
-    if (typeof rule?.model === "string" && rule.model.length > MAX_TARGET_CHARS) {
-      return "Rule policy exceeds 512 characters per target.";
-    }
+    const issue = ruleLengthIssue(rule);
+    if (issue) return issue;
   }
   return undefined;
+}
+
+function ruleLengthIssue(rule: RouteRule): string | undefined {
+  if (typeof rule?.pattern === "string" && rule.pattern.length > MAX_PATTERN_CHARS) {
+    return "Rule policy exceeds 4096 characters per pattern.";
+  }
+  if (typeof rule?.model === "string" && rule.model.length > MAX_TARGET_CHARS) {
+    return "Rule policy exceeds 512 characters per target.";
+  }
+  return undefined;
+}
+
+function reportInvalidRule(rule: RouteRule, err: unknown): void {
+  const pattern = typeof rule?.pattern === "string" ? rule.pattern.slice(0, 128) : "";
+  const message = err instanceof Error ? err.message.slice(0, 256) : "invalid rule";
+  console.error(`[bifrost] invalid regex "${pattern}": ${message}`);
 }
 
 /** @deprecated Production uses compileRules + classifyCompiled. Verification is per call. */
@@ -38,9 +50,7 @@ export function compileRules(rules: readonly RouteRule[]): CompiledRule[] {
     try {
       compiled.push({ ...compileRule(rule), pattern: rule.pattern });
     } catch (err) {
-      const pattern = typeof rule?.pattern === "string" ? rule.pattern.slice(0, 128) : "";
-      const message = err instanceof Error ? err.message.slice(0, 256) : "invalid rule";
-      console.error(`[bifrost] invalid regex "${pattern}": ${message}`);
+      reportInvalidRule(rule, err);
     }
   }
   const accepted = verifyRulePatterns(compiled.map((rule) => rule.pattern));

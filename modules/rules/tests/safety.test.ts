@@ -464,9 +464,15 @@ fi
         writeFileSync(probe, '#!/bin/sh\nprintf "1" >> "$0.calls"\nexec sleep 30\n', { mode: 0o755 });
         const patterns = Array.from({ length: 256 }, (_, index) => freshPattern(`budget-${index}`));
         const started = performance.now();
-        withEnv({ BIFROST_PROBE_NODE: probe }, () => {
-          assert.equal(verifyRulePatterns(patterns).size, 0);
+        const moduleUrl = new URL("../safety.ts", import.meta.url).href;
+        const script = `const { verifyRulePatterns } = await import(process.argv[1]);
+process.stdout.write(String(verifyRulePatterns(JSON.parse(process.argv[2])).size));`;
+        const result = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script, moduleUrl, JSON.stringify(patterns)], {
+          encoding: "utf8", timeout: 14_000, killSignal: "SIGKILL", env: { ...process.env, BIFROST_PROBE_NODE: probe },
         });
+        assert.equal(result.error, undefined, "aggregate verification must finish within its bound");
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stdout, "0");
         const elapsed = performance.now() - started;
         const calls = readFileSync(probe + ".calls", "utf8").length;
         assert.ok(calls > 1 && calls <= 10, `unexpected verifier calls: ${calls}`);
