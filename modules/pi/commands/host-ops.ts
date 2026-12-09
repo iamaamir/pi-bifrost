@@ -25,6 +25,17 @@ export function classifierEnablementFor(
   return state.getClassifierEnablementForSession(ctx.sessionManager, config);
 }
 
+/** One-line explanation of a saved-vs-configured classifier enablement conflict. */
+export function classifierConflictNote(
+  conflict: { readonly saved: boolean; readonly configured: boolean },
+  source: string,
+): string {
+  if (source === "session") return "explicit session-only override is active";
+  if (!conflict.configured && conflict.saved)
+    return "configured off takes precedence; /bifrost classifier on overrides only this session";
+  return "classification paused. /bifrost classifier on or off affects only this session. To resume configured behavior after restart, back up .pi/bifrost-state.json, remove only classifierEnabled, then run /bifrost reload";
+}
+
 export function log(ctx: ExtensionContext, message: string, type?: "info" | "warning" | "error") {
   if (ctx.hasUI) {
     ctx.ui.notify(message, type ?? "info");

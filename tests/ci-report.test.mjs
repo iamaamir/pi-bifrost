@@ -38,6 +38,51 @@ describe("CI report", () => {
     assert.doesNotMatch(rendered.markdown, /All PRD requirements passed|all providers|flake-free behavior/);
   });
 
+  it("marks unexecuted gates BLOCKED with the admission reason, not MISSING", () => {
+    const rendered = renderCiReport({ schemaVersion: 1, cases: [] }, {
+      ...trustedContext, conclusion: "failure",
+      admissionResults: { complexity: "failure", staticAnalysis: "failure" },
+    });
+    assert.equal(rendered.confidence.state, "BLOCKED");
+    assert.equal(rendered.counts.blocked, 7);
+    assert.equal(rendered.counts.missing, 0);
+    assert.doesNotMatch(rendered.markdown, /MISSING/u);
+    assert.match(rendered.markdown, /not run after complexity failure and static analysis failure/u);
+    assert.match(rendered.markdown, /\| Preflight \| 🟨 BLOCKED \|/u);
+    assert.match(rendered.markdown, /\| Unit tests \| 🟨 BLOCKED \|/u);
+    assert.match(rendered.markdown, /\| Typecheck \| 🟨 BLOCKED \|/u);
+    assert.match(rendered.markdown, /\| Router build \| 🟨 BLOCKED \|/u);
+    assert.match(rendered.markdown, /\| Pi integration \| 🟨 BLOCKED \|/u);
+    assert.match(rendered.markdown, /\| Pi UI \| 🟨 BLOCKED \|/u);
+    assert.match(rendered.markdown, /\| Reliability UI \| 🟨 BLOCKED \|/u);
+  });
+
+  it("keeps absent gates MISSING when no prerequisite failure explains them", () => {
+    const rendered = renderCiReport({ schemaVersion: 1, cases: [] }, {
+      ...trustedContext, conclusion: "failure",
+      admissionResults: { complexity: "success", staticAnalysis: "success" },
+    });
+    assert.equal(rendered.counts.blocked, 0);
+    assert.equal(rendered.counts.missing, 7);
+    assert.match(rendered.markdown, /Unit tests \| ⬜ MISSING/u);
+  });
+
+  it("preserves executed FAILED gates while absent gates follow admission semantics", () => {
+    const data = structuredClone(fixture);
+    const unit = data.evidence.cases.find((item) => item.id === "gate:unit");
+    data.evidence.cases = [unit];
+    unit.status = "failed";
+    const rendered = renderCiReport(data, {
+      ...trustedContext, conclusion: "failure",
+      admissionResults: { complexity: "cancelled", staticAnalysis: "success" },
+    });
+    assert.equal(rendered.counts.failed, 1);
+    assert.match(rendered.markdown, /Unit tests \| 🟥 FAIL/u);
+    assert.match(rendered.markdown, /Typecheck \| 🟨 BLOCKED/u);
+    assert.match(rendered.markdown, /not run after complexity cancelled/u);
+    assert.doesNotMatch(rendered.markdown, /⬜ MISSING/u);
+  });
+
   it("reports verified checks only when deterministic required evidence is complete and current", () => {
     const passing = structuredClone(fixture);
     passing.evidence.exitCode = 0;

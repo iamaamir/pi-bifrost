@@ -1,5 +1,4 @@
 import { parseInlineOverride } from "./inline-override.ts";
-import type { AffinityInspectEvidence, EconomicInspectEvidence, ReliabilityV2InspectEvidence } from "./diagnostics.ts";
 import {
   assertCommandRoutes,
   BIFROST_COMMAND_OPTIONS,
@@ -147,11 +146,8 @@ import {
 import {
   createProviderCooldownStore,
   createReliabilityV2Store,
-  reliabilityV2Config,
   reliabilityV2Path,
 } from "./runtime-reliability-v2.ts";
-import { projectReliabilityV2ForRouting } from "./reliability-v2-routing.ts";
-import { inspectReliabilityV2Facts } from "./reliability-v2-inspect.ts";
 import {
   classifierMetricsEnabled,
   type ClassifierMetricsState,
@@ -166,21 +162,10 @@ import {
 } from "./classifier-backends.ts";
 import { piClassificationSupported } from "./classifier-pi-native.ts";
 import { resolveTypeSafeApiKey, type TypeSafeCredentialSource } from "./typesafe-classifier.ts";
-import {
-  inspectDiagnostics,
-  safeInteractiveDiagnosticPath,
-  validateDiagnostics,
-  type BifrostDiagnostic,
-  type InspectReport,
-  type ValidateDiagnosticsReport,
-} from "./diagnostics.ts";
-import type { EconomicDiagnostic } from "./economic-signals.ts";
-import { inspectDimoutFields } from "./modules/dimout/diagnostics.ts";
-import { effectiveWindowStamp, isRuntimeEconomicSource, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
+import { isRuntimeEconomicSource, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
 import { reconcileComposedEconomics } from "./economic-composition.ts";
-import type { DimoutPolicy } from "./modules/dimout/configuration.ts";
 import type { DimoutIntent } from "./modules/dimout/projection.ts";
-import { inspectAffinityFacts, resolvePiAffinityMode } from "./affinity.ts";
+import { resolvePiAffinityMode } from "./affinity.ts";
 import {
   buildInitOwnershipReceipt,
   buildInitMembershipPlan,
@@ -203,8 +188,6 @@ import { projectProviderRefreshEvidence, waitForRegistryRefresh } from "./regist
 import { REGISTRY_REFRESH_TTL_MS } from "./ux-status.ts";
 import { isBifrostAuto, isVirtualModel } from "./virtual-model.ts";
 import { hasExplicitExtensionRoutingFile, hasUserBootstrapFiles } from "./auto-setup.ts";
-import { showInspectView } from "./ui/inspect-view.ts";
-import { dimoutRuleLine } from "./ui/dimout-diagnostics.ts";
 
 // ── Mutable state shared across commands ────────────────────
 
@@ -230,6 +213,7 @@ export {
 export { displayPath, formatDiagnosticTimestamp } from "./ui/format.ts";
 import {
   clearBifrostWidgets,
+  classifierConflictNote,
   classifierEnablementFor,
   log,
   syncBifrostModeStatus,
@@ -239,11 +223,15 @@ import {
   uiResult,
   uiSummary,
 } from "./modules/pi/commands/host-ops.ts";
-import { displayPath, formatDiagnosticTimestamp } from "./ui/format.ts";
+import { displayPath } from "./ui/format.ts";
 import { handleModeOff, handleModeOn, handleModePin, handleModeUnpin } from "./modules/pi/commands/session.ts";
 import { handleCacheClear, handleCacheStats } from "./modules/pi/commands/cache.ts";
 import { handleProviders } from "./modules/pi/commands/providers.ts";
 import { handleCost } from "./modules/pi/commands/cost.ts";
+import { handleDiagnosticsCommand } from "./modules/pi/commands/diagnostics.ts";
+// `dimoutInspectFields` was exported from here before the #525 extraction;
+// re-exported for compatibility (see modules/pi/commands/diagnostics.ts).
+export { dimoutInspectFields } from "./modules/pi/commands/diagnostics.ts";
 
 function installConfigIfTierPoliciesValid(
   state: BifrostState,
@@ -430,14 +418,6 @@ export type BifrostTierDisplay = {
 type ResolvedTierDisplay = BifrostTierDisplay & { resolution: RoutedModelResolution };
 
 
-function inspectAffinity(
-  state: BifrostState,
-  ctx: ExtensionContext,
-): AffinityInspectEvidence | undefined {
-  const surface = isBifrostAuto(ctx.model) && state.enabled && !state.pinned ? "auto" : "physical";
-  const { mode, source } = resolvePiAffinityMode(state.config.affinity?.mode, surface);
-  return inspectAffinityFacts(mode, source, mode === "off" ? undefined : state.getAffinityAnchor?.(ctx));
-}
 
 export function resolveTierDisplay(
   tier: string,
@@ -2983,15 +2963,6 @@ function formatBifrostCommandChoice(command: CommandSpec): string {
   return `/bifrost ${command.value}${hint} — ${command.description}`;
 }
 
-function parseDiagnosticJsonFlag(
-  args: string,
-  command: "validate" | "inspect",
-): boolean | undefined {
-  const rest = args.slice(command.length).trim();
-  if (!rest) return false;
-  if (rest === "--json") return true;
-  return undefined;
-}
 
 async function handleReliabilityCommand(
   args: string,
@@ -3227,115 +3198,11 @@ function readBoundedRegularSnapshot(
   }
 }
 
-function inspectReliabilityV2(state: BifrostState): ReliabilityV2InspectEvidence | undefined {
-  if (state.config.reliability?.stateVersion !== 2) return undefined;
-  const observationsEnabled = state.config.reliability.observations?.enabled === true;
-  try {
-    if (!state.reliabilityV2Store)
-      throw new ReliabilityV2StoreError("uninitialized_state", "unavailable");
-    const snapshot = state.reliabilityV2Store.readSnapshot();
-    return inspectReliabilityV2Facts(snapshot, observationsEnabled, state.config.reliability?.cooldownOnAllowanceExhausted ?? true);
-  } catch (error) {
-    const code = error instanceof ReliabilityV2StoreError ? error.code : "state_unavailable";
-    return {
-      version: 2,
-      status: "unavailable",
-      observationsEnabled,
-      cooldownOnAllowanceExhausted: state.config.reliability?.cooldownOnAllowanceExhausted ?? true,
-      reasonCode: code,
-    };
-  }
-}
 
-function dimoutInspectLines(value?: EconomicInspectEvidence["dimout"]): string[] {
-  if (!value) return [];
-  const state = value.enabled ? "enabled" : "disabled";
-  return [`Dimout: ${state} (${value.tierCount} configured tier${value.tierCount === 1 ? "" : "s"}) · ${value.mode} (${value.modeSource})`,
-    ...(value.enabled ? (value.rules ?? []).map((rule) => `  ${dimoutRuleLine(rule)}`) : [])];
-}
 
-export function dimoutInspectFields(dimout: DimoutPolicy | undefined, state: BifrostState, now: number, diagnostics: readonly EconomicDiagnostic[]): Pick<EconomicInspectEvidence, "dimout"> {
-  return inspectDimoutFields(dimout, state.economicPolicy, state.economicSnapshot, now, diagnostics);
-}
 
-function inspectEconomicEvidence(state: BifrostState, now = Date.now()): EconomicInspectEvidence {
-  if (state.economicPolicyValid === false) return { mode: "invalid", sources: [], diagnostics: [] };
-  if (!state.config.economics) return { mode: "off", sources: [], diagnostics: [] };
-  const policy = state.economicPolicy;
-  if (!policy) return { mode: "off", sources: [], diagnostics: [] };
-  const diagnostics = state.getAllowanceDiagnostics?.() ?? state.economicDiagnostics ?? [];
-  const signals = state.economicSnapshot?.signals ?? [];
-  const sources = policy.sources.map((source) => {
-    const signal = signals.find(
-      (item) => item.sourceId === source.id && item.scopeRef === source.scopeRef,
-    );
-    const freshness = !signal
-      ? ("missing" as const)
-      : now < signal.observedAt
-        ? ("future" as const)
-        : signal.expiresAt <= now
-          ? ("expired" as const)
-          : ("current" as const);
-    const periods = signal
-      ? signal.windows.map((window) => ({
-          window: window.id,
-          period: window.period.id,
-          unit: window.unit,
-          applicability:
-            now < effectiveWindowStamp(signal, window).observedAt
-              ? ("future" as const)
-              : effectiveWindowStamp(signal, window).expiresAt <= now
-                ? ("expired" as const)
-                : window.resetsAt !== undefined && window.resetsAt <= now
-                  ? ("reset" as const)
-                  : ("current" as const),
-        }))
-      : [];
-    return {
-      source: source.id,
-      scope: source.scopeRef,
-      authority: source.authority,
-      freshness,
-      ...(signal ? { observedAgeMs: Math.max(0, now - signal.observedAt) } : {}),
-      periods,
-    };
-  });
-  return {
-    mode: policy.mode,
-    ...dimoutInspectFields(state.dimoutPolicy, state, now, diagnostics),
-    sources,
-    diagnostics: diagnostics.map((item) => ({
-      code: item.code,
-      severity: item.severity,
-      ...(item.sourceId ? { source: item.sourceId } : {}),
-      ...(item.scopeRef ? { scope: item.scopeRef } : {}),
-    })),
-  };
-}
 
-function renderDiagnostic(item: BifrostDiagnostic): string {
-  const fieldPath = safeInteractiveDiagnosticPath(item.path) ? `path=${item.path}` : "";
-  const location = [
-    fieldPath,
-    item.tier ? `tier=${item.tier}` : "",
-    item.entryIndex !== undefined ? `entry=${item.entryIndex}` : "",
-    item.ruleIndex !== undefined ? `rule=${item.ruleIndex}` : "",
-    item.model ? `model=${item.model}` : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-  return `  ${item.severity} ${item.code}${location ? ` (${location})` : ""}: ${item.repair}`;
-}
 
-function classifierConflictNote(
-  conflict: { readonly saved: boolean; readonly configured: boolean },
-  source: string,
-): string {
-  if (source === "session") return "explicit session-only override is active";
-  if (!conflict.configured && conflict.saved)
-    return "configured off takes precedence; /bifrost classifier on overrides only this session";
-  return "classification paused. /bifrost classifier on or off affects only this session. To resume configured behavior after restart, back up .pi/bifrost-state.json, remove only classifierEnabled, then run /bifrost reload";
-}
 
 function classifierStatusFacts(state: BifrostState, ctx: ExtensionContext): ClassifierStatusFacts {
   const classifier = state.config.classifier;
@@ -3407,222 +3274,7 @@ function classifierStatusFacts(state: BifrostState, ctx: ExtensionContext): Clas
   };
 }
 
-function renderDiagnosticLines(
-  report:
-    | ValidateDiagnosticsReport
-    | InspectReport,
-): string[] {
-  const lines = [
-    report.kind === "validation"
-      ? "--- validation (loaded effective config) ---"
-      : "--- inspection (local snapshot) ---",
-  ];
-  if (report.kind === "validation") {
-    lines.push("config source: loaded effective config (run /bifrost reload after editing files)");
-  }
-  lines.push(
-    `classifier runtime: ${report.classifier.enabled ? "enabled" : "disabled"} (${report.classifier.source}); configured=${report.classifier.configuredEnabled ? "on" : "off"}; readiness=${report.classifier.readiness}${report.classifier.backend ? `; backend=${report.classifier.backend}` : ""}`,
-  );
-  if (report.classifier.legacyConflict)
-    lines.push(
-      `classifier conflict: saved=${report.classifier.legacyConflict.saved}, configured=${report.classifier.legacyConflict.configured}; ${classifierConflictNote(report.classifier.legacyConflict, report.classifier.source)}`,
-    );
-  if (report.classifier.runtimeStateIssue)
-    lines.push(
-      `classifier runtime state: invalid (${report.classifier.runtimeStateIssue}); classification is paused by default. Repair .pi/bifrost-state.json: it must be a JSON object, and enabled and classifierEnabled must be booleans if present. Then run /bifrost reload.`,
-    );
-  for (const error of report.classifier.errors) lines.push(`classifier error: ${error}`);
-  if (report.kind === "inspection") {
-    lines.push(`observed: ${formatDiagnosticTimestamp(report.observedAt)}`);
-    lines.push(
-      `registry: ${report.registry.knownModelCount} known, ${report.registry.availableModelCount} available`,
-    );
-    lines.push(
-      `reliability policy: ${report.reliabilityPolicy.enabled ? "enabled" : "disabled"}; usage/billing cooldown=${report.reliabilityPolicy.cooldownOnAllowanceExhausted ? "on" : "off"} (${report.reliabilityPolicy.allowanceCooldownScope} scope); provider rate-limit throttles=on`,
-    );
-    if (report.registry.bifrostLastRefreshAgeMs !== undefined) {
-      lines.push(
-        `Bifrost last registry refresh age: ${report.registry.bifrostLastRefreshAgeMs} ms`,
-      );
-    }
-    lines.push(
-      `Registry refresh threshold: ${report.registry.bifrostRegistryRefreshTtlMs / 1000}s`,
-    );
-    if (report.registry.forceRegistryRefresh) {
-      lines.push("Model catalog: refresh needed");
-    }
-    for (const tier of report.tiers) {
-      lines.push(`${tier.tier}: ${tier.configuredEntryCount} configured entries`);
-      for (const candidate of tier.candidates) {
-        const failure = candidate.failureEvidence
-          ? `, lastFailure=${candidate.failureEvidence.category}, evidence=${candidate.failureEvidence.evidence}, scope=${candidate.failureEvidence.scope}`
-          : "";
-        lines.push(
-          `  ${candidate.model}: available=${candidate.available}, auth=${candidate.auth}, circuit=${candidate.circuit}${candidate.openUntil === undefined ? "" : ` until ${formatDiagnosticTimestamp(candidate.openUntil)}`}${failure}`,
-        );
-      }
-    }
-    if (report.economics) {
-      lines.push(`reserve policy: ${report.economics.mode}`);
-      lines.push(...dimoutInspectLines(report.economics.dimout));
-      for (const source of report.economics.sources) {
-        const age = source.observedAgeMs === undefined ? "" : ` age=${source.observedAgeMs}ms`;
-        const periods =
-          source.periods
-            .map((period) => `${period.window}:${period.period}(${period.applicability})`)
-            .join(", ") || "none";
-        lines.push(
-          `  source=${source.source} scope=${source.scope} authority=${source.authority} freshness=${source.freshness}${age} periods=${periods}`,
-        );
-      }
-      for (const diagnostic of report.economics.diagnostics) {
-        lines.push(
-          `  ${diagnostic.severity} ${diagnostic.code}${diagnostic.source ? ` source=${diagnostic.source}` : ""}${diagnostic.scope ? ` scope=${diagnostic.scope}` : ""}`,
-        );
-      }
-    }
-    if (report.reliabilityV2) {
-      const reliability = report.reliabilityV2;
-      lines.push(
-        `reliability v2: ${reliability.status}${reliability.revision === undefined ? "" : ` revision=${reliability.revision}`} observations=${reliability.observationsEnabled ? "on" : "off"} allowanceCooldown=${reliability.cooldownOnAllowanceExhausted ? "on" : "off"}`,
-      );
-      if (reliability.reasonCode) lines.push(`  reason=${reliability.reasonCode}`);
-      for (const scope of reliability.scopes ?? []) {
-        lines.push(
-          `  model=${scope.model} generation=${scope.generation} recentFailures=${scope.recentFailureCount}${scope.openUntil === undefined ? "" : ` openUntil=${formatDiagnosticTimestamp(scope.openUntil)}`}`,
-        );
-      }
-      for (const observation of reliability.observations ?? []) {
-        lines.push(
-          `  observation model=${observation.model} category=${observation.category} evidence=${observation.categoryEvidence} at=${formatDiagnosticTimestamp(observation.observedAt)}${observation.retryAt === undefined ? "" : ` retryAt=${formatDiagnosticTimestamp(observation.retryAt)}`} source=${observation.source}`,
-        );
-      }
-      if ((reliability.observationCount ?? 0) > 200)
-        lines.push(`  ... ${reliability.observationCount! - 200} more observations`);
-    }
-    if (report.affinity) {
-      lines.push(
-        `affinity: ${report.affinity.mode} (${report.affinity.status}; source=${report.affinity.source})`,
-      );
-      if (report.affinity.anchor) {
-        lines.push(
-          `  last successful model=${report.affinity.anchor.model} provider=${report.affinity.anchor.provider} at=${report.affinity.anchor.lastSuccessfulAt} age=${report.affinity.anchor.ageMs}ms`,
-        );
-      }
-    }
-  }
-  if (report.diagnostics.length === 0) lines.push("diagnostics: none");
-  else lines.push("diagnostics:", ...report.diagnostics.map(renderDiagnostic));
-  lines.push("----------------");
-  return lines;
-}
 
-async function handleDiagnosticsCommand(
-  command: "validate" | "inspect",
-  args: string,
-  ctx: ExtensionContext,
-  state: BifrostState,
-): Promise<void> {
-  const json = parseDiagnosticJsonFlag(args, command);
-  if (json === undefined) {
-    log(ctx, `usage: /bifrost ${command} [--json]`, "warning");
-    return;
-  }
-  const v2Evidence = command === "inspect" ? inspectReliabilityV2(state) : undefined;
-  let reliabilityState = state.reliabilityStore.getState();
-  if (
-    v2Evidence?.status === "initialized" &&
-    state.reliabilityV2Store &&
-    state.config.reliability
-  ) {
-    try {
-      reliabilityState = projectReliabilityV2ForRouting(
-        state.reliabilityV2Store.readSnapshot(),
-        reliabilityV2Config(state.config.reliability),
-        Date.now(),
-      );
-    } catch {
-      /* unavailable evidence is reported separately; do not fabricate a health snapshot */
-    }
-  }
-  if (
-    command === "inspect" &&
-    state.enabled &&
-    state.config.reliability?.enabled !== false &&
-    state.providerCooldownStore
-  ) {
-    try {
-      const registryModels =
-        typeof ctx.modelRegistry.getAll === "function"
-          ? ctx.modelRegistry.getAll()
-          : ctx.modelRegistry.getAvailable();
-      reliabilityState = projectProviderCooldownsForRouting(
-        reliabilityState,
-        state.providerCooldownStore,
-        registryModels,
-        state.config.reliability?.cooldownOnAllowanceExhausted !== false &&
-          state.config.reliability?.allowanceCooldownScope !== "model",
-      );
-    } catch {
-      /* provider state is local-only; an unreadable sidecar adds no health evidence */
-    }
-  }
-  const affinityEvidence = command === "inspect" ? inspectAffinity(state, ctx) : undefined;
-  const classifierRuntime = classifierEnablementFor(state, ctx);
-  const report =
-    command === "validate"
-      ? validateDiagnostics({
-          config: state.config,
-          registry: ctx.modelRegistry,
-          effectiveClassifierBackend: state.effectiveClassifierBackend(state.config, ctx).backend,
-          classifierEnabled: classifierRuntime.enabled,
-          classifierEnablementSource: classifierRuntime.source,
-          ...(classifierRuntime.legacyConflict
-            ? { classifierConflict: classifierRuntime.legacyConflict }
-            : {}),
-          ...(classifierRuntime.runtimeStateIssue
-            ? { classifierRuntimeStateIssue: classifierRuntime.runtimeStateIssue }
-            : {}),
-        })
-      : {
-          ...inspectDiagnostics({
-            config: state.config,
-            registry: ctx.modelRegistry,
-            reliabilityState,
-            reliabilityConfig: state.config.reliability,
-            lastRegistryRefreshAt: state.lastRegistryRefreshAt,
-            forceRegistryRefresh: state.forceRegistryRefresh === true,
-            classifierEnabled: classifierRuntime.enabled,
-            classifierEnablementSource: classifierRuntime.source,
-            effectiveClassifierBackend: state.effectiveClassifierBackend(state.config, ctx).backend,
-            ...(classifierRuntime.legacyConflict
-              ? { classifierConflict: classifierRuntime.legacyConflict }
-              : {}),
-            ...(classifierRuntime.runtimeStateIssue
-              ? { classifierRuntimeStateIssue: classifierRuntime.runtimeStateIssue }
-              : {}),
-          }),
-          economics: inspectEconomicEvidence(state),
-          ...(affinityEvidence ? { affinity: affinityEvidence } : {}),
-          ...(v2Evidence ? { reliabilityV2: v2Evidence } : {}),
-          modelPoolSource: state.bootstrapModelsInMemory
-            ? "session_catalog_in_memory" as const
-            : "configured" as const,
-        };
-  if (json) {
-    console.error(`${BIFROST_JSON_PREFIX}${JSON.stringify(report)}`);
-    return;
-  }
-  const lines = renderDiagnosticLines(report);
-  if (command === "inspect")
-    lines.splice(
-      -1,
-      0,
-      `model pool source: ${state.bootstrapModelsInMemory ? "Pi catalog (in memory; run /bifrost init to refresh and save)" : "configuration"}`,
-    );
-  if (report.kind === "inspection" && await showInspectView(ctx, report, state.config)) return;
-  await uiResult(ctx, `Bifrost ${command}`, lines);
-}
 
 function dashboardCommands(state: Pick<BifrostState, "enabled" | "pinned">): CommandSpec[] {
   return commandSurface(state).map(({ spec, note }) =>

@@ -746,6 +746,7 @@ jobs:
             serverUrl: process.env.REPORT_SERVER_URL,
             conclusion: process.env.RELEASE_RESULT,
             crapHistoryPath: process.env.CRAP_HISTORY,
+            admissionResults: { complexity: process.env.COMPLEXITY_RESULT, staticAnalysis: process.env.STATIC_RESULT },
           });
           const markdown = report + `\n\n### Admission prerequisites\n\n- Complexity: ${process.env.COMPLEXITY_RESULT}\n- Static analysis: ${process.env.STATIC_RESULT}\n`;
           mkdirSync(dirname(process.env.REPORT_OUTPUT), { recursive: true });

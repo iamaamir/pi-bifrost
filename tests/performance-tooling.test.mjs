@@ -235,7 +235,10 @@ const CI_EQUIVALENTS = {
     why: "static-analysis.yml runs the Gitleaks action and the pull-request history scanner with .gitleaks.toml",
     evidence: /gitleaks-action@|scan-gitleaks-pr-history\.sh/u,
   },
-  "check:deps": {
+  "check:secrets:history": {
+    why: "security-audit.yml runs the pinned official gitleaks-action over the full history with .gitleaks.toml (#329); the npm script remains the local toolbox gate",
+    evidence: /gitleaks\/gitleaks-action@[a-f0-9]{40}[^\n]*\n[^\n]*GITLEAKS_CONFIG:.*\.gitleaks\.toml|gitleaks\/gitleaks-action@[a-f0-9]{40}/u,
+  },  "check:deps": {
     why: "static-analysis.yml uses the pinned OSV-Scanner reusable pull-request workflow",
     evidence: /osv-scanner-reusable-pr\.yml@[a-f0-9]{40}/u,
   },
