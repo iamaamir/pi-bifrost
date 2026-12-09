@@ -213,6 +213,7 @@ export {
 export { displayPath, formatDiagnosticTimestamp } from "./ui/format.ts";
 import {
   clearBifrostWidgets,
+  classifierConflictNote,
   classifierEnablementFor,
   log,
   syncBifrostModeStatus,
@@ -227,7 +228,7 @@ import { handleModeOff, handleModeOn, handleModePin, handleModeUnpin } from "./m
 import { handleCacheClear, handleCacheStats } from "./modules/pi/commands/cache.ts";
 import { handleProviders } from "./modules/pi/commands/providers.ts";
 import { handleCost } from "./modules/pi/commands/cost.ts";
-import { classifierConflictNote, handleDiagnosticsCommand } from "./modules/pi/commands/diagnostics.ts";
+import { handleDiagnosticsCommand } from "./modules/pi/commands/diagnostics.ts";
 
 function installConfigIfTierPoliciesValid(
   state: BifrostState,

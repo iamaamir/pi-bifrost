@@ -8,9 +8,11 @@ import {
   type InspectReport,
   type ValidateDiagnosticsReport,
 } from "../../../diagnostics.ts";
-import type { AffinityInspectEvidence, EconomicInspectEvidence, ReliabilityV2InspectEvidence } from "../../../diagnostics.ts";
-import type { EconomicDiagnostic } from "../../../economic-signals.ts";
-import type { DimoutPolicy } from "../../dimout/configuration.ts";
+import type {
+  AffinityInspectEvidence,
+  EconomicInspectEvidence,
+  ReliabilityV2InspectEvidence,
+} from "../../../diagnostics.ts";
 import { inspectDimoutFields } from "../../../modules/dimout/diagnostics.ts";
 import { effectiveWindowStamp } from "../../../modules/economics/immutability.ts";
 import { dimoutRuleLine } from "../../../ui/dimout-diagnostics.ts";
@@ -24,7 +26,8 @@ import { projectReliabilityV2ForRouting } from "../../../reliability-v2-routing.
 import { inspectReliabilityV2Facts } from "../../../reliability-v2-inspect.ts";
 import { projectProviderCooldownsForRouting } from "../../../provider-cooldowns.ts";
 import type { BifrostState } from "../state.ts";
-import { classifierEnablementFor, log, uiResult } from "./host-ops.ts";
+import type { ClassifierEnablement } from "../../../runtime-state.ts";
+import { classifierConflictNote, classifierEnablementFor, log, uiResult } from "./host-ops.ts";
 
 // Pi adapter handlers for the diagnostics commands (/bifrost validate|inspect).
 // They own the host effects: capability probes, local sidecar reads, and result
@@ -57,6 +60,8 @@ export type DiagnosticsState = Pick<
   | "getClassifierEnablementForSession"
 >;
 
+// -- Evidence probe ---------------------------------------------------------------
+
 function inspectAffinity(
   state: DiagnosticsState,
   ctx: ExtensionContext,
@@ -83,7 +88,11 @@ function inspectReliabilityV2(state: DiagnosticsState): ReliabilityV2InspectEvid
     if (!state.reliabilityV2Store)
       throw new ReliabilityV2StoreError("uninitialized_state", "unavailable");
     const snapshot = state.reliabilityV2Store.readSnapshot();
-    return inspectReliabilityV2Facts(snapshot, observationsEnabled, state.config.reliability?.cooldownOnAllowanceExhausted ?? true);
+    return inspectReliabilityV2Facts(
+      snapshot,
+      observationsEnabled,
+      state.config.reliability?.cooldownOnAllowanceExhausted ?? true,
+    );
   } catch (error) {
     const code = error instanceof ReliabilityV2StoreError ? error.code : "state_unavailable";
     return {
@@ -99,12 +108,9 @@ function inspectReliabilityV2(state: DiagnosticsState): ReliabilityV2InspectEvid
 function dimoutInspectLines(value?: EconomicInspectEvidence["dimout"]): string[] {
   if (!value) return [];
   const state = value.enabled ? "enabled" : "disabled";
-  return [`Dimout: ${state} (${value.tierCount} configured tier${value.tierCount === 1 ? "" : "s"}) · ${value.mode} (${value.modeSource})`,
-    ...(value.enabled ? (value.rules ?? []).map((rule) => `  ${dimoutRuleLine(rule)}`) : [])];
-}
-
-function dimoutInspectFields(dimout: DimoutPolicy | undefined, state: Pick<DiagnosticsState, "economicPolicy" | "economicSnapshot">, now: number, diagnostics: readonly EconomicDiagnostic[]): Pick<EconomicInspectEvidence, "dimout"> {
-  return inspectDimoutFields(dimout, state.economicPolicy, state.economicSnapshot, now, diagnostics);
+  const tiers = `${value.tierCount} configured tier${value.tierCount === 1 ? "" : "s"}`;
+  const rules = value.enabled ? (value.rules ?? []).map((rule) => `  ${dimoutRuleLine(rule)}`) : [];
+  return [`Dimout: ${state} (${tiers}) · ${value.mode} (${value.modeSource})`, ...rules];
 }
 
 type EconomicSignal = NonNullable<DiagnosticsState["economicSnapshot"]>["signals"][number];
@@ -156,7 +162,13 @@ function inspectEconomicEvidence(state: DiagnosticsState, now = Date.now()): Eco
   });
   return {
     mode: policy.mode,
-    ...dimoutInspectFields(state.dimoutPolicy, state, now, diagnostics),
+    ...inspectDimoutFields(
+      state.dimoutPolicy,
+      state.economicPolicy,
+      state.economicSnapshot,
+      now,
+      diagnostics,
+    ),
     sources,
     diagnostics: diagnostics.map((item) => ({
       code: item.code,
@@ -166,6 +178,8 @@ function inspectEconomicEvidence(state: DiagnosticsState, now = Date.now()): Eco
     })),
   };
 }
+
+// -- Text rendering ---------------------------------------------------------------
 
 function renderDiagnostic(item: BifrostDiagnostic): string {
   const fieldPath = safeInteractiveDiagnosticPath(item.path) ? `path=${item.path}` : "";
@@ -181,16 +195,6 @@ function renderDiagnostic(item: BifrostDiagnostic): string {
   return `  ${item.severity} ${item.code}${location ? ` (${location})` : ""}: ${item.repair}`;
 }
 
-export function classifierConflictNote(
-  conflict: { readonly saved: boolean; readonly configured: boolean },
-  source: string,
-): string {
-  if (source === "session") return "explicit session-only override is active";
-  if (!conflict.configured && conflict.saved)
-    return "configured off takes precedence; /bifrost classifier on overrides only this session";
-  return "classification paused. /bifrost classifier on or off affects only this session. To resume configured behavior after restart, back up .pi/bifrost-state.json, remove only classifierEnabled, then run /bifrost reload";
-}
-
 function diagnosticHeaderLines(
   report: ValidateDiagnosticsReport | InspectReport,
 ): string[] {
@@ -202,17 +206,27 @@ function diagnosticHeaderLines(
   if (report.kind === "validation") {
     lines.push("config source: loaded effective config (run /bifrost reload after editing files)");
   }
+  const classifier = report.classifier;
+  const backend = classifier.backend ? `; backend=${classifier.backend}` : "";
+  const configured = classifier.configuredEnabled ? "on" : "off";
   lines.push(
-    `classifier runtime: ${report.classifier.enabled ? "enabled" : "disabled"} (${report.classifier.source}); configured=${report.classifier.configuredEnabled ? "on" : "off"}; readiness=${report.classifier.readiness}${report.classifier.backend ? `; backend=${report.classifier.backend}` : ""}`,
+    `classifier runtime: ${classifier.enabled ? "enabled" : "disabled"} (${classifier.source}); ` +
+      `configured=${configured}; readiness=${classifier.readiness}${backend}`,
   );
-  if (report.classifier.legacyConflict)
+  if (classifier.legacyConflict) {
+    const conflict = classifier.legacyConflict;
+    const note = classifierConflictNote(conflict, classifier.source);
     lines.push(
-      `classifier conflict: saved=${report.classifier.legacyConflict.saved}, configured=${report.classifier.legacyConflict.configured}; ${classifierConflictNote(report.classifier.legacyConflict, report.classifier.source)}`,
+      `classifier conflict: saved=${conflict.saved}, configured=${conflict.configured}; ${note}`,
     );
-  if (report.classifier.runtimeStateIssue)
+  }
+  if (classifier.runtimeStateIssue) {
     lines.push(
-      `classifier runtime state: invalid (${report.classifier.runtimeStateIssue}); classification is paused by default. Repair .pi/bifrost-state.json: it must be a JSON object, and enabled and classifierEnabled must be booleans if present. Then run /bifrost reload.`,
+      `classifier runtime state: invalid (${classifier.runtimeStateIssue}); classification is paused by default. ` +
+        `Repair .pi/bifrost-state.json: it must be a JSON object, and enabled and classifierEnabled must be booleans if present. ` +
+        `Then run /bifrost reload.`,
     );
+  }
   for (const error of report.classifier.errors) lines.push(`classifier error: ${error}`);
   return lines;
 }
@@ -222,11 +236,15 @@ function tierCandidateLines(report: InspectReport): string[] {
   for (const tier of report.tiers) {
     lines.push(`${tier.tier}: ${tier.configuredEntryCount} configured entries`);
     for (const candidate of tier.candidates) {
-      const failure = candidate.failureEvidence
-        ? `, lastFailure=${candidate.failureEvidence.category}, evidence=${candidate.failureEvidence.evidence}, scope=${candidate.failureEvidence.scope}`
+      const evidence = candidate.failureEvidence;
+      const failure = evidence
+        ? `, lastFailure=${evidence.category}, evidence=${evidence.evidence}, scope=${evidence.scope}`
         : "";
+      const openUntil =
+        candidate.openUntil === undefined ? "" : ` until ${formatDiagnosticTimestamp(candidate.openUntil)}`;
       lines.push(
-        `  ${candidate.model}: available=${candidate.available}, auth=${candidate.auth}, circuit=${candidate.circuit}${candidate.openUntil === undefined ? "" : ` until ${formatDiagnosticTimestamp(candidate.openUntil)}`}${failure}`,
+        `  ${candidate.model}: available=${candidate.available}, auth=${candidate.auth}, ` +
+          `circuit=${candidate.circuit}${openUntil}${failure}`,
       );
     }
   }
@@ -245,33 +263,48 @@ function economicsReportLines(report: InspectReport): string[] {
           .map((period) => `${period.window}:${period.period}(${period.applicability})`)
           .join(", ") || "none";
       lines.push(
-        `  source=${source.source} scope=${source.scope} authority=${source.authority} freshness=${source.freshness}${age} periods=${periods}`,
+        `  source=${source.source} scope=${source.scope} authority=${source.authority} ` +
+          `freshness=${source.freshness}${age} periods=${periods}`,
       );
     }
     for (const diagnostic of report.economics.diagnostics) {
-      lines.push(
-        `  ${diagnostic.severity} ${diagnostic.code}${diagnostic.source ? ` source=${diagnostic.source}` : ""}${diagnostic.scope ? ` scope=${diagnostic.scope}` : ""}`,
-      );
+      const origin =
+        (diagnostic.source ? ` source=${diagnostic.source}` : "") +
+        (diagnostic.scope ? ` scope=${diagnostic.scope}` : "");
+      lines.push(`  ${diagnostic.severity} ${diagnostic.code}${origin}`);
     }
   }
   return lines;
 }
 
+/** Observations beyond this count are summarized, matching the producer's slice cap. */
+const RELIABILITY_V2_OBSERVATION_DISPLAY_LIMIT = 200;
+
 function reliabilityV2ScopeLines(reliability: NonNullable<InspectReport["reliabilityV2"]>): string[] {
   const lines: string[] = [];
   if (reliability.reasonCode) lines.push(`  reason=${reliability.reasonCode}`);
   for (const scope of reliability.scopes ?? []) {
+    const openUntil =
+      scope.openUntil === undefined ? "" : ` openUntil=${formatDiagnosticTimestamp(scope.openUntil)}`;
     lines.push(
-      `  model=${scope.model} generation=${scope.generation} recentFailures=${scope.recentFailureCount}${scope.openUntil === undefined ? "" : ` openUntil=${formatDiagnosticTimestamp(scope.openUntil)}`}`,
+      `  model=${scope.model} generation=${scope.generation} ` +
+        `recentFailures=${scope.recentFailureCount}${openUntil}`,
     );
   }
   for (const observation of reliability.observations ?? []) {
+    const retryAt =
+      observation.retryAt === undefined ? "" : ` retryAt=${formatDiagnosticTimestamp(observation.retryAt)}`;
+    const observedAt = formatDiagnosticTimestamp(observation.observedAt);
     lines.push(
-      `  observation model=${observation.model} category=${observation.category} evidence=${observation.categoryEvidence} at=${formatDiagnosticTimestamp(observation.observedAt)}${observation.retryAt === undefined ? "" : ` retryAt=${formatDiagnosticTimestamp(observation.retryAt)}`} source=${observation.source}`,
+      `  observation model=${observation.model} category=${observation.category} ` +
+        `evidence=${observation.categoryEvidence} at=${observedAt}${retryAt} ` +
+        `source=${observation.source}`,
     );
   }
-  if ((reliability.observationCount ?? 0) > 200)
-    lines.push(`  ... ${reliability.observationCount! - 200} more observations`);
+  if ((reliability.observationCount ?? 0) > RELIABILITY_V2_OBSERVATION_DISPLAY_LIMIT)
+    lines.push(
+      `  ... ${reliability.observationCount! - RELIABILITY_V2_OBSERVATION_DISPLAY_LIMIT} more observations`,
+    );
   return lines;
 }
 
@@ -279,8 +312,12 @@ function reliabilityV2ReportLines(report: InspectReport): string[] {
   const lines: string[] = [];
   if (report.reliabilityV2) {
     const reliability = report.reliabilityV2;
+    const revision = reliability.revision === undefined ? "" : ` revision=${reliability.revision}`;
+    const observations = reliability.observationsEnabled ? "on" : "off";
+    const allowanceCooldown = reliability.cooldownOnAllowanceExhausted ? "on" : "off";
     lines.push(
-      `reliability v2: ${reliability.status}${reliability.revision === undefined ? "" : ` revision=${reliability.revision}`} observations=${reliability.observationsEnabled ? "on" : "off"} allowanceCooldown=${reliability.cooldownOnAllowanceExhausted ? "on" : "off"}`,
+      `reliability v2: ${reliability.status}${revision} observations=${observations} ` +
+        `allowanceCooldown=${allowanceCooldown}`,
     );
     lines.push(...reliabilityV2ScopeLines(reliability));
   }
@@ -294,8 +331,10 @@ function affinityReportLines(report: InspectReport): string[] {
       `affinity: ${report.affinity.mode} (${report.affinity.status}; source=${report.affinity.source})`,
     );
     if (report.affinity.anchor) {
+      const anchor = report.affinity.anchor;
       lines.push(
-        `  last successful model=${report.affinity.anchor.model} provider=${report.affinity.anchor.provider} at=${report.affinity.anchor.lastSuccessfulAt} age=${report.affinity.anchor.ageMs}ms`,
+        `  last successful model=${anchor.model} provider=${anchor.provider} ` +
+          `at=${anchor.lastSuccessfulAt} age=${anchor.ageMs}ms`,
       );
     }
   }
@@ -313,8 +352,12 @@ function renderDiagnosticLines(
     lines.push(
       `registry: ${report.registry.knownModelCount} known, ${report.registry.availableModelCount} available`,
     );
+    const policy = report.reliabilityPolicy;
     lines.push(
-      `reliability policy: ${report.reliabilityPolicy.enabled ? "enabled" : "disabled"}; usage/billing cooldown=${report.reliabilityPolicy.cooldownOnAllowanceExhausted ? "on" : "off"} (${report.reliabilityPolicy.allowanceCooldownScope} scope); provider rate-limit throttles=on`,
+      `reliability policy: ${policy.enabled ? "enabled" : "disabled"}; ` +
+        `usage/billing cooldown=${policy.cooldownOnAllowanceExhausted ? "on" : "off"} ` +
+        `(${policy.allowanceCooldownScope} scope); ` +
+        `provider rate-limit throttles=on`,
     );
     if (report.registry.bifrostLastRefreshAgeMs !== undefined) {
       lines.push(
@@ -340,11 +383,15 @@ function renderDiagnosticLines(
 
 type ReliabilityState = ReturnType<BifrostState["reliabilityStore"]["getState"]>;
 
+// -- Report assembly ---------------------------------------------------------------
+
 function withProviderCooldowns(
   ctx: ExtensionContext,
   state: DiagnosticsState,
   reliabilityState: ReliabilityState,
 ): ReliabilityState {
+  const store = state.providerCooldownStore;
+  if (!store) return reliabilityState;
   try {
     const registryModels =
       typeof ctx.modelRegistry.getAll === "function"
@@ -352,7 +399,7 @@ function withProviderCooldowns(
         : ctx.modelRegistry.getAvailable();
     return projectProviderCooldownsForRouting(
       reliabilityState,
-      state.providerCooldownStore!,
+      store,
       registryModels,
       state.config.reliability?.cooldownOnAllowanceExhausted !== false &&
         state.config.reliability?.allowanceCooldownScope !== "model",
@@ -400,43 +447,39 @@ function buildDiagnosticsReport(
   command: "validate" | "inspect",
   ctx: ExtensionContext,
   state: DiagnosticsState,
-  reliabilityState: ReturnType<BifrostState["reliabilityStore"]["getState"]>,
-  classifierRuntime: ReturnType<typeof classifierEnablementFor>,
+  reliabilityState: ReliabilityState,
+  classifierRuntime: ClassifierEnablement,
   affinityEvidence: AffinityInspectEvidence | undefined,
   v2Evidence: ReliabilityV2InspectEvidence | undefined,
 ) {
+  const classifierFields = {
+    classifierEnabled: classifierRuntime.enabled,
+    classifierEnablementSource: classifierRuntime.source,
+    ...(classifierRuntime.legacyConflict
+      ? { classifierConflict: classifierRuntime.legacyConflict }
+      : {}),
+    ...(classifierRuntime.runtimeStateIssue
+      ? { classifierRuntimeStateIssue: classifierRuntime.runtimeStateIssue }
+      : {}),
+  };
   return command === "validate"
-      ? validateDiagnostics({
+    ? validateDiagnostics({
+        config: state.config,
+        registry: ctx.modelRegistry,
+        effectiveClassifierBackend: state.effectiveClassifierBackend(state.config, ctx).backend,
+        ...classifierFields,
+      })
+    : {
+        ...inspectDiagnostics({
           config: state.config,
           registry: ctx.modelRegistry,
+          reliabilityState,
+          reliabilityConfig: state.config.reliability,
+          lastRegistryRefreshAt: state.lastRegistryRefreshAt,
+          forceRegistryRefresh: state.forceRegistryRefresh === true,
           effectiveClassifierBackend: state.effectiveClassifierBackend(state.config, ctx).backend,
-          classifierEnabled: classifierRuntime.enabled,
-          classifierEnablementSource: classifierRuntime.source,
-          ...(classifierRuntime.legacyConflict
-            ? { classifierConflict: classifierRuntime.legacyConflict }
-            : {}),
-          ...(classifierRuntime.runtimeStateIssue
-            ? { classifierRuntimeStateIssue: classifierRuntime.runtimeStateIssue }
-            : {}),
-        })
-      : {
-          ...inspectDiagnostics({
-            config: state.config,
-            registry: ctx.modelRegistry,
-            reliabilityState,
-            reliabilityConfig: state.config.reliability,
-            lastRegistryRefreshAt: state.lastRegistryRefreshAt,
-            forceRegistryRefresh: state.forceRegistryRefresh === true,
-            classifierEnabled: classifierRuntime.enabled,
-            classifierEnablementSource: classifierRuntime.source,
-            effectiveClassifierBackend: state.effectiveClassifierBackend(state.config, ctx).backend,
-            ...(classifierRuntime.legacyConflict
-              ? { classifierConflict: classifierRuntime.legacyConflict }
-              : {}),
-            ...(classifierRuntime.runtimeStateIssue
-              ? { classifierRuntimeStateIssue: classifierRuntime.runtimeStateIssue }
-              : {}),
-          }),
+          ...classifierFields,
+        }),
           economics: inspectEconomicEvidence(state),
           ...(affinityEvidence ? { affinity: affinityEvidence } : {}),
           ...(v2Evidence ? { reliabilityV2: v2Evidence } : {}),
@@ -461,7 +504,15 @@ export async function handleDiagnosticsCommand(
   const reliabilityState = projectedReliabilityState(command, ctx, state, v2Evidence);
   const affinityEvidence = command === "inspect" ? inspectAffinity(state, ctx) : undefined;
   const classifierRuntime = classifierEnablementFor(state, ctx);
-  const report = buildDiagnosticsReport(command, ctx, state, reliabilityState, classifierRuntime, affinityEvidence, v2Evidence);
+  const report = buildDiagnosticsReport(
+    command,
+    ctx,
+    state,
+    reliabilityState,
+    classifierRuntime,
+    affinityEvidence,
+    v2Evidence,
+  );
   if (json) {
     console.error(`${BIFROST_JSON_PREFIX}${JSON.stringify(report)}`);
     return;
@@ -471,7 +522,9 @@ export async function handleDiagnosticsCommand(
     lines.splice(
       -1,
       0,
-      `model pool source: ${state.bootstrapModelsInMemory ? "Pi catalog (in memory; run /bifrost init to refresh and save)" : "configuration"}`,
+      `model pool source: ${state.bootstrapModelsInMemory
+        ? "Pi catalog (in memory; run /bifrost init to refresh and save)"
+        : "configuration"}`,
     );
   if (report.kind === "inspection" && await showInspectView(ctx, report, state.config)) return;
   await uiResult(ctx, `Bifrost ${command}`, lines);
