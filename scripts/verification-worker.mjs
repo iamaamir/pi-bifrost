@@ -292,6 +292,19 @@ function buildReceipt({ plan, lane, toolchain, state, cases, captures, interrupt
   };
 }
 
+function laneArtifactOutcome({ root, artifactDir, outDir }) {
+  // Oversized/nonregular artifacts reject their inventory (unbundled) but
+  // never prevent the failed lane receipt from being written.
+  const artifactErrors = [];
+  let cases = [];
+  try { cases = caseInventory(artifactDir); bundleCaseArtifacts(artifactDir, outDir); }
+  catch (error) { artifactErrors.push(error instanceof Error ? error.message : String(error)); }
+  let captures = [];
+  try { captures = captureInventory(root); bundleCaptures(root, outDir, captures); }
+  catch (error) { artifactErrors.push(error instanceof Error ? error.message : String(error)); }
+  return { cases, captures, artifactErrors };
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const finishTermination = registerTerminationHandlers();
@@ -317,15 +330,12 @@ async function main() {
     : await executeLane({ root, lane, artifactDir, testEvents: [] });
   const cleanAtEnd = workingTreeClean(root);
   const interrupted = finishTermination();
-  const failure = evaluatedFailure({ laneRun, checkout, root, cleanAtEnd });
+  const { cases, captures, artifactErrors } = laneArtifactOutcome({ root, artifactDir, outDir });
+  const failure = evaluatedFailure({ laneRun, checkout, root, cleanAtEnd }) ?? (artifactErrors.length ? artifactErrors.join("; ") : null);
   const sourceHashEnd = sourceHash(root);
   const headShaAtEnd = git(root, ["rev-parse", "HEAD"]);
   const sourceChangedDuringRun = sourceHashEnd !== checkout.sourceHashStart;
   const revisionChangedDuringRun = headShaAtEnd !== checkout.sha;
-  const cases = caseInventory(artifactDir);
-  const captures = captureInventory(root);
-  bundleCaseArtifacts(artifactDir, outDir);
-  bundleCaptures(root, outDir, captures);
   const receipt = buildReceipt({
     plan,
     lane,

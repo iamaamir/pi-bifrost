@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildGateEvidenceCases, collectedEvidenceErrors, runAcceptance, supportingTestCase } from "../scripts/acceptance.mjs";
 import { renderCiReport } from "../scripts/ci-report.mjs";
-import { buildExecutionPlan, collectScope, digestOf, MAX_CASE_BYTES } from "../scripts/verification-plan.mjs";
+import { buildExecutionPlan, collectScope, digestOf, MAX_CASE_BYTES, VERIFICATION_NODE_VERSION } from "../scripts/verification-plan.mjs";
 import { inventoryBoundErrors } from "../scripts/verification-collect.mjs";
 import { REQUIRED_GATES, sourceHash } from "../scripts/verify-release.mjs";
 
@@ -228,11 +228,13 @@ test("rejected distributed evidence uses no local capture fallback and starts no
   const oldExitCode = process.exitCode;
   process.env.GITHUB_RUN_ID = "4242";
   process.env.GITHUB_RUN_ATTEMPT = "2";
+  let ownedRunDir = null;
   try {
     await runAcceptance(["--profile", "deterministic", "--verification", verificationPath]);
     const newRuns = readdirSync(acceptanceRoot).filter((name) => !before.has(name));
     assert.equal(newRuns.length, 1);
     const artifactDir = join(acceptanceRoot, newRuns[0]);
+    ownedRunDir = artifactDir;
     const evidence = JSON.parse(readFileSync(join(artifactDir, "evidence.json"), "utf8"));
     const terminal = evidence.cases.find((item) => item.id === "terminal-captures");
     assert.equal(terminal.status, "blocked");
@@ -247,9 +249,9 @@ test("rejected distributed evidence uses no local capture fallback and starts no
     rmSync(verificationDir, { recursive: true, force: true });
     rmSync(localPng, { force: true });
     rmSync(localText, { force: true });
-    for (const name of readdirSync(acceptanceRoot)) {
-      if (!before.has(name)) rmSync(join(acceptanceRoot, name), { recursive: true, force: true });
-    }
+    // Remove only the run directory this test asserted on, never a
+    // concurrent invocation's evidence.
+    if (ownedRunDir) rmSync(ownedRunDir, { recursive: true, force: true });
   }
 });
 
@@ -306,7 +308,7 @@ test("receipt toolchain checks observed Node identity", () => {
   const receipts = receiptsForPlan(plan);
   receipts.find((entry) => entry.lane === "core").receipt.toolchain.node = "v0.0.0-invalid";
   const { errors } = collectScope({
-    plan, receipts, outcomes: { [plan.job]: "success" }, observed: { node: process.version, lockfile: "e".repeat(64), sourceHash: SOURCE_HASH },
+    plan, receipts, outcomes: { [plan.job]: "success" }, observed: { node: `v${VERIFICATION_NODE_VERSION}`, lockfile: "e".repeat(64), sourceHash: SOURCE_HASH },
   });
   assert.match(errors.join("; "), /Node identity does not match/u);
 });
@@ -319,7 +321,8 @@ test("per-lane producer evidence binds attempt-specific GitHub job and artifact 
   }]));
   const run = (evidence) => collectScope({ plan, receipts: receiptsForPlan(plan), outcomes: { [plan.job]: "success" }, producerEvidence: evidence, producerEvidenceRequired: true });
   const accepted = run(producerEvidence);
-  assert.ok(!accepted.errors.some((error) => error.includes("producer") || error.includes("artifact")), accepted.errors.join("; "));
+  assert.deepEqual(accepted.errors, [], accepted.errors.join("; "));
+  assert.equal(accepted.manifest.exitCode, 0);
   const core = accepted.manifest.distributed.receipts.find((receipt) => receipt.lane === "core");
   assert.equal(core.jobId, "1000");
   assert.equal(core.artifactId, "2000");
@@ -435,7 +438,8 @@ function receiptForLane(plan, lane) {
   return {
     version: 1, kind: "bifrost-verification-receipt", plan: planBinding(plan), lane: lane.id,
     checkout: { sha: plan.eventSha, parents: [plan.baseSha], sourceHashStart: SOURCE_HASH, sourceHashEnd: SOURCE_HASH, sourceChangedDuringRun: false, revisionChangedDuringRun: false, headShaAtEnd: plan.eventSha, workingTreeCleanAtStart: true, workingTreeCleanAtEnd: true },
-    toolchain: { node: process.version, lockfile: "e".repeat(64) }, producer: { job: plan.job, outcome: "success", startedAt: "2026-01-01T00:00:00Z", endedAt: "2026-01-01T00:01:00Z" },
+    state: "completed", exitCode: 0,
+    toolchain: { node: `v${VERIFICATION_NODE_VERSION}`, lockfile: "e".repeat(64) }, producer: { job: plan.job, outcome: "success", startedAt: "2026-01-01T00:00:00Z", endedAt: "2026-01-01T00:01:00Z" },
     preflight: { passed: true, output: "" }, cases: [], captures: [], events: { file: `events-${lane.id}.jsonl`, count: events.length, digest: digestOf(events) },
     gates: lane.gates.map((gate) => ({ id: gate.id, script: gate.script, exitCode: 0, log: "ok", testEventCount: 0, ...(Array.isArray(gate.files) ? { files: gate.files, observedFiles: gate.files } : {}) })),
   };

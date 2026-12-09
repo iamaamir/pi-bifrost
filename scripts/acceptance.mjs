@@ -822,6 +822,26 @@ function rejectedEvidenceCase({ verification, detail }) {
   };
 }
 
+function copyTerminalCaptures({ root, artifactDir, captureSourceDir, collected, captureFreshSinceMs, rejected }) {
+  // Rejected collected evidence never promotes its captures as validated;
+  // the rejected-evidence case carries the diagnostics instead.
+  if (rejected && collected) return [];
+  const promoted = [];
+  try {
+    const targetDir = join(artifactDir, "terminal");
+    for (const name of captureSourceDir ? readdirSync(captureSourceDir) : []) {
+      const source = join(captureSourceDir, name);
+      if (!isBoundCapture(source, name, { collected, captureFreshSinceMs })) continue;
+      mkdirSync(targetDir, { recursive: true });
+      const target = join(targetDir, name);
+      if (/\.(?:txt|ansi\.log)$/.test(name)) writeFileSync(target, sanitize(readFileSync(source, "utf8")));
+      else copyFileSync(source, target);
+      promoted.push(relative(root, target));
+    }
+  } catch {}
+  return promoted;
+}
+
 async function runDeterministic({ root, artifactDir, options }) {
   const { REQUIRED_GATES } = await import("./verify-release.mjs");
   const runStartedMs = Date.now();
@@ -850,20 +870,7 @@ async function runDeterministic({ root, artifactDir, options }) {
       detail: `The deterministic profile stopped after ${receivedSignal}; active child process groups were terminated and awaited.`,
     }];
   }
-  const terminalCaptures = [];
-  const uiCaptureDir = captureSource({ root, collectedCaptures });
-  try {
-    const targetDir = join(artifactDir, "terminal");
-    for (const name of uiCaptureDir ? readdirSync(uiCaptureDir) : []) {
-      const source = join(uiCaptureDir, name);
-      if (!isBoundCapture(source, name, { collected: Boolean(collectedCaptures), captureFreshSinceMs })) continue;
-      mkdirSync(targetDir, { recursive: true });
-      const target = join(targetDir, name);
-      if (/\.(?:txt|ansi\.log)$/.test(name)) writeFileSync(target, sanitize(readFileSync(source, "utf8")));
-      else copyFileSync(source, target);
-      terminalCaptures.push(relative(root, target));
-    }
-  } catch {}
+  const terminalCaptures = copyTerminalCaptures({ root, artifactDir, captureSourceDir: captureSource({ root, collectedCaptures }), collected: Boolean(collectedCaptures), captureFreshSinceMs, rejected });
   const cases = buildGateEvidenceCases({ verification, root, artifactDir, terminalCaptures, collectedRoot: caseRoot });
   if (rejected) cases.push(rejectedEvidenceCase({ verification, detail: rejectionDetail }));
   if (appendProposedMergeCase(cases, mergeManifest)) {
