@@ -63,15 +63,17 @@ jobs:
           fetch-depth: 0
           ref: ${{ steps.evidence.outputs.head_sha }}
           repository: ${{ steps.evidence.outputs.repository }}
-      # No cache access: this privileged dispatch checks out evidence-run code.
-      # The pinned setup-node has no cache-mode input, so cache stays unset and
-      # automatic package-manager caching is explicitly disabled; untrusted
-      # code executed below cannot restore or poison any trusted cache.
+      # No cache access and no dependency installation: this privileged
+      # dispatch checks out evidence-run code. The pinned setup-node has no
+      # cache-mode input, so cache stays unset and automatic package-manager
+      # caching is explicitly disabled. The harness and collector import only
+      # Node.js builtins and sibling scripts (verified against real receipts
+      # with no node_modules), so no package-manager command ever executes
+      # checked-out code and nothing can restore or poison a trusted cache.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.14.0
           package-manager-cache: false
-      - run: npm ci
       - name: Download the evidence run's lane receipts
         env:
           GH_TOKEN: ${{ github.token }}
