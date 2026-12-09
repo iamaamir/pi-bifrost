@@ -11,10 +11,18 @@ When working from the source checkout, run `npm run build:router` to generate th
 ## What the SDK deliberately does not do
 
 - It never dispatches a model request or authorizes a later dispatch. Revalidate and re-resolve right before you execute.
-- It does not autonomously load configuration files or provider credentials, write configuration or reliability state, or cache responses. Local rule-safety verification is a construction-time effect. `BIFROST_PROBE_NODE` can select the verifier executable, which receives the ambient environment with `NODE_OPTIONS` cleared. The timeout is per subprocess invocation; multiple batches or a fallback invocation may be needed. It is not a global construction deadline or a bound on arbitrary regex matching. Heuristic checks do not prove arbitrary regex safety.
+- It does not autonomously load configuration files or provider credentials, write configuration or reliability state, or cache responses. The SDK does not verify regex execution safety or read the verifier environment. The caller must supply patterns that are safe to match.
 - It never invents evidence: unavailable models, reliability state, economic facts, and affinity anchors are caller-supplied.
-- Bifrost's own routing path does not initiate provider or network requests. External classification requires an injected classifier port, an explicit grant and enabled classification. Trust the selected verifier executable and supplied classifier and RNG callbacks: the SDK does not sandbox their effects or sanitize the ambient environment.
+- Bifrost's own routing path does not initiate provider or network requests. External classification requires an injected classifier port, an explicit grant and enabled classification. Trust the supplied classifier and RNG callbacks: the SDK does not sandbox their effects or sanitize the ambient environment.
 - It never replaces a no-decision with a default model.
+
+## Rule safety and migration
+
+Before you pass custom rules to the SDK, verify or otherwise contain their execution in your host. Earlier versions automatically screened patterns during construction. The SDK now validates rule syntax and nonempty string targets, compiles them with the case-insensitive flag, and uses the first matching rule. It does not invoke the verifier. No change is necessary for callers without rules.
+
+Pi continues to screen rules before matching. The SDK trusts its caller's regex safety policy. Even a screened pattern can block synchronous native matching on a hostile prompt; a classifier timeout or abort signal cannot interrupt that match. Do not use this SDK as a sandbox for arbitrary user regexes.
+
+The SDK still imports the existing debug module; this contract is specific to regex verification, not all import-time effects.
 
 ## Plain JavaScript usage
 
@@ -104,4 +112,4 @@ A host (coding agent, subagent orchestrator) translates its own model inventory 
 
 ## Configuration file loading
 
-Pure config validation (`validateConfig`, defaults, merging) is imported from `pi-bifrost/config.ts`; layered file loading with host paths (`loadConfigForReload`, `loadConfigWithSourceOverride`, `loadRules`) lives in `pi-bifrost/config-load.ts` and is Pi-extension-only. The routing SDK does not load configuration files; the local rule-safety verification effect described above still applies.
+Pure config validation (`validateConfig`, defaults, merging) is imported from `pi-bifrost/config.ts`; layered file loading with host paths (`loadConfigForReload`, `loadConfigWithSourceOverride`, `loadRules`) lives in `pi-bifrost/config-load.ts` and is Pi-extension-only. The routing SDK does not load configuration files; the caller-owned rule safety precondition described above applies.

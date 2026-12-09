@@ -1,6 +1,7 @@
 import { types as nodeTypes } from "node:util";
 import { validateConfig, type BifrostConfig } from "./config.ts";
-import { buildRouteDecisionSummary, createPipeline, type ClassificationResult, type RouteDecisionSummary } from "./classification-pipeline.ts";
+import { buildRouteDecisionSummary, createPipelineFromCompiledRules, type ClassificationResult, type RouteDecisionSummary } from "./classification-pipeline.ts";
+import { compileRule, type CompiledRule, type RouteRule } from "./modules/rules/compiled.ts";
 import type { ClassificationJudgment, TierCriterion } from "./classifier-backends.ts";
 import { parseInlineOverride } from "./inline-override.ts";
 import { emptyReliabilityState, type ReliabilityConfig, type ReliabilityState } from "./reliability.ts";
@@ -649,7 +650,10 @@ function checkSnapshot(snapshot: RouterSnapshot): DimoutPolicy | undefined {
   } catch {
     throw new Error("Invalid router config snapshot.");
   }
-  if (configIssues.some((issue) => issue.severity === "error")) throw new Error("Invalid router config snapshot.");
+  if (configIssues.some((issue) => issue.severity === "error")
+    || snapshot.config.rules?.some((rule) => typeof rule.model !== "string" || rule.model.trim().length === 0)) {
+    throw new Error("Invalid router config snapshot.");
+  }
   if (snapshot.affinity !== undefined && snapshot.config.affinity?.mode !== "observe" && snapshot.config.affinity?.mode !== "retain-within-tier") {
     throw new Error("Router affinity input requires affinity observation mode.");
   }
@@ -678,7 +682,11 @@ function sdkDimoutIntent(classification: ClassificationResult, config: RouterCon
 
 /** Create an experimental, resolve-only router over explicit read-only snapshots.
  * Results describe only those snapshots and never authorize a later dispatch. */
-export function createRouter(snapshot: RouterSnapshot, options: RouterOptions = {}): Router {
+export function createRouterWithRuleCompiler(
+  snapshot: RouterSnapshot,
+  options: RouterOptions,
+  compile: (rules: readonly RouteRule[]) => readonly CompiledRule[],
+): Router {
   const normalized = normalizeSnapshot(snapshot);
   const dimout = checkSnapshot(normalized);
   const capturedOptions = captureRouterOptions(options);
@@ -690,7 +698,7 @@ export function createRouter(snapshot: RouterSnapshot, options: RouterOptions = 
   const affinity = normalized.affinity ? freezeTree(checkedAffinitySnapshot(normalized.affinity, now)) : undefined;
   const classifier = createClassifier(config, capturedOptions);
   const tiers = Object.keys(config.models ?? {});
-  const pipeline = createPipeline({
+  const pipeline = createPipelineFromCompiledRules({
     instrumentation: "none",
     cacheLookup: () => undefined,
     ...(classifier ? { classifyDirect: classifier } : {}),
@@ -702,7 +710,7 @@ export function createRouter(snapshot: RouterSnapshot, options: RouterOptions = 
     regexRules: config.rules ?? [],
     defaultTier: config.default,
     tiers,
-  });
+  }, compile(config.rules ?? []));
 
   return Object.freeze({
     resolve: async (request: RouterResolveRequest): Promise<RouterResolveResult> => {
@@ -758,4 +766,9 @@ export function createRouter(snapshot: RouterSnapshot, options: RouterOptions = 
       };
     },
   });
+}
+
+/** Resolve-only SDK. Callers own regex execution safety. */
+export function createRouter(snapshot: RouterSnapshot, options: RouterOptions = {}) {
+  return createRouterWithRuleCompiler(snapshot, options, (rules) => rules.map(compileRule));
 }

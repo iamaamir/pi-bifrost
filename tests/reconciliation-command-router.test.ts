@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
-import { createPipeline } from "../classification-pipeline.ts";
+import { createPipeline } from "../classification-host.ts";
 import { BIFROST_COMMAND_OPTIONS, BIFROST_JSON_PREFIX, createCommandRouter, type BifrostState } from "../commands.ts";
 import { loadConfigForReload, loadRules } from "../config-load.ts";
 import { reconcileComposedEconomics } from "../economic-composition.ts";

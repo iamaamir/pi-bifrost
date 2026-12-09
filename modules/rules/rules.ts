@@ -1,54 +1,49 @@
-import { isPatternAccepted, verifyRulePatterns } from "./safety.ts";
+import { classifyCompiled, compileRule, type CompiledRule, type RouteRule } from "./compiled.ts";
+import { verifyRulePatterns } from "./safety.ts";
 
-export interface RouteRule {
-  pattern: string;
-  model: string;
-}
+export { classifyCompiled, type CompiledRule, type RouteRule };
 
-/**
- * Match rules in order, constructing a RegExp per rule per call.
- * @deprecated Production uses `compileRules` + `classifyCompiled`.
- * Kept as the reference implementation for parity tests.
- */
-export function classify(text: string, rules: readonly RouteRule[]): string | undefined {
+const MAX_RULES = 256;
+const MAX_PATTERN_CHARS = 4096;
+const MAX_TARGET_CHARS = 512;
+
+/** Host limits use JavaScript string length (UTF-16 code units). Reject the whole policy on overflow. */
+export function rulePolicyLimitIssue(rules: readonly RouteRule[]): string | undefined {
+  if (rules.length > MAX_RULES) return "Rule policy exceeds 256 rules.";
   for (const rule of rules) {
-    try {
-      const re = new RegExp(rule.pattern, "i");
-      verifyRulePatterns([rule.pattern]);
-      if (!isPatternAccepted(rule.pattern)) continue;
-      if (re.test(text)) return rule.model;
-    } catch (err) {
-      console.error(`[bifrost] invalid regex "${rule.pattern}": ${err}`);
+    if (typeof rule?.pattern === "string" && rule.pattern.length > MAX_PATTERN_CHARS) {
+      return "Rule policy exceeds 4096 characters per pattern.";
+    }
+    if (typeof rule?.model === "string" && rule.model.length > MAX_TARGET_CHARS) {
+      return "Rule policy exceeds 512 characters per target.";
     }
   }
   return undefined;
 }
 
-/** A route rule with its pattern compiled once. */
-export interface CompiledRule {
-  readonly re: RegExp;
-  readonly model: string;
+/** @deprecated Production uses compileRules + classifyCompiled. Verification is per call. */
+export function classify(text: string, rules: readonly RouteRule[]): string | undefined {
+  return classifyCompiled(text, compileRules(rules));
 }
 
-/** Compile rules ahead of time; invalid and unverifiable patterns are logged and dropped. */
+/** Compile and verify one effective host policy; invalid and unverifiable rules are dropped. */
 export function compileRules(rules: readonly RouteRule[]): CompiledRule[] {
+  const limitIssue = rulePolicyLimitIssue(rules);
+  if (limitIssue) {
+    console.error(`[bifrost] rejecting rule policy: ${limitIssue}`);
+    return [];
+  }
   const compiled: Array<CompiledRule & { pattern: string }> = [];
   for (const rule of rules) {
     try {
-      compiled.push({ re: new RegExp(rule.pattern, "i"), model: rule.model, pattern: rule.pattern });
+      compiled.push({ ...compileRule(rule), pattern: rule.pattern });
     } catch (err) {
-      console.error(`[bifrost] invalid regex "${rule.pattern}": ${err}`);
+      const pattern = typeof rule?.pattern === "string" ? rule.pattern.slice(0, 128) : "";
+      const message = err instanceof Error ? err.message.slice(0, 256) : "invalid rule";
+      console.error(`[bifrost] invalid regex "${pattern}": ${message}`);
     }
   }
-  verifyRulePatterns(compiled.map((rule) => rule.pattern));
-  return compiled.filter((rule) => isPatternAccepted(rule.pattern))
+  const accepted = verifyRulePatterns(compiled.map((rule) => rule.pattern));
+  return compiled.filter((rule) => accepted.has(rule.pattern))
     .map(({ re, model }) => ({ re, model }));
-}
-
-/** Match against precompiled rules — no per-call regex construction. */
-export function classifyCompiled(text: string, rules: readonly CompiledRule[]): string | undefined {
-  for (const rule of rules) {
-    if (rule.re.test(text)) return rule.model;
-  }
-  return undefined;
 }

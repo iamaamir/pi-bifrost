@@ -41,6 +41,20 @@ describe("experimental resolve-only router", () => {
     assert.equal("model" in result, false);
   });
 
+  it("trusts caller rule safety while retaining target and syntax validation", async () => {
+    const input = snapshot();
+    input.config.rules = [
+      { pattern: "^(a+)+$", model: "fixture/general-model" },
+      { pattern: "aaaa", model: "quick" },
+    ];
+    const result = await createRouter(input).resolve({ prompt: "AAAA" });
+    assert.equal(result.status, "completed");
+    if (result.status === "completed") assert.equal(result.decision.selected, "fixture/general-model");
+    for (const rule of [{ pattern: "(", model: "quick" }, { pattern: "x", model: "" }, { pattern: "x", model: 42 }, { pattern: "x" }]) {
+      assert.throws(() => createRouter({ ...input, config: { ...input.config, rules: [rule] } } as RouterSnapshot), /Invalid router/);
+    }
+  });
+
   it("treats omitted and false virtual flags as the same physical model", () => {
     const physical = model("fixture", "quick-model");
     assert.doesNotThrow(() => createRouter(snapshot({

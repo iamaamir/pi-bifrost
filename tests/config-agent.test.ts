@@ -27,7 +27,7 @@ import { reportText } from "../config-agent-report.ts";
 import { PROBE_MAX_TOKENS, PROBE_RESOURCE_DISCLOSURE } from "../probe-workload.ts";
 import { SUPPORTED_SCHEMA_VERSIONS, type BifrostConfig } from "../config.ts";
 import { loadConfigForReload } from "../config-load.ts";
-import { classifyCompiled, compileRules } from "../routing.ts";
+import { classifyCompiled, compileRules } from "../modules/rules/rules.ts";
 import { makeModel } from "./helpers.ts";
 import { resolveClassifierEnablement } from "../runtime-state.ts";
 
@@ -1226,7 +1226,10 @@ describe("provider sign-in state", () => {
       // A route file is not validated like a candidate, so its invalid pattern
       // reaches `compileRules` and is dropped there — exactly the rule this test
       // must not turn into a probe target.
-      harness.writeFile(".pi/bifrost-routes.json", [{ pattern: "(", model: "gamma/review" }]);
+      harness.writeFile(".pi/bifrost-routes.json", [
+        { pattern: "(", model: "gamma/review" },
+        { pattern: "^(a+)+$", model: "gamma/review" },
+      ]);
       const checked = detailsOf<ConfigAgentCheckResult>(await harness.run({
         operation: "check",
         candidate: {
@@ -3883,6 +3886,30 @@ describe("stale proposals and preview fidelity", () => {
     } finally {
       harness.cleanup();
     }
+  });
+
+  it("keeps preview verified and blocks invalid route-file syntax", async () => {
+    const harness = freshHarness();
+    try {
+      const candidate = {
+        schemaVersion: 2, default: "deep",
+        models: { deep: ["alpha/strong"], quick: ["beta/code"] },
+        classifier: { enabled: false },
+      };
+      harness.writeFile("bifrost-routes.json", [
+        { pattern: "^(a+)+$", model: "alpha/strong" },
+        { pattern: "aaaa", model: "quick" },
+      ]);
+      const result = detailsOf<ConfigAgentPreviewResult>(await harness.run({
+        operation: "preview", prompts: ["aaaa"], candidate,
+      }));
+      assert.equal(result.cases.find((entry) => entry.prompt === "aaaa")?.selectedTier, "quick");
+      harness.writeFile("bifrost-routes.json", [{ pattern: "(", model: "quick" }]);
+      const blocked = detailsOf<ConfigAgentPreviewResult>(await harness.run({
+        operation: "preview", prompts: ["aaaa"], candidate,
+      }));
+      assert.equal(blocked.status, "blocked");
+    } finally { harness.cleanup(); }
   });
 
   it("reports changed values in the check and apply results", async () => {

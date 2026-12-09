@@ -60,6 +60,15 @@ describe("rule compilation and matching", () => {
       assert.equal(result, undefined);
     });
 
+    it("rejects malformed targets instead of allowing them to take precedence", () => {
+      const rules = [
+        { pattern: "foo", model: "" },
+        { pattern: "foo", model: " " },
+        { pattern: "foo", model: "general" },
+      ];
+      assert.equal(classifyCompiled("foo", compileRules(rules)), "general");
+    });
+
     it("drops an invalid pattern while compiling and reports it", () => {
       let compiled: ReturnType<typeof compileRules> = [];
       const messages = captureDiagnostics(() => {

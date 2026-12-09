@@ -95,7 +95,8 @@ function expectedRouterInventory(entry, root) {
   const { compilerOptions } = JSON.parse(readFileSync(join(root, "tsconfig.router-build.json"), "utf8"));
   const { options, errors } = ts.convertCompilerOptionsFromJson(compilerOptions, root);
   assert.deepEqual(errors, [], "the router build config must convert without option errors");
-  const program = ts.createProgram({ rootNames: [join(root, entry)], options: { ...options, noEmit: true } });
+  const entries = Array.isArray(entry) ? entry : [entry];
+  const program = ts.createProgram({ rootNames: entries.map((path) => join(root, path)), options: { ...options, noEmit: true } });
   const rootDir = options.rootDir ?? root;
   const outDir = relative(root, options.outDir ?? join(root, "dist", "router")).split(sep).join("/");
   return program.getSourceFiles()
@@ -115,6 +116,27 @@ function assertNoPackageReferences(packageRoot, routerFiles) {
     const content = readFileSync(join(packageRoot, file), "utf8");
     assert.ok(!content.includes("earendil"), `${file} references the Pi packages`);
   }
+}
+
+/** Follow actual emitted static imports, including re-exports, not the legacy build inventory. */
+function assertNoVerifierGraph(packageRoot) {
+  const seen = new Set();
+  function visit(file) {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const source = readFileSync(file, "utf8");
+    assert.ok(!file.endsWith("/modules/rules/safety.js") && !file.endsWith("/modules/rules/rules.js"),
+      `SDK graph includes host verifier: ${file}`);
+    const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    for (const node of ast.statements) {
+      if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)) continue;
+      const specifier = node.moduleSpecifier?.text;
+      if (!specifier) continue;
+      assert.notEqual(specifier, "node:child_process", `SDK graph imports child_process: ${file}`);
+      if (specifier.startsWith(".")) visit(join(dirname(file), specifier));
+    }
+  }
+  visit(join(packageRoot, "dist/router/router-entry.js"));
 }
 
 function assertOptionalPiPeers(packageRoot) {
@@ -278,7 +300,7 @@ describe("packed experimental router consumer", () => {
       const rootSources = readdirSync(process.cwd()).filter((path) => path.endsWith(".ts"));
       const uiSources = readdirSync(join(process.cwd(), "ui")).filter((path) => path.endsWith(".ts")).map((path) => `ui/${path}`);
       const moduleSources = modulePublishedFiles(process.cwd());
-      const expectedRouterFiles = expectedRouterInventory("router.ts", process.cwd());
+      const expectedRouterFiles = expectedRouterInventory(["router-entry.ts", "routing-legacy.ts", "classification-host.ts"], process.cwd());
       // The installed walk and the source-derived expectation are independent;
       // a compiled file the archive lost cannot satisfy both.
       assert.deepEqual(routerFiles, expectedRouterFiles,
@@ -286,8 +308,8 @@ describe("packed experimental router consumer", () => {
       assert.deepEqual(inventoryGaps(expectedRouterFiles, archivePaths), [],
         "every compiled router JS and declaration must ship");
       assert.deepEqual(packageJsonOf(packageRoot).exports["./router"], {
-        types: "./dist/router/router.d.ts",
-        import: "./dist/router/router.js",
+        types: "./dist/router/router-entry.d.ts",
+        import: "./dist/router/router-entry.js",
       });
       assert.deepEqual(packageJsonOf(packageRoot).exports["./*"], "./*", "legacy package subpaths stay mapped");
       assert.deepEqual(packageJsonOf(packageRoot).pi.extensions, ["./index.ts"], "the Pi extension entry stays unchanged");
@@ -317,6 +339,7 @@ describe("packed experimental router consumer", () => {
       assert.ok(archivePaths.includes("dist/router/router.js"), "the package must contain built JS");
       assert.ok(archivePaths.includes("dist/router/router.d.ts"), "the package must contain API declarations");
       assertNoPackageReferences(packageRoot, routerFiles);
+      assertNoVerifierGraph(packageRoot);
       assert.ok(!existsSync(join(consumer, "node_modules", "@earendil-works")),
         "the router package must not install the optional Pi peers on its own");
 
@@ -549,6 +572,39 @@ describe("packed experimental router consumer", () => {
         assert.ok(existsSync(publishedExample), `the published package must contain examples/${example}`);
         copyFileSync(publishedExample, join(consumer, "examples", example));
       }
+      // A missing selected verifier would reject every non-structural host rule.
+      // The packed SDK must not consult it, even on fresh or repeated construction.
+      const witness = join(consumer, "rules-witness.mjs");
+      writeFileSync(witness, `
+        import assert from "node:assert/strict";
+        import childProcess from "node:child_process";
+        import { syncBuiltinESMExports } from "node:module";
+        let reads = 0, spawns = 0;
+        process.env = new Proxy(process.env, { get(target, key) { if (key === "BIFROST_PROBE_NODE") reads++; return Reflect.get(target, key); } });
+        childProcess.spawnSync = () => { spawns++; throw new Error("SDK invoked verifier"); };
+        syncBuiltinESMExports();
+        const { createRouter } = await import("pi-bifrost/router");
+        const model = { provider: "fixture", id: "large", cost: { input: 1, output: 1 }, contextWindow: 32000 };
+        const small = { ...model, id: "small" };
+        const input = {
+          config: { models: { quick: ["fixture/small"] }, default: "quick",
+            rules: [{ pattern: "^(a+)+$", model: "fixture/large" }, { pattern: "aaaa", model: "quick" }] },
+          registry: { knownModels: [small, model], availableModels: [small, model] }, now: 1000,
+        };
+        const noRules = await createRouter({ ...input, config: { ...input.config, rules: [] } }).resolve({ prompt: "AAAA" });
+        assert.equal(noRules.decision.selected, "fixture/small");
+        for (let i = 0; i < 2; i++) {
+          const router = createRouter(input);
+          const result = await router.resolve({ prompt: "AAAA" });
+          assert.equal(result.status, "completed");
+          assert.equal(result.decision.selected, "fixture/large");
+          assert.equal(result.decision.classification.source, "regex");
+        }
+        assert.equal(reads, 0, "SDK must not read verifier selection");
+        assert.equal(spawns, 0, "SDK must not invoke verifier");
+      `);
+      execFileSync(process.execPath, [witness], { cwd: consumer, encoding: "utf8", timeout: 30000,
+        env: { ...process.env, BIFROST_PROBE_NODE: join(consumer, "missing-verifier") } });
       const before = readdirSync(consumer);
       const standalone = execFileSync(process.execPath, ["examples/router-standalone.mjs"], {
         cwd: consumer, encoding: "utf8", timeout: 30_000,
@@ -581,6 +637,12 @@ describe("packed experimental router consumer", () => {
       const { packageRoot, routerFiles } = installedRouterFiles(consumer);
       const target = join(packageRoot, "dist", "router", "router.js");
       const source = readFileSync(target, "utf8");
+      assertNoVerifierGraph(packageRoot);
+      try {
+        writeFileSync(target, 'import "./modules/rules/rules.js";\n' + source);
+        assert.throws(() => assertNoVerifierGraph(packageRoot), /SDK graph includes host verifier/);
+      } finally { writeFileSync(target, source); }
+      assertNoVerifierGraph(packageRoot);
       const mutant = 'import "@earendil-works/pi-ai";\n' + source;
       const hash = (text) => createHash("sha256").update(text).digest("hex");
       assertNoPackageReferences(packageRoot, routerFiles);

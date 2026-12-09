@@ -15,7 +15,7 @@ import {
   classifyWithLLM,
   extractCategory,
 } from "../classifier.ts";
-import { createPipeline } from "../classification-pipeline.ts";
+import { createPipeline } from "../classification-host.ts";
 import { flushDebug, setupDebug } from "../debug.ts";
 import { makeModel } from "./helpers.ts";
 

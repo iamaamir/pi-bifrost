@@ -39,7 +39,7 @@ import {
   classifierCacheKey,
   type ClassifierRuntimeSemantics,
 } from "../classifier-semantics.ts";
-import { createPipeline, type ClassificationResult } from "../classification-pipeline.ts";
+import { createPipeline, type ClassificationResult } from "../classification-host.ts";
 import { CLASSIFIER_BACKEND_IDS, type ClassifierBackend } from "../classifier-backends.ts";
 import type { BifrostConfig, ClassifierConfig } from "../config.ts";
 import { buildPreviewReport, renderPreviewReport, serializePreviewReport } from "../commands.ts";

@@ -8,7 +8,7 @@ import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { readJsonFile } from "./storage.ts";
-import type { RouteRule } from "./modules/rules/rules.ts";
+import type { RouteRule } from "./modules/rules/compiled.ts";
 import { mergeRoutingScopeConflicts, type RoutingScope } from "./routing-scope.ts";
 import {
   DEFAULT_RULES,
@@ -444,10 +444,19 @@ export function loadRules(cwd: string, config: BifrostConfig): RouteRule[] {
 
   for (const p of routeFiles) {
     if (!existsSync(p)) continue;
-    const rules = readJson<RouteRule[]>(p);
-    // An existing override owns precedence even when malformed; fail closed
-    // instead of silently activating lower-priority or configured rules.
-    return Array.isArray(rules) ? rules : [];
+    // An existing override owns precedence even when malformed or oversized.
+    try {
+      const source = readBoundedConfigText(p);
+      if (source.text === undefined) {
+        console.error("[bifrost] rejecting unreadable or oversized rule file.");
+        return [];
+      }
+      const rules: unknown = JSON.parse(source.text);
+      return Array.isArray(rules) ? rules : [];
+    } catch {
+      console.error("[bifrost] rejecting invalid rule file.");
+      return [];
+    }
   }
 
   return Array.isArray(config.rules) ? config.rules : DEFAULT_RULES;

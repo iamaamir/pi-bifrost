@@ -16,7 +16,10 @@ it("routes real AgentSession request to configured physical faux model behind pr
       models: { quick: ["faux/physical-fast"], general: ["faux/physical-capable"], frontier: ["faux/physical-capable"] },
       default: "quick",
       classifier: { enabled: false },
-      rules: [{ pattern: "native faux dispatch marker", model: "faux/physical-capable" }],
+      rules: [
+        { pattern: "^((native faux dispatch marker)+)+$", model: "faux/physical-fast" },
+        { pattern: "native faux dispatch marker", model: "faux/physical-capable" },
+      ],
     },
     providers: [{
       provider: "faux",
@@ -32,7 +35,7 @@ it("routes real AgentSession request to configured physical faux model behind pr
     await harness.session.prompt("native faux dispatch marker");
     assert.equal(harness.session.getLastAssistantText(), "native faux response");
     assert.equal(harness.session.model.provider, "faux");
-    assert.equal(harness.session.model.id, expectedModel);
+    assert.equal(harness.session.model.id, expectedModel, "unsafe first rule must not override verified later rule");
     const faux = harness.providers.get("faux");
     assert.equal(faux.state.callCount, 1);
     assert.deepEqual(harness.invocations, [`faux/${expectedModel}`]);

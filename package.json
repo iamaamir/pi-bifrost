@@ -19,14 +19,23 @@
   "type": "module",
   "exports": {
     "./router": {
-      "types": "./dist/router/router.d.ts",
-      "import": "./dist/router/router.js"
+      "types": "./dist/router/router-entry.d.ts",
+      "import": "./dist/router/router-entry.js"
     },
     "./cost-view": "./ui/cost-view.ts",
     "./cost-view.ts": "./ui/cost-view.ts",
     "./expandable-rows": "./ui/expandable-rows.ts",
     "./expandable-rows.ts": "./ui/expandable-rows.ts",
-    "./*": "./*"
+    "./*": "./*",
+    "./router.ts": "./router-entry.ts",
+    "./routing.ts": "./routing-legacy.ts",
+    "./classification-pipeline.ts": "./classification-host.ts",
+    "./dist/router/router.js": "./dist/router/router-entry.js",
+    "./dist/router/router.d.ts": "./dist/router/router-entry.d.ts",
+    "./dist/router/routing.js": "./dist/router/routing-legacy.js",
+    "./dist/router/routing.d.ts": "./dist/router/routing-legacy.d.ts",
+    "./dist/router/classification-pipeline.js": "./dist/router/classification-host.js",
+    "./dist/router/classification-pipeline.d.ts": "./dist/router/classification-host.d.ts"
   },
   "license": "MIT",
   "author": {

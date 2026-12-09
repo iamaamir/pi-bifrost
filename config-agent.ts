@@ -37,10 +37,11 @@ import {
 import type { ClassifierBackend } from "./classifier-backends.ts";
 import { validateConfigSourceStructure } from "./config-schema.ts";
 import { inspectEconomicComposition, reconcileComposedEconomics } from "./economic-composition.ts";
-import { compileRules } from "./modules/rules/rules.ts";
+import { compileRules, rulePolicyLimitIssue } from "./modules/rules/rules.ts";
 import { findCandidates } from "./routing.ts";
 import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
-import { createRouter, type RouterModel, type RouterRegistrySnapshot, type RouterSnapshot } from "./router.ts";
+import { createRouterWithRuleCompiler } from "./router.ts";
+import type { RouterModel, RouterRegistrySnapshot, RouterSnapshot } from "./router.ts";
 import { writeTextFile } from "./storage.ts";
 import { isGenerativeModel } from "./virtual-model.ts";
 import { PROBE_RESOURCE_DISCLOSURE } from "./probe-workload.ts";
@@ -957,9 +958,8 @@ function probeTargets(
   // Routing compiles rules before matching and drops invalid or unsafe
   // patterns. Reading the raw rules would probe a direct model that no prompt
   // can ever select, which spends the request the opt-in is meant to bound.
-  const directRules = loadRules(cwd, afterConfig).filter((rule) =>
-    typeof rule?.model === "string" && rule.model.includes("/") && !tierNames.has(rule.model));
-  for (const rule of compileRules(directRules)) {
+  for (const rule of compileRules(loadRules(cwd, afterConfig))) {
+    if (!rule.model.includes("/") || tierNames.has(rule.model)) continue;
     for (const key of probeKeysForEntry(catalog, rule.model)) {
       const provider = providerOf.get(key);
       // A direct model has no owning tier, so only the global scope governs it.
@@ -1813,12 +1813,14 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
   } : undefined;
   let router;
   try {
-    router = createRouter({
+    const limitIssue = rulePolicyLimitIssue(routerConfig.rules);
+    if (limitIssue) throw new Error(limitIssue);
+    router = createRouterWithRuleCompiler({
       config: routerConfig,
       registry: routerRegistry(catalog),
       now,
       ...(economic ? { economic } : {}),
-    });
+    }, {}, compileRules);
   } catch (error) {
     return {
       ...base,

@@ -6,11 +6,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classifyCompiled, compileRules } from "../rules.ts";
-import { isPatternAccepted, verifyRulePatterns } from "../safety.ts";
+import { verifyRulePatterns } from "../safety.ts";
 
 const UNIQUE = `${process.pid}-${Date.now()}`;
 
-/** A pattern no other test has verified, so the process-global cache cannot mask the probe. */
+/** Use distinct literal patterns so the expected verdict sequence is unambiguous. */
 function freshPattern(name: string): string {
   return `probe-${name}-${UNIQUE}-literal`;
 }
@@ -80,24 +80,14 @@ describe("rule safety verification", () => {
       assert.deepEqual(compiled.map((rule) => rule.model), ["general"]);
     });
 
-    it("falls back to the hosting runtime when the pinned probe binary is absent", () => {
-      // The probe pins `node` so a mutant's verdict does not depend on whichever
-      // runtime hosts the router. A host without `node` on PATH must still
-      // verify rules rather than dropping them.
-      //
-      // The pattern below is deliberately fresh: `compileRules` caches verdicts,
-      // and a pattern another test already verified would be skipped instead of
-      // probed, making this assertion vacuous. A probe failure is fail-closed, so
-      // without the fallback this rule would be dropped and the assertion fails.
-      const previous = process.env.BIFROST_PROBE_NODE;
-      process.env.BIFROST_PROBE_NODE = join(tmpdir(), "bifrost-no-such-node-binary");
-      try {
-        const compiled = compileRules([{ pattern: "fallback-probe-pattern", model: "general" }]);
-        assert.deepEqual(compiled.map((rule) => rule.model), ["general"]);
-      } finally {
-        if (previous === undefined) delete process.env.BIFROST_PROBE_NODE;
-        else process.env.BIFROST_PROBE_NODE = previous;
-      }
+    it("rejects a missing explicit verifier without falling back", () => {
+      withEnv({ BIFROST_PROBE_NODE: join(tmpdir(), "bifrost-no-such-node-binary") }, () => {
+        assert.deepEqual(compileRules([{ pattern: "fallback-probe-pattern", model: "general" }]), []);
+      });
+      withEnv({ BIFROST_PROBE_NODE: undefined }, () => {
+        assert.equal(compileRules([{ pattern: "fallback-probe-pattern", model: "general" }]).length, 1,
+          "a transient launch failure must not survive into the next policy");
+      });
     });
 
     it("does not let PATH choose the probe binary on a Node host", () => {
@@ -198,10 +188,10 @@ describe("rule safety verification", () => {
       }
     });
 
-    it("keeps verifier observation active across compiled matching and cached verdicts", () => {
+    it("keeps verification out of matching and rechecks each new policy", () => {
       const directory = mkdtempSync(join(tmpdir(), "bifrost-match-probe-"));
       try {
-        const { probe, calls } = sequenceProbe(directory, ["0"], []);
+        const { probe, calls } = sequenceProbe(directory, ["0"], ["0"]);
         const pattern = freshPattern("match-path");
         let compiled: ReturnType<typeof compileRules> = [];
         withEnv({ BIFROST_PROBE_NODE: probe }, () => {
@@ -216,9 +206,9 @@ describe("rule safety verification", () => {
             // The observation stays live through every match phase: a recompile
             // or a re-verify that reaches the probe is visible immediately.
             assert.equal(calls(), 1, `match phase ${phase} reached the verifier`);
-            verifyRulePatterns([pattern]);
-            assert.equal(calls(), 1, "a cached verdict caused another verifier call");
           }
+          assert.equal(verifyRulePatterns([pattern]).has(pattern), true);
+          assert.equal(calls(), 2, "a new preparation must verify again");
         });
         assert.deepEqual(compiled.map((rule) => rule.model), ["quick"]);
       } finally {
@@ -456,36 +446,39 @@ fi
       }
     });
 
-    it("records an accepted verdict for a freshly verified pattern and reuses it", () => {
+    it("retains only operation-local verdicts, including transient rejection", () => {
       const directory = mkdtempSync(join(tmpdir(), "bifrost-seam-probe-"));
       try {
-        const { probe, calls } = sequenceProbe(directory, ["0"], []);
+        const { probe, calls } = sequenceProbe(directory, ["1"], ["0"]);
         const pattern = freshPattern("seam-accepted");
-        assert.equal(isPatternAccepted(pattern), false, "an unverified pattern has no accepted verdict");
         withEnv({ BIFROST_PROBE_NODE: probe }, () => {
-          verifyRulePatterns([pattern]);
-          assert.equal(isPatternAccepted(pattern), true);
-          verifyRulePatterns([pattern]);
+          assert.equal(verifyRulePatterns([pattern]).has(pattern), false);
+          assert.equal(verifyRulePatterns([pattern]).has(pattern), true);
         });
-        assert.equal(calls(), 1, "the cached verdict must be reused");
+        assert.equal(calls(), 2, "the rejected verdict must not be retained");
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
     });
 
-    it("records a rejection once through the seam", () => {
-      const pattern = `^(seam${process.pid}+)+$`;
-      const messages: string[] = [];
-      const originalError = console.error;
-      console.error = (...values: unknown[]) => { messages.push(values.map(String).join(" ")); };
+    it("rejects a whole over-limit policy without invoking the verifier", () => {
+      const directory = mkdtempSync(join(tmpdir(), "bifrost-limits-probe-"));
       try {
-        verifyRulePatterns([pattern]);
-        verifyRulePatterns([pattern]);
-      } finally {
-        console.error = originalError;
-      }
-      assert.equal(isPatternAccepted(pattern), false);
-      assert.equal(messages.filter((line) => line.includes("rejecting rule pattern")).length, 1);
+        const { probe, calls } = sequenceProbe(directory, Array(32).fill("0"), Array(32).fill("0"));
+        withEnv({ BIFROST_PROBE_NODE: probe }, () => {
+          const rule = { pattern: "literal", model: "quick" };
+          for (const rules of [
+            Array.from({ length: 257 }, () => rule),
+            [rule, { ...rule, pattern: "a".repeat(4097) }],
+            [rule, { ...rule, model: "a".repeat(513) }],
+          ]) assert.deepEqual(compileRules(rules), []);
+          assert.equal(calls(), 0);
+          for (const n of [255, 256]) assert.equal(compileRules(Array.from({ length: n }, () => rule)).length, n);
+          for (const n of [4095, 4096]) assert.equal(compileRules([{ ...rule, pattern: "a".repeat(n) }]).length, 1);
+          for (const n of [511, 512]) assert.equal(compileRules([{ ...rule, model: "a".repeat(n) }]).length, 1);
+          assert.equal(calls(), 6);
+        });
+      } finally { rmSync(directory, { recursive: true, force: true }); }
     });
 
     it("parity path drops the same catastrophic pattern", () => {
@@ -504,10 +497,9 @@ process.stdout.write(JSON.stringify([
       assert.deepEqual(JSON.parse(result.stdout), [null, null]);
     });
 
-    it("reports a rejected rule once across repeated classify calls", () => {
-      // classify() runs per message, so a rejected configured rule must be
-      // diagnosed once instead of logging on every classified prompt. The match
-      // runs in a bounded child for the same reason as the parity case above.
+    it("reports a rejected rule for each new classify operation", () => {
+      // Legacy classify verifies per operation; production matches compiled rules.
+      // The bounded child also protects the runner from a verifier bypass.
       const moduleUrl = new URL("../rules.ts", import.meta.url).href;
       const script = `const { classify } = await import(process.argv[1]);
 const messages = [];
@@ -528,7 +520,7 @@ process.stdout.write(JSON.stringify({
       assert.deepEqual(JSON.parse(result.stdout), {
         first: null,
         second: null,
-        reported: ['[bifrost] rejecting rule pattern with unbounded backtracking or unverifiable safety: "^(zz+)+$"'],
+        reported: Array(2).fill('[bifrost] rejecting rule pattern with unbounded backtracking or unverifiable safety: "^(zz+)+$"'),
       });
     });
   });

@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canBootstrapModels, buildBootstrapPools, hasBlockingRuntimePreferences, hasExplicitExtensionRoutingFile, hasExplicitExtensionRoutingOverride, hasUserBootstrapFiles, pathPresentOrUnsafe, serializeBootstrapConfig } from "../auto-setup.ts";
-import { createPipeline } from "../classification-pipeline.ts";
+import { createPipeline } from "../classification-host.ts";
 import { makeModel } from "./helpers.ts";
 import { DEFAULT_RULES, type BifrostConfig } from "../config.ts";
 

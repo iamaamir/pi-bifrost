@@ -23,7 +23,7 @@ import {
   type DirectClassifierAttempt,
   type DirectClassifierObservation,
   type ClassificationResult,
-} from "./classification-pipeline.ts";
+} from "./classification-host.ts";
 import type { ClassificationJudgment } from "./classifier-backends.ts";
 import type { TypeSafeObservation } from "./classifier-metrics.ts";
 import {

@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
+import { performance } from "node:perf_hooks";
 
 // Run untrusted canary matches outside Pi so a pathological regex can be killed.
 // The structural scan remains the cheap first defense; canaries are heuristic.
 const BACKTRACKING_BUDGET_MS = 10;
 const BACKTRACKING_PROBE_TIMEOUT_MS = 500;
+const VERIFICATION_BUDGET_MS = 10_000;
 /**
  * The runtime the backtracking probe runs under.
  *
@@ -16,9 +18,9 @@ const BACKTRACKING_PROBE_TIMEOUT_MS = 500;
  * A Node host therefore probes with its own binary (`process.execPath`), which
  * also means no PATH lookup: a substituted `node` earlier on PATH could answer
  * "safe" for every pattern and silently disable this defense. A non-Node host
- * (Bun, Deno) has no Node binary to reuse, so it looks up `node`; if that is
- * absent the probe falls back to the hosting runtime rather than losing regex
- * rules entirely. `BIFROST_PROBE_NODE` overrides the binary in either case.
+ * (Bun, Deno) has no Node binary to reuse, so it looks up `node`.
+ * `BIFROST_PROBE_NODE` overrides the binary in either case. Failure to launch
+ * the selected executable rejects the pending rules; there is no fallback.
  */
 const BACKTRACKING_PROBE_NODE_ENV = "BIFROST_PROBE_NODE";
 
@@ -177,65 +179,56 @@ function patternHasSuperlinearShape(pattern: string): boolean {
   return false;
 }
 
-// Verdicts by pattern text, so the per-message classify() path neither re-scans
-// nor re-probes a configured rule and a rejection is reported once per process.
-const patternVerdicts = new Map<string, boolean>();
-
-/** Probe unknown patterns in batches; a timed-out pattern cannot stall later rules. */
-export function verifyRulePatterns(patterns: readonly string[]): void {
+/** Return only complete accepted verdicts for this operation. Never retain them globally. */
+export function verifyRulePatterns(patterns: readonly string[]): ReadonlySet<string> {
+  const deadline = performance.now() + VERIFICATION_BUDGET_MS;
+  const accepted = new Set<string>();
   let pending: string[] = [];
   const reject = (pattern: string): void => {
-    patternVerdicts.set(pattern, true);
-    console.error(`[bifrost] rejecting rule pattern with unbounded backtracking or unverifiable safety: "${pattern}"`);
+    const display = pattern.length > 128 ? pattern.slice(0, 128) + "…" : pattern;
+    console.error(`[bifrost] rejecting rule pattern with unbounded backtracking or unverifiable safety: "${display}"`);
   };
   for (const pattern of new Set(patterns)) {
-    if (patternVerdicts.has(pattern)) continue;
     if (patternHasSuperlinearShape(pattern)) reject(pattern);
     else pending.push(pattern);
   }
-  while (pending.length > 0) {
+  const probeNode = pending.length > 0 ? probeRuntime() : undefined;
+  while (pending.length > 0 && probeNode !== undefined) {
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining < 1) {
+      console.error("[bifrost] rule verification budget exhausted; rejecting remaining patterns.");
+      break;
+    }
     const batch = pending.slice(0, 32);
-    const probeArgs = ["-e", BACKTRACKING_PROBE];
-    const probeOptions = {
+    const result = spawnSync(probeNode, ["-e", BACKTRACKING_PROBE], {
       input: JSON.stringify({ patterns: batch, canaries: BACKTRACKING_CANARIES, budget: BACKTRACKING_BUDGET_MS }),
-      encoding: "utf8" as const,
-      timeout: BACKTRACKING_PROBE_TIMEOUT_MS + batch.length * 20,
-      killSignal: "SIGKILL" as const,
+      encoding: "utf8",
+      timeout: Math.min(remaining, BACKTRACKING_PROBE_TIMEOUT_MS + batch.length * 20),
+      killSignal: "SIGKILL",
       maxBuffer: Math.max(1024, batch.length * 4),
       env: { ...process.env, NODE_OPTIONS: "" },
-    };
-    const probeNode = probeRuntime();
-    let result = spawnSync(probeNode, probeArgs, probeOptions);
-    // A host without `node` on PATH falls back to the hosting runtime, so regex
-    // rules keep working. Only the engine-stability guarantee is lost.
-    if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT" && probeNode !== process.execPath) {
-      result = spawnSync(process.execPath, probeArgs, probeOptions);
+    });
+    const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
+    if (result.error && code !== "ETIMEDOUT" && code !== "ENOBUFS") {
+      console.error("[bifrost] selected rule verifier could not start; rejecting remaining patterns.");
+      break;
     }
-    const lines = (result.stdout ?? "").split("\n").filter(Boolean);
+    const lines = (result.stdout ?? "").split("\n");
+    // A verdict is complete only after the child writes its newline.
+    lines.pop();
     let completed = 0;
-    for (const line of lines) {
+    for (const line of lines.filter(Boolean)) {
       if (completed >= batch.length || (line !== "0" && line !== "1")) break;
       const pattern = pending[completed++]!;
       if (line === "1") reject(pattern);
-      else patternVerdicts.set(pattern, false);
+      else accepted.add(pattern);
     }
     pending = pending.slice(completed);
     if (completed === batch.length) continue;
-    if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
-      reject(pending[0]!);
-      pending = pending.slice(1);
-    } else {
-      const failed = batch.length - completed;
-      for (const pattern of pending.slice(0, failed)) reject(pattern);
-      pending = pending.slice(failed);
-    }
+    const failed = code === "ETIMEDOUT" ? 1 : batch.length - completed;
+    for (const pattern of pending.slice(0, failed)) reject(pattern);
+    pending = pending.slice(failed);
   }
-}
-
-/**
- * Whether the process has a verdict for this pattern and the verdict is accepted.
- * The map itself stays private so verification state cannot be mutated from outside.
- */
-export function isPatternAccepted(pattern: string): boolean {
-  return patternVerdicts.get(pattern) === false;
+  for (const pattern of pending) reject(pattern);
+  return accepted;
 }
