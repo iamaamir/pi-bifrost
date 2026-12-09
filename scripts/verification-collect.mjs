@@ -1,17 +1,15 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sanitize } from "./acceptance.mjs";
-import { digestOf, planFromEnvironment, reportedFile, collectScope } from "./verification-plan.mjs";
-import { sourceHash, workingTreeClean } from "./verify-release.mjs";
+import { sanitize, sanitizeJsonEvent } from "./acceptance.mjs";
+import { digestOf, MAX_CASE_BYTES, MAX_CASE_FILES, planFromEnvironment, reportedFile, collectScope } from "./verification-plan.mjs";
+import { git, sourceHash, workingTreeClean } from "./verify-release.mjs";
 
 const MAX_RECEIPT_BYTES = 1024 * 1024;
 const MAX_EVENT_LINES = 20_000;
 const MAX_EVENT_BYTES = 16 * 1024 * 1024;
-const MAX_CASE_FILES = 200;
-const MAX_CASE_BYTES = 32 * 1024 * 1024;
 const LANE_ARTIFACT = /^(?:head|merge)-receipt-(.+)$/u;
 
 function parseArgs(argv) {
@@ -43,12 +41,17 @@ function parseEventLines(text) {
   return text.split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line));
 }
 
-function fileDigest(path) {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
+function fileDigest(path, maxBytes = Infinity) {
+  const stats = lstatSync(path);
+  if (!stats.isFile()) throw new Error("artifact is not a regular file");
+  if (stats.size > maxBytes) throw new Error("artifact exceeds its size bound");
+  const bytes = readFileSync(path);
+  if (bytes.length > maxBytes) throw new Error("artifact exceeds its size bound");
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 /** Parse the lane's event artifact and prove it matches the receipt digest. */
-function readEventInventory({ receipt, lane, dir }) {
+function readEventInventory({ receipt, dir }) {
   const events = receipt.events ?? {};
   if (typeof events.file !== "string" || basename(events.file) !== events.file) throw new Error("event inventory path is not a plain file name");
   const path = join(dir, events.file);
@@ -61,16 +64,28 @@ function readEventInventory({ receipt, lane, dir }) {
   return parsed;
 }
 
+function validateGateRecords(gates) {
+  if (!Array.isArray(gates)) throw new Error("receipt has invalid gates inventory");
+  if (gates.some((gate) => !gate || typeof gate !== "object" || Array.isArray(gate))) throw new Error("receipt has invalid gate records");
+}
+
+function validateReceiptShape(receipt, lane) {
+  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt) || typeof receipt.lane !== "string") throw new Error("receipt has no lane identity");
+  if (receipt.lane !== lane) throw new Error(`receipt lane ${receipt.lane} does not match artifact ${lane}`);
+  validateGateRecords(receipt.gates);
+  if (receipt.cases !== undefined && !Array.isArray(receipt.cases)) throw new Error("receipt has invalid cases inventory");
+  if (receipt.captures !== undefined && !Array.isArray(receipt.captures)) throw new Error("receipt has invalid captures inventory");
+}
+
 function readOneReceipt(dir, path, lanes) {
   const lane = artifactLane(dir, path);
   if (!lane) throw new Error("receipt is not inside a lane artifact directory");
   if (lanes.has(lane)) throw new Error(`duplicate lane artifact ${lane}`);
   if (statSync(path).size > MAX_RECEIPT_BYTES) throw new Error("receipt exceeds its size bound");
   const receipt = JSON.parse(readFileSync(path, "utf8"));
-  if (!receipt || typeof receipt !== "object" || typeof receipt.lane !== "string") throw new Error("receipt has no lane identity");
-  if (receipt.lane !== lane) throw new Error(`receipt lane ${receipt.lane} does not match artifact ${lane}`);
+  validateReceiptShape(receipt, lane);
   lanes.add(lane);
-  const testEvents = readEventInventory({ receipt, lane, dir: dirname(path) });
+  const testEvents = readEventInventory({ receipt, dir: dirname(path) });
   return { receipt, lane, digest: digestOf(receipt), testEvents, path };
 }
 
@@ -87,6 +102,94 @@ function readReceipts(dir) {
     }
   }
   return { receipts, errors };
+}
+
+async function githubJson(path) {
+  const token = process.env.GITHUB_TOKEN;
+  if (!token) throw new Error("GitHub producer verification requires GITHUB_TOKEN");
+  const apiBase = (process.env.GITHUB_API_URL ?? "https://api.github.com").replace(/\/$/u, "");
+  const response = await fetch(`${apiBase}${path}`, { headers: { accept: "application/vnd.github+json", authorization: `Bearer ${token}`, "x-github-api-version": "2022-11-28" } });
+  if (!response.ok) throw new Error(`GitHub producer verification API failed (${response.status})`);
+  return response.json();
+}
+
+async function githubPages(path, key) {
+  const results = [];
+  for (let page = 1; page <= 10; page += 1) {
+    const payload = await githubJson(`${path}?per_page=100&page=${page}`);
+    const rows = payload[key] ?? [];
+    results.push(...rows);
+    if (rows.length < 100 || results.length >= (payload.total_count ?? results.length)) return results;
+  }
+  throw new Error("GitHub producer verification exceeded its pagination bound");
+}
+
+function createdDuringJob(artifact, job) {
+  const created = Date.parse(artifact.created_at);
+  const started = Date.parse(job.started_at);
+  const ended = Date.parse(job.completed_at);
+  if (!Number.isFinite(created) || !Number.isFinite(started)) return false;
+  return created + 1_000 >= started && (!Number.isFinite(ended) || created - 1_000 <= ended);
+}
+
+function artifactForJob(artifacts, name, job, runId, repository) {
+  const matching = artifacts.filter((artifact) => artifact.name === name
+    && !artifact.expired
+    && String(artifact.workflow_run?.id ?? "") === runId);
+  const current = matching.filter((artifact) => createdDuringJob(artifact, job));
+  if (current.length !== 1) throw new Error(`expected one current-attempt artifact ${name}; found ${current.length}`);
+  const artifact = current[0];
+  const id = String(artifact.id);
+  const server = process.env.GITHUB_SERVER_URL ?? "https://github.com";
+  return {
+    artifactId: id,
+    artifactName: name,
+    artifactDigest: artifact.digest ?? null,
+    artifactUrl: `${server}/${repository}/actions/runs/${runId}/artifacts/${id}`,
+    artifactCreatedAt: artifact.created_at ?? null,
+  };
+}
+
+export async function findAttemptArtifact(artifactName, jobName) {
+  const runId = process.env.GITHUB_RUN_ID;
+  const runAttempt = process.env.GITHUB_RUN_ATTEMPT;
+  const repository = process.env.GITHUB_REPOSITORY;
+  if (!runId || !runAttempt || !repository) throw new Error("artifact selection requires GitHub run, attempt, and repository identity");
+  const repoPath = repository.split("/").map(encodeURIComponent).join("/");
+  const [jobs, artifacts] = await Promise.all([
+    githubPages(`/repos/${repoPath}/actions/runs/${runId}/attempts/${runAttempt}/jobs`, "jobs"),
+    githubPages(`/repos/${repoPath}/actions/runs/${runId}/artifacts`, "artifacts"),
+  ]);
+  const matchingJobs = jobs.filter((job) => job.name === jobName
+    && String(job.run_id) === runId
+    && String(job.run_attempt ?? runAttempt) === runAttempt);
+  if (matchingJobs.length !== 1) throw new Error(`expected one current-attempt producer job ${jobName}; found ${matchingJobs.length}`);
+  return artifactForJob(artifacts, artifactName, matchingJobs[0], runId, repository).artifactId;
+}
+
+export async function actionsProducerEvidence(plan) {
+  const runId = plan.runId;
+  const runAttempt = plan.runAttempt;
+  const repository = plan.repository;
+  const repoPath = repository.split("/").map(encodeURIComponent).join("/");
+  const [jobs, artifacts] = await Promise.all([
+    githubPages(`/repos/${repoPath}/actions/runs/${runId}/attempts/${runAttempt}/jobs`, "jobs"),
+    githubPages(`/repos/${repoPath}/actions/runs/${runId}/artifacts`, "artifacts"),
+  ]);
+  const evidence = {};
+  for (const lane of plan.lanes) {
+    const jobName = `${lane.job} (${lane.id})`;
+    const matchingJobs = jobs.filter((job) => job.name === jobName
+      && String(job.run_id) === runId
+      && String(job.run_attempt ?? runAttempt) === runAttempt);
+    if (matchingJobs.length !== 1) throw new Error(`expected one current-attempt producer job ${jobName}; found ${matchingJobs.length}`);
+    const job = matchingJobs[0];
+    evidence[lane.id] = {
+      runId, runAttempt, job: lane.job, jobName, jobId: String(job.id), jobOutcome: job.conclusion ?? job.status ?? "missing",
+      ...artifactForJob(artifacts, `${plan.scope}-receipt-${lane.id}`, job, runId, repository),
+    };
+  }
+  return evidence;
 }
 
 function parseOutcomes(raw) {
@@ -108,70 +211,167 @@ function markRejected(manifest, allErrors) {
 
 /** Every file a receipt declares must exist beside it with the declared digest. */
 function plainName(name) {
-  return typeof name === "string" && !name.includes("..") && !name.startsWith("/");
+  return typeof name === "string" && name.length > 0 && !name.includes("..") && !name.startsWith("/") && !name.includes("\\") && !isAbsolute(name);
+}
+
+function realContainedFile(dir, name) {
+  const realBase = realpathSync(dir);
+  const realFile = realpathSync(join(dir, name));
+  return realFile.startsWith(`${realBase}${sep}`);
+}
+
+function declaredFileErrors(dir, field, entry, lane) {
+  const path = join(dir, entry.name);
+  if (!existsSync(path)) return { terminal: true, errors: [`${lane}: declared ${field} file is missing: ${entry.name}`] };
+  try {
+    const stats = lstatSync(path);
+    if (!stats.isFile()) return { terminal: true, errors: [`${lane}: declared ${field} file is not a regular file: ${entry.name}`] };
+    if (stats.size > MAX_CASE_BYTES) return { terminal: true, errors: [`${lane}: declared ${field} file exceeds its size bound: ${entry.name}`] };
+    if (!realContainedFile(dir, entry.name)) return { terminal: true, errors: [`${lane}: declared ${field} file escapes its artifact directory: ${entry.name}`] };
+    const digestMismatch = fileDigest(path, MAX_CASE_BYTES) !== entry.digest;
+    return { terminal: false, errors: digestMismatch ? [`${lane}: declared ${field} digest does not match: ${entry.name}`] : [] };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return { terminal: false, errors: [`${lane}: declared ${field} file is unreadable: ${entry.name}: ${reason}`] };
+  }
 }
 
 function declaredEntryErrors({ dir, field, entry, seen, lane }) {
-  if (!plainName(entry.name)) return [`${lane}: ${field} entry is not a plain relative path`];
-  const path = join(dir, entry.name);
-  if (!existsSync(path) || !lstatSync(path).isFile()) return [`${lane}: declared ${field} file is missing: ${entry.name}`];
-  const previous = seen.get(entry.name);
-  const errors = [];
-  if (fileDigest(path) !== entry.digest) errors.push(`${lane}: declared ${field} digest does not match: ${entry.name}`);
-  if (previous !== undefined && previous !== entry.digest) errors.push(`${field} ${entry.name} is claimed by more than one producer with different content`);
-  seen.set(entry.name, entry.digest);
-  return errors;
+  if (!entry || typeof entry !== "object" || !plainName(entry.name)) return [`${lane}: ${field} entry is not a plain relative path`];
+  if (seen.has(entry.name)) return [`${field} ${entry.name} is claimed by more than one producer`];
+  seen.add(entry.name);
+  const file = declaredFileErrors(dir, field, entry, lane);
+  if (file.terminal) return file.errors;
+  return [...file.errors];
 }
 
-function inventoryErrors(receipts, field, dirFor) {
+function inventoryValidation(receipts, field, dirFor) {
+  const boundErrors = inventoryBoundErrors(receipts, field, dirFor);
+  const clear = () => receipts.map(({ receipt, ...rest }) => ({ ...rest, receipt: { ...receipt, [field]: [] } }));
+  if (boundErrors.length) return { errors: boundErrors, receipts: clear() };
   const errors = [];
-  const seen = new Map();
+  const seen = new Set();
+  const validatedByLane = new Map(receipts.map(({ lane }) => [lane, []]));
   for (const { receipt, lane } of receipts) {
     const dir = join(dirFor(lane), field);
-    for (const entry of receipt[field] ?? []) errors.push(...declaredEntryErrors({ dir, field, entry, seen, lane }));
+    for (const entry of receipt[field] ?? []) {
+      const entryErrors = declaredEntryErrors({ dir, field, entry, seen, lane });
+      if (entryErrors.length === 0) validatedByLane.get(lane).push(entry);
+      errors.push(...entryErrors);
+    }
   }
-  return errors;
+  const filteredReceipts = receipts.map(({ receipt, lane, ...rest }) => ({
+    ...rest,
+    lane,
+    receipt: { ...receipt, [field]: validatedByLane.get(lane) ?? [] },
+  }));
+  return { errors, receipts: filteredReceipts };
+}
+
+function pathExists(path) {
+  try { lstatSync(path); return true; }
+  catch { return false; }
+}
+
+function verifyTransferSource({ sourceDir, source, entry, lane, field }) {
+  if (!realContainedFile(sourceDir, entry.name)) throw new Error(`${lane}: source ${field} escapes its artifact directory: ${entry.name}`);
+  if (fileDigest(source, MAX_CASE_BYTES) !== entry.digest) throw new Error(`${lane}: source ${field} digest changed before copy: ${entry.name}`);
+}
+
+function verifyTransferDestination({ destination, realTarget, lane, field, name }) {
+  const realDestinationDir = realpathSync(dirname(destination));
+  const contained = realDestinationDir === realTarget || realDestinationDir.startsWith(`${realTarget}${sep}`);
+  if (!contained) throw new Error(`${lane}: destination ${field} escapes its artifact directory: ${name}`);
+}
+
+function cleanFailedTransfer(error, destination) {
+  if (error?.code !== "ERR_FS_CP_EEXIST" && pathExists(destination)) rmSync(destination, { force: true });
+}
+
+function transferEntry({ entry, lane, sourceDir, destination, field, realTarget }) {
+  const source = join(sourceDir, entry.name);
+  mkdirSync(dirname(destination), { recursive: true });
+  if (pathExists(destination)) throw new Error(`${lane}: refusing to overwrite ${field} destination: ${entry.name}`);
+  try {
+    verifyTransferSource({ sourceDir, source, entry, lane, field });
+    verifyTransferDestination({ destination, realTarget, lane, field, name: entry.name });
+    cpSync(source, destination, { dereference: false, force: false, errorOnExist: true });
+    if (fileDigest(destination, MAX_CASE_BYTES) !== entry.digest) throw new Error(`${lane}: transferred ${field} digest does not match: ${entry.name}`);
+    return { name: entry.name, digest: entry.digest, size: lstatSync(destination).size };
+  } catch (error) {
+    cleanFailedTransfer(error, destination);
+    throw error;
+  }
 }
 
 /** Copy bounded declared inventories, refusing links and silent overwrites. */
 function transferInventory({ receipts, laneDir, outDir, field }) {
   const target = join(outDir, field);
-  let copied = 0;
+  mkdirSync(target, { recursive: true });
+  const realTarget = realpathSync(target);
+  const transferred = [];
   for (const { receipt, lane } of receipts) {
+    const sourceDir = join(laneDir(lane), field);
     for (const entry of receipt[field] ?? []) {
-      mkdirSync(target, { recursive: true });
-      const destination = join(target, entry.name);
-      mkdirSync(dirname(destination), { recursive: true });
-      cpSync(join(laneDir(lane), field, entry.name), destination, { dereference: false, force: false, errorOnExist: true });
-      copied += 1;
+      transferred.push(transferEntry({ entry, lane, sourceDir, destination: join(target, entry.name), field, realTarget }));
     }
   }
-  return copied;
+  return transferred;
 }
 
-function boundedCaseFiles(receipts, laneDir) {
+function inventoryEntrySize(entry, dir, lane, subject) {
+  const result = { size: 0, errors: [] };
+  if (!entry || typeof entry !== "object" || !plainName(entry.name)) return result;
+  try {
+    const stats = lstatSync(join(dir, entry.name));
+    if (!stats.isFile()) return result;
+    result.size = stats.size;
+    if (stats.size > MAX_CASE_BYTES) result.errors.push(`${lane}: ${subject} file exceeds its size bound: ${entry.name}`);
+  } catch { /* declaredFileErrors reports missing and unreadable files. */ }
+  return result;
+}
+
+function scanInventory(receipts, field, dirFor, subject) {
   let files = 0;
   let bytes = 0;
+  const errors = [];
   for (const { receipt, lane } of receipts) {
-    for (const entry of receipt.cases ?? []) {
-      files += 1;
-      bytes += statSync(join(laneDir(lane), "cases", entry.name)).size;
+    const entries = receipt?.[field] === undefined ? [] : receipt[field];
+    if (!Array.isArray(entries)) return { files: 0, bytes: 0, errors: [`${lane}: ${field} inventory is not an array`] };
+    files += entries.length;
+    for (const entry of entries) {
+      const scanned = inventoryEntrySize(entry, join(dirFor(lane), field), lane, subject);
+      bytes += scanned.size;
+      errors.push(...scanned.errors);
     }
   }
-  if (files > MAX_CASE_FILES) throw new Error("case artifact inventory exceeds its file bound");
-  if (bytes > MAX_CASE_BYTES) throw new Error("case artifact inventory exceeds its size bound");
+  return { files, bytes, errors };
+}
+
+export function inventoryBoundErrors(receipts, field, dirFor) {
+  const subject = field === "cases" ? "case artifact inventory" : "capture artifact inventory";
+  const scanned = scanInventory(receipts, field, dirFor, subject);
+  const errors = [...scanned.errors];
+  if (scanned.files > MAX_CASE_FILES) errors.push(`${subject} exceeds its file bound`);
+  if (scanned.bytes > MAX_CASE_BYTES) errors.push(`${subject} exceeds its size bound`);
+  return errors;
 }
 
 /** Network evidence goes where acceptance reads it, per gate. */
-function writeNetworkEvidence({ root, outDir, receipts }) {
+function appendNetworkEvidence(outDir, lane, gate) {
+  if (typeof gate?.networkViolations !== "string" || gate.networkViolations.length === 0) return;
+  const script = typeof gate.script === "string" && gate.script ? gate.script : "unknown";
+  const slug = script.replace(/[^a-z0-9-]/gi, "-");
+  const target = join(outDir, "gates", slug, "network-violations.log");
+  mkdirSync(dirname(target), { recursive: true });
+  const previous = existsSync(target) ? readFileSync(target, "utf8") : "";
+  writeFileSync(target, sanitize(`${previous}===== lane ${lane} =====\n${gate.networkViolations}\n`));
+}
+
+function writeNetworkEvidence({ outDir, receipts }) {
   for (const { receipt, lane } of receipts) {
     for (const gate of receipt.gates ?? []) {
-      if (typeof gate.networkViolations !== "string" || gate.networkViolations.length === 0) continue;
-      const slug = gate.script.replace(/[^a-z0-9-]/gi, "-");
-      const target = join(outDir, "gates", slug, "network-violations.log");
-      mkdirSync(dirname(target), { recursive: true });
-      const previous = existsSync(target) ? readFileSync(target, "utf8") : "";
-      writeFileSync(target, sanitize(`${previous}===== lane ${lane} =====\n${gate.networkViolations}\n`));
+      appendNetworkEvidence(outDir, lane, gate);
     }
   }
 }
@@ -179,15 +379,46 @@ function writeNetworkEvidence({ root, outDir, receipts }) {
 function writeEvidence({ root, outDir, evidence }) {
   mkdirSync(join(outDir, "gates"), { recursive: true });
   for (const log of evidence.logs) writeFileSync(join(root, log.logPath), sanitize(log.text));
-  const normalized = evidence.testEvents.map((event) => ({ ...event, file: reportedFile(event.file, root) }));
-  const lines = normalized.map((event) => sanitize(JSON.stringify(event)));
-  writeFileSync(join(outDir, "gates", "node-test-events.jsonl"), `${lines.join("\n")}\n`);
-  return normalized;
+  const normalized = evidence.testEvents.map((event) => sanitizeJsonEvent({ ...(event && typeof event === "object" && !Array.isArray(event) ? event : {}), file: reportedFile(event?.file, root) }));
+  const lines = normalized.map((event) => JSON.stringify(event));
+  const serialized = `${lines.join("\n")}\n`;
+  const errors = [];
+  if (normalized.length > MAX_EVENT_LINES) errors.push("combined Node test-event inventory exceeds its line bound");
+  if (Buffer.byteLength(serialized) > MAX_EVENT_BYTES) errors.push("combined Node test-event inventory exceeds its size bound");
+  writeFileSync(join(outDir, "gates", "node-test-events.jsonl"), serialized);
+  return { events: normalized, errors };
+}
+
+function hasMergeCheckoutParents(parents, baseSha, headSha) {
+  return parents.length === 2 && parents[0] === baseSha && parents[1] === headSha;
+}
+
+function checkoutParentErrors(plan, parents) {
+  if (plan.scope !== "merge") return [];
+  return hasMergeCheckoutParents(parents, plan.baseSha, plan.headSha) ? [] : ["actual checkout parents do not match event base and head"];
+}
+
+function checkoutRunIdentityErrors(plan) {
+  const errors = [];
+  if (process.env.GITHUB_REPOSITORY && plan.repository !== process.env.GITHUB_REPOSITORY) errors.push("plan repository does not match the checkout repository");
+  if (process.env.GITHUB_EVENT_NAME && plan.event !== process.env.GITHUB_EVENT_NAME) errors.push("plan event name does not match this run");
+  return errors;
+}
+
+function checkoutObservationErrors(plan, observed) {
+  const errors = [];
+  const parents = Array.isArray(observed.parents) ? observed.parents : [];
+  if (observed.checkoutSha !== plan.eventSha) errors.push("checkoutSha does not match planned eventSha");
+  if (!Array.isArray(observed.parents)) errors.push("actual checkout parents are malformed");
+  errors.push(...checkoutParentErrors(plan, parents), ...checkoutRunIdentityErrors(plan));
+  return errors;
 }
 
 function observedState(root) {
   return {
     sourceHash: sourceHash(root),
+    checkoutSha: git(root, ["rev-parse", "HEAD"]),
+    parents: git(root, ["show", "-s", "--format=%P", "HEAD"]).split(" ").filter(Boolean),
     node: process.version,
     lockfile: fileDigest(join(root, "package-lock.json")),
     clean: workingTreeClean(root),
@@ -195,13 +426,13 @@ function observedState(root) {
 }
 
 /** Reporter paths may be absolute on another runner; match them to planned files. */
-function observedPlannedFiles(testEvents, planned) {
+function observedEventFiles(testEvents, planned) {
   const observed = new Set();
   for (const event of testEvents) {
-    const file = event?.file;
-    if (typeof file !== "string") continue;
+    if (typeof event?.file !== "string") continue;
+    const file = event.file.replaceAll("\\", "/");
     const match = planned.find((entry) => file === entry || file.endsWith(`/${entry}`));
-    if (match) observed.add(match);
+    observed.add(match ?? file);
   }
   return [...observed].sort();
 }
@@ -211,8 +442,8 @@ function eventInventoryErrors(receipts) {
   for (const { receipt, lane, testEvents } of receipts) {
     const partition = (receipt.gates ?? []).find((gate) => Array.isArray(gate.observedFiles));
     if (!partition) continue;
-    const observed = observedPlannedFiles(testEvents, partition.files);
-    const expected = new Set(partition.observedFiles);
+    const observed = observedEventFiles(testEvents, partition.files ?? []);
+    const expected = new Set(partition.observedFiles ?? []);
     if (observed.length !== expected.size || !observed.every((file) => expected.has(file))) {
       errors.push(`${lane}: observed test events do not match the receipt inventory`);
     }
@@ -221,19 +452,35 @@ function eventInventoryErrors(receipts) {
 }
 
 function copyArtifacts({ receipts, laneDir, outDir, manifest }) {
+  const caseValidation = inventoryValidation(receipts, "cases", laneDir);
+  const captureValidation = inventoryValidation(receipts, "captures", laneDir);
   try {
-    boundedCaseFiles(receipts, laneDir);
-    const cases = transferInventory({ receipts, laneDir, outDir, field: "cases" });
-    const captures = transferInventory({ receipts, laneDir, outDir, field: "captures" });
-    if (cases > 0) manifest.distributed.caseArtifacts = cases;
-    if (captures > 0) manifest.distributed.captures = captures;
-    return [];
+    const cases = transferInventory({ receipts: caseValidation.receipts, laneDir, outDir, field: "cases" });
+    const captures = transferInventory({ receipts: captureValidation.receipts, laneDir, outDir, field: "captures" });
+    if (cases.length > 0) {
+      manifest.distributed.caseArtifacts = cases.length;
+      manifest.distributed.caseArtifactsInventory = cases;
+    }
+    if (captures.length > 0) {
+      manifest.distributed.captures = captures.length;
+      manifest.distributed.capturesInventory = captures;
+    }
+    return [...caseValidation.errors, ...captureValidation.errors];
   } catch (error) {
-    return [error instanceof Error ? error.message : String(error)];
+    return [...caseValidation.errors, ...captureValidation.errors, error instanceof Error ? error.message : String(error)];
   }
 }
 
-function main() {
+async function readProducerMetadata(plan, required) {
+  if (!required) return { evidence: {}, error: null };
+  try { return { evidence: await actionsProducerEvidence(plan), error: null }; }
+  catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return { evidence: {}, error: `GitHub producer verification failed: ${reason}` };
+  }
+}
+
+async function main() {
   const options = parseArgs(process.argv.slice(2));
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const receiptsRoot = resolve(options.receipts);
@@ -243,38 +490,43 @@ function main() {
   const { receipts, errors: receiptErrors } = readReceipts(receiptsRoot);
   const { outcomes, error: outcomeError } = parseOutcomes(options.outcomes);
   const laneDir = (lane) => dirname(receipts.find((candidate) => candidate.lane === lane).path);
+  const producerEvidenceRequired = process.env.GITHUB_ACTIONS === "true";
+  const producerMetadata = await readProducerMetadata(plan, producerEvidenceRequired);
+  const observed = observedState(root);
   const { manifest, errors, evidence } = collectScope({
     plan,
     receipts,
     outcomes,
-    observed: observedState(root),
+    observed,
     logPathFor: (gateId) => relative(root, join(outDir, "gates", `${gateId}.log`)),
+    producerEvidence: producerMetadata.evidence,
+    producerEvidenceRequired,
   });
   const allErrors = [...new Set([
     ...receiptErrors,
     ...(outcomeError ? [outcomeError] : []),
+    ...(producerMetadata.error ? [producerMetadata.error] : []),
+    ...checkoutObservationErrors(plan, observed),
     ...errors,
     ...eventInventoryErrors(receipts),
-    ...inventoryErrors(receipts, "cases", laneDir),
-    ...inventoryErrors(receipts, "captures", laneDir),
   ])];
-  if (evidence.testEvents.length > MAX_EVENT_LINES) allErrors.push("combined Node test-event inventory exceeds its line bound");
-  if (Buffer.byteLength(evidence.testEvents.map((event) => JSON.stringify(event)).join("\n")) > MAX_EVENT_BYTES) allErrors.push("combined Node test-event inventory exceeds its size bound");
   allErrors.push(...copyArtifacts({ receipts, laneDir, outDir, manifest }));
-  markRejected(manifest, allErrors);
   const writtenEvents = writeEvidence({ root, outDir, evidence });
-  manifest.distributed.collector.eventDigest = digestOf(writtenEvents);
-  writeNetworkEvidence({ root, outDir, receipts });
+  allErrors.push(...writtenEvents.errors);
+  const diagnostics = [...new Set(allErrors)];
+  markRejected(manifest, diagnostics);
+  manifest.distributed.collector.eventDigest = digestOf(writtenEvents.events);
+  writeNetworkEvidence({ outDir, receipts });
   writeFileSync(join(outDir, "result.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   process.stdout.write(`[collector] ${plan.scope}: ${manifest.exitCode === 0 ? "validated" : "rejected"} ${receipts.length} receipt(s) against plan ${plan.digest.slice(0, 12)}\n`);
   if (manifest.exitCode !== 0) {
-    process.stderr.write(`${allErrors.length ? allErrors.join("\n") : "Collected evidence failed validation."}\n`);
+    process.stderr.write(`${diagnostics.length ? diagnostics.join("\n") : "Collected evidence failed validation."}\n`);
     process.exitCode = 1;
   }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { main(); }
+  try { await main(); }
   catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 2;

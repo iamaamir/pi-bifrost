@@ -11,13 +11,13 @@
  */
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { collectedEvidenceErrors } from "./acceptance.mjs";
 import { digestOf } from "./verification-plan.mjs";
 import { REQUIRED_GATES } from "./verify-release.mjs";
 
-const MAX_CONTROLS = 16;
+const MAX_CONTROLS = 32;
 const COLLECTOR_TIMEOUT_MS = 120_000;
 
 function parseArgs(argv) {
@@ -45,6 +45,16 @@ function readReceipts(dir) {
   const files = receiptFiles(dir);
   if (files.length === 0) throw new Error(`no lane receipts under ${dir}`);
   return files.map((path) => ({ path, receipt: JSON.parse(readFileSync(path, "utf8")) }));
+}
+
+function verifyEvidenceDispatch(identity, checkout) {
+  const errors = [];
+  if (checkout !== identity.eventSha) errors.push(`this checkout is ${checkout}, but the evidence belongs to ${identity.eventSha}; fault controls require the matching revision`);
+  const evidenceRepository = process.env.EVIDENCE_REPOSITORY ?? process.env.GITHUB_REPOSITORY;
+  if (!evidenceRepository || identity.repository !== evidenceRepository) errors.push("evidence repository does not match this checkout repository");
+  if (!process.env.EVIDENCE_RUN || String(identity.runId) !== process.env.EVIDENCE_RUN) errors.push("evidence run does not match the selected evidence run");
+  if (!process.env.EVIDENCE_ATTEMPT || String(identity.runAttempt) !== process.env.EVIDENCE_ATTEMPT) errors.push("evidence attempt does not match the selected evidence attempt");
+  return errors;
 }
 
 /** Rebuild the plan identity the receipts were produced under. */
@@ -163,7 +173,7 @@ function declaredFile(dir, receipt, field) {
 function dropDeclared(dir, index, lane, field) {
   const receipt = JSON.parse(readFileSync(join(dir, index.get(lane)), "utf8"));
   const name = declaredFile(dir, receipt, field);
-  if (!name) return;
+  if (!name || typeof name !== "string" || name.includes("..") || name.startsWith("/") || name.includes("\\") || isAbsolute(name)) return;
   rmSync(join(dir, dirname(index.get(lane)), field, name), { force: true });
 }
 
@@ -200,10 +210,11 @@ function controlList(receipts, index) {
     { name: "wrong-script", fault: "a receipt advertises a different command for a required gate", expect: "rejected", error: /script does not match the plan/u, mutate: (dir) => wrongScript(dir, index, uiLane) },
     { name: "declared-only-inventory", fault: "the receipt keeps planned files but its digest-consistent event stream is empty", expect: "rejected", error: /observed files do not match|observed test events/u, mutate: (dir) => emptyObservedInventory(dir, index, integrationLane) },
     { name: "blocked-gate", fault: "a later core gate is recorded as blocked, not failed", expect: "rejected", error: /did not run|receipt state is failed/u, mutate: (dir) => blockedGate(dir, index, "core") },
-    ...(withCases ? [{ name: "missing-case", fault: "a declared case artifact is removed from the producing lane", expect: "rejected", error: /declared cases file is missing/u, mutate: (dir) => dropDeclared(dir, index, withCases.receipt.lane, "cases") }] : []),
-    ...(withCaptures ? [{ name: "missing-capture", fault: "a declared UI capture is removed while other captures remain", expect: "rejected", error: /declared captures file is missing/u, mutate: (dir) => dropDeclared(dir, index, withCaptures.receipt.lane, "captures") }] : []),
+    { name: "missing-case", fault: "a required declared case artifact is removed from the producing lane", expect: "rejected", error: /declared cases file is missing/u, mutate: (dir) => dropDeclared(dir, index, (withCases?.receipt.lane ?? integrationLane), "cases") },
+    { name: "missing-capture", fault: "a required UI capture is removed while other captures remain", expect: "rejected", error: /declared captures file is missing/u, mutate: (dir) => dropDeclared(dir, index, (withCaptures?.receipt.lane ?? uiLane), "captures") },
   ];
-  return controls.slice(0, MAX_CONTROLS);
+  if (controls.length > MAX_CONTROLS) throw new Error(`fault-control inventory exceeds its bound of ${MAX_CONTROLS}`);
+  return controls;
 }
 
 function runCollector({ root, receipts, out, environment, outcomes }) {
@@ -247,8 +258,9 @@ function rejectionProblems(control, run, retained) {
 function evaluateControl({ control, root, source, out, environment }) {
   const work = join(out, control.name, "receipts");
   const scope = join(out, control.name, "scope");
-  mkdirSync(dirname(work), { recursive: true });
-  cpSync(source, work, { recursive: true, dereference: false });
+  rmSync(join(out, control.name), { recursive: true, force: true });
+  mkdirSync(work, { recursive: true });
+  for (const name of readdirSync(source)) cpSync(join(source, name), join(work, name), { recursive: true, dereference: false });
   control.mutate(work);
   const run = runCollector({ root, receipts: work, out: scope, environment, outcomes: control.outcomes });
   const retained = retainedEvidence(scope);
@@ -264,13 +276,15 @@ function main() {
   const options = parseArgs(process.argv.slice(2));
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const source = resolve(root, options.receipts);
-  const out = resolve(root, options.out);
-  mkdirSync(out, { recursive: true });
+  const reportOut = resolve(options.out);
+  const out = reportOut;
+  mkdirSync(reportOut, { recursive: true });
   const receipts = readReceipts(source);
   const index = new Map(receipts.map(({ path, receipt }) => [receipt.lane, relative(source, path)]));
   const identity = evidenceIdentity(receipts);
   const checkout = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
-  if (checkout !== identity.eventSha) throw new Error(`this checkout is ${checkout}, but the evidence belongs to ${identity.eventSha}; fault controls require the matching revision`);
+  const dispatchErrors = verifyEvidenceDispatch(identity, checkout);
+  if (dispatchErrors.length) throw new Error(dispatchErrors.join("; "));
   const environment = collectorEnvironment(identity);
   const requiredGateIds = REQUIRED_GATES.map(([id]) => id);
   const results = controlList(receipts, index).map((control) => {
@@ -283,17 +297,17 @@ function main() {
   const manifestEvents = readFileSync(join(validScope, "gates", "node-test-events.jsonl"), "utf8")
     .split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line));
   const consumerProblems = collectedEvidenceErrors({
-    verification: validManifest, testEvents: manifestEvents, root, scope: "head",
-    runId: String(identity.runId), runAttempt: String(identity.runAttempt), headSha: identity.eventSha, requiredGateIds,
+    verification: { ...validManifest, manifestPath: join(validScope, "result.json") }, testEvents: manifestEvents, root, scope: "head",
+    runId: String(identity.runId), runAttempt: String(identity.runAttempt), headSha: identity.eventSha, requiredGateIds, manifestRoot: validScope,
   });
   if (consumerProblems.length) results.push({ control: "acceptance-consumer", fault: "the accepted scope is handed to the real consumer contract", expected: "accepted", collectorExit: null, retained: {}, problems: consumerProblems });
   const invalidConsumer = collectedEvidenceErrors({
-    verification: { ...validManifest, distributed: undefined }, testEvents: manifestEvents, root, scope: "head",
-    runId: String(identity.runId), runAttempt: String(identity.runAttempt), headSha: identity.eventSha, requiredGateIds,
+    verification: { ...validManifest, manifestPath: join(validScope, "result.json"), distributed: undefined }, testEvents: manifestEvents, root, scope: "head",
+    runId: String(identity.runId), runAttempt: String(identity.runAttempt), headSha: identity.eventSha, requiredGateIds, manifestRoot: validScope,
   });
   if (invalidConsumer.length === 0) results.push({ control: "consumer-rejects-stale", fault: "the consumer sees a manifest without distributed identity", expected: "rejected", collectorExit: null, retained: {}, problems: ["the consumer accepted evidence without a distributed collector identity"] });
   const failed = results.filter((result) => result.problems.length > 0);
-  writeReport(out, {
+  writeReport(reportOut, {
     kind: "verification-fault-controls",
     revision: checkout,
     evidenceRun: identity.runId,

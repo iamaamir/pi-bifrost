@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 const EXECUTABLE_TEST = /\.test\.(?:ts|mjs)$/u;
 const ROOT_TEST = /^tests\/[^/]+\.test\.(?:ts|mjs)$/u;
-const INTEGRATION_TEST = /^tests\/integration\/[^/]+\.test\.mjs$/u;
+const INTEGRATION_TEST = /^tests\/integration\/(?:[^/.][^/]*\/)*[^/.][^/]*\.test\.mjs$/u;
 // The gate globs skip dot-prefixed path segments, so a hidden capability or a
 // dot-prefixed test file never runs. Classifying one as executable would let
 // the repository inventory accept a test that silently stays unexecuted.

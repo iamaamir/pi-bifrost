@@ -118,6 +118,12 @@ describe("CI report", () => {
     assert.equal(renderCiReport(deferred, trustedContext).confidence.state, "BLOCKED");
   });
 
+  it("never renders malformed object details as [object Object]", () => {
+    const rendered = renderCiReport({ schemaVersion: 1, cases: [{ id: "gate:unit", status: "failed", detail: { reason: "x" }, attempts: [], artifacts: [] }] }, trustedContext).markdown;
+    assert.ok(!rendered.includes("[object Object]"));
+    assert.ok(!rendered.includes("&#91;object Object&#93;"));
+  });
+
   it("distinguishes cancelled, missing, malformed, and limited-profile evidence", () => {
     assert.equal(renderCiReport(fixture, { ...trustedContext, conclusion: "cancelled" }).confidence.state, "BLOCKED");
     assert.equal(renderCiReport(null, trustedContext).confidence.state, "INCOMPLETE");

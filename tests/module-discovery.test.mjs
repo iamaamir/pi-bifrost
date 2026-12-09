@@ -111,12 +111,14 @@ test("misplaced test-suffix paths are rejected while legitimate locations are ac
     "tests/routing.test.ts",
     "tests/acceptance-runner.test.mjs",
     "tests/integration/native-classifier.test.mjs",
+    "tests/integration/nested/case.test.mjs",
     "modules/alpha/tests/checks.test.mjs",
     "modules/beta/tests/cases.test.ts",
   ]) {
     assert.equal(isExecutableTest(path), true, `${path} is an executable unit test`);
   }
   for (const path of [
+    "tests/integration/.nested/case.test.mjs",
     "modules/alpha/widget.test.ts",
     "modules/alpha/tests/helpers/helper.test.mjs",
     "modules/alpha/tests/fixtures/deep/case.test.ts",
@@ -174,7 +176,7 @@ test("full, coverage, quick, and acceptance unit gates all include module tests"
     assert.match(pkg.scripts[script], /modules\/\*\/tests\/\*\.test\.ts/u, `${script} must include TS module tests`);
     assert.match(pkg.scripts[script], /modules\/\*\/tests\/\*\.test\.mjs/u, `${script} must include MJS module tests`);
   }
-  assert.match(pkg.scripts["test:integration"], /^node --test --experimental-strip-types tests\/integration\/\*\.test\.mjs$/u,
+  assert.match(pkg.scripts["test:integration"], /^node --test --experimental-strip-types tests\/integration\/\*\*\/\*\.test\.mjs$/u,
     "integration selection stays separate");
 
   const quick = readFileSync(new URL("scripts/test-quick.mjs", ROOT), "utf8");
@@ -189,6 +191,6 @@ test("full, coverage, quick, and acceptance unit gates all include module tests"
   assert.ok(unit, "the acceptance unit gate must exist");
   assert.ok(unit.paths.includes("modules/*/tests/*.test.ts"));
   assert.ok(unit.paths.includes("modules/*/tests/*.test.mjs"));
-  assert.deepEqual(NODE_TEST_GATES.get("test:integration").paths, ["tests/integration/*.test.mjs"],
+  assert.deepEqual(NODE_TEST_GATES.get("test:integration").paths, ["tests/integration/**/*.test.mjs"],
     "the integration gate must stay separate");
 });

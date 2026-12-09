@@ -1,12 +1,15 @@
 #!/usr/bin/env node
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { gateDirectory, git, gitTruth, installedToolVersions, matchNamedTestEvent, parseArgs, processGroupExists, sourceFingerprint, summarizeCases, terminateProcessGroup, verificationGateEnvironment } from "./acceptance/core.mjs";
 import { exportCiReportIfConfigured } from "./ci-report.mjs";
+import { digestOf, MAX_CASE_BYTES, MAX_CASE_FILES } from "./verification-plan.mjs";
+import { REQUIRED_GATES, sourceHash, workingTreeClean } from "./verify-release.mjs";
 export { processGroupExists, terminateProcessGroup, verificationGateEnvironment };
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -20,7 +23,7 @@ const MAX_REPORTER_EVENTS = 20_000;
 const MAX_REPORTER_EVENT_BYTES = 16 * 1024 * 1024;
 export const NODE_TEST_GATES = new Map([
   ["test", { paths: ["tests/*.test.ts", "tests/*.test.mjs", "modules/*/tests/*.test.ts", "modules/*/tests/*.test.mjs"] }],
-  ["test:integration", { paths: ["tests/integration/*.test.mjs"] }],
+  ["test:integration", { paths: ["tests/integration/**/*.test.mjs"] }],
 ]);
 
 /** Exact argv for a structured-reporting unit gate; shared with its test so the
@@ -159,6 +162,13 @@ export function sanitize(text) {
     .replace(/((?:proxy-)?authorization|cookie|set-cookie|x-api-key)\s*[:=]\s*[^\r\n]+/gim, "$1: [REDACTED]")
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]")
     .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_TOKEN]");
+}
+
+export function sanitizeJsonEvent(value, key = "") {
+  if (typeof value === "string") return key === "file" || key === "name" ? value : sanitize(value);
+  if (Array.isArray(value)) return value.map((item) => sanitizeJsonEvent(item, key));
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([childKey, childValue]) => [childKey, sanitizeJsonEvent(childValue, childKey)]));
 }
 
 function signalExitCode(signal) {
@@ -472,6 +482,7 @@ export function readCollectedVerification({ root, path }) {
     || !relativePath.startsWith(`${join("screenshots", "verification")}${sep}`) || basename(relativePath) !== "result.json") {
     throw new Error("--verification must name a collected result.json under screenshots/verification");
   }
+  if (realpathManifestErrors(root, { manifestPath: relativePath }).length > 0) throw new Error("Collected verification manifest realpath is invalid.");
   let manifest;
   try { manifest = JSON.parse(readFileSync(filePath, "utf8")); }
   catch (error) { throw new Error(`Collected verification manifest is unreadable: ${error instanceof Error ? error.message : String(error)}`); }
@@ -479,11 +490,11 @@ export function readCollectedVerification({ root, path }) {
   return { ...manifest, manifestPath: relativePath };
 }
 
-function readCollectedTestEvents(verificationPath) {
+export function readCollectedTestEvents(verificationPath) {
   const path = join(dirname(verificationPath), "gates", "node-test-events.jsonl");
   let text;
   try { text = readFileSync(path, "utf8"); }
-  catch { return []; }
+  catch { throw new Error("Collected Node test-event inventory is missing or unreadable."); }
   return text.split("\n").filter((line) => line.trim() !== "").map((line) => {
     try { return JSON.parse(line); }
     catch { throw new Error("Collected Node test-event inventory is malformed."); }
@@ -493,40 +504,262 @@ function readCollectedTestEvents(verificationPath) {
 /** One handoff contract: collected evidence must describe this checkout, this
  *  run attempt and every required gate before acceptance may run a journey. */
 function gateCoverageErrors(verification, requiredGateIds) {
-  const gates = verification?.gates ?? [];
-  const ids = new Set(gates.map((gate) => gate.id));
+  const gates = Array.isArray(verification?.gates) ? verification.gates : [];
+  const ids = new Set(gates.map((gate) => gate?.id));
   const missing = ["preflight", ...requiredGateIds].filter((id) => !ids.has(id));
-  const failed = gates.filter((gate) => gate.exitCode !== 0).map((gate) => gate.id);
+  const failed = gates.filter((gate) => gate?.exitCode !== 0).map((gate) => gate?.id ?? "unknown");
   return [
     ...(missing.length ? [`collected evidence is missing required gates: ${missing.join(", ")}`] : []),
     ...(failed.length ? [`collected evidence has failed gates: ${failed.join(", ")}`] : []),
   ];
 }
 
-function collectorIdentityErrors(distributed, { scope, runId, runAttempt }) {
+function collectorIdentityErrors(distributed, { scope, runId, runAttempt, repository }) {
   if (!distributed?.plan || !distributed?.collector) return ["collected evidence has no distributed collector identity"];
   const errors = [];
   if (distributed.plan.scope !== scope) errors.push(`collected evidence scope ${distributed.plan.scope} is not ${scope}`);
   if (runId && distributed.collector.runId !== runId) errors.push("collected evidence belongs to another workflow run");
   if (runAttempt && distributed.collector.runAttempt !== runAttempt) errors.push("collected evidence belongs to another workflow attempt");
+  if (repository && distributed.plan.repository !== repository) errors.push("collected evidence belongs to another repository");
   return errors;
 }
 
-export function collectedEvidenceErrors({ verification, testEvents, root, scope, runId, runAttempt, headSha, requiredGateIds }) {
-  const errors = [
-    ...gateCoverageErrors(verification, requiredGateIds),
-    ...(verification?.exitCode !== 0 ? ["collected evidence records a failed scope"] : []),
-    ...collectorIdentityErrors(verification?.distributed, { scope, runId, runAttempt }),
+function exactGateInventoryErrors(verification, requiredGateIds) {
+  const gates = Array.isArray(verification?.gates) ? verification.gates : [];
+  const expectedIds = ["preflight", ...requiredGateIds];
+  const actualIds = gates.map((gate) => gate?.id);
+  const errors = [];
+  if (gates.length !== expectedIds.length || actualIds.some((id, index) => id !== expectedIds[index])) {
+    errors.push(`collected evidence gate inventory is not exactly: ${expectedIds.join(", ")}`);
+  }
+  if (new Set(actualIds).size !== actualIds.length) errors.push("collected evidence contains duplicate gates");
+  const requiredScripts = new Map(REQUIRED_GATES);
+  for (const gate of gates) {
+    if (!gate || typeof gate !== "object") continue;
+    if (gate.id === "preflight") {
+      if (gate.script !== null) errors.push("collected evidence preflight has unexpected script identity");
+      continue;
+    }
+    if (!requiredGateIds.includes(gate.id)) {
+      errors.push(`collected evidence has an unexpected gate: ${gate.id}`);
+      continue;
+    }
+    if (gate.script !== requiredScripts.get(gate.id)) errors.push(`collected evidence gate ${gate.id} has wrong script identity`);
+  }
+  return errors;
+}
+
+function artifactNameValid(name) {
+  return typeof name === "string" && name.length > 0 && !name.includes("..") && !name.startsWith("/") && !name.includes("\\") && !isAbsolute(name);
+}
+
+function artifactEntryShapeErrors(entry, label) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry) || !artifactNameValid(entry.name)) return [`collected ${label} entry is not a plain relative path`];
+  if (typeof entry.digest !== "string" || !/^[a-f0-9]{64}$/u.test(entry.digest)) return [`collected ${label} has invalid digest for ${entry.name}`];
+  if (!Number.isInteger(entry.size) || entry.size < 0) return [`collected ${label} has invalid size for ${entry.name}`];
+  return [];
+}
+
+function artifactEntryErrors(directory, entry, label) {
+  const shapeErrors = artifactEntryShapeErrors(entry, label);
+  if (shapeErrors.length) return shapeErrors;
+  const path = join(directory, entry.name);
+  try {
+    const stats = lstatSync(path);
+    if (!stats.isFile()) return [`collected ${label} is not a regular file: ${entry.name}`];
+    if (stats.size > MAX_CASE_BYTES) return [`collected ${label} file exceeds its size bound: ${entry.name}`];
+    if (stats.size !== entry.size) return [`collected ${label} size changed: ${entry.name}`];
+    const realBase = realpathSync(directory);
+    const realFile = realpathSync(path);
+    if (!realFile.startsWith(`${realBase}${sep}`)) return [`collected ${label} escapes its artifact directory: ${entry.name}`];
+    const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
+    if (digest !== entry.digest) return [`collected ${label} digest changed: ${entry.name}`];
+  } catch { return [`collected ${label} is missing or unreadable: ${entry.name}`]; }
+  return [];
+}
+
+function listArtifactNames(directory, recursive) {
+  if (!existsSync(directory)) return [];
+  if (!lstatSync(directory).isDirectory()) throw new Error("artifact directory is not a regular directory");
+  const names = [];
+  for (const entry of readdirSync(directory, { recursive, withFileTypes: true })) {
+    if (entry.isDirectory() && recursive) continue;
+    if (!entry.isFile()) throw new Error(`artifact directory contains a nonregular entry: ${entry.name}`);
+    const path = join(entry.parentPath ?? entry.path, entry.name);
+    names.push(relative(directory, path).replaceAll("\\", "/"));
+  }
+  return names.sort();
+}
+
+function artifactBoundErrors(directory, inventory, label) {
+  const errors = [];
+  if (inventory.length > MAX_CASE_FILES) errors.push(`collected ${label} inventory exceeds its file bound`);
+  let bytes = 0;
+  for (const entry of inventory) {
+    if (!entry || typeof entry !== "object" || !artifactNameValid(entry.name)) continue;
+    try {
+      const stats = lstatSync(join(directory, entry.name));
+      if (!stats.isFile()) continue;
+      bytes += stats.size;
+      if (stats.size > MAX_CASE_BYTES) errors.push(`collected ${label} file exceeds its size bound: ${entry.name}`);
+    } catch { /* per-entry validation reports missing and unreadable files. */ }
+  }
+  if (bytes > MAX_CASE_BYTES) errors.push(`collected ${label} inventory exceeds its size bound`);
+  return errors;
+}
+
+function artifactInventoryErrors(directory, inventory, label, count) {
+  if (!Array.isArray(inventory)) return [`collected ${label} inventory is missing`];
+  const recursive = label === "case artifact";
+  const boundErrors = artifactBoundErrors(directory, inventory, label);
+  if (boundErrors.length) return boundErrors;
+  let actualNames = [];
+  let directoryError = null;
+  try { actualNames = listArtifactNames(directory, recursive); }
+  catch (error) { directoryError = [`collected ${label} directory is invalid: ${error instanceof Error ? error.message : String(error)}`]; }
+  if (directoryError) return directoryError;
+  const listedNames = inventory.filter((entry) => typeof entry?.name === "string").map((entry) => entry.name.replaceAll("\\", "/"));
+  const unexpected = actualNames.filter((name) => !listedNames.includes(name));
+  const errors = unexpected.map((name) => `collected ${label} directory contains an unlisted file: ${name}`);
+  const seen = new Set();
+  for (const entry of inventory) {
+    errors.push(...artifactEntryErrors(directory, entry, label));
+    if (entry?.name && seen.has(entry.name)) errors.push(`collected ${label} has duplicate path: ${entry.name}`);
+    if (entry?.name) seen.add(entry.name);
+  }
+  if (count !== undefined && count !== inventory.length) errors.push(`collected ${label} inventory count does not match`);
+  return errors;
+}
+
+function distributedRequirementsErrors(verification, distributed, { runId, runAttempt, headSha }) {
+  if (!distributed) return [];
+  const errors = [];
+  if (!runId) errors.push("collected evidence requires a workflow run identity");
+  if (!runAttempt) errors.push("collected evidence requires a workflow attempt identity");
+  if (!headSha) errors.push("collected evidence requires a checkout revision identity");
+  if (!verification.sourceHashAtStart || !verification.sourceHashAtEnd) errors.push("collected evidence has no source identity");
+  if (verification.workingTreeCleanAtStart !== true || verification.workingTreeCleanAtEnd !== true) errors.push("collected evidence has a working tree that was not clean at both ends");
+  return errors;
+}
+
+function checkoutIntegrityErrors(verification, headSha, root) {
+  const errors = [];
+  if (headSha && verification?.headSha !== headSha) errors.push("collected evidence belongs to another revision");
+  if (verification?.headShaAtEnd !== verification?.headSha) errors.push("collected evidence checkout revision changed");
+  if (verification?.revisionChangedDuringRun === true) errors.push("collected evidence checkout revision changed");
+  if (!root) return errors;
+  try {
+    const actualRevision = git(root, ["rev-parse", "HEAD"]);
+    if (headSha && actualRevision !== headSha) errors.push("current checkout revision does not match the required revision");
+    if (verification?.headSha && actualRevision !== verification.headSha) errors.push("current checkout revision does not match collected revision");
+    if (!workingTreeClean(root)) errors.push("current checkout working tree is not clean");
+  } catch { errors.push("current checkout revision identity is unavailable"); }
+  return errors;
+}
+
+function sourceIntegrityErrors(verification, distributed, root) {
+  const errors = [];
+  if (verification?.sourceHashAtStart !== verification?.sourceHashAtEnd) errors.push("collected evidence source changed during collection");
+  if (verification?.sourceChangedDuringRun === true) errors.push("collected evidence source changed during collection");
+  if (distributed && distributed.collector?.sourceHash !== verification?.sourceHashAtStart) errors.push("collected evidence source identity does not match the collector");
+  if (!root || !distributed || !verification.sourceHashAtStart) return errors;
+  try {
+    if (sourceHash(root) !== verification.sourceHashAtStart) errors.push("collected evidence source identity does not match the current checkout source");
+  } catch { errors.push("current checkout source identity is unavailable"); }
+  return errors;
+}
+
+function eventDigestErrors(distributed, testEvents) {
+  if (distributed?.collector?.eventDigest) {
+    return digestOf(testEvents ?? []) === distributed.collector.eventDigest ? [] : ["collected event inventory does not match the manifest digest"];
+  }
+  return distributed ? ["collected evidence has no event digest"] : [];
+}
+
+function realpathManifestErrors(root, verification, manifestRoot) {
+  if (!root) return [];
+  if (!verification?.manifestPath) return [];
+  try {
+    const resolved = resolve(root, verification.manifestPath);
+    const realFile = realpathSync(resolved);
+    const realBase = realpathSync(manifestRoot ?? resolve(root, "screenshots", "verification"));
+    if (!realFile.startsWith(`${realBase}${sep}`) || !lstatSync(resolved).isFile()) return ["collected evidence manifest is outside its run-owned directory"];
+  } catch { return ["collected evidence manifest is missing or unreadable"]; }
+  return [];
+}
+
+function collectedArtifactErrors(root, verification, distributed) {
+  if (!distributed || typeof distributed !== "object" || Array.isArray(distributed)) return [];
+  const caseInventory = distributed.caseArtifactsInventory;
+  const captureInventory = distributed.capturesInventory;
+  const caseCount = distributed.caseArtifacts === undefined ? 0 : distributed.caseArtifacts;
+  const captureCount = distributed.captures === undefined ? 0 : distributed.captures;
+  if (!root || typeof verification?.manifestPath !== "string" || !verification.manifestPath) {
+    return [
+      ...artifactShapeErrors(caseInventory, caseCount, "case artifact"),
+      ...artifactShapeErrors(captureInventory, captureCount, "capture artifact"),
+    ];
+  }
+  const verificationDir = dirname(resolve(root, verification.manifestPath));
+  return [
+    ...artifactInventoryErrors(join(verificationDir, "cases"), caseInventory === undefined ? [] : caseInventory, "case artifact", caseCount),
+    ...artifactInventoryErrors(join(verificationDir, "captures"), captureInventory === undefined ? [] : captureInventory, "capture artifact", captureCount),
   ];
-  if (scope === "head" && headSha && verification?.headSha !== headSha) errors.push("collected evidence belongs to another revision");
+}
+
+function regexFieldsErrors(record, fields, pattern, prefix) {
+  return fields
+    .filter((field) => typeof record[field] !== "string" || !pattern.test(record[field]))
+    .map((field) => `${prefix}${field}`);
+}
+
+function verificationShapeErrors(verification, testEvents) {
+  if (!verification || typeof verification !== "object" || Array.isArray(verification)) return ["collected verification is not an object"];
+  const errors = [];
+  if (verification.version !== 1) errors.push("collected verification version is not 1");
+  errors.push(...regexFieldsErrors(verification, ["sourceHashAtStart", "sourceHashAtEnd"], /^[a-f0-9]{64}$/u, "collected evidence has invalid "));
+  errors.push(...regexFieldsErrors(verification, ["headSha", "headShaAtEnd"], /^[a-f0-9]{40}$/u, "collected evidence has invalid "));
+  if (!Array.isArray(testEvents)) errors.push("collected test-event inventory is not an array");
+  if (verification.manifestPath !== undefined && (typeof verification.manifestPath !== "string" || verification.manifestPath.length === 0)) errors.push("collected evidence has invalid manifestPath");
   return errors;
 }
 
-function collectedVerification({ root, options, scope, runId, runAttempt, headSha, requiredGateIds }) {
+function artifactShapeErrors(inventory, count, label) {
+  if (inventory === undefined && count === undefined) return [];
+  const errors = [];
+  if (inventory !== undefined && !Array.isArray(inventory)) errors.push(`collected ${label} inventory is missing`);
+  if (count !== undefined && (!Number.isInteger(count) || count < 0)) errors.push(`collected ${label} inventory count is invalid`);
+  if (Array.isArray(inventory)) {
+    for (const entry of inventory) {
+      errors.push(...artifactEntryShapeErrors(entry, label));
+    }
+    if (count !== undefined && Number.isInteger(count) && count >= 0 && count !== inventory.length) errors.push(`collected ${label} inventory count does not match`);
+  }
+  return errors;
+}
+
+export function collectedEvidenceErrors({ verification, testEvents, root, scope, runId, runAttempt, headSha, requiredGateIds, manifestRoot, repository }) {
+  const distributed = verification?.distributed;
+  return [
+    ...verificationShapeErrors(verification, testEvents),
+    ...gateCoverageErrors(verification, requiredGateIds),
+    ...exactGateInventoryErrors(verification, requiredGateIds),
+    ...(verification?.exitCode !== 0 ? ["collected evidence records a failed scope"] : []),
+    ...collectorIdentityErrors(distributed, { scope, runId, runAttempt, repository }),
+    ...distributedRequirementsErrors(verification ?? {}, distributed, { runId, runAttempt, headSha }),
+    ...checkoutIntegrityErrors(verification, headSha, root),
+    ...sourceIntegrityErrors(verification ?? {}, distributed, root),
+    ...eventDigestErrors(distributed, testEvents),
+    ...realpathManifestErrors(root, verification, manifestRoot),
+    ...collectedArtifactErrors(root, verification, distributed),
+  ];
+}
+
+function collectedVerification({ root, options, scope, runId, runAttempt, headSha, repository, requiredGateIds }) {
   if (!options.verification) return null;
   const verification = readCollectedVerification({ root, path: options.verification });
   const testEvents = readCollectedTestEvents(resolve(root, options.verification));
-  const errors = collectedEvidenceErrors({ verification, testEvents, root, scope, runId, runAttempt, headSha, requiredGateIds });
+  const errors = collectedEvidenceErrors({ verification, testEvents, root, scope, runId, runAttempt, headSha, repository, requiredGateIds });
   return { verification, testEvents, errors };
 }
 
@@ -539,6 +772,7 @@ async function resolveVerification({ root, artifactDir, options, expectedMerge, 
     runId: process.env.GITHUB_RUN_ID,
     runAttempt: process.env.GITHUB_RUN_ATTEMPT,
     headSha: git(root, ["rev-parse", "HEAD"]),
+    repository: process.env.GITHUB_REPOSITORY,
     requiredGateIds: requiredGates.map(([id]) => id),
   });
   if (!collected) {
@@ -565,7 +799,8 @@ async function resolveVerification({ root, artifactDir, options, expectedMerge, 
 }
 
 function captureSource({ root, collectedCaptures }) {
-  return collectedCaptures && existsSync(collectedCaptures) ? collectedCaptures : join(root, "screenshots", "ui-smoke");
+  if (collectedCaptures === undefined) return join(root, "screenshots", "ui-smoke");
+  return collectedCaptures && existsSync(collectedCaptures) ? collectedCaptures : null;
 }
 
 function isBoundCapture(source, name, { collected, captureFreshSinceMs }) {
@@ -619,7 +854,7 @@ async function runDeterministic({ root, artifactDir, options }) {
   const uiCaptureDir = captureSource({ root, collectedCaptures });
   try {
     const targetDir = join(artifactDir, "terminal");
-    for (const name of readdirSync(uiCaptureDir)) {
+    for (const name of uiCaptureDir ? readdirSync(uiCaptureDir) : []) {
       const source = join(uiCaptureDir, name);
       if (!isBoundCapture(source, name, { collected: Boolean(collectedCaptures), captureFreshSinceMs })) continue;
       mkdirSync(targetDir, { recursive: true });
@@ -709,10 +944,7 @@ export function supportingTestCase({ target, testEvents, artifactDir, root, even
   const result = matchNamedTestEvent(testEvents, target, root);
   // Distributed runs collect case artifacts beside the scope manifest; the
   // local path keeps its own run-owned artifact directory.
-  const caseArtifact = target.caseArtifact
-    ? [join(caseRoot ?? artifactDir, target.caseArtifact), join(artifactDir, target.caseArtifact)].find((path) => existsSync(path))
-      ?? join(artifactDir, target.caseArtifact)
-    : undefined;
+  const caseArtifact = target.caseArtifact ? join(caseRoot ?? artifactDir, target.caseArtifact) : undefined;
   const hasCaseArtifact = caseArtifact ? existsSync(caseArtifact) : true;
   const status = !result ? "blocked" : !result.passed ? "failed" : !hasCaseArtifact ? "blocked" : "passed";
   return {
@@ -732,27 +964,36 @@ export function supportingTestCase({ target, testEvents, artifactDir, root, even
     };
 }
 
+function unknownGateCase() { return { id: "gate:unknown", requirements: ["R16"], boundary: "release-verification-gate", status: "failed", required: true, attempts: [], exclusions: [], artifacts: [], detail: "malformed release gate" }; }
+
+function blockedGateCase(gate, gateId) {
+  const detail = typeof gate.blocked === "string" && gate.blocked ? gate.blocked : typeof gate.reason === "string" && gate.reason ? gate.reason : "blocked after an earlier failure";
+  return { id: "gate:" + gateId, requirements: ["R16"], boundary: "release-verification-gate", status: "blocked", required: true, attempts: [], exclusions: [], artifacts: [], detail };
+}
+
 export function buildGateEvidenceCases({ verification, root, artifactDir, terminalCaptures = [], collectedRoot }) {
   return verification.gates.map((gate) => {
-    if (gate.blocked) return { id: "gate:" + gate.id, requirements: ["R16"], boundary: "release-verification-gate", status: "blocked", required: true, attempts: [], exclusions: [], artifacts: [], detail: gate.blocked };
-    const sourceLog = join(root, gate.logPath);
+    if (!gate || typeof gate !== "object") return unknownGateCase();
+    const gateId = typeof gate.id === "string" ? gate.id : "unknown";
+    if (gate.blocked) return blockedGateCase(gate, gateId);
+    const sourceLog = typeof gate.logPath === "string" ? join(root, gate.logPath) : "";
     let artifact = null;
     try {
       const logText = sanitize(readFileSync(sourceLog, "utf8"));
-      const target = join(artifactDir, "gates", gate.id + ".log");
+      const target = join(artifactDir, "gates", gateId + ".log");
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, logText);
       artifact = relative(root, target);
     } catch {}
-    const networkPath = gate.script ? join(gateDirectory(collectedRoot ?? artifactDir, gate.script), "network-violations.log") : null;
+    const networkPath = typeof gate.script === "string" && gate.script ? join(gateDirectory(collectedRoot ?? artifactDir, gate.script), "network-violations.log") : null;
     return {
-      id: "gate:" + gate.id,
+      id: "gate:" + gateId,
       requirements: ["R16"],
       // Retained evidence identifier: read by ci-report.mjs and present in
       // recorded report fixtures, so it is not renamed for cosmetic accuracy.
       // The preflight gate may carry additional checks over time without
       // changing this id.
-      boundary: gate.id === "preflight" ? "installed-tool-preflight" : "release-verification-gate",
+      boundary: gateId === "preflight" ? "installed-tool-preflight" : "release-verification-gate",
       status: gate.exitCode === 0 ? "passed" : "failed",
       required: true,
       startedAt: gate.startedAt,
@@ -762,9 +1003,9 @@ export function buildGateEvidenceCases({ verification, root, artifactDir, termin
       artifacts: [
         ...(artifact ? [artifact] : []),
         ...(networkPath && existsSync(networkPath) ? [relative(root, networkPath)] : []),
-        ...(gate.id === "pinned-pi-ui" ? terminalCaptures : []),
+        ...(gateId === "pinned-pi-ui" ? terminalCaptures : []),
       ],
-      detail: gate.logPath,
+      detail: typeof gate.logPath === "string" ? gate.logPath : "release verification log",
     };
   });
 }
@@ -772,10 +1013,11 @@ export function buildGateEvidenceCases({ verification, root, artifactDir, termin
 export function writeNodeTestEventsArtifact({ root, artifactDir, testEvents }) {
   const target = join(artifactDir, "gates", "node-test-events.jsonl");
   mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, testEvents.map((event) => sanitize(JSON.stringify({
+  const lines = testEvents.map((event) => JSON.stringify(sanitizeJsonEvent({
     ...event,
-    file: event.file?.startsWith(root) ? relative(root, event.file) : event.file,
-  }))).join("\n") + "\n");
+    file: typeof event?.file === "string" && event.file.startsWith(root) ? relative(root, event.file) : event?.file,
+  })));
+  writeFileSync(target, lines.join("\n") + "\n");
   return target;
 }
 
@@ -840,7 +1082,7 @@ function normalizeCases(cases, root) {
       attempts: item.attempts ?? 0,
       exclusions: Array.isArray(item.exclusions) ? item.exclusions : [],
       artifacts: Array.isArray(item.artifacts) ? item.artifacts.map((path) => path.startsWith(root) ? relative(root, path) : path) : [],
-      ...(item.detail ? { detail: sanitize(String(item.detail)) } : {}),
+      ...(typeof item.detail === "string" && item.detail ? { detail: sanitize(item.detail) } : {}),
     };
   });
 }
