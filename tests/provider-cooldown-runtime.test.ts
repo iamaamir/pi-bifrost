@@ -10,7 +10,7 @@ import { ReliabilityStore } from "../reliability-store.ts";
 import { reliabilityPath } from "../reliability.ts";
 import { ProviderCooldownStore, providerScopeModelKey } from "../provider-cooldowns.ts";
 import { ReliabilityV2Store } from "../reliability-v2-store.ts";
-import { createProviderCooldownStore, createReliabilityV2Store, providerReliabilityPath, reliabilityV2Config } from "../runtime-reliability-v2.ts";
+import { createProviderCooldownStore, providerReliabilityPath, reliabilityV2Config } from "../runtime-reliability-v2.ts";
 import { modelScopeKey } from "../reliability-v2.ts";
 import { BIFROST_AUTO_ID, BIFROST_AUTO_PROVIDER } from "../virtual-model.ts";
 import { makeModel } from "./helpers.ts";
@@ -430,7 +430,7 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
       const originalAdmit = ReliabilityV2Store.prototype.admit;
       let reached!: () => void;
       let release!: () => void;
-      let admissionStore: ReliabilityV2Store | undefined;
+      let admissionStore: { store: ReliabilityV2Store } | undefined;
       let dispatchId: string | undefined;
       const started = new Promise<void>((resolve) => { reached = resolve; });
       const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -441,7 +441,9 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
           ReliabilityV2Store.prototype.admit = async function (...args) {
             const result = await originalAdmit.apply(this, args);
             if (args[0].modelKeys?.includes(`${selected.provider}/${selected.id}`)) {
-              admissionStore = createReliabilityV2Store(h.cwd, reliability);
+              // Capture the exact runtime store: readSnapshot is disk-backed, so a
+              // fresh instance would also work, but the owning instance is the faithful one.
+              admissionStore = { store: this };
               dispatchId = args[0].dispatchId;
               assert.equal(result.status, "admitted");
               reached();
@@ -473,7 +475,7 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
         assert.equal(providerStore.read(selected.provider).trialActive, false, "unused provider trial was released");
         if (mode === "auto-v2") {
           assert.ok(admissionStore && dispatchId);
-          assert.equal(admissionStore.readSnapshot().dispatches[dispatchId]?.settledKind, "cancelled", "admitted receipt was settled");
+          assert.equal(admissionStore.store.readSnapshot().dispatches[dispatchId]?.settledKind, "cancelled", "admitted receipt was settled");
         }
       } finally {
         release();
@@ -559,12 +561,15 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
     let claims = 0;
     const state = () => JSON.parse(readFileSync(reliabilityPath(h.cwd), "utf8"));
     const originalTryTrial = ReliabilityStore.prototype.tryClaimTrial;
-    let modelStore: ReliabilityStore | undefined;
+    let modelStore: { store: ReliabilityStore } | undefined;
     let reacquired = false;
     try {
       ReliabilityStore.prototype.tryClaimTrial = function (...args) {
         const result = originalTryTrial.apply(this, args);
-        if (args[0] === reliefKey && result.claimed) modelStore = new ReliabilityStore({ cwd: h.cwd });
+        // Capture the exact runtime store: ReliabilityStore keeps state in memory and
+        // physicalTrialRelease identity-guards against its record, so a fresh instance
+        // would not prove the runtime store preserved the newer claim.
+        if (args[0] === reliefKey && result.claimed) modelStore = { store: this };
         return result;
       };
       ProviderCooldownStore.prototype.claimTrial = async function (...args) {
@@ -573,7 +578,7 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
           assert.equal(state().models[reliefKey].trialActive, true, "the model trial must already be owned");
           if (reload) {
             await h.commandHandler()!("reload", h.primary.ctx);
-            reacquired = modelStore?.tryClaimTrial(reliefKey).claimed === true;
+            reacquired = modelStore?.store.tryClaimTrial(reliefKey).claimed === true;
           } else cancel.abort();
         }
         return result;
@@ -715,6 +720,93 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
       assert.equal((allowedAfterDrain as { action: string }).action, "continue");
       assert.ok(scopeFromSidecar(h.cwd, "trial", "provider-a")?.lease);
     } finally { h.cleanup(); }
+  });
+
+  it("reload cleanup does not consume a trial acquired by a new session while cleanup is suspended", async () => {
+    const modelA = makeModel("provider-a", "model-a");
+    const modelB = makeModel("provider-b", "model-b");
+    const h = fixture({ models: [modelA, modelB], activeModel: modelA, defaultTier: "quick" });
+    const realSetInterval = globalThis.setInterval;
+    const realClearInterval = globalThis.clearInterval;
+    const timers: { timer: unknown; cleared: boolean }[] = [];
+    globalThis.setInterval = ((callback: Parameters<typeof setInterval>[0], ms?: number) => {
+      const entry = { timer: undefined as unknown, cleared: false };
+      const timer = Object.assign({ unref: () => {} }, {});
+      entry.timer = timer;
+      timers.push(entry);
+      void callback; void ms;
+      return timer as unknown as ReturnType<typeof setInterval>;
+    }) as typeof setInterval;
+    globalThis.clearInterval = ((timer?: ReturnType<typeof setInterval>) => {
+      const entry = timers.find((candidate) => candidate.timer === timer);
+      if (entry) entry.cleared = true;
+    }) as typeof clearInterval;
+    const originalRelease = ProviderCooldownStore.prototype.releaseTrial;
+    // Count only releases reached through cleanupAllProviderTrials (the reload
+    // sweep under test). onConfigInstalled also runs cleanupV2Receipts in the
+    // same install, which calls releaseTrial for session A's receipt claim;
+    // that is entry-time work, not the sweep consuming session B.
+    let sweepReleaseCalls = 0;
+    let releaseCalls = 0;
+    let aReleaseDone = false;
+    let reachedGate!: () => void;
+    let openGate!: () => void;
+    const gated = new Promise<void>((resolve) => { reachedGate = resolve; });
+    const gate = new Promise<void>((resolve) => { openGate = resolve; });
+    try {
+      await seedExpiredUsagePause(h.cwd, "provider-a");
+      await seedExpiredUsagePause(h.cwd, "provider-b");
+      await h.handlers.get("model_select")!({ model: modelA, source: "set" }, h.primary.ctx);
+      const first = await input(h, h.primary, "cleanup-a-user", "pinned request for provider-a");
+      assert.equal((first as { action: string }).action, "continue");
+      assert.ok(scopeFromSidecar(h.cwd, "trial", "provider-a")?.lease, "session A should own the provider-a trial");
+      timers.splice(0, timers.length);
+
+      // Suspend the reload cleanup inside session A's releaseTrial await.
+      ProviderCooldownStore.prototype.releaseTrial = async function (...args) {
+        releaseCalls += 1;
+        const viaSweep = new Error().stack?.includes("cleanupAllProviderTrials") ?? false;
+        if (viaSweep) sweepReleaseCalls += 1;
+        if (viaSweep && sweepReleaseCalls === 1) { reachedGate(); await gate; }
+        const result = await originalRelease.apply(this, args);
+        if (viaSweep && sweepReleaseCalls === 1) aReleaseDone = true;
+        return result;
+      };
+      await h.commandHandler()!("reload", h.primary.ctx);
+      await gated;
+
+      // While the old cleanup is suspended, session B acquires its own trial.
+      // That registers a new session ref in providerTrialSessionRefs, which a
+      // live iterator would visit when the old cleanup resumes.
+      const second = h.createContext("provider-runtime-session-2", modelB);
+      await h.handlers.get("model_select")!({ model: modelB, source: "set" }, second.ctx);
+      const bTimersBefore = timers.length;
+      const secondInput = await input(h, second, "cleanup-b-user", "pinned request for provider-b");
+      assert.equal((secondInput as { action: string }).action, "continue");
+      assert.ok(scopeFromSidecar(h.cwd, "trial", "provider-b")?.lease, "session B should own the provider-b trial");
+      const bTimers = timers.slice(bTimersBefore);
+      assert.ok(bTimers.length > 0, "session B trial should have a heartbeat timer");
+
+      openGate();
+      // Wait until A's release completes, then give any wrongly-continued loop
+      // turns to reach session B (releaseCalls would become 2 under live iteration).
+      for (let turn = 0; turn < 100 && !aReleaseDone; turn++) await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(aReleaseDone, true, "session A release should complete after the gate opens");
+      for (let turn = 0; turn < 50 && sweepReleaseCalls < 2; turn++) await new Promise((resolve) => setImmediate(resolve));
+
+      assert.equal(scopeFromSidecar(h.cwd, "trial", "provider-a")?.lease, undefined,
+        "the entry cleanup must release session A's trial");
+      assert.ok(scopeFromSidecar(h.cwd, "trial", "provider-b")?.lease,
+        "cleanup snapshot must not release session B's fresh trial");
+      assert.equal(sweepReleaseCalls, 1, "the entry cleanup sweep must release only trials owned at entry");
+      assert.ok(bTimers.every((entry) => !entry.cleared), "session B heartbeat must remain active");
+    } finally {
+      openGate();
+      ProviderCooldownStore.prototype.releaseTrial = originalRelease;
+      globalThis.setInterval = realSetInterval;
+      globalThis.clearInterval = realClearInterval;
+      h.cleanup();
+    }
   });
 
   it("releases a cancelled physical half-open claim at agent_settled so another session can claim it", async () => {

@@ -37,8 +37,11 @@
     // and still error), so its output needs a hand review before committing.
     "import/no-duplicates": "error",
     // Tier 1 baseline rules (issue #531): findings cleared at baseline, so
-    // these now error on regression instead of warning. Each rule is a
-    // correctness/clarity fix with a mechanical autofix-safe rewrite.
+    // these now error on regression instead of warning. NOTE: not every
+    // autofix is semantics-preserving — e.g. unicorn/no-useless-spread must
+    // not rewrite snapshot iteration over a collection that can gain entries
+    // while the loop body awaits (see cleanupAllProviderTrials in index.ts;
+    // there Array.from() keeps the snapshot and satisfies the rule).
     "unicorn/no-useless-spread": "error",
     "unicorn/no-new-array": "error",
     "eslint/no-useless-escape": "error",
