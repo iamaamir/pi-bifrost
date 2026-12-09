@@ -9,6 +9,13 @@ Follow the root [AGENTS.md](../../AGENTS.md) and [README.md](README.md).
   command host operations (output, widgets, mode status). Do not turn either
   into a god-file: presentation belongs in `ui/`, the pure catalog in
   `modules/commands/`.
+- Command families live in `commands/<family>.ts` as `(ctx, state)` Pi host
+  handlers (see `commands/session.ts`). Move handler bodies there; keep
+  `exact()`/`prefix()`/`spaced()` wiring, catalog route validation and
+  `createCommandRouter` in root `commands.ts` until the final router move. No
+  barrel and no generic CLI/plugin framework. Init UX and
+  reconciliation-transaction extraction remain under #235 ownership and are
+  not part of the generic family move.
 - Host UI imports are permitted in `modules/pi/commands/` only as an adapter
   owner; never import host UI from a policy module, directly or through
   `commands/host-ops.ts` (enforced by `host-ui-imports-only-from-adapter-entry`).
