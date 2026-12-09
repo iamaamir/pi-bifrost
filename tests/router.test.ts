@@ -937,6 +937,7 @@ describe("experimental resolve-only router", () => {
     assert.equal(mutated.status, "completed");
     assert.equal(control.status, "completed");
     if (mutated.status !== "completed" || control.status !== "completed") return;
+    assert.deepEqual(mutated.decision.classification, control.decision.classification);
     assert.deepEqual(mutated.decision.affinity, control.decision.affinity);
     assert.equal(mutated.decision.selected, control.decision.selected);
     assert.equal(mutated.decision.affinity?.selection, "retained_anchor");
