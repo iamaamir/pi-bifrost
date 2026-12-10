@@ -414,7 +414,9 @@ function installCancellationFixture(root) {
     copyFileSync(new URL("../scripts/" + file, import.meta.url), join(root, "scripts", file));
   }
   // Real preflight reads the pinned host from this fixture manifest.
-  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts, devDependencies: piPins, pi: { minPiVersion: PINNED_PI } }));
+  writeFileSync(join(root, "package.json"), JSON.stringify({
+    scripts, devDependencies: piPins, peerDependencies: piPins, pi: { minPiVersion: PINNED_PI },
+  }));
   const bin = join(root, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "pi"), `#!/bin/sh\nprintf '${PINNED_PI}\\n'\n`, { mode: 0o700 });
