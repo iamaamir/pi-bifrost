@@ -357,7 +357,7 @@ marker to the budget reddened only the report bound, at 121 lines.
 | --- | --- | --- |
 | [`static-analysis.yml`](../.github/workflows/static-analysis.yml) | Called by Verification on PR, push and manual runs; standalone manual dispatch | Oxlint, package metadata (publint), architecture, dead code, ast-grep, actionlint, Zizmor, Semgrep (baseline diff), Gitleaks, OSV (diff) |
 | [`security-audit.yml`](../.github/workflows/security-audit.yml) | Manual dispatch | full-history Gitleaks, full Semgrep, full OSV, actionlint, Zizmor; SARIF uplink for Gitleaks and Semgrep |
-| [`verification.yml`](../.github/workflows/verification.yml) | Pull request, push, schedule | existing acceptance, UI, compatibility, and mutation gates |
+| [`verification.yml`](../.github/workflows/verification.yml) | Pull request, push, schedule | existing acceptance, UI, and release gates on the pinned Pi host |
 | [`complexity-gate.yml`](../.github/workflows/complexity-gate.yml) | `pull_request_target` | trusted complexity judge from the protected base branch; PR delta and proposed merge-result evidence |
 | [`report-publisher-checks.yml`](../.github/workflows/report-publisher-checks.yml) | Pull request, push to `main` | `node --test tests/ci-report-publish.test.mjs` for the trusted report publisher |
 | [`acceptance-report.yml`](../.github/workflows/acceptance-report.yml) | `workflow_run` of Verification | adds one marker-owned report comment to the pull request. It uses only default-branch code and never operates pull-request code |
@@ -404,27 +404,57 @@ The Gitleaks SARIF keeps `--redact`, so no secret value is uploaded.
 Actions are pinned to full commit SHAs with a version comment. Checkout steps
 set `persist-credentials: false`. Both rules are tested.
 
-Two findings are ignored inline with a written reason:
+One finding is ignored inline with a written reason: `acceptance-report.yml`
+uses `workflow_run` as a trusted publisher. It runs default-branch code,
+validates artifact metadata, and never runs pull-request code.
 
-- `acceptance-report.yml` uses `workflow_run` as a trusted publisher. It runs
-  default-branch code, validates artifact metadata, and never runs pull-request
-  code.
-- `pi-compatibility.yml` installs alternate Pi versions for the compatibility
-  matrix without changing the tracked lockfile, then asserts the tree is
-  unchanged.
+## Pi host support
 
-The opt-in compatibility matrix covers Pi 1.0.1, 1.3.0 and pinned 1.4.0.
-Alternate installs pin all seven Pi-family packages to the selected version.
-Pi 1.0.1 also requires the version-matched `@earendil-works/chord` package;
-later hosts do not depend on it. The pinned baseline retains `npm ci`. Before typechecking or native tests,
-`npm query` inventories the installed dependency tree and
-`scripts/check-pi-compatibility.mjs` rejects missing root packages or any
-conflicting Pi-family or chord version, including nested installations. The uploaded
-JSON receipt records source revision, Node/npm versions, package locations,
-versions and validation errors. A rejected installation is an environment
-failure, not a behavioral compatibility verdict. This checks Pi-family
-coherence, not reproducibility of every unrelated transitive package or
-coverage of every production route.
+Bifrost supports exactly one Pi host release. `package.json` owns it: the three
+`@earendil-works/pi-*` devDependencies and peerDependencies carry the same exact
+version, and `pi.minPiVersion` repeats it for package discovery. No Pi
+dependency uses a range, and no CI job installs an alternate version.
+
+`pi.minPiVersion` is a floor that Pi reads during installation. It cannot
+express "this exact version only", so the exact match is enforced by
+`scripts/check-pi-version.mjs`: it reads the pin from `package.json`, then
+rejects a `pi` executable or any installed Pi-family package, including a nested
+copy, that does not match. The verification preflight in
+`scripts/verify-release.mjs` runs that check before any gate starts, so a mixed
+or drifted installation is an environment failure rather than a behavioral
+verdict. The check validates Pi-family coherence, not the reproducibility of
+every unrelated transitive package.
+
+### Pi host upgrade
+
+An upgrade is a deliberate change with a reviewed pin bump, never a floating
+install:
+
+1. Resolve the latest stable upstream release. `gh release view --repo
+   earendil-works/pi --json tagName,isPrerelease,isDraft` and `npm view
+   @earendil-works/pi-coding-agent dist-tags` must agree, and neither may name a
+   prerelease or draft.
+2. Review the actual host delta against the pinned revision: changed extension
+   API types, renderer and lifecycle contracts, provider and registry behaviour,
+   and any package added to or removed from the Pi family. Update
+   `FAMILY_PACKAGES` in `scripts/check-pi-version.mjs` when the family changes.
+3. Update the three devDependencies, the three peerDependencies and
+   `pi.minPiVersion` together, then refresh `package-lock.json` with the
+   project's own install. Confirm the installed family with `npm query '*'
+   --json | node scripts/check-pi-version.mjs`.
+4. Remove adapters whose only purpose was an older host, and keep
+   capability-based checks that still guard optional APIs or legitimate failure
+   states. Do not add a version guard that a supported native API replaces.
+5. Run the existing gates at the new pin: `npm run test:quick`, the native E2E and
+   integration suites, `npm run test:ui`, `npm run test:ui:reliability`, and full
+   local release verification. A green suite on an unpinned or mixed install is
+   not qualification.
+6. Record the resolved release, the exact new pin, the deleted compatibility
+   paths, the commands, their real output and the revision in the delivery
+   evidence. Evidence bound to the previous host does not carry over.
+
+A failing gate means the upgrade is not qualified. Fix the cause or keep the
+previous pin.
 
 ## Performance work
 

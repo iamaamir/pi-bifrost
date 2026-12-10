@@ -13,7 +13,7 @@ It shows effective routing and reliability state after configuration layers merg
 | Symptom | Inspect | Likely cause | Repair |
 |---------|---------|--------------|--------|
 | `pi` command is missing | Run `pi --version` in a terminal | Pi is not installed or not on `PATH` | Install [Pi](https://pi.dev), then reopen the terminal |
-| Pi rejects the package | Check `pi --version` | Pi is older than `1.0.1` | Upgrade Pi, then rerun `pi install npm:pi-bifrost` |
+| Pi rejects the package | Check `pi --version` | Pi is not the supported `1.9.0` release | Install Pi `1.9.0`, then rerun `pi install npm:pi-bifrost` |
 | `Bifrost: no healthy physical model for tier X` | `/bifrost preview <prompt>` | Effective config has an empty `models` pool or pool models are uncredentialed/unresolvable | Refresh the Pi catalog with `/bifrost init`, or add model pools to the active configuration |
 | Init reports zero registry models | Open Pi's model picker; run `/bifrost debug` | No provider is configured or authenticated in Pi | Configure at least one Pi provider and credential, then restart or refresh Pi |
 | Probe returns errors or timeouts | `/bifrost probe`; inspect provider account/network | Invalid credentials, no credits, network failure, provider outage, or burst rate limit | Fix provider access; lower `probe.concurrency`; probe again |

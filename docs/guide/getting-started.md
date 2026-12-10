@@ -12,7 +12,7 @@ Bifrost routes through Pi's provider/model and your existing Pi credentials.
 
 You need:
 
-- Pi `1.0.1` or newer;
+- Pi `1.9.0`, the one supported release;
 - at least one model provider configured and authenticated in Pi;
 - at least one model visible in Pi's model registry;
 - network access for installation and provider requests.

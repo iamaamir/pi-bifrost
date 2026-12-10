@@ -1,14 +1,13 @@
 # Bounded verification campaigns
 
-Issue #85. The `Verification` workflow gains an opt-in expanded campaign and a
-pinned Pi compatibility matrix. Their commands live in the reusable
-[`campaign.yml`](../.github/workflows/campaign.yml) and
-[`pi-compatibility.yml`](../.github/workflows/pi-compatibility.yml) workflows,
-which `Verification` calls on schedule or expanded dispatch. The same reusable
-workflows are called by [`pr-labels.yml`](../.github/workflows/pr-labels.yml)
-when a PR carries the `ci:campaign` or `ci:pi-compatibility` label. All seven
-release gates and the proposed-merge report publisher stay unconditional on an
-ordinary PR, push, or default manual dispatch.
+Issue #85. The `Verification` workflow gains an opt-in expanded campaign. Its
+commands live in the reusable
+[`campaign.yml`](../.github/workflows/campaign.yml) workflow, which `Verification`
+calls on schedule or expanded dispatch. The same reusable workflow is called by
+[`pr-labels.yml`](../.github/workflows/pr-labels.yml) when a PR carries the
+`ci:campaign` label. All seven release gates and the proposed-merge report
+publisher stay unconditional on an ordinary PR, push, or default manual
+dispatch.
 
 ## How to run
 
@@ -34,7 +33,6 @@ release gates.
 | Label | Reusable workflow |
 |---|---|
 | `ci:campaign` | [`campaign.yml`](../.github/workflows/campaign.yml) |
-| `ci:pi-compatibility` | [`pi-compatibility.yml`](../.github/workflows/pi-compatibility.yml) |
 | `ci:mutation` | [`mutation.yml`](../.github/workflows/mutation.yml) |
 
 The single router is [`pr-labels.yml`](../.github/workflows/pr-labels.yml). Adding
@@ -61,10 +59,6 @@ proof of a completed run. Check the Actions history for actual runs.
   and native suites). The campaign job installs the same pinned Python Pillow
   as the verification lanes, because integration repeats load
   `scripts/ui-smoke.py`.
-- `pi-compatibility`: both packages at pinned `1.3.0` and `1.4.0`, baseline kept on the `npm ci` lock and the alternate installed
-  into `node_modules` only (`--no-save --package-lock=false`, no credentials),
-  with installed-version verification, an unchanged tracked tree, `npm run
-  typecheck`, native SDK/process tests, and the installed-package consumer test.
 
 Mutation measurement is not a campaign attempt and not part of this workflow. It
 runs nightly at `cron: "47 4 * * *"` (04:47 UTC) from the default branch in
@@ -110,15 +104,19 @@ fails on an unusable run, not on a low score.
 
 ## Compatibility claims
 
-Normal release gates and `verify-release.mjs` keep pinned Pi `1.4.0`. The
-compatibility jobs are separate and run both pinned `1.3.0` and `1.4.0` against
-real native SDK, process, package-consumer, and typecheck tests. `verify-release`
-is intentionally not used as an alternate-version oracle. This does not make a
-broad compatibility claim beyond those executed checks.
+Bifrost supports one exact Pi version, pinned in `package.json`. Normal release
+gates run that version only, and `verify-release.mjs` preflight refuses to start
+unless both the `pi` executable and every installed Pi-family package match the
+pin. The native SDK, process and package-consumer tests run inside the ordinary
+unit and integration gates rather than in an alternate-version matrix. This
+makes no claim about any other Pi release.
+
+See [Pi host upgrade](dev-tooling.md#pi-host-upgrade) for the repeatable upgrade
+procedure.
 
 ## Bounds and measured cost
 
-Campaign job timeout 30 minutes. Pi compatibility 20 minutes. Repeat count is
+Campaign job timeout 30 minutes. Repeat count is
 hard-capped at 5. Measured focused additions: a three-attempt properties run takes
 about five seconds per attempt. The integration target inherits the median
 integration gate of 43 seconds times 3 repeats, so a full expanded campaign is

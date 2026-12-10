@@ -4,7 +4,7 @@ The `pi-bifrost/router` package subpath exposes Bifrost's routing engine as a ho
 
 The Pi packages are optional peer dependencies (`peerDependenciesMeta`), needed only when the package runs as a Pi extension. The resolved route is a decision, not a dispatch authorization.
 
-The packed JavaScript API was verified on Node.js 24.14 and 26.9. When the Pi peer packages are installed, they declare Node.js 22.19 or newer; this does not change the Pi extension's separate Pi 1.0.1 requirement. The standalone consumer test installs the packed package into a directory with no Pi packages present, compiles a TypeScript consumer with `skipLibCheck` off, and runs the shipped examples. A separate compatibility test still links the workspace's Pi packages to prove the extension entry point works.
+The packed JavaScript API was verified on Node.js 24.14 and 26.9. When the Pi peer packages are installed, they declare Node.js 22.19 or newer; this does not change the Pi extension's separate Pi 1.9.0 requirement. The standalone consumer test installs the packed package into a directory with no Pi packages present, compiles a TypeScript consumer with `skipLibCheck` off, and runs the shipped examples. A separate host test still links the workspace's pinned Pi packages to prove the extension entry point works.
 
 When working from the source checkout, run `npm run build:router` to generate the ignored `dist/router` files; `npm pack` runs this build automatically.
 
