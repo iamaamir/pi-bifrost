@@ -69,7 +69,6 @@ import {
   MAX_CONFIG_SOURCE_BYTES,
   PROMPT_ONLY_FIELDS,
   classifierTotalTimeoutIssue,
-  schemaVersionAtLeast,
   validateConfig,
   validateEconomicConfig,
   validateTierPolicyConfig,
@@ -114,20 +113,12 @@ import {
   type AffinityRoutingContext,
 } from "./routing.ts";
 import { reasonLabel } from "./virtual-routing.ts";
-import { ReliabilityV2StoreError, type ReliabilityV2Store } from "./reliability-v2-store.ts";
-import type { ProviderCooldownStore } from "./provider-cooldowns.ts";
-import { projectProviderCooldownsForRouting, providerScopeModelKey } from "./provider-cooldowns.ts";
+import { projectProviderCooldownsForRouting } from "./provider-cooldowns.ts";
 import {
-  emptyReliabilityState,
   getCircuitState,
   hasActiveAllowanceCooldown,
   resolveReliabilityConfig,
 } from "./reliability.ts";
-import {
-  createProviderCooldownStore,
-  createReliabilityV2Store,
-  reliabilityV2Path,
-} from "./runtime-reliability-v2.ts";
 import { classifierMetricsEnabled } from "./classifier-metrics.ts";
 import {
   CLASSIFIER_BACKEND_IDS,
@@ -202,6 +193,7 @@ import { handleProviders } from "./modules/pi/commands/providers.ts";
 import { handleCost } from "./modules/pi/commands/cost.ts";
 import { handleDiagnosticsCommand } from "./modules/pi/commands/diagnostics.ts";
 import { handlePreview } from "./modules/pi/commands/preview.ts";
+import { handleReliabilityCommand } from "./modules/pi/commands/reliability.ts";
 // `dimoutInspectFields` was exported from here before the #525 extraction;
 // re-exported for compatibility (see modules/pi/commands/diagnostics.ts).
 export { dimoutInspectFields } from "./modules/pi/commands/diagnostics.ts";
@@ -2657,190 +2649,6 @@ function formatBifrostCommandChoice(command: CommandSpec): string {
   return `/bifrost ${command.value}${hint} — ${command.description}`;
 }
 
-
-async function handleReliabilityCommand(
-  args: string,
-  ctx: ExtensionContext,
-  state: BifrostState,
-): Promise<void> {
-  const rest = args.trim().slice("reliability".length).trim();
-  if (!rest) {
-    try {
-      const store =
-        state.providerCooldownStore ??
-        createProviderCooldownStore(process.cwd(), state.config.reliability);
-      const paused = store.list();
-      if (paused.length === 0) {
-        log(ctx, "No provider cooldowns or recovery trials are active.");
-        return;
-      }
-      log(
-        ctx,
-        [
-          "Provider cooldowns:",
-          ...paused.map(
-            (item) =>
-              `  ${item.providerId}: ${item.openUntil === undefined ? "cooldown expired" : `paused until ${new Date(item.openUntil).toISOString()}`}${item.trialActive ? "; recovery trial active" : item.recoveryPending ? "; recovery trial available" : ""}`,
-          ),
-        ].join("\n"),
-      );
-    } catch {
-      log(
-        ctx,
-        "Provider cooldown state is invalid or unavailable; inspect the project .pi provider reliability sidecar.",
-        "error",
-      );
-    }
-    return;
-  }
-  if (rest.startsWith("reset ")) {
-    const match = /^reset\s+--provider\s+([A-Za-z0-9][A-Za-z0-9._:+@-]{0,200})$/u.exec(rest);
-    if (!match) {
-      log(ctx, "usage: /bifrost reliability reset --provider <provider-id>", "warning");
-      return;
-    }
-    const providerId = match[1]!;
-    let knownProviders = new Set<string>();
-    try {
-      for (const model of ctx.modelRegistry.getAll()) knownProviders.add(model.provider);
-    } catch {
-      /* configured provider IDs remain available below */
-    }
-    for (const tiers of Object.values(state.config.models ?? {})) {
-      for (const key of tiers ?? []) knownProviders.add(key.slice(0, key.indexOf("/")));
-    }
-    if (state.config.default) {
-      for (const key of state.config.models?.[state.config.default] ?? [])
-        knownProviders.add(key.slice(0, key.indexOf("/")));
-    }
-    try {
-      providerScopeModelKey("usage", providerId);
-    } catch {
-      log(ctx, "Provider ID is outside the supported reliability namespace.", "warning");
-      return;
-    }
-    let store: ProviderCooldownStore;
-    try {
-      store =
-        state.providerCooldownStore ??
-        createProviderCooldownStore(process.cwd(), state.config.reliability);
-      if (
-        !knownProviders.has(providerId) &&
-        !store.list().some((item) => item.providerId === providerId)
-      ) {
-        log(
-          ctx,
-          `Provider ${providerId} is not configured or present in cooldown state; nothing was reset.`,
-          "warning",
-        );
-        return;
-      }
-      const result = await store.reset(providerId);
-      log(
-        ctx,
-        result === "trial_active"
-          ? `Provider ${providerId} has an active recovery trial; cooldown reset was stopped.`
-          : result === "reset"
-            ? `Provider ${providerId} cooldown was reset.`
-            : `Provider ${providerId} has no active cooldown.`,
-      );
-    } catch {
-      log(
-        ctx,
-        `Provider ${providerId} cooldown could not be reset; provider state was left unchanged.`,
-        "error",
-      );
-    }
-    return;
-  }
-  if (rest !== "migrate" && rest !== "migrate --fresh") {
-    log(
-      ctx,
-      "usage: /bifrost reliability [reset --provider <provider-id> | migrate [--fresh]]",
-      "warning",
-    );
-    return;
-  }
-  const stateVersion = state.config.reliability?.stateVersion;
-  const reliabilityConfigErrors = validateConfig(state.config).filter(
-    (issue) => issue.severity === "error" && issue.code?.startsWith("config.reliability_"),
-  );
-  if (
-    reliabilityConfigErrors.length > 0 ||
-    !state.reliabilityV2ConfigValid ||
-    (stateVersion === 2 && !schemaVersionAtLeast(state.config.schemaVersion, 2))
-  ) {
-    log(
-      ctx,
-      "Repair the reliability settings and validate the config before preparing the v2 sidecar.",
-      "error",
-    );
-    return;
-  }
-  let store: ReliabilityV2Store;
-  try {
-    store = createReliabilityV2Store(process.cwd(), state.config.reliability);
-  } catch {
-    log(
-      ctx,
-      "Reliability migration could not prepare a safe sidecar location; no files were changed.",
-      "error",
-    );
-    return;
-  }
-  try {
-    store.readSnapshot();
-    if (stateVersion === 2) state.reliabilityV2Store = store;
-    log(ctx, "Reliability v2 sidecar already exists and was left unchanged.");
-    return;
-  } catch (error) {
-    if (!(error instanceof ReliabilityV2StoreError) || error.code !== "uninitialized_state") {
-      log(
-        ctx,
-        "An existing reliability v2 sidecar is invalid or unsafe; repair it explicitly before migration.",
-        "error",
-      );
-      return;
-    }
-  }
-  const fresh = rest === "migrate --fresh";
-  // The store treats this as a detached placeholder when sourcePath is provided and reads the
-  // authoritative bounded source only after it owns the cooperative v1 source fence.
-  const snapshot = Buffer.from(JSON.stringify(emptyReliabilityState()) + "\n", "utf8");
-  try {
-    const destination = reliabilityV2Path(process.cwd());
-    const backupPath = join(dirname(destination), "bifrost-reliability-v1.json.backup");
-    const result = await store.initializeFromV1Migration({
-      sourceSnapshot: snapshot,
-      sourcePath: state.reliabilityStore.path,
-      backupPath,
-      requireSourceAbsent: fresh,
-    });
-    state.reliabilityV2Store = store;
-    log(
-      ctx,
-      result.status === "seeded"
-        ? "Reliability v2 sidecar initialized. Auto routing can now use receipt-owned circuit trials; model selection was not changed."
-        : "Reliability v2 sidecar already exists and was left unchanged.",
-    );
-  } catch (error) {
-    const code = error instanceof ReliabilityV2StoreError ? error.code : "migration_failed";
-    log(
-      ctx,
-      code === "source_lock_contended"
-        ? "Reliability migration stopped safely because its v1 source lock is busy. Stop other Pi sessions that may write the source and ensure this session has no active or queued generation. If the lock remains, inspect the exact default `.pi/bifrost-reliability.json.migration.lock` or custom `reliability.path` plus `.migration.lock`; remove only a proven stale lock, never based on age or PID alone. V1 state and backup were left untouched; no v2 state was committed."
-        : code === "source_missing"
-          ? "No v1 reliability file exists; pass --fresh only if you intend to initialize an empty v2 sidecar."
-          : code === "source_exists"
-            ? "--fresh is allowed only when no v1 reliability file exists; existing v1 state was left unchanged."
-            : code === "source_changed"
-              ? "Reliability migration stopped because the v1 source changed during migration. No v2 state was committed; review the source and retry."
-              : `Reliability migration stopped safely (${code}); existing files were preserved.`,
-      "error",
-    );
-  }
-}
-
 const MAX_RELIABILITY_MIGRATION_SOURCE_BYTES = 16 * 1024 * 1024;
 
 function readBoundedRegularSnapshot(
@@ -3378,7 +3186,6 @@ export function createCommandRouter(
     spaced("inspect", (args, ctx) => handleDiagnosticsCommand("inspect", args, ctx, state)),
     spaced("config", (args, ctx) => handleConfigCommand(args, ctx, state)),
     spaced("reliability", (args, ctx) => handleReliabilityCommand(args, ctx, state)),
-
     // Providers
     exact("providers", (_args, ctx) => handleProviders(ctx)),
 
