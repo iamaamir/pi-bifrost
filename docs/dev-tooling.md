@@ -379,6 +379,20 @@ Pull-request security checks are diff-scoped where the tool supports it, so
 old findings do not block unrelated work. The dispatch-only workflow scans
 everything and fails on any finding.
 
+The secret scan follows the same split by event. A pull request scans its
+base-to-head range and a push scans its before-to-after range, both through
+`scripts/scan-gitleaks-pr-history.sh`. A dispatched run has no base, so the
+Verification candidate scope is the checked-out head's ancestry and nothing
+else: commits that exist only on other fetched branches are not this
+candidate's verdict, while a secret anywhere in the candidate history still
+fails it. Unrelated branches can therefore hold intentional detector canaries
+without failing dispatched candidates. The dispatch-only security audit is
+the repo-wide all-refs scan; it is an audit, not a second candidate gate.
+Scheduled Verification skips static analysis by design, so no secret-scan
+step claims schedule coverage. The static owner scans use the go-installed
+Gitleaks 8.24.3; the security audit action pins 8.30.1. Do not upgrade one
+side alone.
+
 Full-tree Gitleaks and Semgrep runs also upload SARIF to GitHub Code Scanning
 under the `gitleaks` and `semgrep` categories; OSV already uploads its own.
 SARIF is a second render of the same scan, so Code Scanning alerts never change

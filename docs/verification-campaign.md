@@ -58,7 +58,9 @@ proof of a completed run. Check the Actions history for actual runs.
 - `properties`: model selection, classifier, and discovery property tests (seeded).
 - `reliability`: reliability state machine, filter, and cache replay-control tests.
 - `integration`: `npm run test:integration` (repeat measured; includes concurrency
-  and native suites).
+  and native suites). The campaign job installs the same pinned Python Pillow
+  as the verification lanes, because integration repeats load
+  `scripts/ui-smoke.py`.
 - `pi-compatibility`: both packages at pinned `1.3.0` and `1.4.0`, baseline kept on the `npm ci` lock and the alternate installed
   into `node_modules` only (`--no-save --package-lock=false`, no credentials),
   with installed-version verification, an unchanged tracked tree, `npm run
