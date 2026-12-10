@@ -2,15 +2,15 @@
   "targets": [
     {
       "file": "mode.ts",
-      "mutants": 53,
-      "secondsPerMutant": 0.057,
+      "mutants": 42,
+      "secondsPerMutant": 0.071,
       "timeoutFactor": 2,
       "timeoutMS": 20000
     },
     {
       "file": "retention.ts",
       "mutants": 38,
-      "secondsPerMutant": 0.067,
+      "secondsPerMutant": 0.069,
       "timeoutFactor": 2,
       "timeoutMS": 20000
     }

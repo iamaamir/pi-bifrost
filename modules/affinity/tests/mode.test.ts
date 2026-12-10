@@ -5,7 +5,6 @@ import {
   affinityModeIsOff,
   affinityObservationEnabled,
   affinityRetentionEnabled,
-  canonicalAffinityMode,
   isAffinityMode,
   resolvePiAffinityMode,
 } from "../mode.ts";
@@ -17,13 +16,6 @@ describe("affinity mode contract", () => {
     for (const invalid of [undefined, null, "", "on", "retain", "RETAIN-WITHIN-TIER", 1, {}]) {
       assert.equal(isAffinityMode(invalid), false);
     }
-  });
-
-  it("normalizes the legacy retention spelling to sticky", () => {
-    assert.equal(canonicalAffinityMode("retain-within-tier"), "sticky");
-    assert.equal(canonicalAffinityMode("sticky"), "sticky");
-    assert.equal(canonicalAffinityMode("observe"), "observe");
-    assert.equal(canonicalAffinityMode("off"), "off");
   });
 
   it("owns the behavioral meaning of each mode", () => {
