@@ -169,7 +169,7 @@ test("summarize counts flagged functions and finds the worst one", () => {
 });
 
 test("makeRecord captures the revision, threshold and counts", () => {
-  const record = makeRecord(sampleRows(), 30, {
+  const { runId: _runId, attempt: _attempt, ...record } = makeRecord(sampleRows(), 30, {
     at: "2026-01-02T03:04:05.000Z",
     revision: "abc1234",
     dirty: false,
