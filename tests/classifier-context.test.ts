@@ -55,3 +55,10 @@ it("does not inspect a prefix outside the bounded tail", () => {
   } });
   assert.deepEqual(captureClassifierHistory(tail, current, settled), { user: "prior user", assistant: "prior answer" });
 });
+
+it("omits fenced code and obvious credential assignments without reading tool content", () => {
+  const prior = message("user", "api_key=synthetic-canary\n```js\nconst synthetic = 1;\n```");
+  assert.deepEqual(captureClassifierHistory([prior, assistant, current], current, { user: prior, assistant }), {
+    user: "[credential omitted]\n[code omitted]", assistant: "prior answer",
+  });
+});

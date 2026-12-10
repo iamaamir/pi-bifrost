@@ -1,4 +1,5 @@
 import type { ModelRouteRequest } from "@earendil-works/pi-coding-agent";
+import type { ClassifierHistory } from "../../classifier-semantics.ts";
 
 const MAX_MESSAGES = 32;
 const MAX_BLOCKS = 32;
@@ -11,11 +12,6 @@ type RouteMessage = ModelRouteRequest["messages"][number];
 export interface SettledClassifierExchange {
   readonly user: object;
   readonly assistant: object;
-}
-
-export interface ClassifierHistory {
-  readonly user: string;
-  readonly assistant: string;
 }
 
 /**
@@ -33,40 +29,54 @@ export function captureClassifierHistory(
   const latest = messages[end];
   const assistant = messages[end - 1];
   if (latest !== current || latest?.role !== "user" || assistant !== settled.assistant || assistant?.role !== "assistant") return undefined;
+  const user = findWitnessedUser(messages, end, settled.user);
+  return user ? buildHistory(user.content, assistant.content) : undefined;
+}
+
+function blockCount(content: unknown): number {
+  if (typeof content === "string") return 1;
+  return Array.isArray(content) ? content.length : MAX_BLOCKS + 1;
+}
+
+function findWitnessedUser(messages: readonly RouteMessage[], end: number, expected: object): RouteMessage | undefined {
   let blocks = 0;
   const start = Math.max(0, messages.length - MAX_MESSAGES);
   for (let index = end - 1; index >= start; index--) {
     const message = messages[index]!;
-    if (typeof message.content === "string") blocks++;
-    else if (Array.isArray(message.content)) blocks += message.content.length;
-    else return undefined;
+    blocks += blockCount(message.content);
     if (blocks > MAX_BLOCKS) return undefined;
-    if (message.role === "user") {
-      if (message !== settled.user) return undefined;
-      return buildHistory(message.content, assistant.content);
-    }
+    if (message.role === "user") return message === expected ? message : undefined;
     if (message.role !== "assistant" && message.role !== "toolResult") return undefined;
   }
   return undefined;
 }
 
-function ordinaryText(content: unknown, allowThinking: boolean): string | undefined {
-  if (typeof content === "string") return content.length <= MAX_SOURCE_UNITS ? content : undefined;
+function ordinaryText(content: unknown, allowThinking: boolean, remaining: number): string | undefined {
+  if (typeof content === "string") return content.length <= remaining ? content : undefined;
   if (!Array.isArray(content) || content.length > MAX_BLOCKS) return undefined;
   let text = "";
   for (const block of content) {
     if (allowThinking && block?.type === "thinking") continue;
     if (block?.type !== "text" || typeof block.text !== "string") return undefined;
-    if (text.length + block.text.length > MAX_SOURCE_UNITS) return undefined;
+    if (text.length + block.text.length > remaining) return undefined;
     text += block.text;
   }
   return text;
 }
 
 function buildHistory(userContent: unknown, assistantContent: unknown): ClassifierHistory | undefined {
-  const user = ordinaryText(userContent, false);
-  const assistant = ordinaryText(assistantContent, true);
-  if (!user || !assistant || user.length + assistant.length > MAX_SOURCE_UNITS) return undefined;
-  const history = { user, assistant };
+  const user = ordinaryText(userContent, false, MAX_SOURCE_UNITS);
+  if (!user) return undefined;
+  const assistant = ordinaryText(assistantContent, true, MAX_SOURCE_UNITS - user.length);
+  if (!assistant) return undefined;
+  const history = { user: redactHistory(user), assistant: redactHistory(assistant) };
   return Buffer.byteLength(JSON.stringify(history), "utf8") <= MAX_HISTORY_BYTES ? history : undefined;
+}
+
+/** Best-effort removal of fenced code and recognizable credential assignments. */
+function redactHistory(text: string): string {
+  return text
+    .replace(/```[\s\S]*?(?:```|$)/gu, "[code omitted]")
+    .replace(/\b(?:api[_-]?key|password|access[_-]?token|secret)\s*[:=]\s*["']?[^\s"']+/giu, "[credential omitted]")
+    .replace(/\bBearer\s+[^\s"']+/giu, "[credential omitted]");
 }

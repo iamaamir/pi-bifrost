@@ -5,7 +5,7 @@ import type { ReliabilityStore } from "./reliability-store.ts";
 import { debug as bifrostDebug } from "./debug.ts";
 import type { TypeSafeObservation, TypeSafeOutcome } from "./classifier-metrics.ts";
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_API_KEY_ENV, type ClassificationJudgment, type ClassifierRequest } from "./classifier-backends.ts";
-import { abortableDelay, criterionText, finite, sleep } from "./classifier-semantics.ts";
+import { abortableDelay, criterionText, DIRECT_CLASSIFIER_INSTRUCTIONS, finite, sleep } from "./classifier-semantics.ts";
 import { TYPESAFE_MIN_CONFIDENCE } from "./typesafe-classifier.ts";
 
 /**
@@ -103,7 +103,7 @@ function buildContext(request: ClassifierRequest): ClassifierContext {
     questions: {
       tier: {
         type: "choice",
-        instructions: "Which model tier best fits this coding-agent request? Judge task complexity and consequence, not stated preference or price.",
+        instructions: DIRECT_CLASSIFIER_INSTRUCTIONS,
         criteria,
       },
     },
