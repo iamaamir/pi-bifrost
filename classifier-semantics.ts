@@ -97,13 +97,14 @@ export function directStagePlan(input: {
   return { useDirect, usePromptFallback, directDegraded };
 }
 
-/** A floating Pi catalog model has no stable fingerprint before lookup. Do not read or write fuzzy decisions for it. */
+/** Global opt-in to the fixed TypeSafe recipient. */
 export function classifierContextEnabled(config: BifrostConfig): boolean {
   return config.classifier?.backend === CLASSIFIER_BACKEND_IDS.typesafe && config.classifier.context?.enabled === true;
 }
 
-export function classifierCacheEnabled(config: BifrostConfig, effectiveBackend: ClassifierBackend): boolean {
-  return (config.cache?.enabled ?? true) && !classifierContextEnabled(config)
+/** A floating Pi catalog model has no stable fingerprint before lookup. Do not read or write fuzzy decisions for it. */
+export function classifierCacheEnabled(config: BifrostConfig, effectiveBackend: ClassifierBackend, contextualDecision = false): boolean {
+  return (config.cache?.enabled ?? true) && !contextualDecision
     && !(effectiveBackend === CLASSIFIER_BACKEND_IDS.piNative && !config.classifier?.piNative?.model);
 }
 

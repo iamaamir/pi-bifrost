@@ -16,9 +16,9 @@ function fixture(text, expectHistory, entries = 3, witnessOutsideTail = false) {
   // The prefix is materialized before timing; the candidate receives the same
   // already projected host array as production. The last three objects are
   // identical across the history-size workload pairs.
-  const prefix = Array.from({ length: entries - 3 }, (_, index) => ({
-    role: index % 2 === 0 ? "user" : "assistant", content: `older history ${index}`,
-  }));
+  const prefix = Array.from({ length: entries - 3 }, (_, index) => witnessOutsideTail
+    ? { role: "toolResult", content: [] }
+    : { role: index % 2 === 0 ? "user" : "assistant", content: `older history ${index}` });
   const messages = witnessOutsideTail ? [user, ...prefix, assistant, current] : [...prefix, user, assistant, current];
   return { messages, current, settled: { user, assistant }, expectHistory };
 }
@@ -34,6 +34,16 @@ const workloads = {
   unicode: fixture("界".repeat(1999), false),
   oversize: fixture("a".repeat(16_001), false),
 };
+
+// Check the missing-witness fixture traverses all 32 tail entries, without timing the proxy.
+const missing = workloads["10000-missing"];
+const accessed = new Set();
+const traced = new Proxy(missing.messages, { get(target, key, receiver) {
+  if (typeof key === "string" && /^\d+$/.test(key)) accessed.add(Number(key));
+  return Reflect.get(target, key, receiver);
+} });
+assert.equal(captureClassifierHistory(traced, missing.current, missing.settled), undefined);
+assert.deepEqual([...accessed].sort((a, b) => a - b), Array.from({ length: 32 }, (_, i) => missing.messages.length - 32 + i));
 
 function capture(f) {
   return captureClassifierHistory(f.messages, f.current, f.settled);
@@ -85,7 +95,7 @@ const heapAfter = process.memoryUsage().heapUsed;
 const results = Object.fromEntries(Object.entries(workloads).map(([name, value]) => [name, measure(value)]));
 console.log("D03_CAPTURE_TIMING " + JSON.stringify({
   node: process.version, cpu: cpus()[0]?.model, platform: platform(), release: release(), arch: arch(),
-  sampleCount: SAMPLE_COUNT, p95LimitMs: P95_LIMIT_MS, maxLimitMs: MAX_LIMIT_MS,
+  missingTailReads: accessed.size, sampleCount: SAMPLE_COUNT, p95LimitMs: P95_LIMIT_MS, maxLimitMs: MAX_LIMIT_MS,
   heapBefore, heapAfter, heapToleranceBytes: HEAP_TOLERANCE_BYTES,
   heapWithinTarget: heapAfter - heapBefore <= HEAP_TOLERANCE_BYTES, results,
 }));

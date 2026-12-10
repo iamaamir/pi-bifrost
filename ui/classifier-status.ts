@@ -35,6 +35,7 @@ export interface ClassifierStatusFacts {
   readonly configured: boolean;
   readonly readiness: ClassifierReadiness;
   readonly backend: ClassifierBackendFacts;
+  readonly history?: string;
   readonly errors?: readonly string[];
   readonly activity?: ClassifierActivityFacts;
 }
@@ -110,6 +111,7 @@ export function classifierStatusPanel(facts: ClassifierStatusFacts): SummaryPane
     { kind: "row", label: "Backend", value: backendLabel(backend) },
     ...row("Model", backend.model),
     ...row("Endpoint", backend.endpoint),
+    ...row("History", facts.history),
     ...row("Method", backend.method),
     ...row("Minimum confidence", backend.minConfidence === undefined ? undefined : String(backend.minConfidence)),
     ...row("Credential", backend.credential),

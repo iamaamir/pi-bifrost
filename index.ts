@@ -1041,7 +1041,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     ctx: ExtensionContext,
     text: string,
     signal?: AbortSignal,
-    options?: { readonly offline?: boolean; readonly directContext?: TypeSafeContext },
+    options?: { readonly offline?: boolean; readonly directContext?: TypeSafeContext; readonly cacheEligible?: boolean },
   ): Promise<ClassificationResult> {
     const session = classifierSessionFor(ctx.sessionManager);
     const generation = session.generation;
@@ -3667,7 +3667,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             throw new Error("Bifrost: virtual auto was disabled or pinned during routing; select a physical model");
           }
           const classificationConfig = state.config;
-          const cacheEligible = classifierCacheEnabled(classificationConfig, effectiveBackendOf(classificationConfig, detectionEngine).backend);
+          const cacheEligible = classifierCacheEnabled(classificationConfig, effectiveBackendOf(classificationConfig, detectionEngine).backend, conversationContext.eligibleForDecision(ctx, request));
           const classificationGeneration = state.configGeneration ?? 0;
           const classifierSession = classifierSessionFor(ctx.sessionManager);
           const classifierGeneration = classifierSession.generation;
@@ -3681,7 +3681,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
               ? { kind: "classified", tier: recoveryRuleTier, source: "regex" }
               : forcedTier
             ? { kind: "classified", tier: forcedTier, source: "inline" }
-            : await classifyForSession(ctx, prompt, signal, { directContext: (contextualRoute = conversationContext.forRoute(ctx, request, autoBoundary)) });
+            : await classifyForSession(ctx, prompt, signal, { cacheEligible, directContext: (contextualRoute = conversationContext.forRoute(ctx, request, autoBoundary)) });
           assertClassifierCurrent();
           if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
             terminalRouteCategory = "classifier_state_changed";
