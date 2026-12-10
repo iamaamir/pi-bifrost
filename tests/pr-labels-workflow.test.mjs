@@ -13,12 +13,10 @@ const read = (name) => readFileSync(new URL(name, workflowDir), "utf8");
 const router = read("pr-labels.yml");
 const verification = read("verification.yml");
 const campaign = read("campaign.yml");
-const compatibility = read("pi-compatibility.yml");
 const mutation = read("mutation.yml");
 
 const ROUTES = [
   { job: "campaign", label: "ci:campaign", reusable: "campaign.yml", timeout: 30 },
-  { job: "pi-compatibility", label: "ci:pi-compatibility", reusable: "pi-compatibility.yml", timeout: 20 },
   { job: "mutation", label: "ci:mutation", reusable: "mutation.yml", timeout: null },
 ];
 
@@ -142,11 +140,11 @@ test("every routed check measures the PR head through a reusable workflow", () =
   assert.doesNotMatch(router, /pull_request_target/u);
 });
 
-test("campaign and compatibility are call-only; mutation keeps its schedule and dispatch", () => {
+test("campaign is call-only; mutation keeps its schedule and dispatch", () => {
   assert.match(campaign, /^on:\n {2}workflow_call:/mu);
   assert.doesNotMatch(campaign, /^ {2}(push|pull_request|schedule|workflow_dispatch):/mu);
-  assert.match(compatibility, /^on:\n {2}workflow_call:/mu);
-  assert.doesNotMatch(compatibility, /^ {2}(push|pull_request|schedule|workflow_dispatch):/mu);
+  assert.equal(existsSync(new URL("pi-compatibility.yml", workflowDir)), false,
+    "the retired multi-version compatibility workflow must stay removed");
   assert.match(mutation, /^ {2}schedule:\n(?: {4}#.*\n)* {4}- cron: "\d+ \d+ \* \* \*"$/mu);
   assert.match(mutation, /^ {2}workflow_call:/mu);
   assert.match(mutation, /^ {2}workflow_dispatch:/mu);
@@ -155,9 +153,9 @@ test("campaign and compatibility are call-only; mutation keeps its schedule and 
 
 test("verification keeps its gates and delegates the extracted jobs", () => {
   assert.match(verification, /uses: \.\/\.github\/workflows\/campaign\.yml/u);
-  assert.match(verification, /uses: \.\/\.github\/workflows\/pi-compatibility\.yml/u);
+  assert.doesNotMatch(verification, /pi-compatibility/u);
   const verificationJobs = jobBlocks(verification);
-  for (const job of ["campaign", "pi-compatibility"]) {
+  for (const job of ["campaign"]) {
     assert.match(verificationJobs[job],
       /if: github\.event_name == 'schedule' \|\| \(github\.event_name == 'workflow_dispatch' && inputs\.campaign == 'expanded'\)/u,
       `${job} must keep its opt-in condition`);
@@ -174,10 +172,8 @@ test("extracted commands exist once and keep their bounds", () => {
     assert.ok(campaign.includes(command), `${command} must stay in campaign.yml`);
     assert.equal(verification.includes(command), false, `${command} must not be duplicated in verification.yml`);
   }
-  assert.match(compatibility, /npm install --no-save --package-lock=false/u);
   assert.doesNotMatch(verification, /npm install --no-save --package-lock=false/u);
   assert.match(campaign, /^ {4}timeout-minutes: 30$/mu);
-  assert.match(compatibility, /^ {4}timeout-minutes: 20$/mu);
   assert.match(mutation, /node mutation\/run\.mjs "\$TARGET"/u);
 });
 

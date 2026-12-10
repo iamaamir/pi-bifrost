@@ -1,25 +1,26 @@
 // Verification workflow campaign regression tests (issue #85).
 //
-// The expanded campaign and Pi compatibility matrix stay opt-in on the existing
-// Verification workflow, but their commands now live in reusable workflows
-// shared with the PR-label router. These tests keep the invariants issue #85
-// requires: all seven release gates and the report publishers stay intact and
-// unconditional, campaign jobs stay opt-in for normal PR/push/default manual
-// runs, the compatibility matrix uses explicit version pins, and every added
-// job keeps a hard bound.
+// The expanded campaign stays opt-in on the existing Verification workflow, but
+// its commands now live in a reusable workflow shared with the PR-label router.
+// These tests keep the invariants issue #85 requires: all seven release gates
+// and the report publishers stay intact and unconditional, campaign jobs stay
+// opt-in for normal PR/push/default manual runs, the single pinned Pi family is
+// qualified by the ordinary gates rather than an alternate-version matrix, and
+// every added job keeps a hard bound.
 //
 // Mutation measurement is deliberately not here. It moved to
 // `.github/workflows/mutation.yml` because it is a scheduled measurement, not a
 // release gate; `tests/mutation-workflow.test.mjs` owns those invariants.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { discoverIntegrationFiles } from "../scripts/verification-plan.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/verification.yml", import.meta.url), "utf8");
 const staticWorkflow = readFileSync(new URL("../.github/workflows/static-analysis.yml", import.meta.url), "utf8");
 const campaignWorkflow = readFileSync(new URL("../.github/workflows/campaign.yml", import.meta.url), "utf8");
-const compatibilityWorkflow = readFileSync(new URL("../.github/workflows/pi-compatibility.yml", import.meta.url), "utf8");
 const ciReportSource = readFileSync(new URL("../scripts/ci-report.mjs", import.meta.url), "utf8");
 const verifyReleaseSource = readFileSync(new URL("../scripts/verify-release.mjs", import.meta.url), "utf8");
 const mergeEligibilitySource = readFileSync(new URL("../scripts/merge-eligibility.mjs", import.meta.url), "utf8");
@@ -74,8 +75,8 @@ function releaseGateScriptsFrom(source) {
 
 const jobs = jobBlocks(workflow);
 const campaignJobs = jobBlocks(campaignWorkflow);
-const compatibilityJobs = jobBlocks(compatibilityWorkflow);
-const CAMPAIGN_JOBS = ["campaign", "pi-compatibility"];
+const CAMPAIGN_JOBS = ["campaign"];
+const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 
 /**
  * The hard job-level budget of the release-gates job. GitHub enforces the
@@ -300,7 +301,7 @@ test("report attachment tolerates absent prerequisite artifacts", () => {
 });
 
 test("campaign jobs never run on ordinary PR, push, or default manual dispatch", () => {
-  assert.deepEqual(Object.keys(jobs), ["static-analysis", "head-gates", "head-acceptance", "merge-gates", "acceptance-merge", "crap-trend", "complexity", "finalize-report", "release-gates", "campaign", "pi-compatibility"]);
+  assert.deepEqual(Object.keys(jobs), ["static-analysis", "head-gates", "head-acceptance", "merge-gates", "acceptance-merge", "crap-trend", "complexity", "finalize-report", "release-gates", "campaign"]);
   const cases = [
     ["pull_request", {}],
     ["push", {}],
@@ -317,9 +318,9 @@ test("campaign jobs never run on ordinary PR, push, or default manual dispatch",
   }
 });
 
-test("expanded mode is opt-in: campaign and compatibility run only when dispatched as expanded or scheduled", () => {
+test("expanded mode is opt-in: campaign runs only when dispatched as expanded or scheduled", () => {
   const expandedInputs = { campaign: "expanded", campaign_repeats: "3", campaign_seed: "1729" };
-  for (const job of ["campaign", "pi-compatibility"]) {
+  for (const job of CAMPAIGN_JOBS) {
     const condition = jobCondition(jobs[job]);
     assert.equal(runsFor(condition, "workflow_dispatch", expandedInputs), true, `${job} must run for expanded dispatch`);
     assert.equal(runsFor(condition, "schedule", {}), true, `${job} must run for the bounded schedule`);
@@ -353,31 +354,33 @@ test("dispatch inputs default to the ordinary path with bounded campaign values"
   assert.match(campaign, /--out "\$RUNNER_TEMP\//u);
 });
 
-test("Pi compatibility uses explicit matrix pins with an isolated install", () => {
-  assert.match(jobs["pi-compatibility"], /uses: \.\/\.github\/workflows\/pi-compatibility\.yml/u);
-  const block = compatibilityJobs["pi-compatibility"];
-  const matrix = block.match(/strategy:\n[\t ]*fail-fast[^\n]*\n[\t ]*matrix:\n[\t ]*pi:\n((?:[\t ]+- .+\n)+)/u);
-  assert.ok(matrix, "compatibility matrix must declare pi pins");
-  assert.deepEqual([...matrix[1].matchAll(/^[\t ]+- "([^"]+)"$/gmu)].map((entry) => entry[1]), ["1.0.1", "1.3.0", "1.4.0"]);
-  assert.match(block, /npm install --no-save --package-lock=false/u, "install must not edit tracked dependency files");
-  assert.match(block, /if \[ "\$PI_VERSION" != "1\.4\.0" \]; then\n[\s\S]*?npm install[\s\S]*?\n          fi/u, "baseline must retain npm ci locked transitive dependencies");
-  assert.match(block, /@earendil-works\/pi-ai@\$PI_VERSION/u);
-  for (const name of ["pi-ai", "pi-coding-agent", "pi-agent-core", "pi-codemode", "pi-mcp", "pi-telemetry", "pi-tui"]) {
-    assert.ok(block.includes(`@earendil-works/${name}@$PI_VERSION`), `missing exact family pin: ${name}`);
+test("no alternate-version Pi matrix or install path remains", () => {
+  assert.equal(existsSync(new URL("../.github/workflows/pi-compatibility.yml", import.meta.url)), false,
+    "the multi-version compatibility workflow must stay removed");
+  for (const [name, block] of Object.entries(jobs)) {
+    assert.doesNotMatch(block, /pi-compatibility/u, `${name} must not call a retired compatibility workflow`);
   }
-  assert.match(block, /if \[ "\$PI_VERSION" = "1\.0\.1" \]; then\n[\s\S]*?@earendil-works\/chord@\$PI_VERSION/u);
-  const validate = block.indexOf("npm query '*' --json | node scripts/check-pi-compatibility.mjs");
-  assert.ok(validate >= 0 && validate < block.indexOf("npm run typecheck"), "installed graph validation must precede behavioral tests");
-  assert.match(block, /shell: bash/u, "pipe failures must fail the validation step");
-  assert.doesNotMatch(block, /@(latest|\*|next|beta)/u, "compatibility installs must not float");
-  assert.match(block, /git status --porcelain/u, "the job must prove tracked files stayed untouched");
-  assert.match(block, /npm run typecheck\n/u);
-  assert.match(block, /tests\/router-package\.test\.mjs/u, "installed-package consumer test must run");
-  assert.match(block, /tests\/integration\/native-classifier\.test\.mjs/u, "native SDK/process tests must run");
-  const registered = block.split("- name: Run registered Auto failover and continuation tests")[1]?.split("- name:")[0] ?? "";
-  const commands = registered.split("\n").map(line => line.trim()).filter(line => line && !line.startsWith("#")).join("\n").replace(/[ \t]*\\\n[ \t]*/gu, " ");
-  assert.match(commands, /^export PATH="\$PWD\/node_modules\/\.bin:\$PATH"\nnode --test --experimental-strip-types tests\/integration\/reliability-v2-auto\.test\.mjs tests\/integration\/auto-virtual\.test\.mjs$/mu);
-  assert.doesNotMatch(block, /verify:release/u, "the pinned verify-release preflight is not an alternate-version oracle");
+  const workflows = [workflow, staticWorkflow, campaignWorkflow].join("\n");
+  assert.doesNotMatch(workflows, /@earendil-works\/chord/u, "the retired Pi 1.0.1 chord workaround must stay removed");
+  assert.doesNotMatch(workflows, /PI_VERSION/u, "no workflow may install an alternate Pi version");
+  assert.doesNotMatch(workflows, /npm install --no-save/u, "the locked install is the only dependency path");
+});
+
+test("the pinned gates still execute every native Pi E2E scenario the matrix used to qualify", () => {
+  const integration = new Set(discoverIntegrationFiles(repositoryRoot));
+  for (const file of [
+    "tests/integration/native-classifier.test.mjs",
+    "tests/integration/native-faux-provider.test.mjs",
+    "tests/integration/native-faux-lifecycle.test.mjs",
+    "tests/integration/native-tool-continuation.test.mjs",
+    "tests/integration/reliability-v2-auto.test.mjs",
+    "tests/integration/auto-virtual.test.mjs",
+  ]) {
+    assert.ok(integration.has(file), `${file} must stay in pinned-pi-integration discovery`);
+  }
+  assert.ok(existsSync(new URL("../tests/router-package.test.mjs", import.meta.url)),
+    "the packed-package consumer test stays in the unit gate");
+  assert.match(verifyReleaseSource, /npm query/u, "preflight must validate the installed Pi family before gates run");
 });
 
 test("release-gates keeps a hard budget that fits every release stage", () => {
@@ -403,9 +406,8 @@ test("fault control: a 45-minute release-gates budget turns the named budget ass
 });
 
 test("every campaign job keeps a hard job-level bound", () => {
-  const extracted = { campaign: campaignJobs.campaign, "pi-compatibility": compatibilityJobs["pi-compatibility"] };
   for (const job of CAMPAIGN_JOBS) {
-    const bound = extracted[job].match(/^ {4}timeout-minutes: (\d+)$/mu);
+    const bound = campaignJobs[job].match(/^ {4}timeout-minutes: (\d+)$/mu);
     assert.ok(bound, `${job} must set timeout-minutes`);
     assert.ok(Number(bound[1]) >= 1 && Number(bound[1]) <= 60, `${job} bound must stay within 60 minutes, got ${bound[1]}`);
   }

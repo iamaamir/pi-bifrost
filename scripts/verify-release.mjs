@@ -5,6 +5,7 @@ import { lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from 
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveTestBinary } from "./resolve-test-binary.mjs";
+import { readPinnedVersion, validateInventory } from "./check-pi-version.mjs";
 import { terminateProcessGroup } from "./acceptance/core.mjs";
 
 export const REQUIRED_GATES = [
@@ -88,17 +89,29 @@ export function preflight(root) {
     try { resolveTestBinary({ envVar, name, root }); return `${name}: available`; }
     catch { throw new Error(`${name} is missing. Install project dependencies or set ${envVar} to its executable.`); }
   };
+  const pinned = readPinnedVersion(root);
   checkBinary("agent-tui", "AGENT_TUI_BIN");
   let pi;
   try { pi = resolveTestBinary({ envVar: "PI_BIN", name: "pi", root }).path; }
-  catch { throw new Error("Pinned Pi is missing. Install project dependencies or set PI_BIN to Pi 1.4.0."); }
+  catch { throw new Error(`Pinned Pi is missing. Install project dependencies or set PI_BIN to Pi ${pinned}.`); }
   const version = spawnSync(pi, ["--version"], { encoding: "utf8", timeout: 5000 });
-  if (version.status !== 0 || version.stdout.trim() !== "1.4.0") {
-    throw new Error("Pi 1.4.0 is required. Install the pinned project dependency or set PI_BIN to Pi 1.4.0.");
+  if (version.status !== 0 || version.stdout.trim() !== pinned) {
+    throw new Error(`Pi ${pinned} is required. Install the pinned project dependency or set PI_BIN to Pi ${pinned}.`);
   }
+  // A matching executable is not enough: the installed Pi family must all be
+  // the same pinned version, including a nested copy npm could dedupe away.
+  const inventory = spawnSync(process.platform === "win32" ? "npm.cmd" : "npm", ["query", "*", "--json"], {
+    cwd: root, encoding: "utf8", timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
+  });
+  if (inventory.status !== 0) throw new Error(`npm query failed; cannot confirm the installed Pi family: ${boundedOutput(inventory)}`);
+  let parsed;
+  try { parsed = JSON.parse(inventory.stdout); }
+  catch { throw new Error("npm query returned no parseable inventory; cannot confirm the installed Pi family."); }
+  const family = validateInventory(parsed, pinned);
+  if (!family.valid) throw new Error(`Installed Pi family is not the pinned ${pinned}: ${family.errors.join("; ")}`);
   const pillow = spawnSync("python3", ["-c", "import PIL"], { encoding: "utf8", timeout: 5000 });
   if (pillow.status !== 0) throw new Error("Python Pillow is required by test:ui. Install it with `python3 -m pip install Pillow`.");
-  return "Pi 1.4.0, agent-tui, and Python Pillow are available.";
+  return `Pi ${pinned} (${family.packages.length} coherent packages), agent-tui, and Python Pillow are available.`;
 }
 
 function interruptedGate(signal) {

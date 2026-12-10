@@ -23,7 +23,7 @@ import type { DimoutObservationReport } from "./runtime-dimout-observation.ts";
 import { closeSync, constants, lstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import type { ExtensionContext, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { configLayerPaths, exceedsConfigNestingDepth, loadConfigForReload, loadConfigWithSourceOverride, loadRulePolicy, loadRules, type ConfigLoadDiagnostic } from "./config-load.ts";
 import {

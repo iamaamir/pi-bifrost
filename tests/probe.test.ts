@@ -445,7 +445,9 @@ describe("probe transport", () => {
       assert.ok(payload, "native Codex request payload was built");
       assert.equal(result.results[0]?.status, "ok", result.results[0]?.error ?? "probe did not succeed");
       assert.equal(payload?.temperature, undefined);
-      assert.equal(payload?.max_output_tokens, undefined, "Codex does not serialize the requested output limit");
+      // The host owns Codex request serialization. Pi 1.9.0 forwards the output
+      // limit, so the probe must not be the thing that withholds it.
+      assert.equal(typeof payload?.max_output_tokens, "number", "the host serializes the supported output limit");
       assert.equal(payload?.model, "gpt-fixture");
       assert.equal(probeOptions?.temperature, undefined);
       assert.equal(probeOptions?.maxTokens, 5);

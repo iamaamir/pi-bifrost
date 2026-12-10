@@ -129,6 +129,17 @@ it("CR504 host reload and disable preserve Retry-After until its exact boundary"
   assert.equal((await h.inspect()).economics.dimout.rules[0].state, "pressure");
 });
 
+it("CR504 duplicate native session activation keeps its startup read", async t => {
+  const h = harness(t);
+  await h.event("session_start"); await flush();
+  assert.equal(h.reads.length, 1, "the first activation starts one usage read");
+  // A host may notify session_start twice for the same bound replacement. The
+  // second notification must not retire the live read and start another.
+  await h.event("session_start"); await flush();
+  assert.equal(h.reads.length, 1, "a duplicate activation must keep the startup read");
+  assert.equal((await h.inspect()).economics.sources.length, 1);
+});
+
 it("CR504 host reports a configured model removed from the registry as unsupported", async t => {
   const h = harness(t, ["openai-codex/a", "openai-codex/removed"]);
   await h.event("session_start"); await flush();

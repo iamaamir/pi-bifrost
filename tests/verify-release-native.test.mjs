@@ -8,10 +8,14 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { processGroupExists } from "../scripts/acceptance/core.mjs";
+import { FAMILY_PACKAGES, readPinnedVersion } from "../scripts/check-pi-version.mjs";
 import { fixtureGitEnv } from "./fixtures/git-env.mjs";
 
 const project = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const gateScripts = ["test", "typecheck", "build:router", "test:integration", "test:ui", "test:ui:reliability"];
+// Real preflight validates the installed Pi family, so the fixture ships a
+// coherent one at the project's own pin.
+const PINNED_PI = readPinnedVersion(project);
 
 async function until(predicate, message, boundMs = 10_000) {
   const deadline = Date.now() + boundMs;
@@ -24,8 +28,13 @@ async function until(predicate, message, boundMs = 10_000) {
 function fixture(mode) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "bifrost-native-verifier-")));
   mkdirSync(join(root, "scripts", "acceptance"), { recursive: true });
-  for (const file of ["verify-release.mjs", "resolve-test-binary.mjs", "acceptance/core.mjs"]) {
+  for (const file of ["verify-release.mjs", "resolve-test-binary.mjs", "check-pi-version.mjs", "acceptance/core.mjs"]) {
     copyFileSync(join(project, "scripts", file), join(root, "scripts", file));
+  }
+  for (const name of FAMILY_PACKAGES) {
+    const directory = join(root, "node_modules", ...name.split("/"));
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, "package.json"), JSON.stringify({ name, version: PINNED_PI }));
   }
   // Accelerate only the copied deadline; production retains its 20-minute bound.
   if (mode === "timeout") {
@@ -36,7 +45,13 @@ function fixture(mode) {
   mkdirSync(join(root, "bin"));
   writeFileSync(join(root, "bin", "python3"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
   writeFileSync(join(root, ".gitignore"), "screenshots/\n");
-  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: Object.fromEntries(gateScripts.map((name) => [name, `node gate.cjs ${name}`])) }));
+  writeFileSync(join(root, "package.json"), JSON.stringify({
+    scripts: Object.fromEntries(gateScripts.map((name) => [name, `node gate.cjs ${name}`])),
+    devDependencies: Object.fromEntries(FAMILY_PACKAGES
+      .filter((name) => ["pi-ai", "pi-coding-agent", "pi-tui"].some((suffix) => name === `@earendil-works/${suffix}`))
+      .map((name) => [name, PINNED_PI])),
+    pi: { minPiVersion: PINNED_PI },
+  }));
   writeFileSync(join(root, "gate.cjs"), `const fs = require("node:fs");
 const http = require("node:http");
 const { spawn } = require("node:child_process");

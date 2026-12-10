@@ -22,16 +22,7 @@ export function registerBifrostNotices(pi: ExtensionAPI) {
 
   pi.registerEntryRenderer("bifrost-notice", (entry, options, theme) => {
     const data = entry.data as BifrostNotice;
-    // shortcut: expanded/keyHint exist in pi-coding-agent >=1.5.2; the repo pins
-    // 1.4.0, so read them defensively. Upgrade when the dep is bumped.
-    // Without host support the hint would name no key and `expandedDetails`
-    // would be unreachable, so render the full detail inline instead.
-    const hostSupportsExpand =
-      typeof (options as { keyHint?: unknown }).keyHint === "function";
-    const expanded = hostSupportsExpand && (options as { expanded?: boolean }).expanded === true;
-    const keyHint =
-      (options as { keyHint?: (keybinding: string, description: string) => string }).keyHint ??
-      ((_k: string, d: string) => d);
+    const expanded = options.expanded === true;
 
     const styles = {
       info: { icon: "○", color: "muted" },
@@ -62,11 +53,9 @@ export function registerBifrostNotices(pi: ExtensionAPI) {
         theme.fg(style.color, theme.bold(data.title)),
     ];
 
-    const expandable = data.expandedDetails !== undefined && hostSupportsExpand;
+    const expandable = data.expandedDetails !== undefined;
     const bodyLines =
-      data.expandedDetails !== undefined && (expanded || !hostSupportsExpand)
-        ? data.expandedDetails
-        : data.details;
+      data.expandedDetails !== undefined && expanded ? data.expandedDetails : data.details;
 
     if (data.message?.trim()) {
       lines.push(theme.fg("muted", data.message.trim()));
@@ -75,7 +64,7 @@ export function registerBifrostNotices(pi: ExtensionAPI) {
       lines.push(theme.fg("dim", `  ${detail}`));
     }
     if (expandable && !expanded) {
-      lines.push(theme.fg("muted", `(${keyHint("app.tools.expand", "to expand")})`));
+      lines.push(theme.fg("muted", `(${options.keyHint("app.tools.expand", "to expand")})`));
     }
 
     box.addChild(new Text(lines.join("\n"), 0, 0));
