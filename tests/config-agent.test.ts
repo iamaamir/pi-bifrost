@@ -1270,10 +1270,10 @@ esac
       ]);
       process.env.BIFROST_PROBE_NODE = probe;
       const checked = detailsOf<ConfigAgentCheckResult>(await harness.run({ operation: "check", candidate, probe: true }));
-      assert.deepEqual(checked.probePlan, ["alpha/strong", "beta/code"]);
+      assert.deepEqual(checked.probePlan, ["alpha/strong", "beta/code"], "AX527 unverifiable target must not enter candidate probe plan");
       assert.deepEqual(harness.probeCalls(), [["alpha/strong", "beta/code"]]);
       const preview = detailsOf<ConfigAgentPreviewResult>(await harness.run({ operation: "preview", candidate, prompts: ["aaaa"] }));
-      assert.equal(preview.cases[0]?.selected, "beta/code");
+      assert.equal(preview.cases[0]?.selected, "beta/code", "AX527 candidate preview must reject the unverifiable first rule");
       // Recover with the actual selected Node executable on a new preparation.
       process.env.BIFROST_PROBE_NODE = process.execPath;
       const recovered = detailsOf<ConfigAgentPreviewResult>(await harness.run({ operation: "preview", candidate, prompts: ["aaaa"] }));

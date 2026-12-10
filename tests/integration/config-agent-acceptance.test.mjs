@@ -1344,10 +1344,10 @@ it("fault control: native diagnostics detects a forbidden branch read", { timeou
 it("AX527-01 fault control: candidate probe must verify effective rules", { timeout: 180_000 }, async (t) => {
   const proof = await runControlledFault({
     root: ROOT,
-    testFile: "tests/integration/config-agent-acceptance.test.mjs",
+    testFile: "tests/config-agent.test.ts",
     targetFile: "config-agent.ts",
-    testName: "AX527 candidate rules use verified preview and real probe targets",
-    expectedRed: "AX527 rejected target must receive zero real probes",
+    testName: "keeps candidate preview and probe on the admitted suffix after an unverifiable pattern",
+    expectedRed: "AX527 unverifiable target must not enter candidate probe plan",
     mutation(source) {
       const anchor = "for (const rule of compileRules(loadRules(cwd, afterConfig)))";
       assert.ok(source.includes(anchor));
@@ -1360,10 +1360,10 @@ it("AX527-01 fault control: candidate probe must verify effective rules", { time
 it("AX527-01 fault control: candidate preview must verify effective rules", { timeout: 180_000 }, async (t) => {
   const proof = await runControlledFault({
     root: ROOT,
-    testFile: "tests/integration/config-agent-acceptance.test.mjs",
+    testFile: "tests/config-agent.test.ts",
     targetFile: "config-agent.ts",
-    testName: "AX527 candidate rules use verified preview and real probe targets",
-    expectedRed: "AX527 candidate preview must select the verified later rule",
+    testName: "keeps candidate preview and probe on the admitted suffix after an unverifiable pattern",
+    expectedRed: "AX527 candidate preview must reject the unverifiable first rule",
     mutation(source) {
       const anchor = "}, {}, compileRules);";
       assert.ok(source.includes(anchor));

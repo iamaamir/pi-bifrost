@@ -87,4 +87,10 @@ async function assertVerifierFault(scratch, env, violations) {
   assert.notEqual(result.status, 0, "unchecked host rule must fail the native journey");
   assert.match(result.stdout + result.stderr, /unsafe first rule must not override verified later rule/, "fault must reach the dispatch assertion");
   assertNoViolations(violations, "fault must not use network");
+  writeFileSync(hostPath, original);
+  childEnv.BIFROST_NATIVE_FAUX_SCRATCH = join(scratch, "restored-session");
+  writeFileSync(violations, "");
+  await runFauxFixtureChild({ child: join(faultRoot, "tests", "fixtures", "native-faux-provider-child.mjs"), env: childEnv, cwd: faultRoot });
+  assertNoViolations(violations, "restored host must not use network");
+  console.log(JSON.stringify({ fault: "active-host", redExit: result.status, restored: "green", outboundViolations: 0 }));
 }
