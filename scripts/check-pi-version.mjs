@@ -26,22 +26,22 @@ export const FAMILY_PACKAGES = [
 /** Manifest fields that must each declare the single pinned host version. */
 const PIN_FIELDS = ["devDependencies", "peerDependencies"];
 
+/** Read one exact declaration or fail with the offending field. */
+function exactPin(manifest, field, name) {
+  const pin = manifest[field]?.[name];
+  if (typeof pin !== "string" || !EXACT_VERSION.test(pin)) {
+    throw new Error(`Pi ${field} ${name} must be an exact version, got ${JSON.stringify(pin ?? null)}`);
+  }
+  return pin;
+}
+
 /** Read the single pinned host version from the exact package declarations. */
 export function readPinnedVersion(root) {
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  const declared = [];
-  for (const field of PIN_FIELDS) {
-    for (const name of DIRECT_PACKAGES) {
-      const pin = manifest[field]?.[name];
-      if (typeof pin !== "string" || !EXACT_VERSION.test(pin)) {
-        throw new Error(`Pi ${field} ${name} must be an exact version, got ${JSON.stringify(pin ?? null)}`);
-      }
-      declared.push({ field, name, pin });
-    }
-  }
+  const declared = PIN_FIELDS.flatMap((field) =>
+    DIRECT_PACKAGES.map((name) => ({ field, name, pin: exactPin(manifest, field, name) })));
   const [{ pin: version }] = declared;
-  const divergent = declared.filter((entry) => entry.pin !== version);
-  if (divergent.length > 0) {
+  if (declared.some((entry) => entry.pin !== version)) {
     throw new Error(`Pi dependency declarations disagree on the pinned version: ${declared.map(({ field, name, pin }) => `${field} ${name}@${pin}`).join(", ")}`);
   }
   const minimum = manifest.pi?.minPiVersion;
