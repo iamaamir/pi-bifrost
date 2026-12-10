@@ -166,6 +166,15 @@ test("creates one candidate-bound comment for a fork PR after all release gates 
   assert.equal(value.calls.create[0].body.includes("fork-owner"), false);
 });
 
+test("malformed CRAP artifact content cannot crash the trusted publisher", async () => {
+  const value = fixture();
+  value.report.crapHistory = { at: "2026-10-12T10:03:00Z" };
+  value.report.crapRefresh = { sha: headSha, runId: { toString: "not callable" }, attempt: "1" };
+  const result = await publishWorkflowRun({ ...value, serverUrl: "https://github.com", reportData: value.report });
+  assert.equal(result.status, "published");
+  assert.match(value.calls.create[0].body, /no current measurement or verified history/);
+});
+
 test("publisher refuses foreign, incomplete or pending attempt timestamps", async () => {
   const value = fixture();
   value.api.getRunAttempt = async () => ({ id: 9001, run_attempt: 2, head_sha: headSha,

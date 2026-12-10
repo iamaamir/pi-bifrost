@@ -198,8 +198,8 @@ export function freshCrapRecord(records, { sha, runId, attempt, result }) {
   if (result !== "success" || !Array.isArray(records) || !records.length) return null;
   const latest = records.at(-1);
   if (!latest || typeof latest !== "object" || !/^[a-f0-9]{40}$/i.test(String(sha))
-    || latest.revision !== sha || String(latest.runId) !== String(runId)
-    || String(latest.attempt) !== String(attempt) || latest.dirty !== false
+    || latest.revision !== sha || typeof latest.runId !== "string" || latest.runId !== String(runId)
+    || typeof latest.attempt !== "string" || latest.attempt !== String(attempt) || latest.dirty !== false
     || elapsedMs(latest.at, new Date().toISOString()) === null
     || !validCrapNumbers(latest) || latest.coverageKind !== "statement") return null;
   return latest;
@@ -272,11 +272,11 @@ function fullIssue(item) {
 }
 
 function safeCrapIdentity(row) {
-  return /^[a-f0-9]{7,40}$/i.test(row.revision)
-    && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(row.at)
+  return typeof row.revision === "string" && /^[a-f0-9]{7,40}$/i.test(row.revision)
+    && typeof row.at === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(row.at)
     && [true, false, null, undefined].includes(row.dirty)
-    && (row.runId === undefined || /^\d{1,30}$/.test(String(row.runId)))
-    && (row.attempt === undefined || /^\d{1,10}$/.test(String(row.attempt)));
+    && (row.runId === undefined || (typeof row.runId === "string" && /^\d{1,30}$/.test(row.runId)))
+    && (row.attempt === undefined || (typeof row.attempt === "string" && /^\d{1,10}$/.test(row.attempt)));
 }
 
 function safeCrapHistory(records) {

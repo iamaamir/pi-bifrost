@@ -366,13 +366,16 @@ test("real c8 maps empty declarations and same-line functions without false cred
   try {
     const file = join(root, "sample.mjs");
     const coverageDir = join(root, "coverage");
-    const source = "export function empty() {}\nexport const left = () => 1; export const right = () => 2;\nright();\n";
+    const source = "if (false) {\n  function empty() {}\n}\nexport const left = () => 1; export const right = () => 2;\nright();\n";
     writeFileSync(file, source);
     const c8 = fileURLToPath(new URL("../node_modules/c8/bin/c8.js", import.meta.url));
     const run = spawnSync(process.execPath, [c8, "--reporter=json", `--reports-dir=${coverageDir}`, process.execPath, file], { encoding: "utf8", cwd: root });
     assert.equal(run.status, 0, run.stderr);
     const entry = Object.values(JSON.parse(readFileSync(join(coverageDir, "coverage-final.json"), "utf8")))[0];
     assert.ok(entry, "real c8 entry exists");
+    const emptyStatement = Object.entries(entry.statementMap).find(([, loc]) => loc.start.line === 2);
+    assert.ok(emptyStatement, "c8 maps the empty declaration");
+    assert.equal(entry.s[emptyStatement[0]], 0, "c8 maps it as uncovered");
     const functions = collectFunctions(source, file);
     assert.equal(coverageFor(entry, functions.find((fn) => fn.name === "empty")), 100);
     // c8 uses a whole-line declaration for both siblings; neither owns it.
