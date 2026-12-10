@@ -238,6 +238,20 @@ describe("G06 affinity policy acceptance", { timeout: 60_000 }, () => {
     assert.equal(draws.length, 1, "retention still consumes exactly one strategy draw");
   });
 
+  it("applies one retention policy to sticky and its legacy alias", () => {
+    const observations = ["sticky", "retain-within-tier"].map((mode) => resolve({ resolveConfiguredTier }, {
+      config: resolverConfig({ mode, models: { quick: ["fixture/a", "fixture/b"] } }),
+      available: [a, b],
+      anchor: anchorFor("fixture/a"),
+      randomValue: 0.9,
+    }).resolution.affinityObservation);
+    assert.equal(observations[0]?.mode, "sticky");
+    assert.equal(observations[1]?.mode, "retain-within-tier", "the authored legacy spelling stays visible");
+    const { mode: _preferred, ...preferred } = observations[0];
+    const { mode: _legacy, ...legacy } = observations[1];
+    assert.deepEqual(preferred, legacy);
+  });
+
   it("off and observe modes both follow the strategy RNG outcome unchanged", () => {
     const pool = ["fixture/a", "fixture/b"];
     const oracle = affinityOracle({ mode: "observe", pool, anchorKey: "fixture/a", strategy: "random", randomValue: 0.9 });

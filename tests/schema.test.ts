@@ -91,7 +91,7 @@ describe("shipped JSON artifacts", () => {
     assert.deepEqual(gate?.then?.required, ["schemaVersion"]);
     assert.deepEqual(gate?.then?.properties?.schemaVersion?.enum, [2, 3]);
     assert.equal(affinity.AffinityConfig?.additionalProperties, false);
-    assert.deepEqual(affinity.AffinityConfig?.properties?.mode?.enum, ["off", "observe", "retain-within-tier"]);
+    assert.deepEqual(affinity.AffinityConfig?.properties?.mode?.enum, ["off", "observe", "sticky", "retain-within-tier"]);
     assert.equal(affinity.AffinityConfig?.properties?.mode?.default, undefined);
     assert.equal(affinity.AffinityConfig?.properties?.providerAdvisory?.type, "boolean");
   });

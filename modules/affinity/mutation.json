@@ -1,0 +1,18 @@
+{
+  "targets": [
+    {
+      "file": "mode.ts",
+      "mutants": 48,
+      "secondsPerMutant": 0.055,
+      "timeoutFactor": 2,
+      "timeoutMS": 20000
+    },
+    {
+      "file": "retention.ts",
+      "mutants": 38,
+      "secondsPerMutant": 0.067,
+      "timeoutFactor": 2,
+      "timeoutMS": 20000
+    }
+  ]
+}
