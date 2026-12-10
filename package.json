@@ -143,6 +143,9 @@
     "typed-rest-client": {
       "qs": "6.16.1"
     },
+    "@earendil-works/pi-coding-agent": {
+      "minimatch": "11.0.10"
+    },
     "undici": "^8.12.2",
     "test-exclude": {
       "glob": "14.0.4"
