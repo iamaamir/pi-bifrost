@@ -227,7 +227,7 @@ import { handleDiagnosticsCommand } from "./modules/pi/commands/diagnostics.ts";
 // re-exported for compatibility (see modules/pi/commands/diagnostics.ts).
 export { dimoutInspectFields } from "./modules/pi/commands/diagnostics.ts";
 import { handleClassifierTest } from "./modules/pi/commands/classifier.ts";
-export { buildClassifierTestReport } from "./modules/pi/commands/classifier.ts";
+export { buildClassifierTestReport } from "./ui/classifier-test-report.ts";
 
 function installConfigIfTierPoliciesValid(
   state: BifrostState,
