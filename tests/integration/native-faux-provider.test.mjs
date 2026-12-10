@@ -61,7 +61,7 @@ it("routes real AgentSession behind tested HTTP, HTTPS, TCP, and UDP outbound fe
       t.diagnostic(result.stdout.split("\n").filter(line => line.includes('"reloadVerifierCalls"')).join("\n"));
       assertNoViolations(violations, "faux AgentSession made a blocked outbound attempt");
     }
-    await assertVerifierFault(scratch, env, violations);
+    await assertVerifierFault(scratch, env, violations, t);
   } finally {
     restoreCredentials();
     await new Promise((resolve) => server.close(resolve));
@@ -69,7 +69,7 @@ it("routes real AgentSession behind tested HTTP, HTTPS, TCP, and UDP outbound fe
   }
 });
 
-async function assertVerifierFault(scratch, env, violations) {
+async function assertVerifierFault(scratch, env, violations, t) {
   // The fault uses a private source copy and the same native Pi journey.
   const faultRoot = join(scratch, "rule-fault");
   cpSync(REPO_ROOT, faultRoot, { recursive: true, filter: (path) => !path.includes("/.git") && !path.includes("/node_modules") && !path.includes("/coverage") });
@@ -93,5 +93,45 @@ async function assertVerifierFault(scratch, env, violations) {
   writeFileSync(violations, "");
   await runFauxFixtureChild({ child: join(faultRoot, "tests", "fixtures", "native-faux-provider-child.mjs"), env: childEnv, cwd: faultRoot });
   assertNoViolations(violations, "restored host must not use network");
-  console.log(JSON.stringify({ fault: "active-host", redExit: result.status, restored: "green", outboundViolations: 0 }));
+  t.diagnostic(JSON.stringify({ fault: "active-host", redExit: result.status, restored: "green", outboundViolations: 0 }));
+  await assertCandidateFaults(faultRoot, env, violations, t);
+}
+
+async function assertCandidateFaults(root, env, violations, t) {
+  const target = join(root, "config-agent.ts");
+  const pristine = readFileSync(target, "utf8");
+  const args = ["--test", "--experimental-strip-types",
+    "--test-name-pattern=AX527 candidate rules use verified preview and real probe targets",
+    join(root, "tests", "integration", "config-agent-acceptance.test.mjs")];
+  const run = () => runOwnedNode(args, { cwd: root, env });
+  const initial = await run();
+  assert.equal(initial.status, 0, initial.stdout + initial.stderr);
+  const faults = [
+    { name: "candidate-probe", anchor: "for (const rule of compileRules(loadRules(cwd, afterConfig)))", replacement: "for (const rule of loadRules(cwd, afterConfig))", red: "AX527 rejected target must receive zero real probes" },
+    { name: "candidate-preview", anchor: "}, {}, compileRules);", replacement: "}, {}, (rules) => rules.map(compileRule));", prefix: 'import { compileRule } from "./modules/rules/compiled.ts";\n', red: "AX527 candidate preview must select the verified later rule" },
+  ];
+  for (const fault of faults) await assertCandidateFault({ target, pristine, run, fault, violations, t });
+}
+
+async function assertCandidateFault({ target, pristine, run, fault, violations, t }) {
+  assert.equal(pristine.split(fault.anchor).length, 2, fault.name);
+  const mutated = (fault.prefix ?? "") + pristine.replace(fault.anchor, fault.replacement);
+  writeFileSync(violations, "");
+  try {
+    writeFileSync(target, mutated);
+    const red = await run();
+    assert.equal(red.deadlineExceeded, false, red.stderr);
+    assert.notEqual(red.status, 0, fault.name);
+    assert.match(red.stdout + red.stderr, /AssertionError/, "fault must reach an assertion");
+    assert.ok((red.stdout + red.stderr).includes(fault.red), red.stdout + red.stderr);
+    assertNoViolations(violations, fault.name);
+    t.diagnostic(JSON.stringify({ fault: fault.name, redExit: red.status, assertion: fault.red }));
+  } finally {
+    writeFileSync(target, pristine);
+  }
+  const restored = await run();
+  assert.equal(restored.status, 0, restored.stdout + restored.stderr);
+  assert.equal(readFileSync(target, "utf8"), pristine);
+  assertNoViolations(violations, fault.name);
+  t.diagnostic(JSON.stringify({ fault: fault.name, restoredExit: restored.status, output: restored.stdout }));
 }

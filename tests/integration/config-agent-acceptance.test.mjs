@@ -1147,7 +1147,8 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
       assert.equal(closed.violations, "");
       t.diagnostic(JSON.stringify({ modelsCalled, probes: probeRequests - beforeProbes, preview: lastPreviewReport, outboundViolations: closed.violations }));
     } finally {
-      await rpc.close();
+      const closed = await rpc.close();
+      assert.equal(closed.violations, "", "AX527 real-path fault must not attempt outbound network");
       requests.splice(start);
       probeRequests = beforeProbes;
       [lastCheckReport, lastPreviewReport] = previousReports;
@@ -1341,35 +1342,3 @@ it("fault control: native diagnostics detects a forbidden branch read", { timeou
   assert.equal(proof.restored.code, 0);
 });
 
-it("AX527-01 fault control: candidate probe must verify effective rules", { timeout: 180_000 }, async (t) => {
-  const proof = await runControlledFault({
-    root: ROOT,
-    testFile: "tests/config-agent.test.ts",
-    targetFile: "config-agent.ts",
-    testName: "keeps candidate preview and probe on the admitted suffix after an unverifiable pattern",
-    expectedRed: "AX527 unverifiable target must not enter candidate probe plan",
-    mutation(source) {
-      const anchor = "for (const rule of compileRules(loadRules(cwd, afterConfig)))";
-      assert.ok(source.includes(anchor));
-      return source.replace(anchor, "for (const rule of loadRules(cwd, afterConfig))");
-    },
-  });
-  t.diagnostic(JSON.stringify({ fault: "candidate-probe", exits: [proof.baseline.code, proof.red.code, proof.restored.code], red: proof.red.stdout, restored: proof.restored.stdout }));
-});
-
-it("AX527-01 fault control: candidate preview must verify effective rules", { timeout: 180_000 }, async (t) => {
-  const proof = await runControlledFault({
-    root: ROOT,
-    testFile: "tests/config-agent.test.ts",
-    targetFile: "config-agent.ts",
-    testName: "keeps candidate preview and probe on the admitted suffix after an unverifiable pattern",
-    expectedRed: "AX527 candidate preview must reject the unverifiable first rule",
-    mutation(source) {
-      const anchor = "}, {}, compileRules);";
-      assert.ok(source.includes(anchor));
-      return 'import { compileRule } from "./modules/rules/compiled.ts";\n'
-        + source.replace(anchor, "}, {}, (rules) => rules.map(compileRule));");
-    },
-  });
-  t.diagnostic(JSON.stringify({ fault: "candidate-preview", exits: [proof.baseline.code, proof.red.code, proof.restored.code], red: proof.red.stdout, restored: proof.restored.stdout }));
-});

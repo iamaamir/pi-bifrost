@@ -544,7 +544,7 @@ describe("packed experimental router consumer", () => {
     }
   });
 
-  it("compiles and runs the shipped examples in a clean standalone consumer with no Pi packages installed", () => {
+  it("compiles and runs the shipped examples in a clean standalone consumer with no Pi packages installed", (t) => {
     const temporary = mkdtempSync(join(tmpdir(), "pi-bifrost-router-standalone-"));
     const cache = join(temporary, "npm-cache");
     const consumer = join(temporary, "consumer");
@@ -603,14 +603,34 @@ describe("packed experimental router consumer", () => {
           assert.equal(result.decision.selected, "fixture/large");
           assert.equal(result.decision.classification.source, "regex");
         }
+        // Report samples without a timing threshold. The matched baseline is
+        // measured separately on the same host and runtime.
+        for (const count of [0, 8, 256]) {
+          const rules = Array.from({ length: count }, (_, i) => ({ pattern: "literal-" + i, model: "quick" }));
+          const snapshot = { ...input, config: { ...input.config, rules } };
+          const samples = [];
+          for (let sample = 0; sample < 5; sample++) {
+            const started = performance.now();
+            const router = createRouter(snapshot);
+            const constructionMs = performance.now() - started;
+            const warmStart = performance.now();
+            for (let i = 0; i < 100; i++) {
+              const result = await router.resolve({ prompt: "literal-" + (count - 1) });
+              assert.equal(result.decision.selected, "fixture/small");
+            }
+            samples.push({ constructionMs, resolve100Ms: performance.now() - warmStart });
+          }
+          console.log(JSON.stringify({ rules: count, samples, node: process.version, reads, spawns }));
+        }
         assert.equal(reads, 0, "SDK must not read verifier selection");
         assert.equal(spawns, 0, "SDK must not invoke verifier");
         const legacy = await import("pi-bifrost/dist/router/routing.js");
         assert.deepEqual(legacy.compileRules([{ pattern: "^(a+)+$", model: "quick" }]), []);
         assert.equal(legacy.classify("AAAA", [{ pattern: "^(a+)+$", model: "quick" }]), undefined);
       `);
-      execFileSync(process.execPath, [witness], { cwd: consumer, encoding: "utf8", timeout: 30000,
+      const witnessOutput = execFileSync(process.execPath, [witness], { cwd: consumer, encoding: "utf8", timeout: 30000,
         env: { ...process.env, BIFROST_PROBE_NODE: join(consumer, "missing-verifier") } });
+      t.diagnostic(witnessOutput);
       const before = readdirSync(consumer);
       const standalone = execFileSync(process.execPath, ["examples/router-standalone.mjs"], {
         cwd: consumer, encoding: "utf8", timeout: 30_000,
