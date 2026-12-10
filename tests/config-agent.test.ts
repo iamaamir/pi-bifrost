@@ -25,9 +25,9 @@ import {
 } from "../config-agent.ts";
 import { reportText } from "../config-agent-report.ts";
 import { PROBE_MAX_TOKENS, PROBE_RESOURCE_DISCLOSURE } from "../probe-workload.ts";
-import { SUPPORTED_SCHEMA_VERSIONS, type BifrostConfig } from "../config.ts";
+import { MAX_CONFIG_SOURCE_BYTES, SUPPORTED_SCHEMA_VERSIONS, type BifrostConfig } from "../config.ts";
 import { loadConfigForReload } from "../config-load.ts";
-import { classifyCompiled, compileRules } from "../routing.ts";
+import { classifyCompiled, compileRules } from "../modules/rules/rules.ts";
 import { makeModel } from "./helpers.ts";
 import { resolveClassifierEnablement } from "../runtime-state.ts";
 
@@ -226,6 +226,16 @@ type Harness = ReturnType<typeof freshHarness>;
 
 function detailsOf<T>(result: { details: unknown }): T {
   return result.details as T;
+}
+
+function assertRuleAdmissionReport(result: ConfigAgentCheckResult | ConfigAgentPreviewResult, label: string, message?: string): void {
+  const issues = result.issues.filter(issue => issue.code === "rule_admission");
+  assert.equal(issues.length, message ? 1 : 0, label);
+  if (message === undefined) return;
+  assert.ok(issues[0]!.message.includes(".pi/bifrost-routes.json"), label);
+  assert.ok(issues[0]!.message.includes(message), label);
+  assert.ok(reportText(result).includes(message), label);
+  assert.match(issues[0]!.message, /reload/);
 }
 
 function contentOf(result: { content: readonly { type: string; text?: string }[] }): string {
@@ -1226,7 +1236,10 @@ describe("provider sign-in state", () => {
       // A route file is not validated like a candidate, so its invalid pattern
       // reaches `compileRules` and is dropped there — exactly the rule this test
       // must not turn into a probe target.
-      harness.writeFile(".pi/bifrost-routes.json", [{ pattern: "(", model: "gamma/review" }]);
+      harness.writeFile(".pi/bifrost-routes.json", [
+        { pattern: "(", model: "gamma/review" },
+        { pattern: "^(a+)+$", model: "gamma/review" },
+      ]);
       const checked = detailsOf<ConfigAgentCheckResult>(await harness.run({
         operation: "check",
         candidate: {
@@ -1240,6 +1253,50 @@ describe("provider sign-in state", () => {
         "a rule routing drops must not become a probe target");
       assert.deepEqual(harness.probeCalls(), [["alpha/strong"]]);
     } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("keeps candidate preview and probe on the admitted suffix after an unverifiable pattern", async () => {
+    const harness = freshHarness({
+      probeModels: (models) => models.map((model) => ({ model, status: "ok" as const })),
+    });
+    const previous = process.env.BIFROST_PROBE_NODE;
+    const probe = join(harness.cwd, "verifier");
+    // The selected executable consumes stdin. The first pattern stalls;
+    // the later one returns a complete accepted verdict on the next batch.
+    writeFileSync(probe, `#!/bin/sh
+request=$(cat)
+case "$request" in
+  *'"^aaaa$"'*) exec sleep 5 ;;
+  *) printf "0\\n" ;;
+esac
+`, { mode: 0o755 });
+    const candidate = { schemaVersion: 2, default: "review", models: { review: ["alpha/strong"] }, classifier: { enabled: false } };
+    try {
+      harness.writeFile(".pi/bifrost-routes.json", [
+        { pattern: "^aaaa$", model: "gamma/review" },
+        { pattern: "aaaa", model: "beta/code" },
+      ]);
+      process.env.BIFROST_PROBE_NODE = probe;
+      const checked = detailsOf<ConfigAgentCheckResult>(await harness.run({ operation: "check", candidate, probe: true }));
+      assert.deepEqual(checked.probePlan, ["alpha/strong", "beta/code"], "AX527 unverifiable target must not enter candidate probe plan");
+      assert.deepEqual(harness.probeCalls(), [["alpha/strong", "beta/code"]]);
+      const preview = detailsOf<ConfigAgentPreviewResult>(await harness.run({ operation: "preview", candidate, prompts: ["aaaa"] }));
+      assert.equal(preview.cases[0]?.selected, "beta/code", "AX527 candidate preview must reject the unverifiable first rule");
+      for (const result of [checked, preview]) {
+        assert.ok(result.issues.some(issue => issue.code === "rule_admission" && issue.message.includes(".pi/bifrost-routes.json") && issue.message.includes("timed out")));
+        assert.match(reportText(result), /Rule verification timed out/);
+      }
+      // Recover with the actual selected Node executable on a new preparation.
+      process.env.BIFROST_PROBE_NODE = process.execPath;
+      const recovered = detailsOf<ConfigAgentPreviewResult>(await harness.run({ operation: "preview", candidate, prompts: ["aaaa"] }));
+      assert.equal(recovered.cases[0]?.selected, "gamma/review");
+      assert.equal(recovered.issues.some(issue => issue.code === "rule_admission"), false);
+      assert.equal(harness.reloadCalls(), 0);
+    } finally {
+      if (previous === undefined) delete process.env.BIFROST_PROBE_NODE;
+      else process.env.BIFROST_PROBE_NODE = previous;
       harness.cleanup();
     }
   });
@@ -3881,6 +3938,66 @@ describe("stale proposals and preview fidelity", () => {
       const decided = details.cases.find((entry) => entry.prompt === "special");
       assert.equal(decided?.selectedTier, "quick", "the route file must decide the tier in preview like active routing");
     } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("keeps preview verified and blocks invalid route-file syntax", async () => {
+    const harness = freshHarness();
+    try {
+      const candidate = {
+        schemaVersion: 2, default: "deep",
+        models: { deep: ["alpha/strong"], quick: ["beta/code"] },
+        classifier: { enabled: false },
+      };
+      harness.writeFile("bifrost-routes.json", [
+        { pattern: "^(a+)+$", model: "alpha/strong" },
+        { pattern: "aaaa", model: "quick" },
+      ]);
+      const result = detailsOf<ConfigAgentPreviewResult>(await harness.run({
+        operation: "preview", prompts: ["aaaa"], candidate,
+      }));
+      assert.equal(result.cases.find((entry) => entry.prompt === "aaaa")?.selectedTier, "quick");
+      harness.writeFile("bifrost-routes.json", [{ pattern: "(", model: "quick" }]);
+      const blocked = detailsOf<ConfigAgentPreviewResult>(await harness.run({
+        operation: "preview", prompts: ["aaaa"], candidate,
+      }));
+      assert.equal(blocked.status, "blocked");
+    } finally { harness.cleanup(); }
+  });
+
+  it("reports effective rule rejection and clears warnings after repair in check and preview", async () => {
+    const harness = freshHarness();
+    const previous = process.env.BIFROST_PROBE_NODE;
+    const candidate = { schemaVersion: 2, default: "deep", models: { deep: ["alpha/strong"], quick: ["beta/code"] }, classifier: { enabled: false } };
+    const general = { pattern: "matrix", model: "quick" };
+    const cases = [
+      { label: "empty", rules: [], message: undefined, preview: "alpha/strong" },
+      { label: "bad file", rules: "{", message: "invalid JSON", preview: "alpha/strong" },
+      { label: "oversized file", rules: JSON.stringify([general]).padEnd(MAX_CONFIG_SOURCE_BYTES + 1, " "), message: "10,000,000 bytes", preview: "alpha/strong" },
+      { label: "over count", rules: Array.from({ length: 257 }, () => general), message: "limit is 256", preview: undefined },
+      { label: "over pattern", rules: [{ ...general, pattern: "a".repeat(4097) }], message: "Rule 1: Pattern exceeds 4096", preview: undefined },
+      { label: "over target", rules: [{ ...general, model: "a".repeat(513) }], message: "Rule 1: Target exceeds 512", preview: undefined },
+      { label: "invalid target", rules: [{ ...general, model: "" }, general], message: "Invalid target", preview: "beta/code" },
+      { label: "missing verifier", rules: [general], message: "Rule verifier could not start", preview: "alpha/strong", missing: true },
+      { label: "repaired", rules: [general], message: undefined, preview: "beta/code" },
+    ];
+    try {
+      harness.writeFile("bifrost-routes.json", [general]);
+      for (const entry of cases) {
+        harness.writeFile(".pi/bifrost-routes.json", entry.rules);
+        process.env.BIFROST_PROBE_NODE = entry.missing ? join(harness.cwd, "missing-verifier") : process.execPath;
+        const checked = detailsOf<ConfigAgentCheckResult>(await harness.run({ operation: "check", candidate }));
+        const preview = detailsOf<ConfigAgentPreviewResult>(await harness.run({ operation: "preview", candidate, prompts: ["matrix"] }));
+        assertRuleAdmissionReport(checked, entry.label, entry.message);
+        assertRuleAdmissionReport(preview, entry.label, entry.message);
+        assert.equal(preview.cases[0]?.selected, entry.preview, entry.label);
+        assert.equal(preview.status, entry.preview === undefined ? "blocked" : "ok", entry.label);
+      }
+      assert.equal(harness.probeCalls().length, 0);
+    } finally {
+      if (previous === undefined) delete process.env.BIFROST_PROBE_NODE;
+      else process.env.BIFROST_PROBE_NODE = previous;
       harness.cleanup();
     }
   });

@@ -147,10 +147,23 @@ function scriptedDimoutSetup(response, messages) {
 
 function routeScriptedResponse(response, messages) {
   const text = JSON.stringify(messages ?? []);
+  if (text.includes("ax527-rule-marker")) return scriptedRuleCheck(response, messages, text);
   if (text.includes("d498-setup-marker")) return scriptedDimoutSetup(response, messages);
   if (text.includes("dimout-live-inspect-marker")) return scriptedDimoutInspect(response, messages, text);
   if (text.includes("e2e-config-recover-marker")) return scriptedRecoveryResponse(response, messages);
   return scriptedConfigResponse(response, messages, text);
+}
+
+function scriptedRuleCheck(response, messages, text) {
+  if (text.includes("bifrost candidate preview (offline)")) {
+    lastPreviewReport = reportFromMessages(messages, "--- bifrost candidate preview (offline) ---");
+    return textSse(response, "rule check complete");
+  }
+  if (text.includes("bifrost candidate check")) {
+    lastCheckReport = reportFromMessages(messages, "--- bifrost candidate check ---");
+    return toolCallSse(response, "bifrost_config", { operation: "preview", source: "project", patch: PATCH, prompts: ["aaaa"] });
+  }
+  return toolCallSse(response, "bifrost_config", { operation: "check", source: "project", patch: PATCH, probe: true });
 }
 
 function scriptedRecoveryResponse(response, messages) {
@@ -1085,6 +1098,54 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
     } finally {
       rpc.close().catch(() => {});
       requests.splice(requestStart);
+      rmSync(env.home, { recursive: true, force: true });
+      rmSync(env.work, { recursive: true, force: true });
+    }
+  });
+
+  it("AX527 candidate rules use verified preview and real probe targets", async (t) => {
+    const env = fixture(port);
+    const modelPath = join(env.home, ".pi", "agent", "models.json");
+    const registry = JSON.parse(readFileSync(modelPath, "utf8"));
+    const models = registry.providers.fake.models;
+    models.push({ ...models[0], id: "safe" }, { ...models[0], id: "rejected" });
+    writeFileSync(modelPath, JSON.stringify(registry));
+    const rulePath = join(env.work, ".pi", "bifrost-routes.json");
+    writeFileSync(rulePath, JSON.stringify([
+      { pattern: "^(a+)+$", model: "fake/rejected" },
+      { pattern: "aaaa", model: "fake/safe" },
+    ]));
+    const start = requests.length;
+    const beforeProbes = probeRequests;
+    const previousReports = [lastCheckReport, lastPreviewReport];
+    lastCheckReport = undefined;
+    lastPreviewReport = undefined;
+    const rpc = startRpc({ ...env, port });
+    try {
+      await rpc.userTurn("check routing ax527-rule-marker");
+      const modelsCalled = requests.slice(start).map(item => item.model);
+      assert.equal(modelsCalled.includes("rejected"), false, "AX527 rejected target must receive zero real probes");
+      assert.equal(modelsCalled.filter(model => model === "safe").length, 1, "AX527 later safe direct target must receive one real probe");
+      assert.equal(probeRequests - beforeProbes, 2, "AX527 only the tier and safe direct model may be probed");
+      assert.match(lastCheckReport ?? "", /live probe \(one primary probe per model\): 2\/2 answered/);
+      assert.match(lastPreviewReport ?? "", /"aaaa" -> .*=> fake\/safe/, "AX527 candidate preview must select the verified later rule");
+      assert.equal(modelsCalled.length, 5, "three scripted generations and two probes; preview must stay offline");
+      for (const report of [lastCheckReport, lastPreviewReport]) {
+        assert.match(report ?? "", /\.pi\/bifrost-routes\.json: 1 rule\(s\) skipped: Unsafe regex/);
+        assert.match(report ?? "", /Simplify the pattern, then reload/);
+      }
+      const closed = await rpc.close();
+      assert.equal(closed.code, 0, rpc.stderr);
+      assert.equal(closed.violations, "");
+      const evidence = { modelsCalled, probes: probeRequests - beforeProbes, check: lastCheckReport, preview: lastPreviewReport, outboundViolations: closed.violations };
+      writeEvidence("rule-admission.json", evidence);
+      t.diagnostic(JSON.stringify(evidence));
+    } finally {
+      const closed = await rpc.close();
+      assert.equal(closed.violations, "", "AX527 real-path fault must not attempt outbound network");
+      requests.splice(start);
+      probeRequests = beforeProbes;
+      [lastCheckReport, lastPreviewReport] = previousReports;
       rmSync(env.home, { recursive: true, force: true });
       rmSync(env.work, { recursive: true, force: true });
     }

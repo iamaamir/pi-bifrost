@@ -1,4 +1,4 @@
-import { classifyCompiled, compileRules, type CompiledRule, type RouteRule } from "./modules/rules/rules.ts";
+import { classifyCompiled, type CompiledRule, type RouteRule } from "./modules/rules/compiled.ts";
 import { type CandidateDiscoveryExclusion, type RoutingModelBase, type RoutedModelResolution, type RoutingStrategy, type SkippedCandidate, type TierResolutionOptions, type UnresolvedCandidatePattern, type EconomicCandidateEvaluation } from "./routing.ts";
 import { debug, debugMeasure } from "./debug.ts";
 import { CLASSIFIER_BACKEND_IDS, type ClassificationJudgment, type ClassifierOutput, type ClassifierBackend } from "./classifier-backends.ts";
@@ -403,8 +403,9 @@ function normalizeJudgment(output: ClassifierOutput, backend: ClassifierBackend)
 
 // ── Factory ────────────────────────────────────────────────────
 
-export function createPipeline<MClassifier extends { readonly id: string } = { readonly id: string }>(
+export function createPipelineFromCompiledRules<MClassifier extends { readonly id: string }>(
   deps: PipelineDeps<MClassifier>,
+  regexRules: readonly CompiledRule[],
 ): ClassificationPipeline {
   const {
     cacheLookup,
@@ -430,10 +431,6 @@ export function createPipeline<MClassifier extends { readonly id: string } = { r
     if (deps.instrumentation === "none") return (_meta?: Record<string, unknown>) => {};
     return debugMeasure(module, event);
   };
-
-  // Compile rules once at pipeline construction — no per-turn regex building.
-  // Per-rule testing preserves rule-order match precedence exactly.
-  const regexRules = compileRules(rawRegexRules);
 
   async function classify(text: string, signal?: AbortSignal, options?: { readonly offline?: boolean }): Promise<ClassificationResult> {
     const startedAt = performance.now();

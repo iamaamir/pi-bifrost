@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { BIFROST_COMMAND_OPTIONS, BIFROST_JSON_PREFIX, buildClassifierTestReport, buildPreviewFailure, buildPreviewReport, buildTracePreview, createCommandRouter, describeInitCommitFailure, initRecoveryCommand, log, nextClassifierConfig, parsePreviewArgs, renderPreviewReport, renderTracePreview, resolveTierDisplay, runBifrostCommand, serializePreviewReport, syncBifrostModeStatus, type BifrostPreviewSuccess } from "../commands.ts";
 import { makeModel, makePiClassifierModel, makeRegistry } from "./helpers.ts";
-import { buildRouteDecisionSummary, createPipeline } from "../classification-pipeline.ts";
+import { buildRouteDecisionSummary, createPipeline } from "../classification-host.ts";
 import { DEFAULT_THRESHOLD, cachePath, loadCache, lookupCache, saveCache, touchCacheEntry, updateCache, type CacheEntry } from "../cache.ts";
 import { reliabilityPath } from "../reliability.ts";
 import { providerReliabilityPath, reliabilityV2Path, createProviderCooldownStore } from "../runtime-reliability-v2.ts";

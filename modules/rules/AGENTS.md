@@ -1,26 +1,15 @@
 # Rules module instructions
 
-Read the repository [AGENTS.md](../../AGENTS.md) and the local [README.md](README.md) first.
-They define the capability contract, and the repository rules still apply in full.
+Read the repository [AGENTS.md](../../AGENTS.md) and the local [README.md](README.md).
 
-Local boundaries:
-
-- Never weaken fail-closed rejection. A malformed or short stream rejects the un-decoded
-  remainder of its batch. A timeout rejects only the first still-pending pattern and continues;
-  no incomplete verdict is ever treated as safe.
-- `classifyCompiled` is the spawn-free match path. The deprecated `classify` verifies per call
-  and can spawn for a pattern without a cached verdict; describe it that way in docs.
-- Never resolve the verifier through `PATH` on a Node host: use `process.execPath`. On Bun/Deno
-  keep the `node` lookup, the hosting-runtime fallback when it is absent, and the
-  `BIFROST_PROBE_NODE` override. Never remove the `NODE_OPTIONS` clear.
-- Never persist verdicts. The cache is process memory only, and `safety.ts` stays internal.
-- Keep rule discovery, route-file precedence, the default rule set, probing for live model
-  selection, tier resolution and dispatch out of this module.
-- Keep the reported behavior and diagnostic strings unchanged; `classify` stays the deprecated
-  parity reference.
-- Do not import from `tests/`, `scripts/`, or host adapters, and do not add a barrel, package
-  manifest or registry.
-- A security change needs a fault control that goes red, or a recorded limitation in the PR.
+- Keep `compiled.ts` free of verifier dependencies. The standalone SDK trusts caller-owned regex safety; Pi and legacy `compileRules` and `classify` retain verification.
+- Never admit incomplete verdicts. Keep the completed prefix of a short or malformed stream; reject its undecoded remainder. On timeout reject the first pending pattern and continue only within the aggregate budget.
+- Enforce host limits before compilation: 256 rules, 4096 UTF-16 code units per pattern and 512 per target. Reject an over-limit policy as a whole. Bound preparation by the 10-second aggregate verification budget.
+- Select the verifier once: explicit override, Node host binary, or `node` lookup on Bun/Deno. No executable fallback. Clear `NODE_OPTIONS`.
+- Keep verdicts operation-local, not process-wide or persisted. Match compiled rules without probing.
+- Keep discovery, route-file precedence, probing for live model selection, tier resolution and dispatch outside this module.
+- No dependencies on tests, scripts or host adapters; no registry.
+- A security change needs a discriminating fault control or an explicit recorded limitation.
 
 Verify with:
 

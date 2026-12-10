@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildRouteDecisionSummary, createPipeline, type PipelineDeps } from "../classification-pipeline.ts";
+import { buildRouteDecisionSummary, createPipeline, type PipelineDeps } from "../classification-host.ts";
 import { debug, setupDebug } from "../debug.ts";
 import { makeClassifierModel } from "./helpers.ts";
 

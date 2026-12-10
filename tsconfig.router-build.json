@@ -14,7 +14,13 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": [
+      "node"
+    ]
   },
-  "include": ["router.ts"]
+  "include": [
+    "router-entry.ts",
+    "routing-legacy.ts",
+    "classification-host.ts"
+  ]
 }

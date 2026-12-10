@@ -561,7 +561,7 @@ describe("pre-dispatch sign-in eligibility through the Auto route", { concurrenc
     const invalid = fixture({
       eligibility: "exclude",
       pool: [],
-      routeFileRules: [{ pattern: "(", model: "dead/one" }],
+      routeFileRules: [{ pattern: "(", model: "dead/one" }, { pattern: "^(a+)+$", model: "dead/one" }],
     });
     try {
       await assert.rejects(invalid.route());

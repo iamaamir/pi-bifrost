@@ -39,7 +39,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
 
 import { classifyWithLLM } from "../../classifier.ts";
-import { createPipeline } from "../../classification-pipeline.ts";
+import { createPipeline } from "../../classification-host.ts";
 import { TYPE_SAFE_API_KEY_ENV, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL } from "../../classifier-backends.ts";
 import { createTypeSafeClassifier } from "../../typesafe-classifier.ts";
 import { createPiNativeClassifier } from "../../classifier-pi-native.ts";

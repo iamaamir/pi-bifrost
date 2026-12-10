@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { assertCredentialsAbsent, startFauxHarness } from "./faux-harness.mjs";
+import { measureReloadMatrix } from "./native-rule-reload-matrix.mjs";
 
 const scratch = process.env.BIFROST_NATIVE_FAUX_SCRATCH;
 assert.ok(scratch);
@@ -9,30 +13,14 @@ assert.ok(expectedModel);
 
 it("routes real AgentSession request to configured physical faux model behind preload fence", async () => {
   assertCredentialsAbsent("faux-provider");
-  const harness = await startFauxHarness({
-    scratch,
-    bifrost: {
-      enabled: true,
-      models: { quick: ["faux/physical-fast"], general: ["faux/physical-capable"], frontier: ["faux/physical-capable"] },
-      default: "quick",
-      classifier: { enabled: false },
-      rules: [{ pattern: "native faux dispatch marker", model: "faux/physical-capable" }],
-    },
-    providers: [{
-      provider: "faux",
-      models: [{ id: "physical-fast", reasoning: false }, { id: "physical-capable", reasoning: true }],
-      response: "native faux response",
-    }],
-    // Parent routing must switch models; a child must retain this starting model.
-    startModel: (runtime) => runtime.getModel("faux", "physical-fast"),
-  });
+  const harness = await startFixture();
   try {
     assert.deepEqual((await harness.runtime.getAvailable("faux")).map(({ id }) => id), ["physical-fast", "physical-capable"]);
     assert.equal(harness.session.model.id, "physical-fast");
     await harness.session.prompt("native faux dispatch marker");
     assert.equal(harness.session.getLastAssistantText(), "native faux response");
     assert.equal(harness.session.model.provider, "faux");
-    assert.equal(harness.session.model.id, expectedModel);
+    assert.equal(harness.session.model.id, expectedModel, "unsafe first rule must not override verified later rule");
     const faux = harness.providers.get("faux");
     assert.equal(faux.state.callCount, 1);
     assert.deepEqual(harness.invocations, [`faux/${expectedModel}`]);
@@ -42,3 +30,64 @@ it("routes real AgentSession request to configured physical faux model behind pr
     harness.dispose();
   }
 });
+
+// The reload journey is independent of the child-host bypass check.
+it("keeps native preview and dispatch on the admitted policy after reload", { skip: expectedModel !== "physical-capable" }, async () => {
+  const harness = await startFixture(join(scratch, "reload-session"));
+  try {
+    await harness.session.prompt("native faux dispatch marker");
+    await assertReload(harness, harness.providers.get("faux"));
+    await measureReloadMatrix(harness, harness.providers.get("faux"));
+  } finally {
+    harness.dispose();
+  }
+});
+
+function startFixture(directory = scratch) {
+  return startFauxHarness({
+    scratch: directory,
+    bifrost: {
+      enabled: true,
+      models: { quick: ["faux/physical-fast"], general: ["faux/physical-capable"], frontier: ["faux/physical-capable"] },
+      default: "quick",
+      classifier: { enabled: false },
+      rules: [
+        { pattern: "^((native faux dispatch marker)+)+$", model: "faux/physical-fast" },
+        { pattern: "native faux dispatch marker", model: "faux/physical-capable" },
+      ],
+    },
+    providers: [{
+      provider: "faux",
+      models: [{ id: "physical-fast", reasoning: false }, { id: "physical-capable", reasoning: true }],
+      response: "native faux response",
+    }],
+    // Parent routing must switch models; a child must retain this starting model.
+    startModel: (runtime) => runtime.getModel("faux", "physical-fast"),
+  });
+}
+
+async function assertReload(harness, faux) {
+  writeFileSync(join(harness.paths.cwd, ".pi", "bifrost-routes.json"), JSON.stringify([
+    { pattern: "^((native reload marker)+)+$", model: "general" },
+    { pattern: "native reload marker", model: "quick" },
+  ]));
+  await harness.session.prompt("/bifrost reload");
+  const lines = [];
+  const originalError = console.error;
+  console.error = (...args) => { lines.push(args.join(" ")); };
+  try { await harness.session.prompt("/bifrost preview --json native reload marker"); }
+  finally { console.error = originalError; }
+  const reportLine = lines.find((line) => line.startsWith("[bifrost-json] "));
+  assert.ok(reportLine, lines.join("\n"));
+  const report = JSON.parse(reportLine.slice("[bifrost-json] ".length));
+  assert.equal(report.tier, "quick", "reload preview must reject the unsafe first rule");
+  assert.equal(report.source, "regex");
+  assert.equal(faux.state.callCount, 1, "preview must not dispatch");
+  faux.setResponses([(_context, _options, _state, model) => {
+    harness.invocations.push(`${model.provider}/${model.id}`);
+    return fauxAssistantMessage(fauxText("reloaded response"));
+  }]);
+  await harness.session.prompt("native reload marker");
+  assert.equal(harness.session.getLastAssistantText(), "reloaded response");
+  assert.deepEqual(harness.invocations, ["faux/physical-capable", "faux/physical-fast"], "reload dispatch must use the same admitted rule as preview");
+}

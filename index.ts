@@ -23,7 +23,7 @@ import {
   type DirectClassifierAttempt,
   type DirectClassifierObservation,
   type ClassificationResult,
-} from "./classification-pipeline.ts";
+} from "./classification-host.ts";
 import type { ClassificationJudgment } from "./classifier-backends.ts";
 import type { TypeSafeObservation } from "./classifier-metrics.ts";
 import {
@@ -52,7 +52,7 @@ import {
   validateEconomicConfig,
   type BifrostConfig,
 } from "./config.ts";
-import { loadConfigForReload, loadRules } from "./config-load.ts";
+import { loadConfigForReload, loadRulePolicy } from "./config-load.ts";
 import {
   resolveConfiguredTier,
   findCandidates,
@@ -509,6 +509,7 @@ function buildPipeline(
   recordProviderClassifierFailure: (model: Model<Api>, status?: number, retryAfter?: string, errorText?: string, allowTextInference?: boolean) => Promise<void>,
 ): ClassificationPipeline {
   const tiers = Object.keys(config.models ?? {});
+  const rulePolicy = loadRulePolicy(process.cwd(), config);
   const cacheCfg = config.cache;
   const cacheEnabled = classifierEnabled && classifierCacheEnabled(config, effective.backend);
   const threshold = cacheCfg?.threshold ?? DEFAULT_THRESHOLD;
@@ -646,11 +647,11 @@ function buildPipeline(
         model: model.kind === "registry" ? `${model.model.provider}/${model.model.id}` : model.id,
       };
     },
-    regexRules: loadRules(process.cwd(), config),
+    regexRules: rulePolicy.rules,
     defaultTier: config.default,
     tiers,
   };
-  return createPipeline(pipelineDeps);
+  return createPipeline(pipelineDeps, message => console.error(`[bifrost] ${rulePolicy.source}: ${message}`));
 }
 
 function classifierRetryAt(value: string, now: number): number | undefined {

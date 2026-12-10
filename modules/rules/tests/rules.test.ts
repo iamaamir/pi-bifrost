@@ -22,7 +22,7 @@ describe("rule compilation and matching", () => {
       });
       assert.equal(result, undefined);
       assert.equal(messages.length, 1);
-      assert.match(messages[0]!, /^\[bifrost\] invalid regex "\*\*\*invalid\[": /);
+      assert.match(messages[0]!, /1 rule\(s\) skipped: Invalid regex pattern \(first at rule 1\)/);
     });
 
     it("precompiled matching preserves rule-order precedence across positions", () => {
@@ -60,6 +60,15 @@ describe("rule compilation and matching", () => {
       assert.equal(result, undefined);
     });
 
+    it("rejects malformed targets instead of allowing them to take precedence", () => {
+      const rules = [
+        { pattern: "foo", model: "" },
+        { pattern: "foo", model: " " },
+        { pattern: "foo", model: "general" },
+      ];
+      assert.equal(classifyCompiled("foo", compileRules(rules)), "general");
+    });
+
     it("drops an invalid pattern while compiling and reports it", () => {
       let compiled: ReturnType<typeof compileRules> = [];
       const messages = captureDiagnostics(() => {
@@ -70,6 +79,6 @@ describe("rule compilation and matching", () => {
       });
       assert.deepEqual(compiled.map((rule) => rule.model), ["kept"]);
       assert.equal(messages.length, 1);
-      assert.match(messages[0]!, /^\[bifrost\] invalid regex "\*\*\*invalid\[": /);
+      assert.match(messages[0]!, /1 rule\(s\) skipped: Invalid regex pattern \(first at rule 1\)/);
     });
 });

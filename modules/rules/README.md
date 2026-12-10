@@ -35,9 +35,8 @@ instead of a tier.
 ## Where rules participate in routing
 
 [`config-load.ts`](../../config-load.ts) loads the effective rule list from the route-file
-override or the configuration. [`classification-pipeline.ts`](../../classification-pipeline.ts)
-compiles that list when it constructs a pipeline and reuses it for matching.
-The standalone router uses the rules in its supplied configuration snapshot.
+override or the configuration. [`classification-host.ts`](../../classification-host.ts) verifies and compiles that list for the host. The pipeline reuses compiled rules for matching.
+The standalone router compiles its supplied rules without a verifier. The SDK caller owns regex execution safety.
 
 ```mermaid
 flowchart TD
@@ -72,15 +71,13 @@ This capability owns:
 - compiled matching (`classifyCompiled`) and the deprecated per-call reference matcher
   (`classify`)
 - pattern verification: the textual scan, the out-of-process canary probe, probe runtime
-  selection and the verdict cache (`safety.ts`)
+  selection and operation-local verdicts (`safety.ts`)
 
 It owns nothing else. Rule discovery and route-file precedence (`config-load.ts`), the default
 rule set (`config.ts`), live probe enablement (`config-agent.ts`), tier resolution, provider
 scope, reliability, fallback and dispatch (`routing.ts`) stay with their existing owners.
 
-`routing.ts` re-exports the five public names, so `pi-bifrost/routing` keeps every published
-signature. `classification-pipeline.ts`, `config-agent.ts`, `config.ts`, `config-load.ts` and
-`scripts/jev-benchmark.ts` import this owner file directly.
+The `routing-legacy.ts` compatibility entry retains the published `routing.ts` package subpaths. `classification-host.ts` and `config-agent.ts` use host verification. The SDK and shared pipeline import the pure `compiled.ts` leaf.
 
 ## Contract
 
@@ -92,8 +89,7 @@ a later match that appears earlier in the text.
 `classifyCompiled(text, compiled)` is a pure loop over already-compiled rules: it constructs no
 `RegExp`, reads no environment, verifies nothing and spawns nothing. `classify(text, rules)` is
 deprecated and exists as the parity reference; production uses compilation. `classify` constructs
-a `RegExp` and checks verification for each rule it visits, so an uncached verdict can launch
-a bounded verifier. Consumers that must not spawn use `classifyCompiled`.
+and verifies the effective rules for each call. Consumers that must not spawn use `classifyCompiled` with their already admitted rules.
 
 ## Safety checks are heuristic
 
@@ -113,17 +109,11 @@ Two complementary defenses reduce that risk before rules reach normal matching:
 flowchart TD
     A[Configured rules] --> B[Construct case-insensitive regexes]
     B -->|Invalid| X[Log and drop]
-    B -->|Valid| C{Cached verdict?}
-    C -->|Yes| G{Accepted verdict?}
-    C -->|No| D{Structural scan rejects?}
-    D -->|Yes| F[Cache rejection]
+    B -->|Valid| D{Structural scan rejects?}
+    D -->|Yes| Y[Drop rule]
     D -->|No| E[Run bounded canary probe]
-    E -->|Accepted| H[Cache acceptance]
-    E -->|Rejected or unverifiable| F
-    F --> G
-    H --> G
-    G -->|No| Y[Drop rule]
-    G -->|Yes| I[Keep compiled rule in input order]
+    E -->|Accepted| I[Keep compiled rule in input order]
+    E -->|Rejected or unverifiable| Y
     I --> J[Match prompts without verification]
 ```
 
@@ -153,7 +143,7 @@ sequenceDiagram
     end
     C-->>P: stdout verdict line per completed pattern
     Note over P,C: On timeout, parent sends SIGKILL
-    P->>P: Decode available verdicts and cache results
+    P->>P: Decode complete verdicts for this operation
 ```
 
 The child reads stdin using file descriptor `0`, constructs each `RegExp` with the `i` flag,
@@ -170,31 +160,22 @@ The child writes each completed verdict immediately using `fs.writeSync` on file
 | `0` | Accepted by the probe |
 | `1` | Rejected by the probe |
 
-The parent consumes verdicts in batch order, ignoring empty lines and surplus verdicts
-beyond the batch size. A short or malformed stream preserves the decoded prefix and rejects
+The parent consumes complete newline-terminated verdicts in batch order. Blank lines are malformed.
+It ignores surplus verdicts beyond the batch size. A short or malformed stream preserves only the complete valid prefix and rejects
 the unverified remainder of that batch. On `ETIMEDOUT`, it rejects the first still-pending
-pattern and continues probing the rest. Later batches remain eligible for verification.
+pattern and continues probing the rest. Later batches remain eligible within the aggregate budget.
 
 ## Effects and state
 
-`compileRules` (and the deprecated `classify` for uncached patterns) may launch a verifier
-for each batch of up to 32 unknown patterns. Timeout recovery and runtime fallback can
-cause additional invocations. Each invocation has a timeout of `500 + 20 × patterns` ms,
-`SIGKILL`, and a bounded output buffer. This is a per-invocation bound, not a single deadline
-for compiling an arbitrarily large rule set. The parent still blocks during `spawnSync`.
+Host preparation rejects the entire effective policy if it exceeds 256 rules, 4096 UTF-16 code units per pattern, or 512 per target. There is no truncation or activation of lower-precedence rule files. Invalid or unsafe individual rules are dropped.
 
-On a Node host, the default verifier is `process.execPath`, avoiding a `PATH` lookup.
-On Bun or Deno it looks up `node`. The `BIFROST_PROBE_NODE` environment variable overrides
-the choice on every host. If the selected executable is absent (`ENOENT`) and differs
-from the hosting runtime, the parent retries with `process.execPath`. The parent forwards
-its ambient environment with `NODE_OPTIONS` cleared. The embedded verifier itself reads
-stdin and writes stdout; it does not write files or make network calls. This is execution
-isolation for regex probing, not a general-purpose security sandbox.
+The verifier starts a process for each batch of up to 32 distinct pending patterns. Each invocation has a timeout of at most `500 + 20 × patterns` ms, capped by the remaining 10-second aggregate verification budget. It uses SIGKILL and a bounded output buffer. Stop starting batches when the budget expires and reject unverified patterns. The parent still blocks during spawnSync; this is not a hard native matching or exact wall-clock deadline.
 
-Verdicts are cached by pattern text for the process lifetime, not persisted to disk. Both
-acceptance and rejection are reused; rejection diagnostics are emitted once per pattern.
-Tests must use fresh pattern text when they need to exercise verification rather than
-cache reuse. `classifyCompiled` does not recompile, verify, read the environment or spawn.
+On Node, the default verifier is process.execPath. On Bun or Deno it looks up node. BIFROST_PROBE_NODE overrides the choice on every host. A failure to launch the selected executable rejects pending rules; no fallback executable is tried. The child inherits the ambient environment with NODE_OPTIONS cleared. This is not a general-purpose security sandbox.
+
+Admission warnings identify the effective source and the first affected rule where applicable. Shared verifier failures report counts once per cause; no raw patterns or executable paths are included. Fix the reported source or verifier, reload, and preview the route again.
+
+Verdicts exist only for one preparation operation. The active pipeline retains compiled rules, not a global verdict cache. Transient failures can recover on later preparation. Compiled matching never verifies or spawns.
 
 ## Design trade-offs
 
@@ -207,8 +188,7 @@ cache reuse. `classifyCompiled` does not recompile, verify, read the environment
 
 The current design keeps expensive verification out of compiled matching and avoids shipping
 a separate executable or worker entry point. Its costs are subprocess startup, synchronous
-compilation latency, heuristic false positives and negatives, and a process-lifetime cache
-without eviction. The embedded program is also less convenient to typecheck, lint and debug
+compilation latency, and heuristic false positives and negatives. The embedded program is also less convenient to typecheck, lint and debug
 than an ordinary source file. Clearing `NODE_OPTIONS` and choosing the hosting Node binary
 by default reduce verifier substitution risks, but neither makes the inherited environment
 or explicit override a sandbox.
@@ -220,10 +200,7 @@ capability boundary.
 
 ## Compatibility
 
-`routing.ts` re-exports `RouteRule`, `CompiledRule`, `compileRules`, `classifyCompiled` and
-`classify`. Configuration, schema, defaults, diagnostics and lifecycle ownership are unchanged.
-`safety.ts` is internal: its `verifyRulePatterns` and `isPatternAccepted` exports exist so the
-verification behavior is testable directly, and nothing outside this module imports it.
+The legacy routing package subpaths re-export `RouteRule`, `CompiledRule`, `compileRules`, `classifyCompiled` and `classify`. Legacy verified entry points remain callable. Host policy limits and failed executable behavior change as described above. The SDK uses the pure compiled leaf; `safety.ts` remains internal.
 
 ## Verification
 
@@ -241,7 +218,7 @@ records why both need the production Node engine; shared Stryker policy stays in
 
 ## Extending or replacing
 
-A different verifier can replace `safety.ts` behind `verifyRulePatterns` + `isPatternAccepted`
+A different verifier can replace `safety.ts` behind `verifyRulePatterns`
 without touching routing policy. Do not weaken fail-closed rejection, do not spawn on the match
 path, do not resolve the verifier through `PATH` on a Node host, and do not persist verdicts. See
 [AGENTS.md](AGENTS.md).

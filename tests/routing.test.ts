@@ -17,11 +17,9 @@ import {
   modelKey,
   modelCost,
   getStrategy,
-  classify,
-  classifyCompiled,
-  compileRules,
   type TierResolutionConfig,
 } from "../routing.ts";
+import { classify, classifyCompiled, compileRules } from "../routing-legacy.ts";
 import { emptyReliabilityState, recordModelFailure, DEFAULT_RELIABILITY } from "../reliability.ts";
 import { DEFAULT_RULES } from "../config.ts";
 import { compileRoutingScope } from "../routing-scope.ts";

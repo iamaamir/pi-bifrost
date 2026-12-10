@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createPipeline } from "../classification-pipeline.ts";
+import { createPipeline } from "../classification-host.ts";
 import { TYPESAFE_MODEL, createTypeSafeClassifier } from "../typesafe-classifier.ts";
 
 const tiers = ["quick", "general"];

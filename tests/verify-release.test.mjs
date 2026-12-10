@@ -423,7 +423,11 @@ process.on("SIGTERM", () => {
   clearTimeout(deadline);
   process.exit(0);
 });
-fs.writeFileSync("screenshots/" + gate.replaceAll(":", "-") + ".pid", String(process.pid));
+// Publish readiness only after the complete PID is written. The parent can
+// observe an empty file between open and write, even with writeFileSync.
+const ready = "screenshots/" + gate.replaceAll(":", "-") + ".pid";
+fs.writeFileSync(ready + ".tmp", String(process.pid));
+fs.renameSync(ready + ".tmp", ready);
 `, { mode: 0o700 });
   execFileSync("git", ["add", "."], { cwd: root, env: fixtureGitEnv() });
   execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "cancellation fixture"], { cwd: root, env: fixtureGitEnv() });
@@ -445,7 +449,7 @@ for (const name of ["SIGINT", "SIGTERM"]) {
     try {
       await waitForGateCondition(() => initial.every(existsSync), "all three gate leaders must be ready");
       pids = initial.map((file) => Number(readFileSync(file, "utf8")));
-      assert.ok(pids.every((pid) => pid > 0 && processGroupExists(pid)), "all three owned gate groups must be active");
+      assert.ok(pids.every((pid) => pid > 0 && processGroupExists(pid)), `all three owned gate groups must be active: ${JSON.stringify(pids)}`);
       child.kill(name);
       await waitForGateCondition(() => child.exitCode !== null, "verifier must stop after cancellation");
       const [code, childSignal] = await closed;

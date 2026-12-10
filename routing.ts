@@ -57,16 +57,6 @@ export function modelContextSize(model: RoutingModelBase): number {
   return measureContextSize(model);
 }
 
-// The rule engine is owned by the rules capability. These direct re-exports keep
-// every published `pi-bifrost/routing` name, signature and declaration intact.
-export {
-  classify,
-  classifyCompiled,
-  compileRules,
-  type CompiledRule,
-  type RouteRule,
-} from "./modules/rules/rules.ts";
-
 /**
  * Provider-neutral structural model used by the routing policy. Hosts adapt
  * their model objects to this shape; extra host fields are allowed and
@@ -876,3 +866,5 @@ export function guessTier(model: RoutingModelBase): "frontier" | "general" | "qu
   if (cost < QUICK_COST_THRESHOLD) return "quick";
   return "general";
 }
+
+export { classifyCompiled, type CompiledRule, type RouteRule } from "./modules/rules/compiled.ts";
