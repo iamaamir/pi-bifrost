@@ -45,11 +45,15 @@ function fixture(mode) {
   mkdirSync(join(root, "bin"));
   writeFileSync(join(root, "bin", "python3"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
   writeFileSync(join(root, ".gitignore"), "screenshots/\n");
+  // Every declaration Pi supports must repeat the pin, so the fixture mirrors
+  // the repository's dev and peer pins rather than dev-only.
+  const piPins = Object.fromEntries(FAMILY_PACKAGES
+    .filter((name) => ["pi-ai", "pi-coding-agent", "pi-tui"].some((suffix) => name === `@earendil-works/${suffix}`))
+    .map((name) => [name, PINNED_PI]));
   writeFileSync(join(root, "package.json"), JSON.stringify({
     scripts: Object.fromEntries(gateScripts.map((name) => [name, `node gate.cjs ${name}`])),
-    devDependencies: Object.fromEntries(FAMILY_PACKAGES
-      .filter((name) => ["pi-ai", "pi-coding-agent", "pi-tui"].some((suffix) => name === `@earendil-works/${suffix}`))
-      .map((name) => [name, PINNED_PI])),
+    devDependencies: piPins,
+    peerDependencies: piPins,
     pi: { minPiVersion: PINNED_PI },
   }));
   writeFileSync(join(root, "gate.cjs"), `const fs = require("node:fs");
