@@ -37,6 +37,35 @@ describe("CI report", () => {
     assert.doesNotMatch(rendered.markdown, /All PRD requirements passed|all providers|flake-free behavior/);
   });
 
+  it("separates terminal attempt duration from acceptance phase and never guesses incomplete timestamps", () => {
+    const timestamps = { attemptStartedAt: "2026-10-12T10:00:00Z", attemptEndedAt: "2026-10-12T10:06:50Z" };
+    const report = renderCiReport(fixture, { ...trustedContext, ...timestamps }).markdown;
+    assert.match(report, /Workflow attempt duration: 410\.0 s/);
+    assert.match(report, /acceptance phase: 359\.1 s/);
+    [undefined, "garbage", "2026-10-12T09:00:00Z"].forEach((invalid) => {
+      assert.match(renderCiReport(fixture, { ...trustedContext, ...timestamps, attemptEndedAt: invalid }).markdown,
+        /Workflow attempt duration: unknown/);
+    });
+    assert.match(renderCiReport(fixture, { ...trustedContext, ...timestamps, conclusion: "in_progress" }).markdown,
+      /Workflow attempt duration: unknown/);
+  });
+
+  it("never labels stale, failed, skipped or foreign CRAP records current", () => {
+    const row = { at: "2026-10-12T10:02:00Z", revision: expectedSha, runId: trustedContext.runId,
+      attempt: trustedContext.attempt, dirty: false, coverageKind: "statement", threshold: 30,
+      functions: 2, flagged: 1, percentFlagged: 50, max: 30 };
+    const context = { ...trustedContext, crapHistory: [row], crapResult: "success" };
+    assert.match(renderCiReport(fixture, context).markdown, /Current successful measurement/);
+    [
+      { crapResult: "failure" }, { crapResult: "skipped" }, { attempt: "3" },
+      { sha: "b".repeat(40) }, { crapHistory: [{ ...row, revision: "c".repeat(40) }] },
+      { crapHistory: [{ ...row, runId: "9002" }] },
+      { crapHistory: [{ ...row, dirty: null }] },
+    ].forEach((changed) => {
+      assert.match(renderCiReport(fixture, { ...context, ...changed }).markdown, /Historical snapshot \(not current\)/);
+    });
+  });
+
   it("marks unexecuted gates BLOCKED with the admission reason, not MISSING", () => {
     const rendered = renderCiReport({ schemaVersion: 1, cases: [] }, {
       ...trustedContext, conclusion: "failure",

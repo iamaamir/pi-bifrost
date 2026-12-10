@@ -180,10 +180,29 @@ function fingerprintRelation(source) {
   return source.fingerprintAtStart === source.fingerprintAtEnd ? "match" : "differ";
 }
 
-function elapsedMs(evidence) {
-  const start = Date.parse(evidence.startedAt);
-  const end = Date.parse(evidence.endedAt);
+function elapsedMs(startedAt, endedAt) {
+  if (typeof startedAt !== "string" || typeof endedAt !== "string" || !startedAt || !endedAt) return null;
+  const start = Date.parse(startedAt);
+  const end = Date.parse(endedAt);
   return Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : null;
+}
+
+function validCrapNumbers(record) {
+  return Number.isSafeInteger(record.functions) && record.functions >= 0
+    && Number.isSafeInteger(record.flagged) && record.flagged >= 0
+    && record.flagged <= record.functions && Number.isFinite(record.max)
+    && Number.isFinite(record.threshold) && record.threshold > 0;
+}
+
+export function freshCrapRecord(records, { sha, runId, attempt, result }) {
+  if (result !== "success" || !Array.isArray(records) || !records.length) return null;
+  const latest = records.at(-1);
+  if (!latest || typeof latest !== "object" || !/^[a-f0-9]{40}$/i.test(String(sha))
+    || latest.revision !== sha || String(latest.runId) !== String(runId)
+    || String(latest.attempt) !== String(attempt) || latest.dirty !== false
+    || elapsedMs(latest.at, new Date().toISOString()) === null
+    || !validCrapNumbers(latest) || latest.coverageKind !== "statement") return null;
+  return latest;
 }
 
 function missingGatesReason(missingGates, context) {
@@ -252,14 +271,32 @@ function fullIssue(item) {
   return `- **${statusEmoji(item.status)} ${escapeCell(item.id)}** — ${escapeCell(detail)}${paths}`;
 }
 
+function safeCrapIdentity(row) {
+  return /^[a-f0-9]{7,40}$/i.test(row.revision)
+    && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(row.at)
+    && [true, false, null, undefined].includes(row.dirty)
+    && (row.runId === undefined || /^\d{1,30}$/.test(String(row.runId)))
+    && (row.attempt === undefined || /^\d{1,10}$/.test(String(row.attempt)));
+}
+
+function safeCrapHistory(records) {
+  if (!Array.isArray(records) || records.length > 100 || records.some((row) =>
+    !row || typeof row !== "object" || !safeCrapIdentity(row) || !validCrapNumbers(row)
+    || !Number.isFinite(row.percentFlagged) || row.percentFlagged < 0 || row.percentFlagged > 100)) return [];
+  return records;
+}
+
 function resolveCrapHistory(context) {
-  if (Array.isArray(context?.crapHistory)) return context.crapHistory;
+  if (Array.isArray(context?.crapHistory)) return safeCrapHistory(context.crapHistory);
   if (typeof context?.crapHistory === "string") {
-    return context.crapHistory.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => JSON.parse(line));
+    try {
+      return safeCrapHistory(context.crapHistory.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => JSON.parse(line)));
+    } catch { return []; }
   }
   if (typeof context?.crapHistoryPath === "string") {
     try {
-      return readHistory(context.crapHistoryPath);
+      if (statSync(context.crapHistoryPath).size > MAX_REPORT_BYTES) return [];
+      return safeCrapHistory(readHistory(context.crapHistoryPath));
     } catch {
       return [];
     }
@@ -307,6 +344,29 @@ function effectiveCases(evidence, context) {
   return [...evidence.cases, ...synthetic];
 }
 
+function crapSectionFor(context) {
+  const crapRecords = resolveCrapHistory(context);
+  if (!crapRecords.length) return ["### CRAP analysis", "",
+    `CRAP refresh: ${refreshLabel(context.crapResult)}; no current measurement or verified history.`, ""];
+  const latest = crapRecords.at(-1);
+  const fresh = freshCrapRecord(crapRecords, {
+    sha: context.sha, runId: context.runId, attempt: context.attempt, result: context.crapResult,
+  });
+  const lines = ["### CRAP analysis", "",
+    `- ${fresh ? "Current successful measurement" : "Historical snapshot (not current)"} (rev ${code(latest.revision)}${latest.dirty === true ? "*" : latest.dirty == null ? "?" : ""}, ${latest.at.slice(0, 10)}): ${latest.flagged}/${latest.functions} flagged at or above ${latest.threshold} (${latest.percentFlagged}%); max ${latest.max}`];
+  if (!fresh) lines.push(`- CRAP refresh: ${refreshLabel(context.crapResult)}; no current measurement.`);
+  if (crapRecords.length > 1) {
+    const first = crapRecords[0];
+    const delta = latest.flagged - first.flagged;
+    lines.push(`- Trend: ${crapRecords.length} snapshots ${first.at.slice(0, 10)} → ${latest.at.slice(0, 10)}: flagged ${first.flagged} → ${latest.flagged} (${delta >= 0 ? "+" : ""}${delta}), ${delta === 0 ? "unchanged" : delta > 0 ? "drifting up" : "improving"}.`);
+  }
+  return [...lines, "", "```text", ...renderTrend(crapRecords, latest.threshold).split("\n"), "```", ""];
+}
+
+function refreshLabel(result) {
+  return result === "failure" ? "failed" : result === "skipped" ? "skipped" : "unavailable or unverified";
+}
+
 export function renderCiReport(inputData, context = {}) {
   context ??= {};
   let data;
@@ -325,44 +385,16 @@ export function renderCiReport(inputData, context = {}) {
   const sha = /^[a-f\d]{7,64}$/i.test(String(context.sha ?? "")) ? context.sha : "unknown";
   const run = /^\d{1,30}$/.test(String(context.runId ?? "")) ? String(context.runId) : "unknown";
   const attempt = /^\d{1,10}$/.test(String(context.attempt ?? "")) ? String(context.attempt) : "unknown";
-  const duration = elapsedMs(evidence);
-  const durationText = duration === null ? "unknown" : `${(duration / 1000).toFixed(1)} s`;
+  const workflowDuration = context.conclusion === "in_progress" ? null
+    : elapsedMs(context.attemptStartedAt, context.attemptEndedAt);
+  const durationText = workflowDuration === null ? "unknown" : `${(workflowDuration / 1000).toFixed(1)} s`;
+  const acceptanceDuration = elapsedMs(evidence.startedAt, evidence.endedAt);
+  const acceptanceText = acceptanceDuration === null ? "unknown" : `${(acceptanceDuration / 1000).toFixed(1)} s`;
   const gates = REQUIRED_GATES.map((id) => caseStatusMap(renderedCases).get(`gate:${id}`));
   const issues = issueRows(renderedCases);
   const deferred = renderedCases.filter((item) => item.status === "deferred");
 
-  const crapRecords = resolveCrapHistory(context);
-  let crapSection;
-  if (crapRecords.length > 0) {
-    const latest = crapRecords[crapRecords.length - 1];
-    crapSection = [];
-    crapSection.push("### CRAP analysis");
-    crapSection.push("");
-    crapSection.push(
-      `- Current (rev ${code(latest.revision ?? "unknown")}${latest.dirty ? "*" : ""}, ${latest.at ? String(latest.at).slice(0, 10) : "unknown"}): ${latest.flagged ?? "?"}/${latest.functions ?? "?"} flagged at or above ${latest.threshold ?? "?"} (${latest.percentFlagged ?? "?"}%); max ${latest.max ?? "?"}`,
-    );
-    if (crapRecords.length > 1) {
-      const first = crapRecords[0];
-      const delta = (latest.flagged ?? 0) - (first.flagged ?? 0);
-      const direction = delta === 0 ? "unchanged" : delta > 0 ? "drifting up" : "improving";
-      crapSection.push(
-        `- Trend: ${crapRecords.length} snapshots ${String(first.at ?? "?").slice(0, 10)} → ${String(latest.at ?? "?").slice(0, 10)}: flagged ${first.flagged} → ${latest.flagged} (${delta >= 0 ? "+" : ""}${delta}), ${direction}.`,
-      );
-    }
-    crapSection.push("");
-    const trend = renderTrend(crapRecords, latest.threshold ?? 30);
-    crapSection.push("```text");
-    crapSection.push(...trend.split("\n"));
-    crapSection.push("```");
-    crapSection.push("");
-  } else {
-    crapSection = [
-      "### CRAP analysis",
-      "",
-      "Not included in this run. Supply CRAP history via CI artifacts or run `npm run crap` locally.",
-      "",
-    ];
-  }
+  const crapSection = crapSectionFor(context);
 
   const scope = evidence.profile === "live"
     ? "Scope: Live profile; one approved model allowlisted; provider requests may be blocked; PRD coverage partial."
@@ -376,7 +408,7 @@ export function renderCiReport(inputData, context = {}) {
     `> **${scope}**`,
     `> **Workflow result: ${{ success: "🟢 PASS", failure: "🔴 FAIL", cancelled: "🔴 CANCELLED", in_progress: "⏳ PENDING" }[context.conclusion] ?? "⬜ UNKNOWN"}** · Passing checks alone do not clear required acceptance cases.`,
     "",
-    `SHA ${code(sha.slice(0, 7))} · Run ${code(run)} · Attempt ${code(attempt)} · ${durationText} · Profile: ${code(evidence.profile || "unknown")} · ${workflowLinks}`,
+    `SHA ${code(sha.slice(0, 7))} · Run ${code(run)} · Attempt ${code(attempt)} · Workflow attempt duration: ${durationText} · Profile: ${code(evidence.profile || "unknown")} · ${workflowLinks}`,
     ...(resultLine ? [resultLine] : []),
     "",
     "### Individual release checks",
@@ -402,7 +434,7 @@ export function renderCiReport(inputData, context = {}) {
     "",
     "### Provenance and limits",
     "",
-    `- Commit: ${code(sha)} · Run: ${code(run)} · Attempt: ${code(attempt)} · Workflow duration: ${durationText}`,
+    `- Commit: ${code(sha)} · Run: ${code(run)} · Attempt: ${code(attempt)} · Workflow attempt duration: ${durationText} (attempt start to terminal update); acceptance phase: ${acceptanceText}.`,
     `- Source revision: start ${code(evidence.source?.revisionAtStart || "unknown")}; end ${code(evidence.source?.revisionAtEnd || "unknown")}. Fingerprints: ${fingerprintRelation(evidence.source)}; changedDuringRun: ${evidence.source?.changedDuringRun ?? "unknown"}.`,
     `- ${evidence.profile === "live" ? "The opt-in live profile covers only its approved model and run; it does not establish support for every provider or a flake-free rate." : "Live providers were not run by deterministic CI. Fake-provider results cover only their named cases; they do not establish support for every provider or a flake-free rate."}`,
     `- Deferred cases: ${deferred.length ? deferred.slice(0, 5).map((item) => `${code(item.id)} (${escapeCell(item.boundary || "scope deferred")})`).join(", ") + (deferred.length > 5 ? `, and ${deferred.length - 5} more in the evidence` : "") : "none recorded"}.`,

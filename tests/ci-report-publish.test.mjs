@@ -106,6 +106,14 @@ function fixture({ action = "completed", attempt = 1, head = headSha, prHead = h
   const state = { run, pr, comments: [], workflows: [run], linkedPulls: [], headPulls: [pr] };
   const api = {
     async getRun() { return structuredClone(state.run); },
+    async getRunAttempt() { return {
+      id: state.run.id, run_attempt: state.run.run_attempt, head_sha: state.run.head_sha,
+      status: state.run.status, run_started_at: "2026-10-12T10:00:00Z",
+      updated_at: "2026-10-12T10:06:50Z",
+    }; },
+    async listJobs() { return [{ name: "crap-trend", conclusion: "success",
+      started_at: "2026-10-12T10:00:00Z", completed_at: "2026-10-12T10:04:00Z" }]; },
+    async listArtifacts() { return []; },
     async getPullRequest() { return structuredClone(state.pr); },
     async listWorkflowRuns() { return structuredClone(state.workflows); },
     async listPullRequestsForCommit() { return structuredClone(state.linkedPulls); },
@@ -153,7 +161,68 @@ test("creates one candidate-bound comment for a fork PR after all release gates 
   assert.equal(value.calls.create.length, 1);
   assert.deepEqual(value.calls.headLookups, [{ owner: "fork-owner", branch: "feature/report" }]);
   assert.match(value.calls.create[0].body, /Workflow run/);
+  assert.match(value.calls.create[0].body, /Workflow attempt duration: 410\.0 s/);
+  assert.match(value.calls.create[0].body, /acceptance phase: 240\.0 s/);
   assert.equal(value.calls.create[0].body.includes("fork-owner"), false);
+});
+
+test("publisher refuses foreign, incomplete or pending attempt timestamps", async () => {
+  const value = fixture();
+  value.api.getRunAttempt = async () => ({ id: 9001, run_attempt: 2, head_sha: headSha,
+    status: "completed", run_started_at: "2026-10-12T10:00:00Z", updated_at: "2026-10-12T10:06:50Z" });
+  await publishWorkflowRun({ ...value, serverUrl: "https://github.com", reportData: value.report });
+  assert.match(value.calls.create[0].body, /Workflow attempt duration: unknown/);
+  value.calls.create.length = 0;
+  value.api.getRunAttempt = async () => ({ id: 9001, run_attempt: 1, head_sha: headSha,
+    status: "completed", run_started_at: "2026-10-12T10:00:00Z", updated_at: null });
+  await publishWorkflowRun({ ...value, serverUrl: "https://github.com", reportData: value.report });
+  assert.match(value.calls.create[0].body, /Workflow attempt duration: unknown/);
+});
+
+test("publisher marks failed refresh history stale despite valid head and retains workflow duration", async () => {
+  const value = fixture({ conclusion: "failure", attempt: 2 });
+  const row = { at: "2026-10-12T10:03:00Z", revision: headSha, runId: "9001", attempt: "2",
+    dirty: false, coverageKind: "statement", threshold: 30, functions: 5, flagged: 1, percentFlagged: 20, max: 30 };
+  value.report.crapHistory = [row];
+  value.report.crapRefresh = { sha: headSha, runId: "9001", attempt: "2" };
+  value.api.listJobs = async () => [{ name: "crap-trend", conclusion: "failure" }];
+  const result = await publishWorkflowRun({ ...value, serverUrl: "https://github.com", reportData: value.report });
+  assert.equal(result.status, "published");
+  assert.match(value.calls.create[0].body, /Historical snapshot \(not current\)/);
+  assert.match(value.calls.create[0].body, /CRAP refresh: failed/);
+  assert.match(value.calls.create[0].body, /Workflow attempt duration: 410\.0 s/);
+});
+
+test("publisher accepts fresh CRAP only with unique same-attempt producer and artifact", async () => {
+  const value = fixture({ attempt: 2 });
+  const row = { at: "2026-10-12T10:03:00Z", revision: headSha, runId: "9001", attempt: "2",
+    dirty: false, coverageKind: "statement", threshold: 30, functions: 5, flagged: 1, percentFlagged: 20, max: 30 };
+  value.report.crapHistory = [row];
+  value.report.crapRefresh = { sha: headSha, runId: "9001", attempt: "2" };
+  const artifact = { id: 33, name: `crap-history-${headSha}-run-9001-attempt-2`, expired: false, size_in_bytes: 512,
+    workflow_run: { id: 9001, head_sha: headSha } };
+  value.api.listArtifacts = async () => [artifact];
+  await publishWorkflowRun({ ...value, serverUrl: "https://github.com", reportData: value.report });
+  assert.match(value.calls.create[0].body, /Current successful measurement/);
+  value.calls.create.length = 0;
+  value.api.listArtifacts = async () => [{ ...artifact, workflow_run: { id: 9002, head_sha: headSha } }];
+  await publishWorkflowRun({ ...value, serverUrl: "https://github.com", reportData: value.report });
+  assert.match(value.calls.create[0].body, /Historical snapshot \(not current\)/);
+  value.calls.create.length = 0;
+  value.api.listArtifacts = async () => [artifact, artifact];
+  await publishWorkflowRun({ ...value, serverUrl: "https://github.com", reportData: value.report });
+  assert.match(value.calls.create[0].body, /Historical snapshot \(not current\)/);
+  value.calls.create.length = 0;
+  value.api.listArtifacts = async () => [artifact];
+  value.report.crapHistory[0].attempt = "1";
+  await publishWorkflowRun({ ...value, serverUrl: "https://github.com", reportData: value.report });
+  assert.match(value.calls.create[0].body, /Historical snapshot \(not current\)/);
+  value.calls.create.length = 0;
+  value.report.crapHistory[0].attempt = "2";
+  value.api.listJobs = async () => [{ name: "crap-trend", conclusion: "success",
+    started_at: "2026-10-12T10:04:00Z", completed_at: "2026-10-12T10:05:00Z" }];
+  await publishWorkflowRun({ ...value, serverUrl: "https://github.com", reportData: value.report });
+  assert.match(value.calls.create[0].body, /Historical snapshot \(not current\)/);
 });
 
 test("ignores a fork head lookup whose SHA no longer matches the run", async () => {

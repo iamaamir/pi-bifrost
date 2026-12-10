@@ -1,0 +1,28 @@
+#!/usr/bin/env node
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { readHistory } from "./crap-history.mjs";
+import { freshCrapRecord } from "./ci-report.mjs";
+
+function readInputs(reportPath, historyPath) {
+  if (!existsSync(reportPath) || !existsSync(historyPath)) return null;
+  if (statSync(reportPath).size > 512_000 || statSync(historyPath).size > 512_000) return null;
+  try {
+    return { data: JSON.parse(readFileSync(reportPath, "utf8")), records: readHistory(historyPath) };
+  } catch { return null; }
+}
+
+/** Attach bounded history; only a successful, identity-matched refresh can be current. */
+export function attachCrapHistory(reportPath, historyPath, result, sha, runId, attempt) {
+  const inputs = readInputs(reportPath, historyPath);
+  if (!inputs) return false;
+  const { data, records } = inputs;
+  if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(records) || records.length > 100) return false;
+  data.crapHistory = records;
+  if (freshCrapRecord(records, { sha, runId, attempt, result })) data.crapRefresh = { sha, runId, attempt };
+  writeFileSync(reportPath, JSON.stringify(data));
+  return true;
+}
+
+if (process.argv[1] && new URL(`file://${process.argv[1]}`).href === import.meta.url) {
+  attachCrapHistory(...process.argv.slice(2));
+}

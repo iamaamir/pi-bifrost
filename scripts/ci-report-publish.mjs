@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { MAX_CASES, MAX_REPORT_BYTES, makeReportData, renderCiReport } from "./ci-report.mjs";
+import { MAX_CASES, MAX_REPORT_BYTES, freshCrapRecord, makeReportData, renderCiReport } from "./ci-report.mjs";
 
 export const COMMENT_MARKER = "<!-- bifrost-acceptance-report:v1 -->";
 const WORKFLOW_PATH = ".github/workflows/verification.yml";
@@ -69,6 +69,54 @@ export function admissionResultsFromJobs(jobs) {
   return Object.keys(results).length ? results : undefined;
 }
 
+function recordInProducer(record, producer) {
+  const at = Date.parse(record?.at);
+  const start = Date.parse(producer.started_at);
+  const end = Date.parse(producer.completed_at);
+  return [at, start, end].every(Number.isFinite) && at >= start && at <= end;
+}
+
+async function resolveCrapResult(api, repository, run, reportData) {
+  let jobs;
+  let artifacts;
+  try {
+    [jobs, artifacts] = await Promise.all([
+      api.listJobs(repository, run.id, run.run_attempt), api.listArtifacts(repository, run.id),
+    ]);
+  } catch { return "unverified"; }
+  const producer = jobs.filter((job) => job?.name === "crap-trend");
+  if (producer.length !== 1) return "unverified";
+  if (producer[0].conclusion !== "success") return producer[0].conclusion;
+  if (!recordInProducer(reportData?.crapHistory?.at(-1), producer[0])) return "unverified";
+  const matches = artifacts.filter((artifact) => artifact.name ===
+    `crap-history-${run.head_sha}-run-${run.id}-attempt-${run.run_attempt}`);
+  if (matches.length !== 1 || matches[0].expired || matches[0].workflow_run?.id !== run.id
+    || matches[0].workflow_run?.head_sha !== run.head_sha || !Number.isSafeInteger(matches[0].id)
+    || !Number.isSafeInteger(matches[0].size_in_bytes) || matches[0].size_in_bytes < 1
+    || matches[0].size_in_bytes > MAX_ARCHIVE_BYTES) return "unverified";
+  const marker = reportData?.crapRefresh;
+  if (marker?.sha !== run.head_sha || String(marker.runId) !== String(run.id)
+    || String(marker.attempt) !== String(run.run_attempt)
+    || !freshCrapRecord(reportData?.crapHistory, {
+      sha: run.head_sha, runId: run.id, attempt: run.run_attempt, result: "success",
+    })) return "unverified";
+  return "success";
+}
+
+async function reportProvenance(api, repository, run, action, reportData) {
+  const attemptRun = action === "completed" && typeof api.getRunAttempt === "function"
+    ? await api.getRunAttempt(repository, run.id, run.run_attempt).catch(() => null) : null;
+  const timing = attemptRun?.id === run.id && attemptRun?.run_attempt === run.run_attempt
+    && attemptRun?.head_sha === run.head_sha && attemptRun?.status === "completed" ? attemptRun : null;
+  return {
+    attemptStartedAt: timing?.run_started_at,
+    attemptEndedAt: timing?.updated_at,
+    crapResult: action === "completed"
+      ? await resolveCrapResult(api, repository, run, reportData) : "unverified",
+    crapHistory: Array.isArray(reportData?.crapHistory) ? reportData.crapHistory : undefined,
+  };
+}
+
 async function resolveAdmissionResults(api, repository, run, action) {
   if (action !== "completed" || typeof api.listJobs !== "function") return undefined;
   try { return admissionResultsFromJobs(await api.listJobs(repository, run.id, run.run_attempt)); }
@@ -106,6 +154,7 @@ export async function publishWorkflowRun({ event, repository, serverUrl, api, re
     const confirmed = await assertCurrent({ api, repo: repository, initialRun, prNumber });
     if (!confirmed) { results.push({ status: "stale", prNumber }); continue; }
     const admissionResults = await resolveAdmissionResults(api, repository, confirmed.run, event.action);
+    const provenance = await reportProvenance(api, repository, confirmed.run, event.action, reportData);
     const rendered = renderCiReport(report, {
       trusted: true,
       sha: confirmed.run.head_sha,
@@ -114,7 +163,7 @@ export async function publishWorkflowRun({ event, repository, serverUrl, api, re
       repository,
       serverUrl,
       conclusion: event.action === "in_progress" ? "in_progress" : confirmed.run.conclusion ?? "failure",
-      crapHistory: Array.isArray(reportData?.crapHistory) ? reportData.crapHistory : undefined,
+      ...provenance,
       admissionResults,
     });
     const body = `${COMMENT_MARKER}\n${rendered.markdown}`;
@@ -192,6 +241,7 @@ export function createGitHubApi({ token, apiBase = process.env.GITHUB_API_URL ??
   };
   return {
     getRun: (repo, id) => getJson(`/repos/${repoPath(repo)}/actions/runs/${id}`),
+    getRunAttempt: (repo, id, attempt) => getJson(`/repos/${repoPath(repo)}/actions/runs/${id}/attempts/${attempt}`),
     async listJobs(repo, runId, attempt) {
       const jobs = [];
       for (let page = 1; page <= 10; page += 1) {
