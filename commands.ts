@@ -123,7 +123,7 @@ import { resolveTypeSafeApiKey } from "./typesafe-classifier.ts";
 import { isRuntimeEconomicSource, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
 import { reconcileComposedEconomics } from "./economic-composition.ts";
 import type { DimoutIntent } from "./modules/dimout/projection.ts";
-import { resolvePiAffinityMode } from "./affinity.ts";
+import { affinityObservationEnabled, resolvePiAffinityMode } from "./modules/affinity/mode.ts";
 import {
   buildInitOwnershipReceipt,
   buildInitMembershipPlan,
@@ -400,7 +400,7 @@ export function resolveTierDisplay(
 ): ResolvedTierDisplay {
   const surface = isBifrostAuto(ctx.model) && state.enabled && !state.pinned ? "auto" : "physical";
   const affinityMode = resolvePiAffinityMode(state.config.affinity?.mode, surface);
-  const anchor = affinityMode.mode !== "off" ? state.getAffinityAnchor?.(ctx) : undefined;
+  const anchor = affinityObservationEnabled(affinityMode.mode) ? state.getAffinityAnchor?.(ctx) : undefined;
   const affinity: AffinityRoutingContext = {
     intrinsicOrigin,
     effectiveMode: affinityMode.mode,

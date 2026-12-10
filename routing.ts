@@ -5,7 +5,9 @@ import { evaluateReserves, type EconomicSnapshot, type ReserveEvaluation, type R
 import { projectBillingPreference, type BillingPreferenceProjection } from "./economic-preferences.ts";
 import type { DimoutPolicy } from "./modules/dimout/configuration.ts";
 import { projectDimout, type DimoutIntent, type DimoutProjection } from "./modules/dimout/projection.ts";
-import { observeAffinity, type AffinityAnchor, type AffinityMode, type AffinityRouteObservation, type PiAffinityModeSource } from "./affinity.ts";
+import { affinityObservationEnabled, type AffinityMode, type PiAffinityModeSource } from "./modules/affinity/mode.ts";
+import { observeAffinity, type AffinityAnchor } from "./modules/affinity/observation.ts";
+import { decideAffinityRetention, type AffinityRouteObservation } from "./modules/affinity/retention.ts";
 import { checkProviderScope, compileRoutingScope, type CompiledRoutingScope, type RoutingScope, type RoutingScopeOrigin } from "./routing-scope.ts";
 import {
   modelContextSize as measureContextSize,
@@ -437,13 +439,13 @@ export function resolveConfiguredTier<M extends RoutingModelBase>(
     : resolveModelWithFallback(ctx, { ...options, reliabilityState, reliabilityConfig, now: routeNow, economic: economicContext, random, scope, excludedBySignIn, excludedRequestModels });
   const affinityMode = config.affinity?.mode ?? affinity?.effectiveMode;
   if (affinityMode !== undefined && affinity !== undefined) {
-    if (affinityMode === "off") {
+    if (!affinityObservationEnabled(affinityMode)) {
       if (!affinity.modeSource) return { options, resolution };
       resolution.affinityObservation = Object.freeze({
         version: 1,
         status: "not_applicable",
         snapshotAsOf: routeNow,
-        mode: "off",
+        mode: affinityMode,
         ...(affinity.modeSource ? { modeSource: affinity.modeSource } : {}),
         selection: "not_applicable",
       });
@@ -471,23 +473,25 @@ export function resolveConfiguredTier<M extends RoutingModelBase>(
     } catch {
       observation = Object.freeze({ version: 1, status: "not_applicable", snapshotAsOf: routeNow });
     }
-    let selection: AffinityRouteObservation["selection"] = observation.status === "not_applicable" ? "not_applicable"
-      : !affinity.anchor ? "no_anchor" as const : "strategy" as const;
-    if (affinityMode === "retain-within-tier" && observation.status !== "not_applicable" && affinity.anchor) {
-      const retainedModel = selectionCandidates.find((candidate) => modelKey(candidate) === affinity.anchor!.modelKey);
-      if (!retainedModel) {
-        selection = "anchor_not_eligible";
-      } else if (resolution.selected && strategyWinner !== affinity.anchor.modelKey) {
+    const retention = decideAffinityRetention({
+      mode: affinityMode,
+      observation,
+      ...(affinity.anchor ? { anchorModelKey: affinity.anchor.modelKey } : {}),
+      eligibleModelKeys: selectionCandidates.map(modelKey),
+      ...(strategyWinner ? { strategyWinner } : {}),
+    });
+    if (retention.retainedModelKey !== undefined) {
+      const retainedModel = selectionCandidates.find((candidate) => modelKey(candidate) === retention.retainedModelKey);
+      if (retainedModel) {
         resolution.selected = retainedModel;
         targetPool.selected = retainedModel;
-        selection = "retained_anchor";
       }
     }
     resolution.affinityObservation = Object.freeze({
       ...observation,
       mode: affinityMode,
       ...(affinity.modeSource ? { modeSource: affinity.modeSource } : {}),
-      selection,
+      selection: retention.selection,
       ...(strategyWinner ? { strategyWinner } : {}),
       ...(resolution.selected ? { selectedModel: modelKey(resolution.selected) } : {}),
       ...(resolution.selectedTier ? { selectedTier: resolution.selectedTier } : {}),

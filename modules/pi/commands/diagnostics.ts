@@ -18,7 +18,8 @@ import { effectiveWindowStamp } from "../../../modules/economics/immutability.ts
 import { dimoutRuleLine } from "../../../ui/dimout-diagnostics.ts";
 import { formatDiagnosticTimestamp } from "../../../ui/format.ts";
 import { showInspectView } from "../../../ui/inspect-view.ts";
-import { inspectAffinityFacts, resolvePiAffinityMode } from "../../../affinity.ts";
+import { resolvePiAffinityMode } from "../../affinity/mode.ts";
+import { inspectAffinityFacts } from "../../affinity/evidence.ts";
 import { isBifrostAuto } from "../../../virtual-model.ts";
 import { ReliabilityV2StoreError } from "../../../reliability-v2-store.ts";
 import { reliabilityV2Config } from "../../../runtime-reliability-v2.ts";

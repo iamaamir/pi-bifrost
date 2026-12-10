@@ -117,7 +117,7 @@ describe("diagnostic fault-control matrix", { concurrency: 1, timeout: 180_000 }
   it("incompatible affinity projection is detected", async () => {
     const result = await prove({
       testFile: "tests/diagnostic-tool.test.ts",
-      targetFile: "affinity.ts",
+      targetFile: "modules/affinity/evidence.ts",
       testName: "uncollected affinity anchor remains unknown",
       expectedRed: "unknown",
       mutation: (source) => mutateOnce(source,

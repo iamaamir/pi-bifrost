@@ -1,0 +1,37 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  AFFINITY_MODE_NAMES,
+  affinityObservationEnabled,
+  affinityRetentionEnabled,
+  isAffinityMode,
+  resolvePiAffinityMode,
+} from "../mode.ts";
+
+describe("affinity mode contract", () => {
+  it("names every supported mode exactly once", () => {
+    assert.deepEqual([...AFFINITY_MODE_NAMES], ["off", "observe", "retain-within-tier"]);
+    for (const mode of AFFINITY_MODE_NAMES) assert.equal(isAffinityMode(mode), true);
+    for (const invalid of [undefined, null, "", "on", "retain", "RETAIN-WITHIN-TIER", 1, {}]) {
+      assert.equal(isAffinityMode(invalid), false);
+    }
+  });
+
+  it("owns the behavioral meaning of each mode", () => {
+    assert.deepEqual(
+      AFFINITY_MODE_NAMES.map((mode) => [mode, affinityObservationEnabled(mode), affinityRetentionEnabled(mode)]),
+      [
+        ["off", false, false],
+        ["observe", true, false],
+        ["retain-within-tier", true, true],
+      ],
+    );
+    assert.equal(affinityObservationEnabled(undefined), false);
+    assert.equal(affinityRetentionEnabled(undefined), false);
+  });
+
+  it("projects an explicit mode unchanged on every surface", () => {
+    assert.deepEqual(resolvePiAffinityMode("observe", "auto"), { mode: "observe", source: "config" });
+    assert.deepEqual(resolvePiAffinityMode("off", "auto"), { mode: "off", source: "config" });
+  });
+});

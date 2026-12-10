@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { observeAffinity, resolvePiAffinityMode } from "../affinity.ts";
+import { resolvePiAffinityMode } from "../mode.ts";
+import { observeAffinity } from "../observation.ts";
 
 describe("affinity observation", () => {
   it("uses the Auto-only host default while leaving physical and public defaults off", () => {

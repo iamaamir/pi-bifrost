@@ -4,7 +4,7 @@ import type { EconomicDiagnostic, EconomicSnapshot, ReservePolicy } from "../mod
 import type { DimoutPolicy } from "../modules/dimout/configuration.ts";
 import { emptyEconomicSnapshot, publishEconomicEvidence } from "../modules/economics/publication.ts";
 import { emptyReliabilityState } from "../reliability.ts";
-import { affinityEvidence } from "../affinity.ts";
+import { affinityEvidence } from "../modules/affinity/evidence.ts";
 import { createDiagnosticsTool } from "../modules/pi/tools/diagnostics-tool.ts";
 import { createPiClassifierContext } from "../modules/pi/classifier-context.ts";
 import { classifierHistoryNotice } from "../modules/pi/commands/classifier.ts";
