@@ -1,0 +1,100 @@
+name: D03 performance evidence (PR 549)
+
+on:
+  push:
+    branches: [evidence/549-performance-a2f8b758]
+
+permissions:
+  contents: read
+
+jobs:
+  performance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a2f8b7582a9e001afac5fba333ea197805250fd9
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.14.0
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Execute only the exact D03 performance test and retain output
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/d03-performance"
+          mkdir -p "$evidence"
+          test "$(git rev-parse HEAD)" = 'a2f8b7582a9e001afac5fba333ea197805250fd9'
+          test -z "$(git status --porcelain)"
+          {
+            git rev-parse HEAD HEAD^{tree}
+            git status --porcelain
+            node --version
+            npm --version
+            npm ls @earendil-works/pi-coding-agent @earendil-works/pi-ai --depth=0
+            uname -a
+            lscpu
+            sha256sum package-lock.json tests/integration/conversation-context-performance.test.mjs tests/fixtures/conversation-context-performance.mjs tests/fixtures/native-typesafe-context-child.mjs modules/conversation-context/capture.ts typesafe-classifier.ts
+          } > "$evidence/environment.txt"
+          printf '%s\n' 'node --test --experimental-strip-types --test-reporter=spec tests/integration/conversation-context-performance.test.mjs' > "$evidence/command.txt"
+          node --test --experimental-strip-types --test-reporter=spec tests/integration/conversation-context-performance.test.mjs 2>&1 | tee "$evidence/raw.log"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD > "$evidence/end-head.txt"
+          python3 - "$evidence" <<'PY'
+          import json, math, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          lines = (root / "raw.log").read_text().splitlines()
+          def records(prefix):
+              return [json.loads(line.split(prefix, 1)[1]) for line in lines if prefix in line]
+          capture, = records("D03_CAPTURE_TIMING ")
+          blocks = records("D03_NATIVE_PAIRED ")
+          assert capture["sampleCount"] == 30
+          assert capture["p95LimitMs"] == 1 and capture["maxLimitMs"] == 5
+          assert capture["heapToleranceBytes"] == 1048576
+          assert set(capture["results"]) == {"200","2000","10000","10000-missing","text-2000","text-10000","escaped","unicode","oversize"}
+          def stats(samples):
+              assert len(samples) == 30 and all(math.isfinite(x) for x in samples)
+              ordered = sorted(samples)
+              return {"p50": ordered[14], "p95": ordered[28], "max": ordered[-1]}
+          summary = {}
+          for name, item in capture["results"].items():
+              pairs = item["pairs"]
+              assert len(pairs) == 30 and len(item["captureMs"]) == 30
+              assert all(len(pair) == 2 and all(math.isfinite(x) and x >= 0 for x in pair) for pair in pairs)
+              if name in {"200","2000","10000","10000-missing"}:
+                  assert item["entries"] == int(name.split("-")[0])
+              overhead = stats([on-off for off,on in pairs])
+              summary[name] = {"entries": item["entries"], "overhead_ms": overhead, "capture_ms": stats(item["captureMs"]), "pass": overhead["p95"] <= 1 and overhead["max"] <= 5}
+              assert summary[name]["pass"] == item["withinTarget"]
+          assert len(blocks) == 6
+          off, on, deltas = [], [], []
+          for i, block in enumerate(blocks):
+              assert block["block"] == i
+              assert block["order"] == ([False,True] if i % 2 == 0 else [True,False])
+              assert block["off"]["enabled"] is False and block["on"]["enabled"] is True
+              assert block["off"]["classifierCalls"] == 0 and block["on"]["classifierCalls"] == 6
+              assert block["off"]["generationCalls"] == block["on"]["generationCalls"] == 6
+              a, b = block["off"]["samplesMs"], block["on"]["samplesMs"]
+              assert len(a) == len(b) == len(block["deltasMs"]) == 5
+              assert all(math.isclose(y-x,d,abs_tol=1e-9) for x,y,d in zip(a,b,block["deltasMs"]))
+              off.extend(a); on.extend(b); deltas.extend(block["deltasMs"])
+          heap_delta = capture["heapAfter"] - capture["heapBefore"]
+          passed = all(v["pass"] for v in summary.values()) and heap_delta <= 1048576
+          assert capture["heapWithinTarget"] == (heap_delta <= 1048576)
+          report = {"revision": "a2f8b7582a9e001afac5fba333ea197805250fd9", "capture": summary, "heap_delta_bytes": heap_delta, "heap_limit_bytes": 1048576, "native_ms": {"off": stats(off), "on": stats(on), "paired_delta": stats(deltas)}, "capture_limits_pass": passed}
+          (root / "samples.json").write_text(json.dumps({"capture":capture,"native_blocks":blocks}, indent=2))
+          (root / "summary.json").write_text(json.dumps(report, indent=2))
+          print(json.dumps(report))
+          assert passed, "agreed synthetic capture/request or heap limit exceeded"
+          PY
+      - name: Retain raw performance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: d03-performance-a2f8b7582a9e001afac5fba333ea197805250fd9
+          path: ${{ runner.temp }}/d03-performance/
+          if-no-files-found: error
