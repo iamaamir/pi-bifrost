@@ -157,6 +157,11 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     const contextual = await runChild({ BIFROST_CONTEXT_ENABLED: "1" }, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
     assert.equal(contextual.status, 0, `${contextual.stdout}\n${contextual.stderr}`);
     assert.equal(readFileSync(violations, "utf8"), "", "TypeSafe contextual scenario made blocked outbound attempt");
+    const branch = await runChild({ BIFROST_CONTEXT_ENABLED: "1", BIFROST_CONTEXT_BRANCH: "1" }, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
+    assert.equal(branch.status, 0, `${branch.stdout}\n${branch.stderr}`);
+    assert.match(branch.stdout, /D03 branch receipt/);
+    console.log(branch.stdout);
+    assert.equal(readFileSync(violations, "utf8"), "", "branch scenario made blocked outbound attempt");
 
     const faultRoot = join(scratch, "late-result-fault-source");
     cpSync(root, faultRoot, { recursive: true, filter: (source) => !source.includes("/.git") && !source.includes("/node_modules") && !source.includes("/coverage") });
@@ -261,6 +266,28 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     const contextRestored = await runChild({ BIFROST_CONTEXT_ENABLED: "1" }, copiedChild);
     assert.equal(contextRestored.status, 0, `${contextRestored.stdout}\n${contextRestored.stderr}`);
     assert.equal(readFileSync(violations, "utf8"), "", "restored context scenario made blocked outbound attempt");
+
+    // Restore the old reliability-v2-only lifecycle behavior, not a synthetic
+    // invalidation flag. Both effects of the native branch boundary are removed.
+    const staleBranch = originalIndex.replace(
+      '    conversationContext.invalidate(ctx.sessionManager);\n    v2Receipts.advanceBranch(ctx.sessionManager);\n    retireAllowanceBinding();',
+      '    retireAllowanceBinding();',
+    );
+    assert.notEqual(staleBranch, originalIndex, "fault must remove the native branch invalidation boundary");
+    const branchEnv = { BIFROST_CONTEXT_ENABLED: "1", BIFROST_CONTEXT_BRANCH: "1" };
+    try {
+      writeFileSync(indexPath, staleBranch);
+      const red = await runChild(branchEnv, copiedChild);
+      assert.notEqual(red.status, 0, "missing branch invalidation must fail on restored native branch");
+      assert.match(`${red.stdout}\n${red.stderr}`, /restored branch must invalidate old settled witness/);
+    } finally {
+      writeFileSync(indexPath, originalIndex);
+    }
+    const branchRestored = await runChild(branchEnv, copiedChild);
+    assert.equal(branchRestored.status, 0, `${branchRestored.stdout}\n${branchRestored.stderr}`);
+    assert.match(branchRestored.stdout, /D03 branch receipt/);
+    console.log(branchRestored.stdout);
+    assert.equal(readFileSync(violations, "utf8"), "", "restored branch control made blocked outbound attempt");
 
     for (const fault of ["wrong-tier", "disabled", "no-extension"]) {
       const red = await runChild({ BIFROST_NATIVE_CLASSIFIER_FAULT: fault });
