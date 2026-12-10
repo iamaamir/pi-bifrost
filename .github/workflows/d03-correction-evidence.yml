@@ -1,0 +1,95 @@
+name: D03 correction evidence (PR 549)
+on:
+  push:
+    branches: [evidence/549-corrections-62a8769]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  correction:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 62a8769aca8f492547d5759a25253a813c724d59
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.14.0
+          cache: npm
+      - run: npm ci
+      - name: Record revision and tool inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/d03-correction"
+          mkdir -p "$evidence"
+          test "$(git rev-parse HEAD)" = '62a8769aca8f492547d5759a25253a813c724d59'
+          test -z "$(git status --porcelain)"
+          {
+            git rev-parse HEAD HEAD^{tree}
+            node --version
+            npm ls @earendil-works/pi-coding-agent @earendil-works/pi-ai --depth=0
+            uname -a
+            lscpu
+            sha256sum package-lock.json tests/fixtures/native-typesafe-correction-child.mjs tests/fixtures/conversation-context-performance.mjs tests/integration/native-classifier.test.mjs
+          } > "$evidence/environment.txt"
+          npm run toolbox:doctor > "$evidence/toolbox.txt"
+      - name: Check current PR revision claims
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          npm run check:pr-evidence -- 549 2>&1 | tee "$RUNNER_TEMP/d03-correction/pr-evidence.txt"
+      - name: Run targeted native correction journey and fault controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test --experimental-strip-types --test-reporter=spec --test-name-pattern='qualifies the complete native contextual user journey' tests/integration/native-classifier.test.mjs 2>&1 | tee "$RUNNER_TEMP/d03-correction/native.log"
+      - name: Run performance qualification and retain raw pairs
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/d03-correction"
+          node --test --experimental-strip-types --test-reporter=spec tests/integration/conversation-context-performance.test.mjs 2>&1 | tee "$evidence/performance.log"
+          python3 - "$evidence" <<'PY'
+          import json, math, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          lines = (root / "performance.log").read_text().splitlines()
+          def records(prefix):
+              return [json.loads(line.split(prefix, 1)[1]) for line in lines if prefix in line]
+          capture, = records("D03_CAPTURE_TIMING ")
+          blocks = records("D03_NATIVE_PAIRED ")
+          assert capture["missingTailReads"] == 32
+          assert capture["sampleCount"] == 30 and capture["p95LimitMs"] == 1 and capture["maxLimitMs"] == 5
+          assert capture["heapToleranceBytes"] == 1048576
+          def stats(samples):
+              assert len(samples) == 30 and all(math.isfinite(x) for x in samples)
+              ordered = sorted(samples)
+              return {"p50": ordered[14], "p95": ordered[28], "max": ordered[-1]}
+          summary = {name: stats([on-off for off,on in item["pairs"]]) for name,item in capture["results"].items()}
+          assert len(summary) == 9
+          assert len(blocks) == 6
+          off, on = [], []
+          for i,b in enumerate(blocks):
+              assert b["block"] == i and b["order"] == ([False,True] if i % 2 == 0 else [True,False])
+              assert b["off"]["classifierCalls"] == 0 and b["on"]["classifierCalls"] == 6
+              off.extend(b["off"]["samplesMs"]); on.extend(b["on"]["samplesMs"])
+          delta = capture["heapAfter"] - capture["heapBefore"]
+          report = {"revision": "62a8769aca8f492547d5759a25253a813c724d59", "capture": summary, "heap_delta_bytes": delta, "native_ms": {"off": stats(off), "on": stats(on), "paired_delta": stats([y-x for x,y in zip(off,on)])}}
+          (root / "samples.json").write_text(json.dumps({"capture":capture,"native_blocks":blocks}, indent=2))
+          (root / "summary.json").write_text(json.dumps(report, indent=2))
+          print(json.dumps(report))
+          assert all(v["p95"] <= 1 and v["max"] <= 5 for v in summary.values()) and delta <= 1048576
+          PY
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD > "$evidence/end-head.txt"
+      - name: Retain actual evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: d03-correction-62a8769aca8f492547d5759a25253a813c724d59
+          path: ${{ runner.temp }}/d03-correction/
+          if-no-files-found: error
