@@ -186,6 +186,8 @@ test("makeRecord captures the revision, threshold and counts", () => {
     max: 156,
     worst: "a.ts:1 bad",
   });
+  assert.equal(makeRecord(sampleRows(), 30, { revision: "abc1234", dirty: null }).dirty, null,
+    "unknown Git cleanliness must survive snapshot creation");
 });
 
 test("a snapshot from a dirty tree is marked in the trend", () => {
