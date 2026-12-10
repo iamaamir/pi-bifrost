@@ -440,3 +440,70 @@ test("reliability campaign includes the receipt state machine", () => {
   assert.match(command, /^ {10}tests\/reliability-v2-state-machine\.test\.ts$/mu,
     "reliability campaign must execute the receipt state machine");
 });
+
+function stepBlock(source, name) {
+  const start = source.indexOf(`- name: ${name}`);
+  assert.notEqual(start, -1, `step ${name} must exist`);
+  const rest = source.slice(start);
+  const next = rest.indexOf("\n      - name:", 1);
+  return next === -1 ? rest : rest.slice(0, next);
+}
+
+function stepCondition(source, name) {
+  const match = stepBlock(source, name).match(/^ {8}if: (.+)$/mu);
+  return match ? match[1].trim() : null;
+}
+
+test("campaign provisions pinned Pillow for the integration repeats (#546)", () => {
+  const campaign = campaignJobs.campaign;
+  assert.match(campaign, /uses: actions\/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7\.1\.0/u);
+  assert.match(campaign, /python-version: "3\.12"/u);
+  assert.match(campaign, /python -m pip install Pillow==12\.3\.0/u);
+  const pillow = campaign.indexOf("Pillow==12.3.0");
+  assert.ok(pillow > -1 && pillow < campaign.indexOf("- run: npm ci"),
+    "Pillow must be installed before the integration repeats can run");
+  assert.ok(pillow < campaign.indexOf("npm run test:integration"));
+  const mutant = campaign.replace(/^.*Pillow==12\.3\.0.*\n/mu, "");
+  assert.notEqual(mutant, campaign, "the fault must remove the Pillow install");
+  assert.throws(() => assert.match(mutant, /Pillow==12\.3\.0/u));
+});
+
+test("secret scans are event-scoped and exhaustive over reachable events (#546)", () => {
+  const action = stepCondition(staticWorkflow, "Scan commits for secrets");
+  const prScan = stepCondition(staticWorkflow, "Scan all introduced commits and merge resolutions");
+  const pushScan = stepCondition(staticWorkflow, "Scan commits introduced by this push");
+  const dispatchScan = stepCondition(staticWorkflow, "Scan candidate ancestry history");
+  assert.equal(action, "github.event_name == 'pull_request'");
+  assert.equal(prScan, "github.event_name == 'pull_request'");
+  assert.equal(pushScan, "github.event_name == 'push'");
+  assert.equal(dispatchScan, "github.event_name == 'workflow_dispatch'");
+  const matrix = [
+    ["pull_request", [true, true, false, false]],
+    ["push", [false, false, true, false]],
+    ["workflow_dispatch", [false, false, false, true]],
+    // Static analysis is skipped for schedule by the Verification caller and
+    // has no schedule trigger of its own; no step may claim schedule coverage.
+    ["schedule", [false, false, false, false]],
+  ];
+  for (const [eventName, expected] of matrix) {
+    const actual = [action, prScan, pushScan, dispatchScan].map((condition) => runsFor(condition, eventName, {}));
+    assert.deepEqual(actual, expected, `secret scan steps for ${eventName}`);
+  }
+  const dispatchStep = stepBlock(staticWorkflow, "Scan candidate ancestry history");
+  assert.match(dispatchStep, /test "\$AFTER_SHA" = "\$\(git rev-parse HEAD\)"/u);
+  assert.match(dispatchStep, /scripts\/scan-gitleaks-pr-history\.sh "\$AFTER_SHA"$/mu,
+    "dispatched runs scan the candidate ancestry through the owner script, one explicit SHA");
+  const widened = action.replace("== 'pull_request'", "!= 'push'");
+  assert.notEqual(widened, action, "the fault must widen the action step back to every non-push event");
+  assert.throws(() => assert.equal(runsFor(widened, "workflow_dispatch", {}), false));
+});
+
+test("head manifest producer and release-gates consumer names agree (#546)", () => {
+  const producer = jobs["head-acceptance"].match(/name: (verification-manifest-\$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\})/u)?.[1];
+  assert.ok(producer, "head-acceptance must upload the attempt-bound manifest artifact");
+  const consumer = jobs["release-gates"].match(/verification-artifact-id\.mjs "(verification-manifest-[^"]+)"/u)?.[1];
+  assert.equal(consumer, producer, "release-gates must look up the exact artifact head-acceptance uploads");
+  const mutant = consumer.replace("verification-manifest-", "verification-evidence-");
+  assert.notEqual(mutant, producer, "the fault must rename the consumer lookup");
+  assert.throws(() => assert.equal(mutant, producer));
+});
