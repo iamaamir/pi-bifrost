@@ -446,8 +446,9 @@ describe("probe transport", () => {
       assert.equal(result.results[0]?.status, "ok", result.results[0]?.error ?? "probe did not succeed");
       assert.equal(payload?.temperature, undefined);
       // The host owns Codex request serialization. Pi 1.9.0 forwards the output
-      // limit, so the probe must not be the thing that withholds it.
-      assert.equal(typeof payload?.max_output_tokens, "number", "the host serializes the supported output limit");
+      // limit the probe requests, floored at its documented minimum of 16, so the
+      // assertion pins the actual forwarded bound rather than any number.
+      assert.equal(payload?.max_output_tokens, 16, "the host forwards the output limit it was given");
       assert.equal(payload?.model, "gpt-fixture");
       assert.equal(probeOptions?.temperature, undefined);
       assert.equal(probeOptions?.maxTokens, 5);

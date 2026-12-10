@@ -378,8 +378,14 @@ test("the pinned gates still execute every native Pi E2E scenario the matrix use
   ]) {
     assert.ok(integration.has(file), `${file} must stay in pinned-pi-integration discovery`);
   }
+  // The unit gate runs `npm test`; the packed consumer stays inside that glob
+  // rather than relying on a separate invocation. Its execution is confirmed in
+  // the release manifest's unit log, not by this file's existence.
+  const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.match(verifyReleaseSource, /\["unit", "test"\]/u, "the unit gate must run the root test script");
+  assert.match(scripts.test, /"tests\/\*\.test\.mjs"/u, "the unit gate must discover every root test file");
   assert.ok(existsSync(new URL("../tests/router-package.test.mjs", import.meta.url)),
-    "the packed-package consumer test stays in the unit gate");
+    "the packed-package consumer test stays in the unit gate's discovery glob");
   assert.match(verifyReleaseSource, /npm query/u, "preflight must validate the installed Pi family before gates run");
 });
 
