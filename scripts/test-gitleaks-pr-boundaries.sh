@@ -254,3 +254,152 @@ git -C "$repo" add after-base.txt
 git -C "$repo" commit -q -m harmless-pr-commit
 head_sha="$(git -C "$repo" rev-parse HEAD)"
 expect_green "pre-base historical secret" "$base_sha" "$head_sha"
+
+# Candidate-ancestry scans (one explicit head SHA, #546): dispatched runs have
+# no base/before, so the candidate is the scan scope. The canary on an
+# unrelated local branch must stay out; every canary in the ancestry — root,
+# removed, merged side-branch, or merge resolution — must stay in.
+expect_red_head() {
+  local name="$1" head_sha="$2" output="$proof_root/$1.log" status
+  if (cd "$repo" && "$scanner" "$head_sha") > "$output" 2>&1; then
+    echo "$name: expected Gitleaks exit 2, got exit 0" >&2
+    return 1
+  else
+    status=$?
+  fi
+  [ "$status" -eq 2 ] || { echo "$name: expected Gitleaks finding exit 2, got exit $status" >&2; return 1; }
+  echo "$name: RED as expected"
+}
+
+expect_green_head() {
+  local name="$1" head_sha="$2" output="$proof_root/$1.log"
+  if (cd "$repo" && "$scanner" "$head_sha") > "$output" 2>&1; then
+    echo "$name: GREEN as expected"
+  else
+    local status=$?
+    echo "$name: expected Gitleaks exit 0, got exit $status" >&2
+    return 1
+  fi
+}
+
+expect_head_error() {
+  local name="$1" head_sha="$2" output="$proof_root/$1.log"
+  if (cd "$repo" && "$scanner" "$head_sha") > "$output" 2>&1; then
+    echo "$name: expected an invalid candidate boundary to fail closed" >&2
+    return 1
+  fi
+  echo "$name: failed closed as expected"
+}
+
+expect_rev_list_failure_head() {
+  local head_sha="$1" shim_bin="$proof_root/failing-tools-head" output="$proof_root/rev-list-failure-head.log" status
+  mkdir -p "$shim_bin"
+  cat > "$shim_bin/git" <<'EOF'
+#!/bin/sh
+if [ "$1" = rev-list ]; then
+  for arg in "$@"; do
+    [ "$arg" = --merges ] && exit 73
+  done
+fi
+exec "$REAL_GIT" "$@"
+EOF
+  cat > "$shim_bin/gitleaks" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+  chmod +x "$shim_bin/git" "$shim_bin/gitleaks"
+  if (cd "$repo" && REAL_GIT="$(command -v git)" PATH="$shim_bin:$PATH" "$scanner" "$head_sha") > "$output" 2>&1; then
+    echo "candidate merge enumeration failure: scanner unexpectedly succeeded" >&2
+    return 1
+  else
+    status=$?
+  fi
+  [ "$status" -eq 73 ] || { echo "candidate merge enumeration failure: expected exit 73, got $status" >&2; return 1; }
+  echo "candidate merge enumeration failure: propagated as expected"
+}
+
+# The key negative control: a canary that exists only on an unrelated branch
+# is outside the candidate ancestry and must not fail a dispatched run.
+repo="$(new_repo candidate-unrelated-branch)"
+git -C "$repo" switch -qc side
+printf 'api_key=%s\n' "$canary" > "$repo/side.txt"
+git -C "$repo" add side.txt
+git -C "$repo" commit -q -m unrelated-branch-canary
+git -C "$repo" switch -q main
+printf 'main\n' > "$repo/main.txt"
+git -C "$repo" add main.txt
+git -C "$repo" commit -q -m clean-main-commit
+expect_green_head "candidate scan ignores unrelated branch canary" "$(git -C "$repo" rev-parse HEAD)"
+
+# A canary in the root commit, removed by a later clean commit, is still in
+# the candidate ancestry and must go red.
+repo="$proof_root/candidate-root-canary"
+mkdir -p "$repo"
+git -C "$repo" init -q -b main
+git -C "$repo" config commit.gpgsign false
+git -C "$repo" config core.hooksPath /dev/null
+git -C "$repo" config user.name "Gitleaks boundary test"
+git -C "$repo" config user.email "gitleaks-boundary-test@example.invalid"
+printf 'api_key=%s\n' "$canary" > "$repo/root.txt"
+git -C "$repo" add root.txt
+git -C "$repo" commit -q -m root-canary
+git -C "$repo" rm -q root.txt
+printf 'clean\n' > "$repo/clean.txt"
+git -C "$repo" add clean.txt
+git -C "$repo" commit -q -m remove-root-canary
+expect_red_head "candidate scan catches removed root canary" "$(git -C "$repo" rev-parse HEAD)"
+
+# A canary added and removed on a side branch that was merged into the
+# candidate is in the ancestry and must go red.
+repo="$(new_repo candidate-merged-side-branch)"
+git -C "$repo" switch -qc side
+printf 'api_key=%s\n' "$canary" > "$repo/side.txt"
+git -C "$repo" add side.txt
+git -C "$repo" commit -q -m add-side-canary
+git -C "$repo" rm -q side.txt
+git -C "$repo" commit -q -m remove-side-canary
+git -C "$repo" switch -q main
+git -C "$repo" merge -q --no-ff --no-edit side
+expect_red_head "candidate scan catches merged side-branch canary" "$(git -C "$repo" rev-parse HEAD)"
+
+# A canary that only ever existed in a merge resolution deep in the ancestry
+# must go red through the per-merge first-parent diff.
+repo="$(new_repo candidate-merge-resolution)"
+git -C "$repo" switch -qc topic
+printf 'topic\n' > "$repo/baseline.txt"
+git -C "$repo" add baseline.txt
+git -C "$repo" commit -q -m topic-change
+git -C "$repo" switch -q main
+printf 'main\n' > "$repo/baseline.txt"
+git -C "$repo" add baseline.txt
+git -C "$repo" commit -q -m base-change
+if git -C "$repo" merge --no-commit topic >/dev/null 2>&1; then
+  echo "candidate merge-resolution fixture unexpectedly merged without conflict" >&2
+  exit 1
+fi
+printf '+api_key=%s\n' "$canary" > "$repo/baseline.txt"
+git -C "$repo" add baseline.txt
+git -C "$repo" commit -q -m merge-resolution
+printf 'clean after merge\n' > "$repo/baseline.txt"
+git -C "$repo" add baseline.txt
+git -C "$repo" commit -q -m remove-merge-canary
+expect_red_head "candidate scan catches deep merge-resolution canary" "$(git -C "$repo" rev-parse HEAD)"
+expect_rev_list_failure_head "$(git -C "$repo" rev-parse HEAD)"
+
+# The reviewed fixture in its reviewed file stays green in candidate mode.
+repo="$(new_repo candidate-reviewed-fixture)"
+mkdir -p "$repo/tests"
+cp "$proof_root/reviewed-fixture-line" "$repo/tests/routing.test.ts"
+git -C "$repo" add tests/routing.test.ts
+git -C "$repo" commit -q -m add-reviewed-fixture
+expect_green_head "candidate scan allows reviewed fixture" "$(git -C "$repo" rev-parse HEAD)"
+
+# The candidate argument must be exactly the checkout HEAD and a real commit.
+repo="$(new_repo candidate-head-mismatch)"
+candidate_base="$(git -C "$repo" rev-parse HEAD)"
+printf 'later\n' > "$repo/later.txt"
+git -C "$repo" add later.txt
+git -C "$repo" commit -q -m later-commit
+expect_head_error "candidate scan rejects non-HEAD candidate" "$candidate_base"
+expect_head_error "candidate scan rejects zero candidate" "0000000000000000000000000000000000000000"
+expect_head_error "candidate scan rejects malformed candidate" "not-a-sha"
