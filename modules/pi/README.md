@@ -19,7 +19,9 @@ routing policy.
   whole mutable object at call sites.
 - `commands/host-ops.ts` - shared command host operations: output helpers,
   widget clearing and mode-status sync. Not a state owner and not a presentation
-  module: panels and views stay in `ui/`, pure text formatters in `ui/format.ts`.
+  module: panels and views stay in `ui/`, pure text formatters in `ui/format.ts`,
+  and the shared report shape (header, rows, footer, placeholder) in
+  `ui/report-format.ts`.
 - `commands/session.ts` - session mode handlers (`on`/`off`/`pin`/`unpin`):
   manual-control attribution, virtual-model hand-off, mode persistence and the
   matching status/widget effects.
