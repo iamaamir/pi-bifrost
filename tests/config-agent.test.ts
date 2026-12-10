@@ -3978,6 +3978,7 @@ describe("stale proposals and preview fidelity", () => {
       { label: "over count", rules: Array.from({ length: 257 }, () => general), message: "limit is 256", preview: undefined },
       { label: "over pattern", rules: [{ ...general, pattern: "a".repeat(4097) }], message: "Rule 1: Pattern exceeds 4096", preview: undefined },
       { label: "over target", rules: [{ ...general, model: "a".repeat(513) }], message: "Rule 1: Target exceeds 512", preview: undefined },
+      { label: "invalid target", rules: [{ ...general, model: "" }, general], message: "Invalid target", preview: "beta/code" },
       { label: "missing verifier", rules: [general], message: "Rule verifier could not start", preview: "alpha/strong", missing: true },
       { label: "repaired", rules: [general], message: undefined, preview: "beta/code" },
     ];

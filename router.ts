@@ -650,8 +650,7 @@ function checkSnapshot(snapshot: RouterSnapshot): DimoutPolicy | undefined {
   } catch {
     throw new Error("Invalid router config snapshot.");
   }
-  if (configIssues.some((issue) => issue.severity === "error")
-    || snapshot.config.rules?.some((rule) => typeof rule.model !== "string" || rule.model.trim().length === 0)) {
+  if (configIssues.some((issue) => issue.severity === "error")) {
     throw new Error("Invalid router config snapshot.");
   }
   if (snapshot.affinity !== undefined && snapshot.config.affinity?.mode !== "observe" && snapshot.config.affinity?.mode !== "retain-within-tier") {
@@ -770,5 +769,8 @@ export function createRouterWithRuleCompiler(
 
 /** Resolve-only SDK. Callers own regex execution safety. */
 export function createRouter(snapshot: RouterSnapshot, options: RouterOptions = {}): Router {
-  return createRouterWithRuleCompiler(snapshot, options, (rules) => rules.map(compileRule));
+  return createRouterWithRuleCompiler(snapshot, options, (rules) => {
+    try { return rules.map(compileRule); }
+    catch { throw new Error("Invalid router config snapshot."); }
+  });
 }
