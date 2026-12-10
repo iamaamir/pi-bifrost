@@ -1,0 +1,58 @@
+name: Issue 536 shutdown stage investigation
+
+on:
+  push:
+    branches: [investigation/536-shutdown-stages]
+
+permissions:
+  contents: read
+
+jobs:
+  paired-repeats:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: pr527
+            a: 582a5d8aa40c3bd8e18c40e78d798d823ccb7cd8
+            b: 4597fe10a6af70b93d0e8f718a3aff304d32501d
+          - label: main
+            a: 866511c67c8d0b658322404c74d689014fa0ccb6
+            b: ca8239741bd8acf68c2d848a1a76b7d825b6cc89
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.a }}
+          path: a
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.b }}
+          path: b
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.14.0
+      - run: npm ci
+        working-directory: a
+      - run: npm ci
+        working-directory: b
+      - name: Execute alternating paired experiments
+        env:
+          REV_A: ${{ matrix.a }}
+          REV_B: ${{ matrix.b }}
+        run: bash "$GITHUB_WORKSPACE/harness/investigations/536/run-stages.sh"
+      - name: Retain samples and diagnostic patches
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: issue536-stages-${{ matrix.label }}-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/536-stage-evidence
+          if-no-files-found: error
+          retention-days: 14
