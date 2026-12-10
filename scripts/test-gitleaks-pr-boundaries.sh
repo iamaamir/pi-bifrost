@@ -291,6 +291,33 @@ expect_head_error() {
   echo "$name: failed closed as expected"
 }
 
+expect_shallow_probe_failure_head() {
+  local head_sha="$1" shim_bin="$proof_root/failing-shallow-probe" output="$proof_root/shallow-probe-failure.log" marker="$proof_root/scanner-invoked-probe-failure" status
+  mkdir -p "$shim_bin"
+  cat > "$shim_bin/git" <<'EOF'
+#!/bin/sh
+if [ "$1" = rev-parse ] && [ "$2" = --is-shallow-repository ]; then
+  exit 73
+fi
+exec "$REAL_GIT" "$@"
+EOF
+  cat > "$shim_bin/gitleaks" <<'EOF'
+#!/bin/sh
+touch "$GITLEAKS_MARKER"
+exit 0
+EOF
+  chmod +x "$shim_bin/git" "$shim_bin/gitleaks"
+  if (cd "$repo" && REAL_GIT="$(command -v git)" GITLEAKS_MARKER="$marker" PATH="$shim_bin:$PATH" "$scanner" "$head_sha") > "$output" 2>&1; then
+    echo "shallow probe failure: scanner unexpectedly succeeded" >&2
+    return 1
+  else
+    status=$?
+  fi
+  [ "$status" -eq 73 ] || { echo "shallow probe failure: expected exit 73, got $status" >&2; return 1; }
+  [ ! -e "$marker" ] || { echo "shallow probe failure: scanner ran despite the failed probe" >&2; return 1; }
+  echo "shallow probe failure: propagated before scanning as expected"
+}
+
 expect_rev_list_failure_head() {
   local head_sha="$1" shim_bin="$proof_root/failing-tools-head" output="$proof_root/rev-list-failure-head.log" status
   mkdir -p "$shim_bin"
@@ -416,3 +443,8 @@ git clone -q --depth 1 --branch main "file://$proof_root/candidate-shallow-sourc
 [ "$(git -C "$repo" rev-parse --is-shallow-repository)" = "true" ]
 [ "$(git -C "$repo" rev-parse HEAD)" = "$shallow_head" ]
 expect_head_error "candidate scan rejects shallow checkout" "$shallow_head"
+
+# If the shallow probe itself fails, the candidate scan must fail closed
+# before invoking the scanner at all (REV550-01).
+repo="$(new_repo candidate-shallow-probe-failure)"
+expect_shallow_probe_failure_head "$(git -C "$repo" rev-parse HEAD)"
