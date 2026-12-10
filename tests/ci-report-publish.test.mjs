@@ -192,8 +192,7 @@ test("publisher marks failed refresh history stale despite valid head and retain
   const value = fixture({ conclusion: "failure", attempt: 2 });
   const row = { at: "2026-10-12T10:03:00Z", revision: headSha, runId: "9001", attempt: "2",
     dirty: false, coverageKind: "statement", threshold: 30, functions: 5, flagged: 1, percentFlagged: 20, max: 30 };
-  value.report.crapHistory = [row];
-  value.report.crapRefresh = { sha: headSha, runId: "9001", attempt: "2" };
+  value.report.crapHistorical = [row];
   value.api.listJobs = async () => [{ name: "crap-trend", conclusion: "failure" }];
   const result = await publishWorkflowRun({ ...value, serverUrl: "https://github.com", reportData: value.report });
   assert.equal(result.status, "published");

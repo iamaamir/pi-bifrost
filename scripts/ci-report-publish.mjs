@@ -116,7 +116,8 @@ async function reportProvenance(api, repository, run, action, reportData) {
     attemptEndedAt: timing?.updated_at,
     crapResult: action === "completed"
       ? await resolveCrapResult(api, repository, run, reportData) : "unverified",
-    crapHistory: Array.isArray(reportData?.crapHistory) ? reportData.crapHistory : undefined,
+    crapHistory: Array.isArray(reportData?.crapHistory) ? reportData.crapHistory
+      : Array.isArray(reportData?.crapHistorical) ? reportData.crapHistorical : undefined,
   };
 }
 

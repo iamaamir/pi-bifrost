@@ -17,8 +17,13 @@ export function attachCrapHistory(reportPath, historyPath, result, sha, runId, a
   if (!inputs) return false;
   const { data, records } = inputs;
   if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(records) || records.length > 100) return false;
-  data.crapHistory = records;
-  if (freshCrapRecord(records, { sha, runId, attempt, result })) data.crapRefresh = { sha, runId, attempt };
+  if (freshCrapRecord(records, { sha, runId, attempt, result })) {
+    data.crapHistory = records;
+    data.crapRefresh = { sha, runId, attempt };
+  } else {
+    // Old default-branch publishers read crapHistory as current; keep stale rows separate.
+    data.crapHistorical = records;
+  }
   writeFileSync(reportPath, JSON.stringify(data));
   return true;
 }

@@ -25,7 +25,8 @@ test("candidate attachment marks only a fresh successful same-attempt record", (
       assert.equal(attachCrapHistory(report, history, result, sha, "9001", "2"), true);
       const data = JSON.parse(readFileSync(report, "utf8"));
       assert.equal("crapRefresh" in data, expected);
-      assert.deepEqual(data.crapHistory, [row]);
+      assert.deepEqual(expected ? data.crapHistory : data.crapHistorical, [row]);
+      assert.equal("crapHistory" in data, expected, "old trusted publishers must not label stale rows current");
     }
     writeFileSync(history, "not json\n");
     assert.equal(attachCrapHistory(report, history, "success", sha, "9001", "2"), false);
