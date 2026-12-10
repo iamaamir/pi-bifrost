@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ProbeResult } from "../../../probe.ts";
 import type { PreviewTierDisplay } from "../../../ui/preview-report.ts";
+import { REPORT_NONE, reportFooter, reportHeader, reportIndented, reportRow, reportRows } from "../../../ui/report-format.ts";
 import { log as logNotice } from "../../../ui/notice.ts";
 import { setBifrostStatus } from "../../../ux-status.ts";
 import type { BifrostState } from "../state.ts";
@@ -28,9 +29,6 @@ export type BenchmarkTierDisplay = (
   tier: string,
 ) => PreviewTierDisplay;
 
-/** Placeholder for a tier that did not resolve; mirrors the text views. */
-const PREVIEW_NONE = "none";
-
 /**
  * Same precondition as `parsePreviewArgs`: `args` carries the `benchmark`
  * subcommand word, which `BENCHMARK_SUB.length` characters are removed before
@@ -53,26 +51,31 @@ export function renderProbeResults(
   const skipped = results.filter((r) => r.status === "skipped");
 
   const lines = [
-    `--- probe results (${results.length} models) ---`,
-    `  ok:      ${ok.length}`,
-    `  error:   ${errs.length}`,
-    `  timeout: ${timeouts.length}`,
-    `  skipped: ${skipped.length}`,
+    reportHeader(`probe results (${results.length} models)`),
+    ...reportRows(
+      [
+        ["  ok", String(ok.length)],
+        ["  error", String(errs.length)],
+        ["  timeout", String(timeouts.length)],
+        ["  skipped", String(skipped.length)],
+      ],
+      { align: true },
+    ),
     "",
   ];
 
   if (errs.length > 0) {
     lines.push("errors:");
     for (const e of errs.slice(0, 10)) {
-      lines.push(`  ${e.provider}/${e.model} — error`);
+      lines.push(reportIndented(`${e.provider}/${e.model} — error`));
     }
-    if (errs.length > 10) lines.push(`  ... and ${errs.length - 10} more`);
+    if (errs.length > 10) lines.push(reportIndented(`... and ${errs.length - 10} more`));
   }
 
   if (timeouts.length > 0) {
     lines.push("timeouts:");
     for (const t of timeouts) {
-      lines.push(`  ${t.provider}/${t.model}`);
+      lines.push(reportIndented(`${t.provider}/${t.model}`));
     }
   }
 
@@ -114,16 +117,16 @@ function renderProbeNotice(
 }
 
 function tierLines(tierName: string, display: PreviewTierDisplay): string[] {
-  const lines = [`  ${tierName} (${display.strategy} → ${display.selectedTier ?? PREVIEW_NONE}):`];
-  if (display.fallbackReason) lines.push(`    fallback: ${display.fallbackReason}`);
-  lines.push(...display.requestedCandidateLines.map((line) => `    ${line}`));
+  const lines = [reportIndented(`${tierName} (${display.strategy} → ${display.selectedTier ?? REPORT_NONE}):`)];
+  if (display.fallbackReason) lines.push(reportIndented(`fallback: ${display.fallbackReason}`, 2));
+  lines.push(...display.requestedCandidateLines.map((line) => reportIndented(line, 2)));
   if (
     display.fallbackCandidateLines.length > 0 &&
     display.defaultTier &&
     display.defaultTier !== tierName
   ) {
-    lines.push(`    fallback candidates (${display.defaultTier}):`);
-    lines.push(...display.fallbackCandidateLines.map((line) => `    ${line}`));
+    lines.push(reportIndented(`fallback candidates (${display.defaultTier}):`, 2));
+    lines.push(...display.fallbackCandidateLines.map((line) => reportIndented(line, 2)));
   }
   return lines;
 }
@@ -156,15 +159,15 @@ export async function handleBenchmark(
   const source = classification.kind === "classified" ? classification.source : "fallback";
 
   const lines = [
-    "--- benchmark ---",
-    `prompt: ${prompt}`,
-    `tier: ${tier ?? "none"}`,
-    `source: ${source}`,
+    reportHeader("benchmark"),
+    reportRow("prompt", prompt),
+    reportRow("tier", tier ?? REPORT_NONE),
+    reportRow("source", source),
     "per-tier selection:",
   ];
 
   for (const tierName of categories) lines.push(...tierLines(tierName, resolveTierDisplay(tierName)));
 
-  lines.push("-----------------");
+  lines.push(reportFooter());
   await uiResult(ctx, "Bifrost benchmark", lines);
 }

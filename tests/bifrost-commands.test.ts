@@ -4661,6 +4661,10 @@ describe("route dispatch", () => {
     assert.ok(calls.some((c) => c.kind === "notify" && String(c.value).startsWith("info:Probing 1 model(s)")));
     const lines = calls.filter((c) => c.kind === "widget").flatMap((c) => c.lines ?? []);
     assert.ok(lines.includes("--- probe results (1 models) ---"));
+    assert.ok(lines.includes("  ok:      0"), "aligned ok row");
+    assert.ok(lines.includes("  error:   0"), "aligned error row");
+    assert.ok(lines.includes("  timeout: 0"), "aligned timeout row");
+    assert.ok(lines.includes("  skipped: 1"), "aligned skipped row");
     assert.ok(lines.includes("Current probe results could not be saved."));
   });
 
@@ -4831,6 +4835,7 @@ describe("route dispatch", () => {
     assert.match(quickBlock[0]!, /^  quick \(first → quick\):$/u);
     assert.ok(quickBlock.some((line) => line.trimStart().startsWith("=> fixture/model")), "quick resolves its own model");
     assert.equal(quickBlock.some((line) => line.includes("fallback candidates")), false, "quick resolves without a fallback");
+    assert.ok(quickBlock.includes("-----------------"), "benchmark footer keeps its width");
 
     assert.ok(calls.some((c) => c.kind === "status" && String(c.value).includes("benchmarking prompt")));
   });
