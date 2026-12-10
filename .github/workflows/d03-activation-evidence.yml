@@ -1,0 +1,51 @@
+name: D03 activation and physical cache qualification
+on:
+  push:
+    branches: [evidence/549-activation-d52aa54]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d52aa54fee035cc1dc4d5e13552aaf6ca7bcfb8d
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.14.0
+          cache: npm
+      - run: npm ci
+      - name: Record and execute exact native boundary tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/d03-activation"
+          mkdir -p "$evidence"
+          test "$(git rev-parse HEAD)" = 'd52aa54fee035cc1dc4d5e13552aaf6ca7bcfb8d'
+          test -z "$(git status --porcelain)"
+          {
+            git rev-parse HEAD HEAD^{tree}
+            node --version
+            npm ls @earendil-works/pi-coding-agent @earendil-works/pi-ai --depth=0
+            sha256sum package-lock.json tests/fixtures/native-typesafe-activation-child.mjs tests/integration/native-classifier.test.mjs
+          } > "$evidence/revision.txt"
+          node --test --experimental-strip-types --test-reporter=spec --test-name-pattern='qualifies alternate native activation rejections and physical cache persistence' tests/integration/native-classifier.test.mjs 2>&1 | tee "$evidence/native.log"
+          test -z "$(git status --porcelain)"
+      - name: Check revision-bound PR claims
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          npm run check:pr-evidence -- 549 2>&1 | tee "$RUNNER_TEMP/d03-activation/pr-evidence.txt"
+      - name: Retain actual evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: d03-activation-d52aa54fee035cc1dc4d5e13552aaf6ca7bcfb8d
+          path: ${{ runner.temp }}/d03-activation/
+          if-no-files-found: error
