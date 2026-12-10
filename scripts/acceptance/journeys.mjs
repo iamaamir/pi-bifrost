@@ -587,7 +587,7 @@ export function journeyWorkers(sourceEnv = process.env) {
 
 export async function runJourneys({ root, artifactDir, options = {}, runTest = runAcceptanceTest }) {
   const workers = Math.min(journeyWorkers(), journeys.length);
-  const cases = new Array(journeys.length);
+  const cases = Array.from({ length: journeys.length });
   let next = 0;
   // Set once the run must stop admitting work: a received interrupt or an
   // interrupted child. Rows already in flight still report their own result.

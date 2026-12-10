@@ -201,7 +201,7 @@ export interface BenchmarkOptions {
 }
 
 async function boundedMap<T, R>(items: readonly T[], concurrency: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
-  const output = new Array<R>(items.length);
+  const output: R[] = Array.from({ length: items.length });
   let next = 0;
   async function worker(): Promise<void> {
     while (true) {

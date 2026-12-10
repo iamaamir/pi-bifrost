@@ -78,7 +78,7 @@ export function resolveTimeoutTolerance(raw) {
  */
 export function projectWallClock(legCosts, slots = MATRIX.maxParallel) {
   if (legCosts.length === 0) return 0;
-  const lanes = new Array(Math.max(1, Math.min(slots, legCosts.length))).fill(0);
+  const lanes = Array.from({ length: Math.max(1, Math.min(slots, legCosts.length)) }, () => 0);
   for (const cost of legCosts) {
     let lane = 0;
     for (let index = 1; index < lanes.length; index += 1) if (lanes[index] < lanes[lane]) lane = index;

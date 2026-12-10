@@ -140,7 +140,7 @@ class Reference {
    * the scope, exactly as the production prune does before any reuse.
    */
   private prune(now: number): void {
-    for (const [id, d] of [...this.dispatches]) {
+    for (const [id, d] of this.dispatches) {
       if (d.proofUntil < now) {
         const scope = this.scopes.get(d.scopeKey);
         if (scope && d.lease && scope.lease
@@ -154,7 +154,7 @@ class Reference {
         this.dispatches.delete(id);
       }
     }
-    for (const [id, o] of [...this.outcomes]) if (o.expiresAt < now) this.outcomes.delete(id);
+    for (const [id, o] of this.outcomes) if (o.expiresAt < now) this.outcomes.delete(id);
   }
 
   private liveLease(d: RefDispatch, now: number): boolean {
