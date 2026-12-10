@@ -1,13 +1,10 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { rmSync, writeFileSync } from "node:fs";
-import { MAX_CONFIG_SOURCE_BYTES } from "../../config.ts";
-import childProcess from "node:child_process";
-import { syncBuiltinESMExports } from "node:module";
-import { performance } from "node:perf_hooks";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { assertCredentialsAbsent, startFauxHarness } from "./faux-harness.mjs";
+import { measureReloadMatrix } from "./native-rule-reload-matrix.mjs";
 
 const scratch = process.env.BIFROST_NATIVE_FAUX_SCRATCH;
 assert.ok(scratch);
@@ -93,85 +90,4 @@ async function assertReload(harness, faux) {
   await harness.session.prompt("native reload marker");
   assert.equal(harness.session.getLastAssistantText(), "reloaded response");
   assert.deepEqual(harness.invocations, ["faux/physical-capable", "faux/physical-fast"], "reload dispatch must use the same admitted rule as preview");
-}
-
-// Observe actual verifier subprocess calls without substituting the verifier.
-async function measureReloadMatrix(harness, faux) {
-  const original = childProcess.spawnSync;
-  let count = 0;
-  childProcess.spawnSync = (...args) => {
-    if (String(args[1]?.[1]).includes("const { patterns, canaries, budget }")) count++;
-    return original(...args);
-  };
-  syncBuiltinESMExports();
-  try { await assertReloadMatrix(harness, faux, () => count); }
-  finally {
-    childProcess.spawnSync = original;
-    syncBuiltinESMExports();
-  }
-}
-
-async function assertReloadMatrix(harness, faux, verifierCalls) {
-  const high = join(harness.paths.cwd, ".pi", "bifrost-routes.json");
-  const low = join(harness.paths.cwd, "bifrost-routes.json");
-  const rule = (pattern, model) => ({ pattern, model });
-  const general = rule("matrix", "general");
-  const quick = rule("matrix", "quick");
-  writeFileSync(low, JSON.stringify([general]));
-  const cases = [
-    { label: "override", rules: [quick, general], tier: "quick", source: "regex" },
-    { label: "changed order", rules: [general, quick], tier: "general", source: "regex" },
-    { label: "changed target", rules: [quick], tier: "quick", source: "regex" },
-    { label: "changed pattern", rules: [rule("not present", "quick"), general], tier: "general", source: "regex" },
-    { label: "unchanged", tier: "general", source: "regex" },
-    { label: "empty", rules: [], tier: "quick", source: "fallback" },
-    { label: "malformed", bytes: "{", tier: "quick", source: "fallback" },
-    { label: "file below bound", bytes: JSON.stringify([general]).padEnd(MAX_CONFIG_SOURCE_BYTES - 1, " "), tier: "general", source: "regex" },
-    { label: "file at bound", bytes: JSON.stringify([general]).padEnd(MAX_CONFIG_SOURCE_BYTES, " "), tier: "general", source: "regex" },
-    { label: "file above bound", bytes: JSON.stringify([general]).padEnd(MAX_CONFIG_SOURCE_BYTES + 1, " "), tier: "quick", source: "fallback" },
-    { label: "policy below bound", rules: Array.from({ length: 255 }, (_, index) => rule(`matrix|never-${index}`, "general")), tier: "general", source: "regex" },
-    { label: "policy at bound", rules: Array.from({ length: 256 }, (_, index) => rule(`matrix|never-${index}`, "general")), tier: "general", source: "regex" },
-    { label: "policy above bound", rules: Array.from({ length: 257 }, () => general), tier: "quick", source: "fallback" },
-    { label: "removed override", remove: true, tier: "general", source: "regex" },
-  ];
-  for (const [index, entry] of cases.entries()) {
-    installCase(high, entry);
-    await assertMatrixRoute(harness, faux, entry, index, verifierCalls);
-  }
-}
-
-function installCase(path, entry) {
-  if (entry.remove) rmSync(path);
-  else if (entry.bytes !== undefined) writeFileSync(path, entry.bytes);
-  else if (entry.rules !== undefined) writeFileSync(path, JSON.stringify(entry.rules));
-}
-
-async function assertMatrixRoute(harness, faux, entry, index, verifierCalls) {
-  const before = harness.invocations.length;
-  const prompt = `matrix sample ${index}`;
-  const initial = verifierCalls();
-  const started = performance.now();
-  await harness.session.prompt("/bifrost reload");
-  const reloadMs = performance.now() - started;
-  const prepared = verifierCalls();
-  const lines = [];
-  const originalError = console.error;
-  console.error = (...args) => { lines.push(args.join(" ")); };
-  try { await harness.session.prompt(`/bifrost preview --json ${prompt}`); }
-  finally { console.error = originalError; }
-  const reportLine = lines.find(line => line.startsWith("[bifrost-json] "));
-  assert.ok(reportLine, entry.label);
-  const report = JSON.parse(reportLine.slice("[bifrost-json] ".length));
-  assert.equal(report.tier, entry.tier, entry.label);
-  assert.equal(report.source, entry.source, entry.label);
-  assert.equal(harness.invocations.length, before, "preview must not dispatch");
-  faux.setResponses([(_context, _options, _state, model) => {
-    harness.invocations.push(`${model.provider}/${model.id}`);
-    return fauxAssistantMessage(fauxText("matrix response"));
-  }]);
-  await harness.session.prompt(prompt);
-  const expected = entry.tier === "quick" ? "faux/physical-fast" : "faux/physical-capable";
-  assert.deepEqual(harness.invocations.slice(before), [expected], entry.label);
-  assert.equal(verifierCalls(), prepared, "warm preview and dispatch must not invoke the verifier");
-  console.log(JSON.stringify({ case: entry.label, tier: report.tier, source: report.source, dispatch: expected, reloadMs, reloadVerifierCalls: prepared - initial, warmVerifierCalls: verifierCalls() - prepared, heapUsed: process.memoryUsage().heapUsed }));
 }
