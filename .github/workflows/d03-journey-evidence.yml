@@ -1,0 +1,44 @@
+name: D03 native journey evidence (PR 549)
+on:
+  push:
+    branches: [evidence/549-journey-a881e74]
+permissions:
+  contents: read
+jobs:
+  native-journey:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a881e74b219b9cee48ebc2cd224c36c60b3adef0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.14.0
+          cache: npm
+      - run: npm ci
+      - name: Run the new native journey and fault controls only
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/d03-journey"
+          mkdir -p "$evidence"
+          test "$(git rev-parse HEAD)" = 'a881e74b219b9cee48ebc2cd224c36c60b3adef0'
+          test -z "$(git status --porcelain)"
+          {
+            git rev-parse HEAD HEAD^{tree}
+            node --version
+            npm ls @earendil-works/pi-coding-agent @earendil-works/pi-ai --depth=0
+            sha256sum package-lock.json tests/fixtures/native-typesafe-journey-child.mjs tests/integration/native-classifier.test.mjs
+          } > "$evidence/environment.txt"
+          node --test --experimental-strip-types --test-reporter=spec --test-name-pattern='qualifies the complete native contextual user journey' tests/integration/native-classifier.test.mjs 2>&1 | tee "$evidence/raw.log"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD > "$evidence/end-head.txt"
+      - name: Retain raw journey evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: d03-journey-a881e74b219b9cee48ebc2cd224c36c60b3adef0
+          path: ${{ runner.temp }}/d03-journey/
+          if-no-files-found: error
