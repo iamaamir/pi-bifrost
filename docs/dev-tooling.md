@@ -422,8 +422,11 @@ rejects a `pi` executable or any installed Pi-family package, including a nested
 copy, that does not match. The verification preflight in
 `scripts/verify-release.mjs` runs that check before any gate starts, so a mixed
 or drifted installation is an environment failure rather than a behavioral
-verdict. The check validates Pi-family coherence, not the reproducibility of
-every unrelated transitive package.
+verdict. The same module is also a standalone CLI: `npm query '*' --json | node
+scripts/check-pi-version.mjs` validates the declarations and the installed
+inventory, while the release preflight additionally requires the `pi`
+executable to report the pin. The check validates Pi-family coherence, not the
+reproducibility of every unrelated transitive package.
 
 ### Pi host upgrade
 

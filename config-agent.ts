@@ -98,7 +98,7 @@ export interface ConfigAgentProviderAuth {
   readonly reason?: string;
 }
 
-/** The registry surface auth resolution needs; both members are optional on older hosts. */
+/** The registry surface auth resolution needs; optional so a partial context degrades to `unknown`. */
 export interface ConfigAgentAuthRegistry {
   getProviderAuthStatus?(provider: string): { configured: boolean; source?: string };
   getProviderAuth?(provider: string): Promise<unknown>;

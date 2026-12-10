@@ -150,7 +150,7 @@ only to automatically classified named tiers after hard eligibility and billing.
 The [complete example](../../../examples/economic-dimout.json) contains fictional
 models and stale fixture facts; do not use them as live data.
 
-Supported stock Pi 1.4.0 SSE foreground turns may passively report the default
+Supported stock Pi `1.9.0` SSE foreground turns may passively report the default
 Codex allowance for an explicitly configured `openai-codex` provider scope.
 The executing host must share the qualified native registry and dependency
 installation with the extension. Uncertain host identity or unavailable native
