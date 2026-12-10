@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   AFFINITY_MODE_NAMES,
+  affinityModeIsOff,
   affinityObservationEnabled,
   affinityRetentionEnabled,
   canonicalAffinityMode,
@@ -37,6 +38,12 @@ describe("affinity mode contract", () => {
     );
     assert.equal(affinityObservationEnabled(undefined), false);
     assert.equal(affinityRetentionEnabled(undefined), false);
+  });
+
+  it("treats only the off spelling as disabled for evidence projection", () => {
+    assert.equal(affinityModeIsOff("off"), true);
+    for (const mode of AFFINITY_MODE_NAMES.filter((name) => name !== "off")) assert.equal(affinityModeIsOff(mode), false);
+    assert.equal(affinityModeIsOff("invalid" as never), false, "an out-of-contract value stays unknown, not disabled");
   });
 
   it("projects an explicit mode unchanged on every surface", () => {

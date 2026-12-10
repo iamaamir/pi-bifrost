@@ -65,6 +65,11 @@ export function affinityObservationEnabled(mode: AffinityMode | undefined): bool
   return behavior(mode).observes;
 }
 
+/** Exact off check for evidence projection; an out-of-contract value is not off. */
+export function affinityModeIsOff(mode: AffinityMode): boolean {
+  return mode === "off";
+}
+
 /** Whether this mode may retain an eligible anchor instead of the strategy winner. */
 export function affinityRetentionEnabled(mode: AffinityMode | undefined): boolean {
   return behavior(mode).retains;

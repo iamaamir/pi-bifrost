@@ -2,8 +2,8 @@
   "targets": [
     {
       "file": "mode.ts",
-      "mutants": 48,
-      "secondsPerMutant": 0.055,
+      "mutants": 53,
+      "secondsPerMutant": 0.057,
       "timeoutFactor": 2,
       "timeoutMS": 20000
     },
