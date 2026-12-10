@@ -93,7 +93,7 @@ function classifierFallback(
   backend: ClassifierBackend,
   modelId: string,
 ): "prompt" | "regex" {
-  if (configured !== undefined) return configured;
+  if (configured !== undefined && configured !== null) return configured;
   if (backend === CLASSIFIER_BACKEND_IDS.typesafe) return "prompt";
   if (modelId === "none") return "regex";
   return "prompt";
