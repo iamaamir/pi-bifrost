@@ -30,6 +30,8 @@ async function assertReloadMatrix(harness, faux, verifierCalls) {
   const general = rule("matrix", "general");
   const quick = rule("matrix", "quick");
   writeFileSync(low, JSON.stringify([general]));
+  const stalledVerifier = high + ".stalled-verifier";
+  writeFileSync(stalledVerifier, '#!/bin/sh\ncat >/dev/null\nexec sleep 30\n', { mode: 0o755 });
   const cases = [
     { label: "override", rules: [quick, general], tier: "quick", source: "regex" },
     { label: "changed order", rules: [general, quick], tier: "general", source: "regex" },
@@ -37,7 +39,7 @@ async function assertReloadMatrix(harness, faux, verifierCalls) {
     { label: "changed pattern", rules: [rule("not present", "quick"), general], tier: "general", source: "regex" },
     { label: "unchanged", tier: "general", source: "regex" },
     { label: "empty", rules: [], tier: "quick", source: "fallback" },
-    { label: "malformed", bytes: "{", tier: "quick", source: "fallback", warning: /is unreadable or invalid JSON/ },
+    { label: "malformed", bytes: "{", tier: "quick", source: "fallback", warning: /contains invalid JSON/ },
     { label: "file below bound", bytes: JSON.stringify([general]).padEnd(MAX_CONFIG_SOURCE_BYTES - 1, " "), tier: "general", source: "regex" },
     { label: "file at bound", bytes: JSON.stringify([general]).padEnd(MAX_CONFIG_SOURCE_BYTES, " "), tier: "general", source: "regex" },
     { label: "file above bound", bytes: JSON.stringify([general]).padEnd(MAX_CONFIG_SOURCE_BYTES + 1, " "), tier: "quick", source: "fallback", warning: /exceeds 10,000,000 bytes/ },
@@ -48,13 +50,14 @@ async function assertReloadMatrix(harness, faux, verifierCalls) {
     { label: "target above bound", rules: [rule("matrix", "a".repeat(513))], tier: "quick", source: "fallback", warning: /Rule 1: Target exceeds 512/ },
     { label: "invalid target", rules: [rule("matrix", ""), general], tier: "general", source: "regex", warning: /Invalid target/ },
     { label: "maximum unsafe rules", rules: Array.from({ length: 256 }, (_, i) => rule(`^(a+)+$|never-${i}`, "general")), tier: "quick", source: "fallback", warning: /256 rule\(s\) skipped: Unsafe regex/ },
-    { label: "missing verifier", rules: [general], tier: "quick", source: "fallback", missingVerifier: true, warning: /Rule verifier could not start/ },
+    { label: "missing verifier", rules: [general], tier: "quick", source: "fallback", verifier: high + ".missing-executable", warning: /Rule verifier could not start/ },
+    { label: "budget exhausted", rules: Array.from({ length: 256 }, (_, i) => rule(`matrix|never-${i}`, "general")), tier: "quick", source: "fallback", verifier: stalledVerifier, warning: [/Rule verification timed out/, /10-second budget/] },
     { label: "recovered verifier", rules: [general], tier: "general", source: "regex" },
     { label: "removed override", remove: true, tier: "general", source: "regex" },
   ];
   for (const [index, entry] of cases.entries()) {
     installCase(high, entry);
-    await withVerifierCase(high, entry, () => assertMatrixRoute(harness, faux, entry, index, verifierCalls));
+    await withVerifierCase(entry, () => assertMatrixRoute(harness, faux, entry, index, verifierCalls));
   }
 }
 
@@ -64,9 +67,9 @@ function installCase(path, entry) {
   else if (entry.rules !== undefined) writeFileSync(path, JSON.stringify(entry.rules));
 }
 
-async function withVerifierCase(path, entry, run) {
+async function withVerifierCase(entry, run) {
   const previous = process.env.BIFROST_PROBE_NODE;
-  if (entry.missingVerifier) process.env.BIFROST_PROBE_NODE = path + ".missing-executable";
+  if (entry.verifier) process.env.BIFROST_PROBE_NODE = entry.verifier;
   try { await run(); }
   finally {
     if (previous === undefined) delete process.env.BIFROST_PROBE_NODE;
@@ -111,10 +114,12 @@ async function assertMatrixRoute(harness, faux, entry, index, verifierCalls) {
 }
 
 function assertAdmissionWarning(entry, warnings) {
-  assert.equal(warnings.length, entry.warning ? 1 : 0, entry.label + ": bounded rule diagnostics");
-  if (!entry.warning) return;
-  assert.match(warnings[0], entry.warning);
-  assert.match(warnings[0], /reload/);
-  assert.match(warnings[0], /All regex rules disabled|Routing uses remaining rules/);
-  assert.ok(warnings[0].length < 400);
+  const expected = [entry.warning].flat().filter(Boolean);
+  assert.equal(warnings.length, expected.length, entry.label + ": bounded rule diagnostics");
+  for (const [i, pattern] of expected.entries()) {
+    assert.match(warnings[i], pattern);
+    assert.match(warnings[i], /reload/);
+    assert.match(warnings[i], /All regex rules disabled|Routing uses remaining rules/);
+    assert.ok(warnings[i].length < 400);
+  }
 }

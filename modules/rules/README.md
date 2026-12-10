@@ -173,6 +173,8 @@ The verifier starts a process for each batch of up to 32 distinct pending patter
 
 On Node, the default verifier is process.execPath. On Bun or Deno it looks up node. BIFROST_PROBE_NODE overrides the choice on every host. A failure to launch the selected executable rejects pending rules; no fallback executable is tried. The child inherits the ambient environment with NODE_OPTIONS cleared. This is not a general-purpose security sandbox.
 
+Admission warnings identify the effective source and the first affected rule where applicable. Shared verifier failures report counts once per cause; no raw patterns or executable paths are included. Fix the reported source or verifier, reload, and preview the route again.
+
 Verdicts exist only for one preparation operation. The active pipeline retains compiled rules, not a global verdict cache. Transient failures can recover on later preparation. Compiled matching never verifies or spawns.
 
 ## Design trade-offs

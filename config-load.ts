@@ -455,15 +455,17 @@ export function loadRulePolicy(cwd: string, config: BifrostConfig, report = logR
 }
 
 function readRouteRules(path: string, source: string, report: (message: string) => void): RouteRule[] {
+  let input: ReturnType<typeof readBoundedConfigText>;
+  try { input = readBoundedConfigText(path); }
+  catch { return rejectRouteFile(source, "cannot be read", report); }
+  if (input.oversized) return rejectRouteFile(source, "exceeds 10,000,000 bytes", report);
+  if (input.text === undefined) return rejectRouteFile(source, "is not valid UTF-8", report);
   try {
-    const input = readBoundedConfigText(path);
-    if (input.oversized) return rejectRouteFile(source, "exceeds 10,000,000 bytes", report);
-    if (input.text === undefined) return rejectRouteFile(source, "is not valid UTF-8", report);
     const rules: unknown = JSON.parse(input.text);
     if (Array.isArray(rules)) return rules;
     return rejectRouteFile(source, "must contain a JSON array", report);
   } catch {
-    return rejectRouteFile(source, "is unreadable or invalid JSON", report);
+    return rejectRouteFile(source, "contains invalid JSON", report);
   }
 }
 

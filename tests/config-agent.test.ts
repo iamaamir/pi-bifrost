@@ -228,6 +228,16 @@ function detailsOf<T>(result: { details: unknown }): T {
   return result.details as T;
 }
 
+function assertRuleAdmissionReport(result: ConfigAgentCheckResult | ConfigAgentPreviewResult, label: string, message?: string): void {
+  const issues = result.issues.filter(issue => issue.code === "rule_admission");
+  assert.equal(issues.length, message ? 1 : 0, label);
+  if (message === undefined) return;
+  assert.ok(issues[0]!.message.includes(".pi/bifrost-routes.json"), label);
+  assert.ok(issues[0]!.message.includes(message), label);
+  assert.ok(reportText(result).includes(message), label);
+  assert.match(issues[0]!.message, /reload/);
+}
+
 function contentOf(result: { content: readonly { type: string; text?: string }[] }): string {
   return result.content.map((part) => part.text ?? "").join("\n");
 }
@@ -3978,16 +3988,8 @@ describe("stale proposals and preview fidelity", () => {
         process.env.BIFROST_PROBE_NODE = entry.missing ? join(harness.cwd, "missing-verifier") : process.execPath;
         const checked = detailsOf<ConfigAgentCheckResult>(await harness.run({ operation: "check", candidate }));
         const preview = detailsOf<ConfigAgentPreviewResult>(await harness.run({ operation: "preview", candidate, prompts: ["matrix"] }));
-        for (const result of [checked, preview]) {
-          const issues = result.issues.filter(issue => issue.code === "rule_admission");
-          assert.equal(issues.length, entry.message ? 1 : 0, entry.label);
-          if (entry.message) {
-            assert.ok(issues[0]!.message.includes(".pi/bifrost-routes.json"), entry.label);
-            assert.ok(issues[0]!.message.includes(entry.message), entry.label);
-            assert.ok(reportText(result).includes(entry.message), entry.label);
-            assert.match(issues[0]!.message, /reload/);
-          }
-        }
+        assertRuleAdmissionReport(checked, entry.label, entry.message);
+        assertRuleAdmissionReport(preview, entry.label, entry.message);
         assert.equal(preview.cases[0]?.selected, entry.preview, entry.label);
         assert.equal(preview.status, entry.preview === undefined ? "blocked" : "ok", entry.label);
       }

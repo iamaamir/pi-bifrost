@@ -1149,7 +1149,9 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
       const closed = await rpc.close();
       assert.equal(closed.code, 0, rpc.stderr);
       assert.equal(closed.violations, "");
-      t.diagnostic(JSON.stringify({ modelsCalled, probes: probeRequests - beforeProbes, check: lastCheckReport, preview: lastPreviewReport, outboundViolations: closed.violations }));
+      const evidence = { modelsCalled, probes: probeRequests - beforeProbes, check: lastCheckReport, preview: lastPreviewReport, outboundViolations: closed.violations };
+      writeEvidence("rule-admission.json", evidence);
+      t.diagnostic(JSON.stringify(evidence));
     } finally {
       const closed = await rpc.close();
       assert.equal(closed.violations, "", "AX527 real-path fault must not attempt outbound network");
