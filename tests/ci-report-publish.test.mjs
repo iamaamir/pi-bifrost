@@ -201,6 +201,17 @@ test("publisher marks failed refresh history stale despite valid head and retain
   assert.match(value.calls.create[0].body, /Workflow attempt duration: 410\.0 s/);
 });
 
+test("producer failure survives unavailable artifact lookup but success remains unverified", async () => {
+  for (const [conclusion, label] of [["failure", "failed"], ["skipped", "skipped"], ["success", "unavailable or unverified"]]) {
+    const value = fixture();
+    value.api.listJobs = async () => [{ name: "crap-trend", conclusion }];
+    value.api.listArtifacts = async () => { throw new Error("unavailable"); };
+    await publishWorkflowRun({ ...value, serverUrl: "https://github.com", reportData: value.report });
+    assert.match(value.calls.create[0].body, new RegExp(`CRAP refresh: ${label}`));
+    assert.doesNotMatch(value.calls.create[0].body, /Current successful measurement/);
+  }
+});
+
 test("publisher accepts fresh CRAP only with unique same-attempt producer and artifact", async () => {
   const value = fixture({ attempt: 2 });
   const row = { at: "2026-10-12T10:03:00Z", revision: headSha, runId: "9001", attempt: "2",

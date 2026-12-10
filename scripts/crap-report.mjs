@@ -329,7 +329,8 @@ export function collectFunctions(sourceText, fileName = "source.ts") {
         endLine: end.line + 1,
         start: { line: start.line + 1, column: start.character },
         end: { line: end.line + 1, column: end.character },
-        emptyBody: !!node.body && ts.isBlock(node.body) && node.body.statements.length === 0,
+        emptyBody: !!node.body && ts.isBlock(node.body) && node.body.statements.length === 0
+          && node.parameters.every((parameter) => !hasParameterInitializer(parameter)),
         nested: [],
       });
     }
@@ -345,6 +346,11 @@ export function collectFunctions(sourceText, fileName = "source.ts") {
     }
   }
   return functions;
+}
+
+function hasParameterInitializer(node) {
+  if ((ts.isParameter(node) || ts.isBindingElement(node)) && node.initializer) return true;
+  return ts.forEachChild(node, hasParameterInitializer) === true;
 }
 
 function comparePosition(a, b) {

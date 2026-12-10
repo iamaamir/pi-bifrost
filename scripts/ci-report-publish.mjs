@@ -80,15 +80,14 @@ function recordInProducer(record, producer) {
 
 async function resolveCrapResult(api, repository, run, reportData) {
   let jobs;
-  let artifacts;
-  try {
-    [jobs, artifacts] = await Promise.all([
-      api.listJobs(repository, run.id, run.run_attempt), api.listArtifacts(repository, run.id),
-    ]);
-  } catch { return "unverified"; }
+  try { jobs = await api.listJobs(repository, run.id, run.run_attempt); }
+  catch { return "unverified"; }
   const producer = jobs.filter((job) => job?.name === "crap-trend");
   if (producer.length !== 1) return "unverified";
   if (producer[0].conclusion !== "success") return producer[0].conclusion;
+  let artifacts;
+  try { artifacts = await api.listArtifacts(repository, run.id); }
+  catch { return "unverified"; }
   if (!recordInProducer(Array.isArray(reportData?.crapHistory)
     ? reportData.crapHistory.at(-1) : null, producer[0])) return "unverified";
   const matches = artifacts.filter((artifact) => artifact.name ===
