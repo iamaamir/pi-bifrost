@@ -403,3 +403,16 @@ git -C "$repo" commit -q -m later-commit
 expect_head_error "candidate scan rejects non-HEAD candidate" "$candidate_base"
 expect_head_error "candidate scan rejects zero candidate" "0000000000000000000000000000000000000000"
 expect_head_error "candidate scan rejects malformed candidate" "not-a-sha"
+
+# A shallow checkout silently truncates the candidate ancestry, so the
+# one-arg scan must fail closed instead of reporting a partial history green.
+repo="$(new_repo candidate-shallow-source)"
+printf 'later\n' > "$repo/later.txt"
+git -C "$repo" add later.txt
+git -C "$repo" commit -q -m later-commit
+shallow_head="$(git -C "$repo" rev-parse HEAD)"
+repo="$proof_root/candidate-shallow-clone"
+git clone -q --depth 1 --branch main "file://$proof_root/candidate-shallow-source" "$repo"
+[ "$(git -C "$repo" rev-parse --is-shallow-repository)" = "true" ]
+[ "$(git -C "$repo" rev-parse HEAD)" = "$shallow_head" ]
+expect_head_error "candidate scan rejects shallow checkout" "$shallow_head"
