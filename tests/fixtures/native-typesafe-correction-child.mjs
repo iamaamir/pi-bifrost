@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
@@ -19,6 +19,13 @@ const prompt = "inspect zebra cache decoy";
 const canary = "synthetic-history-canary-549";
 const fallback = "repair sapphire parser fallback";
 const endpoint = "https://api.typesafe.ai/v1/systemone";
+const revokePrompt = "hold contextual transport for revocation";
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
 
 function answer() {
   return Response.json({ model: "jev-1.13.0", answers: { tier: {
@@ -104,6 +111,56 @@ async function checkRevocation(session, configPath, config, requests, output) {
   assert.equal(requests.at(-1).previous_exchange.assistant, canary, "repair must restore history only after fresh settlement");
 }
 
+async function checkRevokedRetry(session, configPath, config, requests, dispatches, output, held) {
+  const before = [requests.length, dispatches.length];
+  const pending = session.prompt(revokePrompt);
+  const signal = await Promise.race([held.entered.promise, pending.then(() => { throw new Error("revocation did not reach TypeSafe"); })]);
+  try {
+    assert.equal(requests.at(-1).previous_exchange.assistant, canary);
+    writeFileSync(configPath, "{");
+    output.push(await captureOutput(session, "/bifrost reload"));
+    assert.equal(signal.aborted, true, "rejected activation must abort in-flight classifier transport");
+  } finally {
+    held.release.resolve();
+    await Promise.allSettled([pending]);
+  }
+  assert.deepEqual([requests.length, dispatches.length], [before[0] + 1, before[1]], "revoked retry must not send again or dispatch");
+  writeFileSync(configPath, JSON.stringify(config));
+  output.push(await captureOutput(session, "/bifrost reload"));
+  await session.prompt("fresh after revoked transport");
+  assert.equal(requests.at(-1), "fresh after revoked transport");
+}
+
+async function checkOtherScopes(session, configPath, config, requests, output) {
+  // Backend override from a project cannot grant history to the new recipient.
+  const project = join(process.cwd(), ".pi", "bifrost.json");
+  mkdirSync(join(process.cwd(), ".pi"), { recursive: true });
+  writeFileSync(project, JSON.stringify({ classifier: { backend: "prompt" } }));
+  output.push(await captureOutput(session, "/bifrost reload"));
+  const status = await captureOutput(session, "/bifrost classifier status");
+  assertStatus(status, /History\s+Configured on; inactive/);
+  output.push(status);
+  const before = requests.length;
+  await session.prompt("backend override isolated");
+  assert.equal(requests.length, before, "backend override cannot send history to TypeSafe");
+  rmSync(project);
+  writeFileSync(configPath, JSON.stringify(config));
+  output.push(await captureOutput(session, "/bifrost reload"));
+  await session.prompt("fresh after backend override");
+  assert.equal(requests.at(-1), "fresh after backend override");
+
+  // Exercise the real host guard with the native child marker. No context
+  // may be disclosed even after an otherwise eligible turn has settled.
+  const beforeChild = requests.length;
+  process.env.PI_SUBAGENT_CHILD = "1";
+  try {
+    await session.prompt("child isolated request");
+    assert.ok(requests.slice(beforeChild).every(state => typeof state === "string"), "child route must never include history");
+  } finally {
+    delete process.env.PI_SUBAGENT_CHILD;
+  }
+}
+
 async function checkSessionControls(session, requests, output) {
   output.push(await captureOutput(session, "/bifrost classifier off"));
   const inactive = await captureOutput(session, "/bifrost classifier status");
@@ -132,12 +189,19 @@ it("qualifies disclosure notices, cache scope and rejected activation", async ()
   writeFileSync(cachePath, seed);
   const originalFetch = globalThis.fetch;
   const requests = [], dispatches = [], fallbackInputs = [], output = [];
+  const held = { entered: deferred(), release: deferred() };
   globalThis.fetch = async (input, init) => {
     if (String(input) !== endpoint) return originalFetch(input, init);
     assert.equal(init.redirect, "error");
     const state = JSON.parse(init.body).state;
     requests.push(state);
     if (state?.prompt === fallback) return new Response("fixture failure", { status: 402 });
+    if (state?.prompt === revokePrompt) {
+      held.entered.resolve(init.signal);
+      // A noncooperative provider returns a retryable response after revocation.
+      await held.release.promise;
+      return new Response("fixture retry", { status: 429, headers: { "retry-after": "0" } });
+    }
     return answer();
   };
   let harness;
@@ -168,6 +232,8 @@ it("qualifies disclosure notices, cache scope and rejected activation", async ()
     assert.doesNotMatch(fallbackInputs[0], /synthetic-history-canary-549/, "prompt fallback must never receive prior exchange");
     await checkSessionControls(session, requests, output);
     await checkRevocation(session, configPath, config, requests, output);
+    await checkRevokedRetry(session, configPath, config, requests, dispatches, output, held);
+    await checkOtherScopes(session, configPath, config, requests, output);
 
     // Physical routing still uses its existing cache; manual selection pins,
     // so unpin through the real command before submitting the cached prompt.
@@ -177,12 +243,14 @@ it("qualifies disclosure notices, cache scope and rejected activation", async ()
     await session.prompt(prompt);
     assert.equal(requests.length, beforePhysical, "physical routing must preserve prompt-only cache hit");
     assert.equal(dispatches.at(-1), "fast", "physical cache hit must dispatch its tier");
+    assert.ok(fallbackInputs.every(input => !input.includes(canary)), "other recipient must never receive prior history");
     const trace = await checkTrace(debugPath, requests);
     assert.ok(trace.some(record => record.history === "included"));
     assert.ok(trace.some(record => record.history === "prompt-only"));
     assert.equal(readFileSync(violations, "utf8"), "");
     console.log("D03 correction receipt " + JSON.stringify({ requests, dispatches, output, trace, fallbackInputs: fallbackInputs.length }));
   } finally {
+    held.release.resolve();
     harness?.dispose();
     globalThis.fetch = originalFetch;
   }
