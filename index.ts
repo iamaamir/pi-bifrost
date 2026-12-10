@@ -12,7 +12,7 @@ import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { classifyWithLLM as invokeClassifier } from "./classifier.ts";
-import { classifierCacheEnabled, classifierCacheKey, boundedClassifierPrompt, directStagePlan } from "./classifier-semantics.ts";
+import { classifierCacheEnabled, classifierContextEnabled, classifierCacheKey, boundedClassifierPrompt, directStagePlan } from "./classifier-semantics.ts";
 import { ClassifierMetricsStore, classifierMetricsEnabled } from "./classifier-metrics.ts";
 import {
   buildRouteDecisionSummary,
@@ -100,7 +100,8 @@ import { VirtualOverride } from "./virtual-override.ts";
 import { createVirtualRoute, noModelError, poolProblem } from "./virtual-routing.ts";
 import { provesNativeRetryLineage, type RetryLineageFact } from "./failover.ts";
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_API_KEY_ENV } from "./classifier-backends.ts";
-import { createTypeSafeClassifier, resolveTypeSafeApiKey } from "./typesafe-classifier.ts";
+import { createTypeSafeClassifier, resolveTypeSafeApiKey, type TypeSafeContext } from "./typesafe-classifier.ts";
+import { captureClassifierHistory } from "./modules/pi/classifier-context.ts";
 import { createPiNativeClassifier, piClassificationSupported } from "./classifier-pi-native.ts";
 import { collectDetectionFacts, createDetectionEngine, createDetectionNoticeGate, effectiveBackendOf, piNativeCredentialMissing, selectEffectiveBackend, type EffectiveBackend } from "./classifier-detection.ts";
 import {
@@ -507,7 +508,7 @@ function buildPipeline(
   isGenerationCircuitUnavailable: (model: string) => boolean,
   isProviderClassifierUnavailable: (model: Model<Api>) => boolean,
   recordProviderClassifierFailure: (model: Model<Api>, status?: number, retryAfter?: string, errorText?: string, allowTextInference?: boolean) => Promise<void>,
-): ClassificationPipeline {
+): ClassificationPipeline<TypeSafeContext> {
   const tiers = Object.keys(config.models ?? {});
   const rulePolicy = loadRulePolicy(process.cwd(), config);
   const cacheCfg = config.cache;
@@ -518,7 +519,7 @@ function buildPipeline(
   // Resolve classifier models once at pipeline construction.
   // If classifier is disabled, pass empty array — pipeline skips LLM stage.
   let classifierModels: ClassifierModelRef<Model<Api>>[] = [];
-  let classifyDirect: ((text: string, tiers: readonly string[], signal?: AbortSignal) => Promise<DirectClassifierAttempt>) | undefined;
+  let classifyDirect: ((text: string, tiers: readonly string[], signal?: AbortSignal, context?: TypeSafeContext) => Promise<DirectClassifierAttempt>) | undefined;
   const directConfigOk = !hasClassifierConfigErrors(config, effective.backend, classifierEnabled);
   const plan = directStagePlan({
     backend: effective.backend,
@@ -544,12 +545,13 @@ function buildPipeline(
       reliability: reliabilityStore,
       observe: (observation) => classifierMetricsStore.record(observation),
     });
-    classifyDirect = async (text, availableTiers, signal) => {
+    classifyDirect = async (text, availableTiers, signal, context) => {
       let observation: TypeSafeObservation | undefined;
       const judgment = await classify(
         { prompt: boundedClassifierPrompt(text), tiers: availableTiers, criteria: classifierConfig.criteria ?? DEFAULT_CLASSIFIER_CRITERIA },
         signal,
         (value) => { observation = value; },
+        context,
       );
       return directClassifierAttempt("typesafe", observation, judgment, reliabilityStore, config);
     };
@@ -596,7 +598,7 @@ function buildPipeline(
     }
   }
 
-  const pipelineDeps: PipelineDeps<Model<Api>> = {
+  const pipelineDeps: PipelineDeps<Model<Api>, TypeSafeContext> = {
     classifyDirect,
     totalTimeoutMs: config.classifier?.totalTimeoutMs,
     cacheLookup: (text) => {
@@ -749,6 +751,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   const providerTrialSessionRefs = new Set<WeakRef<object>>();
   const providerTrialSessionRefBySession = new WeakMap<object, WeakRef<object>>();
   const autoRouteProofsBySession = new WeakMap<object, AutoRouteProof[]>();
+  const classifierExchanges = new WeakMap<object, { proof: AutoRouteProof; assistant: WeakRef<object>; leaf: string; settled: boolean }>();
   interface AutoBootstrapRecord {
     promise: Promise<boolean>;
     readonly originalConfig: BifrostConfig;
@@ -904,7 +907,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     override?: boolean;
     generation: number;
     controller: AbortController;
-    pipeline?: ClassificationPipeline;
+    pipeline?: ClassificationPipeline<TypeSafeContext>;
     pipelineConfigGeneration?: number;
     pipelineEnabled?: boolean;
     pipelineBackend?: string;
@@ -955,7 +958,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     return effective;
   }
 
-  function getPipeline(ctx: ExtensionContext): ClassificationPipeline {
+  function getPipeline(ctx: ExtensionContext): ClassificationPipeline<TypeSafeContext> {
     const effective = effectiveClassifierFor(ctx, state.config);
     const session = classifierSessionFor(ctx.sessionManager);
     const enablement = classifierEnablementFor(ctx);
@@ -1038,11 +1041,13 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     ctx: ExtensionContext,
     text: string,
     signal?: AbortSignal,
-    options?: { readonly offline?: boolean },
+    options?: { readonly offline?: boolean; readonly directContext?: TypeSafeContext },
   ): Promise<ClassificationResult> {
     const session = classifierSessionFor(ctx.sessionManager);
     const generation = session.generation;
-    const result = await getPipeline(ctx).classify(text, classifierSignalFor(ctx, signal), options);
+    const sessionSignal = classifierSignalFor(ctx, signal);
+    const contextSignal = options?.directContext?.signal;
+    const result = await getPipeline(ctx).classify(text, contextSignal ? AbortSignal.any([sessionSignal, contextSignal]) : sessionSignal, options);
     return classifierSessionIsCurrent(ctx.sessionManager, session, generation) ? result : { kind: "unclassified", classificationOutcome: "aborted" };
   }
 
@@ -1897,6 +1902,70 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       manualGeneration: owner.manualGeneration,
       configGeneration: state.configGeneration ?? 0,
     };
+  }
+
+  function contextualAuthority(ctx: ExtensionContext, boundary: Pick<AutoUserBoundary, "sessionId" | "branchEpoch" | "manualGeneration" | "configGeneration">): boolean {
+    const owner = v2Receipts.forSession(ctx.sessionManager);
+    return ctx.sessionManager.getHeader()?.id === boundary.sessionId
+      && owner.branchEpoch === boundary.branchEpoch && owner.manualGeneration === boundary.manualGeneration
+      && (state.configGeneration ?? 0) === boundary.configGeneration && contextualConfigActive(ctx);
+  }
+
+  function contextualConfigActive(ctx: ExtensionContext): boolean {
+    return classifierContextEnabled(state.config) && state.enabled && !state.pinned
+      && isBifrostAuto(ctx.model) && process.env.PI_SUBAGENT_CHILD !== "1"
+      && classifierEnablementFor(ctx).enabled;
+  }
+
+  function rememberClassifierExchange(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
+    classifierExchanges.delete(ctx.sessionManager);
+    if (!contextualConfigActive(ctx) || event.outcome !== "completed" || event.continue || event.context.canContinue
+      || event.context.pendingMessages.length !== 0 || ctx.signal?.aborted) return;
+    const proof = autoRouteProofsBySession.get(ctx.sessionManager)?.at(-1);
+    const assistant = event.context.llmMessages.at(-1);
+    const leaf = ctx.sessionManager.getLeafId();
+    if (!proof || !leaf || !assistant || assistant.role !== "assistant" || assistant.stopReason !== "stop") return;
+    if (!contextualAuthority(ctx, proof) || !proof.userMessage.deref() || !entryMatches(ctx, leaf, assistant)) return;
+    classifierExchanges.set(ctx.sessionManager, { proof, assistant: new WeakRef(assistant), leaf, settled: false });
+  }
+
+  function entryMatches(ctx: ExtensionContext, id: string, message: object): boolean {
+    const entry = ctx.sessionManager.getEntry(id);
+    return entry?.type === "message" && entry.message === message;
+  }
+
+  function settleClassifierExchange(ctx: ExtensionContext, aborted: boolean): void {
+    const witness = classifierExchanges.get(ctx.sessionManager);
+    if (!witness) return;
+    if (aborted || ctx.sessionManager.getLeafId() !== witness.leaf || !contextualAuthority(ctx, witness.proof)) {
+      classifierExchanges.delete(ctx.sessionManager);
+      return;
+    }
+    witness.settled = true;
+  }
+
+  function autoClassifierContext(ctx: ExtensionContext, request: ModelRouteRequest, boundary?: AutoUserBoundary): TypeSafeContext | undefined {
+    if (request.reason !== "user" || !boundary || !contextualConfigActive(ctx)) return undefined;
+    const witness = classifierExchanges.get(ctx.sessionManager);
+    if (!witness?.settled || !contextualAuthority(ctx, witness.proof)) return undefined;
+    const priorUser = witness.proof.userMessage.deref();
+    const priorAssistant = witness.assistant.deref();
+    if (!priorUser || !priorAssistant) return undefined;
+    const config = state.config;
+    const session = classifierSessionFor(ctx.sessionManager);
+    const generation = session.generation;
+    const controller = new AbortController();
+    const current = () => state.config === config && contextualAuthority(ctx, boundary)
+      && ctx.sessionManager.getLeafId() === boundary.entryId && entryMatches(ctx, boundary.entryId, boundary.message)
+      && classifierSessionIsCurrent(ctx.sessionManager, session, generation)
+      && !request.signal?.aborted && !ctx.signal?.aborted;
+    const isCurrent = () => {
+      if (!current()) controller.abort(new Error("Classifier context authority changed"));
+      return !controller.signal.aborted;
+    };
+    if (!isCurrent()) return undefined;
+    return { signal: controller.signal, isCurrent, capture: () =>
+      captureClassifierHistory(request.messages, boundary.message, { user: priorUser, assistant: priorAssistant }) };
   }
 
   function debugRequestTurn(ctx: ExtensionContext, request: ModelRouteRequest): object | undefined {
@@ -3258,6 +3327,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       let classifierDispatchGeneration: number | undefined;
       let classifierDispatchSession: ClassifierSessionRuntime | undefined;
       let classifierDispatchGuardEnabled = false;
+      let contextualRoute: TypeSafeContext | undefined;
       function assertV2RouteAvailable(): void {
         if (!state.reliabilityV2ConfigValid) {
           rejectionCategory = "reliability_config_invalid";
@@ -3384,6 +3454,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       }
 
       function assertClassifierCurrent(): void {
+        if (contextualRoute && !contextualRoute.isCurrent()) throw new Error("Bifrost classifier context changed; the turn was not sent.");
         if (classifierDispatchGuardEnabled
           && (classifierDispatchGeneration === undefined || !classifierDispatchSession
             || !classifierSessionIsCurrent(ctx.sessionManager, classifierDispatchSession, classifierDispatchGeneration))) {
@@ -3663,7 +3734,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
               ? { kind: "classified", tier: recoveryRuleTier, source: "regex" }
               : forcedTier
             ? { kind: "classified", tier: forcedTier, source: "inline" }
-            : await classifyForSession(ctx, prompt, signal);
+            : await classifyForSession(ctx, prompt, signal, { directContext: (contextualRoute = autoClassifierContext(ctx, request, autoBoundary)) });
+          assertClassifierCurrent();
           if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
             terminalRouteCategory = "classifier_state_changed";
             throw new Error("Bifrost classifier settings changed during routing; no model was dispatched. Resubmit after repair.");
@@ -3860,6 +3932,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             terminalRouteCategory = "classifier_state_changed";
             throw new Error("Bifrost classifier settings changed during routing; no model was dispatched. Resubmit after repair.");
           }
+          assertClassifierCurrent();
           saveClassifierDecision(prompt, classification);
           const dimoutDetail = dimoutRouteDetail(resolved);
           log(ctx, `Bifrost auto: ${activeRouteTier ?? classification.tier} → ${modelKey(model)} (${activeRecoveryToken ? "allowance recovery" : classification.kind === "classified" ? classification.source : "fallback"}${resolved.fallbackReason ? `; ${resolved.fallbackReason}` : ""}${resolved.skipped.length > 0 ? `; ${resolved.skipped.length} skipped: ${resolved.skipped.map((s) => s.key).join(", ")}` : ""}${dimoutDetail ? `; ${dimoutDetail}` : ""})`);
@@ -4374,6 +4447,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   });
 
   pi.on("agent_before_settle", async (event, ctx) => {
+    rememberClassifierExchange(ctx, event);
     const inferredRate = pendingInferredRateBySession.get(ctx.sessionManager);
     pendingInferredRateBySession.delete(ctx.sessionManager);
     if (inferredRate && event.outcome === "error" && !ctx.signal?.aborted && providerCooldownsEnabled()
@@ -4391,6 +4465,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   });
 
   pi.on("agent_settled", async (_event, ctx) => {
+    settleClassifierExchange(ctx, _event.aborted);
     dimoutInputs.delete(ctx.sessionManager);
     pendingInferredRateBySession.delete(ctx.sessionManager);
     allowanceActivityBySession.delete(ctx.sessionManager);
