@@ -181,9 +181,12 @@ jobs:
           fi
           echo "BASE_REF=$first_pr_commit" >> "$GITHUB_ENV"
       - name: Scan commits for secrets
-        # v3
+        # v3. The action binds its range itself for pull requests; for every
+        # other event it would scan all fetched refs, so only pull requests
+        # run it here. Push and dispatched runs use the owner script below
+        # with an explicit range/scope (#546).
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e
-        if: github.event_name != 'push'
+        if: github.event_name == 'pull_request'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # The personal-account action does not require GITLEAKS_LICENSE.
@@ -207,6 +210,20 @@ jobs:
           set -o pipefail
           test "$AFTER_SHA" = "$(git rev-parse HEAD)"
           scripts/scan-gitleaks-pr-history.sh "$BEFORE_SHA" "$AFTER_SHA"
+      # A dispatched run has no base/before. Its candidate scope is the
+      # checked-out head's ancestry, never every fetched branch: unrelated
+      # canary branches must not fail this candidate, while a secret anywhere
+      # in the candidate history still fails it (#546). The repo-wide
+      # all-refs scan stays in the dispatch-only security audit.
+      - name: Scan candidate ancestry history
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          AFTER_SHA: ${{ github.sha }}
+          GITLEAKS_CONFIG: ${{ github.workspace }}/.gitleaks.toml
+        run: |
+          set -o pipefail
+          test "$AFTER_SHA" = "$(git rev-parse HEAD)"
+          scripts/scan-gitleaks-pr-history.sh "$AFTER_SHA"
 
   sast:
     runs-on: ubuntu-latest
