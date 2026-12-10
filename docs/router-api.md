@@ -18,7 +18,7 @@ When working from the source checkout, run `npm run build:router` to generate th
 
 ## Rule safety and migration
 
-Before you pass custom rules to the SDK, verify or otherwise contain their execution in your host. Earlier versions automatically screened patterns during construction. The SDK now validates rule syntax and nonempty string targets, compiles them with the case-insensitive flag, and uses the first matching rule. It does not invoke the verifier. No change is necessary for callers without rules.
+Before you pass custom rules to the SDK, verify or otherwise contain their execution in your host. Earlier versions automatically screened patterns during construction. The SDK now validates rule syntax and nonempty string targets, compiles them with the case-insensitive flag, and uses the first matching rule. It does not invoke the verifier. No change is necessary for callers without rules. Legacy verified helpers remain available through `pi-bifrost/routing.ts` and `pi-bifrost/dist/router/routing.js`; the standalone SDK does not import them.
 
 Pi continues to screen rules before matching. The SDK trusts its caller's regex safety policy. Even a screened pattern can block synchronous native matching on a hostile prompt; a classifier timeout or abort signal cannot interrupt that match. Do not use this SDK as a sandbox for arbitrary user regexes.
 

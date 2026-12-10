@@ -180,7 +180,7 @@ function patternHasSuperlinearShape(pattern: string): boolean {
 }
 
 /** Return only complete accepted verdicts for this operation. Never retain them globally. */
-export function verifyRulePatterns(patterns: readonly string[], report = reportRuleIssue): ReadonlySet<string> {
+export function verifyRulePatterns(patterns: readonly string[], report = reportRuleIssue, positions = patterns.map((_, index) => index + 1)): ReadonlySet<string> {
   const deadline = performance.now() + VERIFICATION_BUDGET_MS;
   const accepted = new Set<string>();
   let pending: string[] = [];
@@ -228,7 +228,7 @@ export function verifyRulePatterns(patterns: readonly string[], report = reportR
     rejected[code === "ETIMEDOUT" ? "timeout" : "malformed"].push(...pending.slice(0, failed));
     pending = pending.slice(failed);
   }
-  reportRejectedPatterns(patterns, rejected, report);
+  reportRejectedPatterns(patterns, rejected, report, positions);
   return accepted;
 }
 
@@ -248,11 +248,13 @@ function reportRejectedPatterns(
   patterns: readonly string[],
   rejected: Record<keyof typeof REJECTION_ACTIONS, string[]>,
   report: (message: string) => void,
+  positions: readonly number[],
 ): void {
   for (const reason of Object.keys(REJECTION_ACTIONS) as (keyof typeof REJECTION_ACTIONS)[]) {
     const rejectedSet = new Set(rejected[reason]);
     const count = patterns.filter(pattern => rejectedSet.has(pattern)).length;
     if (count === 0) continue;
-    report(`${count} rule(s) skipped: ${REJECTION_ACTIONS[reason]}, then reload. Routing uses remaining rules, classifier or default tier.`);
+    const first = positions[patterns.findIndex(pattern => rejectedSet.has(pattern))];
+    report(`${count} rule(s) skipped: ${REJECTION_ACTIONS[reason]}, then reload. First affected rule: ${first}. Routing uses remaining rules, classifier or default tier.`);
   }
 }

@@ -109,6 +109,8 @@ process.stdout.write(JSON.stringify({ calls, accepted: [...verifyRulePatterns(["
         assert.equal(result.error, undefined);
         assert.equal(result.status, 0, result.stderr);
         assert.deepEqual(JSON.parse(result.stdout), { calls: [missing], accepted: [] });
+        assert.match(result.stderr, /1 rule\(s\) skipped: Rule verifier could not start/);
+        assert.match(result.stderr, /BIFROST_PROBE_NODE/);
       } finally { rmSync(directory, { recursive: true, force: true }); }
     });
 
@@ -577,7 +579,7 @@ process.stdout.write(JSON.stringify({
       assert.deepEqual(JSON.parse(result.stdout), {
         first: null,
         second: null,
-        reported: Array(2).fill("[bifrost] 1 rule(s) skipped: Unsafe regex. Simplify the pattern, then reload. Routing uses remaining rules, classifier or default tier."),
+        reported: Array(2).fill("[bifrost] 1 rule(s) skipped: Unsafe regex. Simplify the pattern, then reload. First affected rule: 1. Routing uses remaining rules, classifier or default tier."),
       });
     });
   });

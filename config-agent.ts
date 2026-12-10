@@ -1823,7 +1823,10 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
   let router;
   try {
     const limitIssue = rulePolicyLimitIssue(routerConfig.rules);
-    if (limitIssue) throw new Error(`${policy.source}: ${limitIssue}`);
+    if (limitIssue) {
+      policy.report(limitIssue);
+      throw new Error("The effective rule policy exceeds a host limit; fix the reported source.");
+    }
     router = createRouterWithRuleCompiler({
       config: routerConfig,
       registry: routerRegistry(catalog),
@@ -2499,7 +2502,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
           // the documented plan exists wherever the check is writable.
           const ruleIssues: ConfigAgentIssueSummary[] = [];
           const plan = result.status === "ok" ? probeTargets(result, catalog, cwd, ruleIssues) : { models: [], skipped: [] };
-          result = { ...result, issues: [...result.issues, ...ruleIssues] };
+          result = { ...result, issues: [...ruleIssues, ...result.issues] };
           if (plan.models.length > 0 || plan.skipped.length > 0) {
             result = {
               ...result,

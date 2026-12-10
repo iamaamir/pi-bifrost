@@ -77,7 +77,7 @@ async function assertVerifierFault(scratch, env, violations, t) {
   const hostPath = join(faultRoot, "classification-host.ts");
   const original = readFileSync(hostPath, "utf8");
   const mutant = 'import { compileRule } from "./modules/rules/compiled.ts";\n' +
-    original.replace("const compiled = compileRules(deps.regexRules);", "const compiled = deps.regexRules.map(compileRule);");
+    original.replace("const compiled = compileRules(deps.regexRules, report);", "const compiled = deps.regexRules.map(compileRule);");
   assert.notEqual(mutant.split("\n").slice(1).join("\n"), original, "fault must bypass host verification");
   writeFileSync(hostPath, mutant);
   const childEnv = { ...env, BIFROST_NATIVE_FAUX_SCRATCH: join(scratch, "fault-session"), BIFROST_EXPECTED_MODEL: "physical-capable" };

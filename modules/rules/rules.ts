@@ -9,7 +9,7 @@ const MAX_TARGET_CHARS = 512;
 
 /** Host limits use JavaScript string length (UTF-16 code units). Reject the whole policy on overflow. */
 export function rulePolicyLimitIssue(rules: readonly RouteRule[]): string | undefined {
-  if (rules.length > MAX_RULES) return "Rule policy exceeds 256 rules. All regex rules disabled. Reduce the policy and reload.";
+  if (rules.length > MAX_RULES) return `Rule policy has ${rules.length} rules; limit is 256. All regex rules disabled. Reduce the policy and reload.`;
   for (const [index, rule] of rules.entries()) {
     const issue = ruleLengthIssue(rule);
     if (issue) return `Rule ${index + 1}: ${issue}`;
@@ -49,18 +49,18 @@ export function compileRules(rules: readonly RouteRule[], report = reportRuleIss
     return [];
   }
   const compiled = compileRuleData(rules, report);
-  const accepted = verifyRulePatterns(compiled.map((rule) => rule.pattern), report);
+  const accepted = verifyRulePatterns(compiled.map((rule) => rule.pattern), report, compiled.map(rule => rule.position));
   return compiled.filter((rule) => accepted.has(rule.pattern))
     .map(({ re, model }) => ({ re, model }));
 }
 
-function compileRuleData(rules: readonly RouteRule[], report: (message: string) => void): Array<CompiledRule & { pattern: string }> {
-  const compiled: Array<CompiledRule & { pattern: string }> = [];
+function compileRuleData(rules: readonly RouteRule[], report: (message: string) => void): Array<CompiledRule & { pattern: string; position: number }> {
+  const compiled: Array<CompiledRule & { pattern: string; position: number }> = [];
   const targets: number[] = [];
   const patterns: number[] = [];
   for (const [index, rule] of rules.entries()) {
     try {
-      compiled.push({ ...compileRule(rule), pattern: rule.pattern });
+      compiled.push({ ...compileRule(rule), pattern: rule.pattern, position: index + 1 });
     } catch {
       (invalidTarget(rule) ? targets : patterns).push(index + 1);
     }

@@ -37,18 +37,24 @@ async function assertReloadMatrix(harness, faux, verifierCalls) {
     { label: "changed pattern", rules: [rule("not present", "quick"), general], tier: "general", source: "regex" },
     { label: "unchanged", tier: "general", source: "regex" },
     { label: "empty", rules: [], tier: "quick", source: "fallback" },
-    { label: "malformed", bytes: "{", tier: "quick", source: "fallback" },
+    { label: "malformed", bytes: "{", tier: "quick", source: "fallback", warning: /is unreadable or invalid JSON/ },
     { label: "file below bound", bytes: JSON.stringify([general]).padEnd(MAX_CONFIG_SOURCE_BYTES - 1, " "), tier: "general", source: "regex" },
     { label: "file at bound", bytes: JSON.stringify([general]).padEnd(MAX_CONFIG_SOURCE_BYTES, " "), tier: "general", source: "regex" },
-    { label: "file above bound", bytes: JSON.stringify([general]).padEnd(MAX_CONFIG_SOURCE_BYTES + 1, " "), tier: "quick", source: "fallback" },
+    { label: "file above bound", bytes: JSON.stringify([general]).padEnd(MAX_CONFIG_SOURCE_BYTES + 1, " "), tier: "quick", source: "fallback", warning: /exceeds 10,000,000 bytes/ },
     { label: "policy below bound", rules: Array.from({ length: 255 }, (_, index) => rule(`matrix|never-${index}`, "general")), tier: "general", source: "regex" },
     { label: "policy at bound", rules: Array.from({ length: 256 }, (_, index) => rule(`matrix|never-${index}`, "general")), tier: "general", source: "regex" },
-    { label: "policy above bound", rules: Array.from({ length: 257 }, () => general), tier: "quick", source: "fallback" },
+    { label: "policy above bound", rules: Array.from({ length: 257 }, () => general), tier: "quick", source: "fallback", warning: /limit is 256/ },
+    { label: "pattern above bound", rules: [rule("a".repeat(4097), "general")], tier: "quick", source: "fallback", warning: /Rule 1: Pattern exceeds 4096/ },
+    { label: "target above bound", rules: [rule("matrix", "a".repeat(513))], tier: "quick", source: "fallback", warning: /Rule 1: Target exceeds 512/ },
+    { label: "invalid target", rules: [rule("matrix", ""), general], tier: "general", source: "regex", warning: /Invalid target/ },
+    { label: "maximum unsafe rules", rules: Array.from({ length: 256 }, (_, i) => rule(`^(a+)+$|never-${i}`, "general")), tier: "quick", source: "fallback", warning: /256 rule\(s\) skipped: Unsafe regex/ },
+    { label: "missing verifier", rules: [general], tier: "quick", source: "fallback", missingVerifier: true, warning: /Rule verifier could not start/ },
+    { label: "recovered verifier", rules: [general], tier: "general", source: "regex" },
     { label: "removed override", remove: true, tier: "general", source: "regex" },
   ];
   for (const [index, entry] of cases.entries()) {
     installCase(high, entry);
-    await assertMatrixRoute(harness, faux, entry, index, verifierCalls);
+    await withVerifierCase(high, entry, () => assertMatrixRoute(harness, faux, entry, index, verifierCalls));
   }
 }
 
@@ -58,19 +64,33 @@ function installCase(path, entry) {
   else if (entry.rules !== undefined) writeFileSync(path, JSON.stringify(entry.rules));
 }
 
+async function withVerifierCase(path, entry, run) {
+  const previous = process.env.BIFROST_PROBE_NODE;
+  if (entry.missingVerifier) process.env.BIFROST_PROBE_NODE = path + ".missing-executable";
+  try { await run(); }
+  finally {
+    if (previous === undefined) delete process.env.BIFROST_PROBE_NODE;
+    else process.env.BIFROST_PROBE_NODE = previous;
+  }
+}
+
 async function assertMatrixRoute(harness, faux, entry, index, verifierCalls) {
   const before = harness.invocations.length;
   const prompt = `matrix sample ${index}`;
   const initial = verifierCalls();
-  const started = performance.now();
-  await harness.session.prompt("/bifrost reload");
-  const reloadMs = performance.now() - started;
-  const reloaded = verifierCalls();
   const lines = [];
   const originalError = console.error;
   console.error = (...args) => { lines.push(args.join(" ")); };
-  try { await harness.session.prompt(`/bifrost preview --json ${prompt}`); }
-  finally { console.error = originalError; }
+  let reloadMs, reloaded;
+  try {
+    const started = performance.now();
+    await harness.session.prompt("/bifrost reload");
+    reloadMs = performance.now() - started;
+    reloaded = verifierCalls();
+    await harness.session.prompt(`/bifrost preview --json ${prompt}`);
+  } finally { console.error = originalError; }
+  const warnings = lines.filter(line => line.includes(".pi/bifrost-routes.json") && (line.includes("rules disabled") || line.includes("rule(s) skipped")));
+  assertAdmissionWarning(entry, warnings);
   const reportLine = lines.find(line => line.startsWith("[bifrost-json] "));
   assert.ok(reportLine, entry.label);
   const report = JSON.parse(reportLine.slice("[bifrost-json] ".length));
@@ -87,5 +107,14 @@ async function assertMatrixRoute(harness, faux, entry, index, verifierCalls) {
   const expected = entry.tier === "quick" ? "faux/physical-fast" : "faux/physical-capable";
   assert.deepEqual(harness.invocations.slice(before), [expected], entry.label);
   assert.equal(verifierCalls(), prepared, "warm preview and dispatch must not invoke the verifier");
-  console.log(JSON.stringify({ case: entry.label, tier: report.tier, source: report.source, dispatch: expected, reloadMs, reloadVerifierCalls: reloaded - initial, firstPreviewVerifierCalls: prepared - reloaded, warmVerifierCalls: verifierCalls() - prepared, heapUsed: process.memoryUsage().heapUsed }));
+  console.log(JSON.stringify({ case: entry.label, warnings, tier: report.tier, source: report.source, dispatch: expected, reloadMs, reloadVerifierCalls: reloaded - initial, firstPreviewVerifierCalls: prepared - reloaded, warmVerifierCalls: verifierCalls() - prepared, heapUsed: process.memoryUsage().heapUsed }));
+}
+
+function assertAdmissionWarning(entry, warnings) {
+  assert.equal(warnings.length, entry.warning ? 1 : 0, entry.label + ": bounded rule diagnostics");
+  if (!entry.warning) return;
+  assert.match(warnings[0], entry.warning);
+  assert.match(warnings[0], /reload/);
+  assert.match(warnings[0], /All regex rules disabled|Routing uses remaining rules/);
+  assert.ok(warnings[0].length < 400);
 }

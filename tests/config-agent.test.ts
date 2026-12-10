@@ -25,7 +25,7 @@ import {
 } from "../config-agent.ts";
 import { reportText } from "../config-agent-report.ts";
 import { PROBE_MAX_TOKENS, PROBE_RESOURCE_DISCLOSURE } from "../probe-workload.ts";
-import { SUPPORTED_SCHEMA_VERSIONS, type BifrostConfig } from "../config.ts";
+import { MAX_CONFIG_SOURCE_BYTES, SUPPORTED_SCHEMA_VERSIONS, type BifrostConfig } from "../config.ts";
 import { loadConfigForReload } from "../config-load.ts";
 import { classifyCompiled, compileRules } from "../modules/rules/rules.ts";
 import { makeModel } from "./helpers.ts";
@@ -3954,6 +3954,49 @@ describe("stale proposals and preview fidelity", () => {
       }));
       assert.equal(blocked.status, "blocked");
     } finally { harness.cleanup(); }
+  });
+
+  it("reports effective rule rejection and clears warnings after repair in check and preview", async () => {
+    const harness = freshHarness();
+    const previous = process.env.BIFROST_PROBE_NODE;
+    const candidate = { schemaVersion: 2, default: "deep", models: { deep: ["alpha/strong"], quick: ["beta/code"] }, classifier: { enabled: false } };
+    const general = { pattern: "matrix", model: "quick" };
+    const cases = [
+      { label: "empty", rules: [], message: undefined, preview: "alpha/strong" },
+      { label: "bad file", rules: "{", message: "invalid JSON", preview: "alpha/strong" },
+      { label: "oversized file", rules: JSON.stringify([general]).padEnd(MAX_CONFIG_SOURCE_BYTES + 1, " "), message: "10,000,000 bytes", preview: "alpha/strong" },
+      { label: "over count", rules: Array.from({ length: 257 }, () => general), message: "limit is 256", preview: undefined },
+      { label: "over pattern", rules: [{ ...general, pattern: "a".repeat(4097) }], message: "Rule 1: Pattern exceeds 4096", preview: undefined },
+      { label: "over target", rules: [{ ...general, model: "a".repeat(513) }], message: "Rule 1: Target exceeds 512", preview: undefined },
+      { label: "missing verifier", rules: [general], message: "Rule verifier could not start", preview: "alpha/strong", missing: true },
+      { label: "repaired", rules: [general], message: undefined, preview: "beta/code" },
+    ];
+    try {
+      harness.writeFile("bifrost-routes.json", [general]);
+      for (const entry of cases) {
+        harness.writeFile(".pi/bifrost-routes.json", entry.rules);
+        process.env.BIFROST_PROBE_NODE = entry.missing ? join(harness.cwd, "missing-verifier") : process.execPath;
+        const checked = detailsOf<ConfigAgentCheckResult>(await harness.run({ operation: "check", candidate }));
+        const preview = detailsOf<ConfigAgentPreviewResult>(await harness.run({ operation: "preview", candidate, prompts: ["matrix"] }));
+        for (const result of [checked, preview]) {
+          const issues = result.issues.filter(issue => issue.code === "rule_admission");
+          assert.equal(issues.length, entry.message ? 1 : 0, entry.label);
+          if (entry.message) {
+            assert.ok(issues[0]!.message.includes(".pi/bifrost-routes.json"), entry.label);
+            assert.ok(issues[0]!.message.includes(entry.message), entry.label);
+            assert.ok(reportText(result).includes(entry.message), entry.label);
+            assert.match(issues[0]!.message, /reload/);
+          }
+        }
+        assert.equal(preview.cases[0]?.selected, entry.preview, entry.label);
+        assert.equal(preview.status, entry.preview === undefined ? "blocked" : "ok", entry.label);
+      }
+      assert.equal(harness.probeCalls().length, 0);
+    } finally {
+      if (previous === undefined) delete process.env.BIFROST_PROBE_NODE;
+      else process.env.BIFROST_PROBE_NODE = previous;
+      harness.cleanup();
+    }
   });
 
   it("reports changed values in the check and apply results", async () => {
