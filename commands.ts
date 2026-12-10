@@ -1,4 +1,3 @@
-import { parseInlineOverride } from "./inline-override.ts";
 import {
   assertCommandRoutes,
   BIFROST_COMMAND_OPTIONS,
@@ -11,15 +10,6 @@ import {
 export { BIFROST_COMMAND_OPTIONS, getBifrostCommandCompletions } from "./modules/commands/catalog.ts";
 import {
   BIFROST_JSON_PREFIX,
-  buildPreviewFailure,
-  buildPreviewReport,
-  buildTracePreview,
-  parsePreviewArgs,
-  renderPreviewFailureReport,
-  renderPreviewReport,
-  renderTracePreview,
-  serializePreviewReport,
-  type BifrostPreviewReport,
 } from "./ui/preview-report.ts";
 export {
   BIFROST_JSON_PREFIX,
@@ -107,11 +97,6 @@ import {
   DEFAULT_MAX_ENTRIES,
   DEFAULT_THRESHOLD,
 } from "./cache.ts";
-import {
-  buildRouteDecisionSummary,
-  type ClassificationResult,
-  type RouteDecisionSummary,
-} from "./classification-pipeline.ts";
 import { setupDebug, debug, debugLogInfo, debugMeasure } from "./debug.ts";
 import {
   runProbe,
@@ -123,7 +108,6 @@ import {
 import { REGISTRY_REFRESH_TTL_MS, setBifrostStatus } from "./ux-status.ts";
 import {
   findCandidates,
-  buildTierResolutionOptions,
   resolveConfiguredTier,
   guessTier,
   modelKey,
@@ -223,6 +207,7 @@ import { handleCacheClear, handleCacheStats } from "./modules/pi/commands/cache.
 import { handleProviders } from "./modules/pi/commands/providers.ts";
 import { handleCost } from "./modules/pi/commands/cost.ts";
 import { handleDiagnosticsCommand } from "./modules/pi/commands/diagnostics.ts";
+import { handlePreview } from "./modules/pi/commands/preview.ts";
 // `dimoutInspectFields` was exported from here before the #525 extraction;
 // re-exported for compatibility (see modules/pi/commands/diagnostics.ts).
 export { dimoutInspectFields } from "./modules/pi/commands/diagnostics.ts";
@@ -2629,162 +2614,8 @@ async function handleBenchmark(
 // ── Preview report ─────────────────────────────────────────
 
 // The machine-readable preview report types, builders and renderers live in
-// ui/preview-report.ts; this adapter keeps classification and emission.
-
-/**
- * Write the one machine-readable line for a preview, successful or not. The
- * pure report module builds and serializes; the adapter owns this stderr effect.
- */
-function emitPreviewReport(report: BifrostPreviewReport): void {
-  console.error(`${BIFROST_JSON_PREFIX}${serializePreviewReport(report)}`);
-}
-
-function hasInvalidRoutingConfig(
-  state: Pick<
-    BifrostState,
-    "tierPolicyValid" | "economicPolicyValid" | "reliabilityV2ConfigValid" | "affinityConfigValid"
-  >,
-): boolean {
-  return (
-    state.tierPolicyValid === false ||
-    state.economicPolicyValid === false ||
-    state.reliabilityV2ConfigValid === false ||
-    state.affinityConfigValid === false
-  );
-}
-
-function previewDimoutIntent(state: BifrostState, config: BifrostConfig, generation: number | undefined, classification: ClassificationResult, ctx: ExtensionContext): DimoutIntent {
-  if (state.isBootstrapSelectionActive?.(ctx)) return "bypass";
-  if (state.config !== config || state.configGeneration !== generation || !state.enabled || state.pinned || ctx.signal?.aborted) return "bypass";
-  return classification.kind === "classified" && classification.source !== "inline" && Object.hasOwn(config.models ?? {}, classification.tier)
-    ? "automatic_classified_tier" : "bypass";
-}
-
-async function classifyPreviewInput(state: BifrostState, ctx: ExtensionContext, prompt: string, offline?: true): Promise<ClassificationResult> {
-  const forcedTier = state.dimoutPolicy && parseInlineOverride(prompt, state.config.models).forcedTier;
-  return forcedTier ? { kind: "classified", tier: forcedTier, source: "inline" }
-    : state.classifyForSession(ctx, prompt, ctx.signal, { offline });
-}
-
-async function handlePreview(
-  args: string,
-  ctx: ExtensionContext,
-  state: BifrostState,
-): Promise<void> {
-  const { prompt, json, trace, offline } = parsePreviewArgs(args, PREVIEW_SUB);
-  const classifierEnabled = classifierEnablementFor(state, ctx).enabled;
-  if (!prompt) {
-    // A machine caller must still get its line: the text notification below stays
-    // for the interactive path, but a consumer that scans for the marker needs a
-    // parseable outcome even when there is nothing to route.
-    if (json && trace) {
-      const summary: RouteDecisionSummary = {
-        version: 1,
-        kind: "route-decision",
-        outcome: "usage",
-        error: "usage",
-        classification: { source: "unclassified" },
-      };
-      console.error(
-        `${BIFROST_JSON_PREFIX}${JSON.stringify(buildTracePreview(summary, classifierEnabled && !offline))}`,
-      );
-    } else if (json) emitPreviewReport(buildPreviewFailure(prompt, "usage"));
-    log(
-      ctx,
-      json
-        ? `usage: /bifrost preview ${offline ? "--offline " : ""}${trace ? "--trace " : ""}--json <prompt>`
-        : `usage: /bifrost preview ${offline ? "--offline " : ""}${trace ? "--trace " : ""}<prompt>`,
-      "warning",
-    );
-    return;
-  }
-
-  clearBifrostWidgets(ctx);
-  if (hasInvalidRoutingConfig(state)) {
-    if (trace) {
-      const summary: RouteDecisionSummary = {
-        version: 1,
-        kind: "route-decision",
-        outcome: "config_invalid",
-        error: "config_invalid",
-        classification: { source: "unclassified" },
-      };
-      const report = buildTracePreview(summary, false);
-      if (json) console.error(`${BIFROST_JSON_PREFIX}${JSON.stringify(report)}`);
-      else await uiResult(ctx, "Bifrost route trace", renderTracePreview(report));
-    } else if (json) emitPreviewReport(buildPreviewFailure(prompt, "config_invalid"));
-    log(
-      ctx,
-      "Preview is unavailable because a configuration source is invalid. Run /bifrost validate and repair the reported source.",
-      "error",
-    );
-    return;
-  }
-  if (trace && classifierEnabled && !offline) {
-    log(ctx, "Preview may send the prompt to the configured classifier", "warning");
-  }
-  setBifrostStatus(ctx, "previewing prompt...", "accent");
-  uiBusy(ctx, "Classifying preview prompt...");
-  const previewConfig = state.config;
-  const previewGeneration = state.configGeneration;
-  let classification;
-  try {
-    classification = await classifyPreviewInput(state, ctx, prompt, offline);
-  } finally {
-    uiDone(ctx);
-    syncBifrostModeStatus(ctx, state);
-  }
-  if (classification.kind === "unclassified") {
-    if (trace) {
-      const summary = buildRouteDecisionSummary(classification);
-      const report = buildTracePreview(summary, classifierEnabled && !offline);
-      if (json) console.error(`${BIFROST_JSON_PREFIX}${JSON.stringify(report)}`);
-      else await uiResult(ctx, "Bifrost route trace", renderTracePreview(report));
-      return;
-    }
-    const failure = buildPreviewFailure(prompt, "unclassified", classification.classifierAttempt);
-    if (json) {
-      emitPreviewReport(failure);
-    } else if (classification.classifierAttempt) {
-      await uiResult(ctx, "Bifrost preview", renderPreviewFailureReport(failure));
-    }
-    log(ctx, "no tier matched", "warning");
-    return;
-  }
-
-  const display = resolveTierDisplay(
-    classification.tier,
-    state,
-    ctx,
-    classification.kind === "classified" && classification.source === "inline"
-      ? "explicit_tier"
-      : "automatic",
-    previewDimoutIntent(state, previewConfig, previewGeneration, classification, ctx),
-  );
-  if (trace) {
-    const options = buildTierResolutionOptions(classification.tier, state.config);
-    const summary = buildRouteDecisionSummary(classification, {
-      resolution: display.resolution,
-      options,
-    });
-    const report = buildTracePreview(summary, classifierEnabled && !offline);
-    if (json) console.error(`${BIFROST_JSON_PREFIX}${JSON.stringify(report)}`);
-    else await uiResult(ctx, "Bifrost route trace", renderTracePreview(report));
-    return;
-  }
-
-  const report = buildPreviewReport({
-    prompt,
-    classification,
-    display,
-  });
-
-  if (json) {
-    emitPreviewReport(report);
-    return;
-  }
-  await uiResult(ctx, "Bifrost preview", renderPreviewReport(report));
-}
+// ui/preview-report.ts; the /bifrost preview handler lives in
+// modules/pi/commands/preview.ts and receives tier display from resolveTierDisplay.
 
 // ── Command type ────────────────────────────────────────────
 
@@ -3801,7 +3632,11 @@ export function createCommandRouter(
       uiOutput(ctx, lines);
       log(ctx, "debug info printed above");
     }),
-    prefix(PREVIEW_SUB, (args, ctx) => handlePreview(args, ctx, state)),
+    prefix(PREVIEW_SUB, (args, ctx) =>
+      handlePreview(args, ctx, state, (tier, intrinsicOrigin, dimoutIntent) =>
+        resolveTierDisplay(tier, state, ctx, intrinsicOrigin, dimoutIntent),
+      ),
+    ),
   ];
   assertCommandRoutes(routes);
 

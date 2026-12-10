@@ -94,7 +94,7 @@ export const BIFROST_JSON_PREFIX = "[bifrost-json] ";
 
 const PREVIEW_NONE = "none";
 
-type PreviewFlags = { prompt: string; json: boolean; trace?: true; offline?: true };
+export type PreviewFlags = { prompt: string; json: boolean; trace?: true; offline?: true };
 
 type SeenPreviewFlags = { json: boolean; trace: boolean; offline: boolean };
 
