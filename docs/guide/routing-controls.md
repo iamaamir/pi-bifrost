@@ -59,7 +59,7 @@ Forcing a tier skips the tier choice, but the name alone does not pick the model
 
 ## Bifrost Auto (virtual model)
 
-Requires Pi `1.0.1` or newer. Selecting `bifrost/auto` in Pi's `/model` picker switches from input-time model activation to Pi's native per-request dispatch. The routing policy is the same: configured tier pools, inline tier prefixes, classification cache, optional classifiers, reliability filtering, and per-tier strategies.
+Requires the supported Pi `1.9.0` release. Selecting `bifrost/auto` in Pi's `/model` picker switches from input-time model activation to Pi's native per-request dispatch. The routing policy is the same: configured tier pools, inline tier prefixes, classification cache, optional classifiers, reliability filtering, and per-tier strategies.
 
 | Property | Behavior |
 |----------|----------|

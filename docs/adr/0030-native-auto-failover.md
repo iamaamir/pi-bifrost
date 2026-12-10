@@ -35,3 +35,14 @@ The registered-adapter delivery evidence at [`0a5e98c`](https://github.com/iamaa
 Release qualification requires the registered Auto baseline with host retries on and off, the changed-model path using production owners and the accepted evidence/action boundary, and discriminating failure controls for settlement/admission, authority, cancellation, candidate exhaustion, projection and affinity. Include native failover compatibility on every supported host, existing allowance regressions, content-free notices/logs, unchanged installed resolve-only API, and all existing static, complexity, head/merge, UI and release gates. Independent Axiom review and applicable Prism review remain required. No gate waiver.
 
 If exact native opportunity or owner transition cannot be established, stop and retain existing behavior rather than build another retry engine.
+
+## Amendment 2026-12-10 — single supported host
+
+[#544](https://github.com/iamaamir/pi-bifrost/issues/544) retires the
+multi-version compatibility matrix. "Every supported host" is now exactly the
+one version pinned in `package.json`; at this amendment that is Pi 1.9.0. The
+compatibility runs recorded above remain evidence for the revisions and versions
+they name and do not qualify 1.9.0. Native failover qualification at the pinned
+host is the ordinary `pinned-pi-integration` gate plus this decision's required
+fault controls and release gates. This amendment changes no recovery authority,
+proof condition or gate.
