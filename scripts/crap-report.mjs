@@ -230,6 +230,11 @@ export function computeCrap(complexity, coveragePct) {
   return complexity * complexity * uncovered ** 3 + complexity;
 }
 
+const LOGICAL_OPERATORS = new Set([
+  ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken,
+  ts.SyntaxKind.AmpersandAmpersandEqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken,
+]);
+
 const FUNCTION_LIKE = new Set([
   ts.SyntaxKind.FunctionDeclaration,
   ts.SyntaxKind.FunctionExpression,
@@ -263,11 +268,7 @@ export function complexityOf(fnNode) {
         break;
       case ts.SyntaxKind.BinaryExpression: {
         const op = node.operatorToken.kind;
-        if (
-          op === ts.SyntaxKind.AmpersandAmpersandToken ||
-          op === ts.SyntaxKind.BarBarToken ||
-          op === ts.SyntaxKind.QuestionQuestionToken
-        ) {
+        if (LOGICAL_OPERATORS.has(op)) {
           complexity += 1;
         }
         break;
@@ -326,48 +327,51 @@ export function collectFunctions(sourceText, fileName = "source.ts") {
         complexity: complexityOf(node),
         startLine: start.line + 1,
         endLine: end.line + 1,
+        start: { line: start.line + 1, column: start.character },
+        end: { line: end.line + 1, column: end.character },
+        emptyBody: !!node.body && ts.isBlock(node.body) && node.body.statements.length === 0,
         nested: [],
       });
     }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  // Attribute nested-function statements to the nested function only.
+  // Source ranges exclude same-line siblings; equal end positions still nest.
   for (const fn of functions) {
     for (const other of functions) {
-      if (other === fn) continue;
-      if (other.startLine >= fn.startLine && other.endLine <= fn.endLine) {
-        fn.nested.push([other.startLine, other.endLine]);
+      if (other !== fn && comparePosition(other.start, fn.start) > 0 && comparePosition(other.end, fn.end) <= 0) {
+        fn.nested.push(other);
       }
     }
   }
   return functions;
 }
 
-function inNested(line, spans) {
-  for (const [start, end] of spans) {
-    if (line >= start && line <= end) return true;
-  }
-  return false;
+function comparePosition(a, b) {
+  return a.line - b.line || a.column - b.column;
 }
 
-/** Statement coverage % for a function's own statements, or null when the
- *  file has no coverage data (treated as 0% by the caller). */
+function contains(container, candidate) {
+  return comparePosition(candidate.start, container.start) >= 0 && comparePosition(candidate.end, container.end) <= 0;
+}
+
+/** Statement coverage % for a function's own statements, or null when coverage is unknown. */
 export function coverageFor(coverageEntry, fn) {
-  if (!coverageEntry || !coverageEntry.statementMap) return null;
+  // c8 can map an unexecuted empty declaration as a statement.
+  if (fn.emptyBody) return 100;
+  if (!coverageEntry?.statementMap || !coverageEntry?.s) return null;
   const map = coverageEntry.statementMap;
   const counts = coverageEntry.s;
   let total = 0;
   let covered = 0;
   for (const [id, loc] of Object.entries(map)) {
-    const line = loc.start.line;
-    if (line < fn.startLine || line > fn.endLine) continue;
-    if (inNested(line, fn.nested)) continue;
+    if (!loc?.start || !loc?.end || ![loc.start.line, loc.start.column, loc.end.line, loc.end.column].every(Number.isInteger)) return null;
+    if (!contains(fn, loc) || fn.nested.some((nested) => contains(nested, loc))) continue;
+    if (typeof counts[id] !== "number" || !Number.isFinite(counts[id])) return null;
     total += 1;
-    if ((counts[id] ?? 0) > 0) covered += 1;
+    if (counts[id] > 0) covered += 1;
   }
-  if (total === 0) return 100; // no statements of its own (e.g. empty body)
-  return (covered / total) * 100;
+  return total === 0 ? null : (covered / total) * 100;
 }
 
 function loadCoverage(file) {
@@ -476,9 +480,9 @@ export function summarize(rows, threshold) {
  * snapshot from a dirty tree is marked, so the history never pretends an
  * uncommitted result belongs to a clean revision.
  */
-function gitState() {
+export function gitState(run = spawnSync) {
   try {
-    const revision = spawnSync("git", ["rev-parse", "--short", "HEAD"], {
+    const revision = run("git", ["rev-parse", "HEAD"], {
       encoding: "utf8",
     });
     if (
@@ -488,14 +492,9 @@ function gitState() {
     ) {
       return { revision: "unknown", dirty: false };
     }
-    const status = spawnSync("git", ["status", "--porcelain"], {
-      encoding: "utf8",
-    });
-    const dirty =
-      status.status === 0 &&
-      typeof status.stdout === "string" &&
-      status.stdout.trim() !== "";
-    return { revision: revision.stdout.trim(), dirty };
+    const status = run("git", ["status", "--porcelain"], { encoding: "utf8" });
+    if (status.status !== 0 || typeof status.stdout !== "string") return { revision: revision.stdout.trim(), dirty: null };
+    return { revision: revision.stdout.trim(), dirty: status.stdout.trim() !== "" };
   } catch {
     // Not a Git checkout, for example an unpacked tarball; the revision is
     // optional, so record it as unknown instead of failing.
@@ -512,7 +511,9 @@ export function makeRecord(rows, threshold, options = {}) {
   return {
     at: options.at ?? new Date().toISOString(),
     revision: options.revision ?? state.revision,
-    dirty: options.dirty ?? state.dirty,
+    dirty: options.dirty !== undefined ? options.dirty : state.dirty,
+    ...(process.env.BIFROST_CRAP_RUN_ID && process.env.BIFROST_CRAP_ATTEMPT
+      ? { runId: process.env.BIFROST_CRAP_RUN_ID, attempt: process.env.BIFROST_CRAP_ATTEMPT } : {}),
     threshold,
     coverageKind: "statement",
     ...summarize(rows, threshold),

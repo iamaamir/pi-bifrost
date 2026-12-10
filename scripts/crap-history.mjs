@@ -24,6 +24,10 @@ function formatDelta(value) {
 }
 
 /** Render the snapshot history as a text trend table. */
+function cleanlinessMark(record) {
+  return record.dirty === true ? "*" : record.dirty == null ? "?" : "";
+}
+
 export function renderTrend(records, threshold) {
   if (records.length === 0) {
     return "No CRAP history yet. Record one with: npm run crap:record";
@@ -36,14 +40,16 @@ export function renderTrend(records, threshold) {
   ];
   let previous = null;
   let anyDirty = false;
+  let anyUnknown = false;
   for (const record of records) {
     const delta =
       previous === null ? "-" : formatDelta(record.flagged - previous.flagged);
-    if (record.dirty === true) anyDirty = true;
+    anyDirty ||= record.dirty === true;
+    anyUnknown ||= record.dirty == null;
     lines.push(
       [
         String(record.at ?? "?").slice(0, 16).replace("T", " "),
-        `${String(record.revision ?? "?").slice(0, 7)}${record.dirty === true ? "*" : ""}`.padEnd(8),
+        `${String(record.revision ?? "?").slice(0, 7)}${cleanlinessMark(record)}`.padEnd(8),
         String(record.threshold ?? "?").padStart(3),
         String(record.functions ?? "?").padStart(9),
         String(record.flagged ?? "?").padStart(7),
@@ -73,6 +79,9 @@ export function renderTrend(records, threshold) {
       "A revision marked * was recorded with uncommitted changes, so it does " +
         "not describe a frozen candidate.",
     );
+  }
+  if (anyUnknown) {
+    lines.push("", "A revision marked ? has unknown working-tree status; it is not a verified clean snapshot.");
   }
   const thresholds = [...new Set(records.map((record) => record.threshold))];
   if (thresholds.length > 1) {

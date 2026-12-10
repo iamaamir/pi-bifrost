@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,6 +11,7 @@ import {
   computeCrap,
   coverageFor,
   displayPath,
+  gitState,
   makeRecord,
   readHistory,
   renderTrend,
@@ -209,7 +212,7 @@ test("renderTrend shows per-snapshot rows and the overall direction", () => {
   const trend = renderTrend(records, 30);
   const lines = trend.split("\n");
   assert.match(lines[0], /CRAP trend \(threshold 30\)/);
-  assert.match(lines[4], /2026-01-01 00:00\s+aaaaaaa\s+30\s+100\s+20\s+20%/);
+  assert.match(lines[4], /2026-01-01 00:00\s+aaaaaaa\?\s+30\s+100\s+20\s+20%/);
   assert.match(lines[5], /-6/); // 20 -> 14 is an improvement
   assert.match(lines[6], /\+2/); // 14 -> 16 is a drift
   assert.match(trend, /20 → 16 \(-4\), improving\./);
@@ -324,6 +327,72 @@ test("coverage is attributed only to a function's own statements", () => {
   assert.equal(coverageFor(entry, inner), 50);
   // A file with no coverage data reports null (caller treats it as 0%).
   assert.equal(coverageFor(null, outer), null);
+});
+
+test("logical assignments add one decision each", () => {
+  const [fn] = collectFunctions("function f(a,b,c){ a ||= 1; b &&= 2; c ??= 3; }");
+  assert.equal(fn.complexity, 4);
+});
+
+test("same-line siblings and equal-end nested arrows retain own coverage", () => {
+  const [left, right, outer, inner] = collectFunctions(
+    "const left = () => 1; const right = () => 2; const outer = () => () => 3;",
+  );
+  const loc = (start, end) => ({ start: { line: 1, column: start }, end: { line: 1, column: end } });
+  const entry = { statementMap: { left: loc(13, 20), right: loc(36, 43), inner: loc(65, 72) }, s: { left: 0, right: 1, inner: 1 } };
+  assert.equal(coverageFor(entry, left), 0);
+  assert.equal(coverageFor(entry, right), 100);
+  assert.equal(coverageFor(entry, outer), null);
+  assert.equal(coverageFor(entry, inner), 100);
+});
+
+test("missing coverage stays unknown; genuine empty body is fully covered", () => {
+  const [nonempty, empty] = collectFunctions("function nonempty() { return 1; } function empty() {}");
+  assert.equal(coverageFor({ statementMap: {}, s: {} }, nonempty), null);
+  assert.equal(coverageFor({ statementMap: {}, s: {} }, empty), 100);
+  assert.equal(coverageFor({ statementMap: { x: { start: { line: 1 } } }, s: { x: 0 } }, nonempty), null);
+  assert.equal(coverageFor(null, nonempty), null);
+});
+
+test("git status failure records unknown cleanliness", () => {
+  const result = { "rev-parse": { status: 0, stdout: "a".repeat(40) + "\n" }, status: { status: 1, stdout: "" } };
+  const state = gitState((_cmd, args) => result[args[0]]);
+  assert.deepEqual(state, { revision: "a".repeat(40), dirty: null });
+  assert.match(renderTrend([{ at: "2026-01-01", revision: state.revision, dirty: state.dirty, threshold: 30, functions: 1, flagged: 0, max: 1 }], 30), /unknown working-tree status/);
+});
+
+test("real c8 maps empty declarations and same-line functions without false credit", () => {
+  const root = mkdtempSync(join(tmpdir(), "bifrost-crap-c8-"));
+  try {
+    const file = join(root, "sample.mjs");
+    const coverageDir = join(root, "coverage");
+    const source = "export function empty() {}\nexport const left = () => 1; export const right = () => 2;\nright();\n";
+    writeFileSync(file, source);
+    const c8 = fileURLToPath(new URL("../node_modules/c8/bin/c8.js", import.meta.url));
+    const run = spawnSync(process.execPath, [c8, "--reporter=json", `--reports-dir=${coverageDir}`, process.execPath, file], { encoding: "utf8", cwd: root });
+    assert.equal(run.status, 0, run.stderr);
+    const entry = Object.values(JSON.parse(readFileSync(join(coverageDir, "coverage-final.json"), "utf8")))[0];
+    assert.ok(entry, "real c8 entry exists");
+    const functions = collectFunctions(source, file);
+    assert.equal(coverageFor(entry, functions.find((fn) => fn.name === "empty")), 100);
+    // c8 uses a whole-line declaration for both siblings; neither owns it.
+    assert.equal(coverageFor(entry, functions.find((fn) => fn.name === "left")), null);
+    assert.equal(coverageFor(entry, functions.find((fn) => fn.name === "right")), null);
+    const tsFile = join(root, "sample.ts");
+    writeFileSync(tsFile, source);
+    // Drive the actual CLI with real c8 coverage for this exact TS file.
+    const tsCoverage = spawnSync(process.execPath, [c8, "--reporter=json", `--reports-dir=${coverageDir}`, process.execPath, tsFile], { encoding: "utf8", cwd: root });
+    assert.equal(tsCoverage.status, 0, tsCoverage.stderr);
+    writeFileSync(join(root, "package.json"), JSON.stringify({ crap: { coverage: join(coverageDir, "coverage-final.json") } }));
+    const cli = fileURLToPath(new URL("../scripts/crap-report.mjs", import.meta.url));
+    const invoke = (threshold) => spawnSync(process.execPath, [cli, "--all", "--fail-above", String(threshold), tsFile], { encoding: "utf8", cwd: root });
+    const failed = invoke(1);
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.match(failed.stdout, /empty\s*$/m);
+    assert.match(failed.stderr, /FAIL: 2 function\(s\)/);
+    const passed = invoke(2);
+    assert.equal(passed.status, 0, passed.stderr);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("complexityOf scores loops, switches, catch, and ternaries", () => {
