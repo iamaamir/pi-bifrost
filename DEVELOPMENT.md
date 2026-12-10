@@ -112,7 +112,7 @@ Snapshots answer whether quality is improving or drifting: the table shows the c
 
 Every run prints the effective settings and where each value came from. Invalid configuration exits 2 with a clear message.
 
-The report covers runtime TypeScript files at the repository root and recursively under `modules/`. It excludes declaration files (`*.d.ts`) and every `tests` subtree. Files absent from the coverage data count as 0% coverage. Coverage data under `coverage/` is gitignored. The formula, precedence and validation tests live in `tests/crap-report.test.mjs`.
+The report covers runtime TypeScript files at the repository root and recursively under `modules/`. It excludes declaration files (`*.d.ts`) and every `tests` subtree. Missing function coverage displays `?` and scores conservatively as 0% coverage; measured zero displays `0%`. Coverage data under `coverage/` is gitignored. The formula, precedence and validation tests live in `tests/crap-report.test.mjs`.
 
 ## Build the router package
 

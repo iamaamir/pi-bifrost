@@ -327,7 +327,7 @@ test("coverage is attributed only to a function's own statements", () => {
   assert.equal(coverageFor(entry, outer), 0);
   // Inner sees both of its statements, one covered => 50%.
   assert.equal(coverageFor(entry, inner), 50);
-  // A file with no coverage data reports null (caller treats it as 0%).
+  // A file with no coverage data stays unknown (scored conservatively).
   assert.equal(coverageFor(null, outer), null);
 });
 
@@ -393,7 +393,9 @@ test("real c8 maps empty declarations and same-line functions without false cred
     const invoke = (threshold) => spawnSync(process.execPath, [cli, "--all", "--fail-above", String(threshold), tsFile], { encoding: "utf8", cwd: root });
     const failed = invoke(1);
     assert.equal(failed.status, 1, failed.stderr);
-    assert.match(failed.stdout, /empty\s*$/m);
+    assert.match(failed.stdout, /100%\s+\S+:2\s+empty\s*$/m);
+    assert.match(failed.stdout, /\?\s+\S+:4\s+left\s*$/m);
+    assert.match(failed.stdout, /\?\s+\S+:4\s+right\s*$/m);
     assert.match(failed.stderr, /FAIL: 2 function\(s\)/);
     const passed = invoke(2);
     assert.equal(passed.status, 0, passed.stderr);

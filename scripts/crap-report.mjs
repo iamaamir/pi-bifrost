@@ -416,7 +416,7 @@ function formatRow(row) {
   return [
     row.crap.toFixed(1).padStart(6),
     String(row.complexity).padStart(3),
-    `${row.coverage.toFixed(0)}%`.padStart(5),
+    (row.coverage === null ? "?" : `${row.coverage.toFixed(0)}%`).padStart(5),
     row.location.padEnd(42),
     row.name,
   ].join("  ");
@@ -445,7 +445,7 @@ function buildRows(files, coverage) {
       rows.push({
         name: fn.name,
         complexity: fn.complexity,
-        coverage: effectiveCov,
+        coverage: cov,
         crap: computeCrap(fn.complexity, effectiveCov),
         location: `${rel}:${fn.startLine}`,
       });
@@ -601,7 +601,7 @@ function main() {
   );
   console.log(
     "Formula: CC^2 * (1 - coverage)^3 + CC. Coverage is statement-level " +
-      "from the unit test run; files absent from coverage count as 0%.",
+      "from the unit test run; unknown function coverage shows ? and scores as 0%.",
   );
 
   if (options.record) {
