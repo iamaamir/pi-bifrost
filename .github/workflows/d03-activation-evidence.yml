@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 21d0b5564964122f3d26208e15b62c4a377cf331
+          ref: 37d193ed88e8fc9dee584688fe41abc102568d22
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -25,7 +25,7 @@ jobs:
           set -euo pipefail
           evidence="$RUNNER_TEMP/d03-activation"
           mkdir -p "$evidence"
-          test "$(git rev-parse HEAD)" = '21d0b5564964122f3d26208e15b62c4a377cf331'
+          test "$(git rev-parse HEAD)" = '37d193ed88e8fc9dee584688fe41abc102568d22'
           test -z "$(git status --porcelain)"
           {
             git rev-parse HEAD HEAD^{tree}
@@ -46,6 +46,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: d03-activation-21d0b5564964122f3d26208e15b62c4a377cf331
+          name: d03-activation-37d193ed88e8fc9dee584688fe41abc102568d22
           path: ${{ runner.temp }}/d03-activation/
           if-no-files-found: error
