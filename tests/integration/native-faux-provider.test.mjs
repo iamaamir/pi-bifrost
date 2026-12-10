@@ -16,7 +16,7 @@ import {
 
 const CHILD = join(REPO_ROOT, "tests", "fixtures", "native-faux-provider-child.mjs");
 
-it("routes real AgentSession behind tested HTTP, HTTPS, TCP, and UDP outbound fence", async () => {
+it("routes real AgentSession behind tested HTTP, HTTPS, TCP, and UDP outbound fence", async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-native-faux-"));
   const violations = join(scratch, "network-violations.log");
   const restoreCredentials = isolateAmbientCredentials();
@@ -57,7 +57,8 @@ it("routes real AgentSession behind tested HTTP, HTTPS, TCP, and UDP outbound fe
       delete childEnv.PI_SUBAGENT_RUN_ID;
       if (testCase.child === undefined) delete childEnv.PI_SUBAGENT_CHILD;
       else childEnv.PI_SUBAGENT_CHILD = testCase.child;
-      await runFauxFixtureChild({ child: CHILD, env: childEnv });
+      const result = await runFauxFixtureChild({ child: CHILD, env: childEnv });
+      t.diagnostic(result.stdout.split("\n").filter(line => line.includes('"reloadVerifierCalls"')).join("\n"));
       assertNoViolations(violations, "faux AgentSession made a blocked outbound attempt");
     }
     await assertVerifierFault(scratch, env, violations);

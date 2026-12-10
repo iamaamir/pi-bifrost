@@ -92,6 +92,26 @@ describe("rule safety verification", () => {
       });
     });
 
+    it("attempts only the selected missing executable and never falls back", () => {
+      const directory = mkdtempSync(join(tmpdir(), "bifrost-no-fallback-"));
+      try {
+        const missing = join(directory, "missing-node");
+        const script = `import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const original = childProcess.spawnSync;
+const calls = [];
+childProcess.spawnSync = (...args) => { calls.push(args[0]); return original(...args); };
+syncBuiltinESMExports();
+process.env.BIFROST_PROBE_NODE = ${JSON.stringify(missing)};
+const { verifyRulePatterns } = await import(process.argv[1]);
+process.stdout.write(JSON.stringify({ calls, accepted: [...verifyRulePatterns(["safe literal"])] }));`;
+        const result = runIsolated(script, new URL("../safety.ts", import.meta.url).href);
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(JSON.parse(result.stdout), { calls: [missing], accepted: [] });
+      } finally { rmSync(directory, { recursive: true, force: true }); }
+    });
+
     it("does not let PATH choose the probe binary on a Node host", () => {
       // The probe is a security control: its verdict decides whether a rule can
       // run. Resolving `node` through PATH let anyone who controls the
