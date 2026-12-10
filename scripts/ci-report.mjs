@@ -279,7 +279,7 @@ function safeCrapIdentity(row) {
     && (row.attempt === undefined || (typeof row.attempt === "string" && /^\d{1,10}$/.test(row.attempt)));
 }
 
-function safeCrapHistory(records) {
+export function safeCrapHistory(records) {
   if (!Array.isArray(records)) return [];
   const recent = records.slice(-100);
   if (recent.some((row) =>

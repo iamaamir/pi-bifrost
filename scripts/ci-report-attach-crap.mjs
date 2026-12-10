@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { readHistory } from "./crap-history.mjs";
-import { MAX_REPORT_BYTES, freshCrapRecord } from "./ci-report.mjs";
+import { MAX_REPORT_BYTES, freshCrapRecord, safeCrapHistory } from "./ci-report.mjs";
 
 function readInputs(reportPath, historyPath) {
   if (!existsSync(reportPath) || !existsSync(historyPath)) return null;
@@ -17,7 +17,8 @@ export function attachCrapHistory(reportPath, historyPath, result, sha, runId, a
   if (!inputs) return false;
   const { data } = inputs;
   if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(inputs.records)) return false;
-  const records = inputs.records.slice(-100);
+  const records = safeCrapHistory(inputs.records);
+  if (inputs.records.length > 0 && records.length === 0) return false;
   if (freshCrapRecord(records, { sha, runId, attempt, result })) {
     data.crapHistory = records;
     data.crapRefresh = { sha, runId, attempt };
