@@ -119,6 +119,28 @@ function assertHardExcludedAnchor(routing, { available, now = 1_000 }) {
   return { observation, summary };
 }
 
+// ── Named assertion shared with the retained-pool fault ────────────────────
+
+function assertRetainedAnchorApplied(routing, { available, now = 1_000 }) {
+  const config = resolverConfig({ mode: "sticky", models: { quick: ["fixture/a", "fixture/b"] } });
+  const { resolution } = resolve(routing, {
+    config,
+    available,
+    tier: "quick",
+    anchor: anchorFor("fixture/a"),
+    now,
+    randomValue: 0.9,
+  });
+  const observation = resolution.affinityObservation;
+  assert.equal(observation.selection, "retained_anchor");
+  assert.equal(observation.selectedModel, "fixture/a");
+  assert.equal(`${resolution.selected?.provider}/${resolution.selected?.id}`, "fixture/a");
+  const attempted = resolution.attemptedTiers?.find((entry) => entry.resolution.selected)?.resolution ?? resolution.primary;
+  assert.equal(`${attempted.selected?.provider}/${attempted.selected?.id}`, "fixture/a",
+    "the retained anchor must replace the attempted pool's selected object");
+  return { observation, resolution };
+}
+
 // ── Auto adapter harness (branch reset) ────────────────────────────────────
 
 function makeAdapterHarness(config, available) {
@@ -235,6 +257,8 @@ describe("G06 affinity policy acceptance", { timeout: 60_000 }, () => {
     assert.equal(observation.selection, oracle.selection);
     assert.equal(observation.selectedModel, oracle.selected);
     assert.equal(`${resolution.selected.provider}/${resolution.selected.id}`, "fixture/a");
+    assert.equal(`${resolution.primary.selected?.provider}/${resolution.primary.selected?.id}`, "fixture/a",
+      "the attempted pool's selected object is updated with the retained anchor");
     assert.equal(draws.length, 1, "retention still consumes exactly one strategy draw");
   });
 
@@ -329,6 +353,35 @@ describe("G06 affinity policy acceptance", { timeout: 60_000 }, () => {
     const { observation, summary } = assertHardExcludedAnchor({ resolveConfiguredTier }, { available: [a, b] });
     assert.equal(observation.selection, "anchor_not_eligible");
     assert.deepEqual(summary.requested.candidates.find((entry) => entry.model === "fixture/a")?.exclusion, "open_circuit");
+  });
+
+  it("fails the named retained-pool assertion when the resolver skips the attempted-pool update", async () => {
+    const pristineRouting = readFileSync(join(ROOT, "routing.ts"), "utf8");
+    const pristineScratch = createIsolatedCopy("bifrost-g06-affinity-retained-pristine-");
+    const mutantScratch = createIsolatedCopy("bifrost-g06-affinity-retained-mutant-");
+    try {
+      const pristineRoutingModule = await import(pathToFileURL(join(pristineScratch, "routing.ts")).href);
+      assertRetainedAnchorApplied(pristineRoutingModule, { available: [a, b] });
+
+      const assignment = "        resolution.selected = retainedModel;\n        targetPool.selected = retainedModel;";
+      const mutantRouting = pristineRouting.replace(assignment, "        resolution.selected = retainedModel;");
+      assert.notEqual(mutantRouting, pristineRouting, "the retained-pool assignment anchor must exist in routing.ts");
+      writeFileSync(join(mutantScratch, "routing.ts"), mutantRouting);
+
+      const mutantRoutingModule = await import(pathToFileURL(join(mutantScratch, "routing.ts")).href);
+      assert.throws(
+        () => assertRetainedAnchorApplied(mutantRoutingModule, { available: [a, b] }),
+        (error) => error?.name === "AssertionError" && /attempted pool's selected object/.test(String(error.message)),
+        "a skipped attempted-pool update must fail the named retained-pool assertion",
+      );
+
+      writeFileSync(join(mutantScratch, "routing.ts"), pristineRouting);
+      assert.equal(readFileSync(join(mutantScratch, "routing.ts"), "utf8"), pristineRouting);
+    } finally {
+      rmSync(pristineScratch, { recursive: true, force: true });
+      rmSync(mutantScratch, { recursive: true, force: true });
+    }
+    assert.equal(readFileSync(join(ROOT, "routing.ts"), "utf8"), pristineRouting);
   });
 
   it("drops the anchor after a branch reset and falls back to strategy", () => {

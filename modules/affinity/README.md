@@ -13,7 +13,7 @@ the candidate pool or dispatch.
 
 | File | Responsibility |
 | --- | --- |
-| `mode.ts` | Accepted mode names, their behavioral meaning, and the Pi surface default projection. |
+| `mode.ts` | Accepted mode names and aliases, their behavioral meaning, and the Pi surface default projection. |
 | `observation.ts` | Bounded validation of the caller's anchor and final pool, and content-free advisory evidence. |
 | `retention.ts` | The retention decision: keep the anchor, keep the strategy winner, or report why neither applies. |
 | `evidence.ts` | Projection of mode/source/anchor facts into inspect and diagnostics evidence. |
@@ -40,7 +40,7 @@ The resolver has already chosen `fixture/b` from the final pool
 
 ```ts
 decideAffinityRetention({
-  mode: "retain-within-tier",
+  mode: "sticky", // retain-within-tier is the legacy alias
   observation: { version: 1, status: "current_eligible", snapshotAsOf: 250 },
   anchorModelKey: "fixture/a",
   eligibleModelKeys: ["fixture/a", "fixture/b"],

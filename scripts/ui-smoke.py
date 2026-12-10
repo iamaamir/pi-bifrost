@@ -2192,6 +2192,14 @@ def validate_capture_assertions(name: str) -> None:
         trace_text = (OUT / "preview-trace.txt").read_text(errors="ignore")
         if "route trace v1" not in trace_text:
             raise AssertionError("preview trace UI did not render the versioned route trace")
+    if name == "preview-trace-auto-default":
+        trace_text = " ".join((OUT / "preview-trace-auto-default.txt").read_text(errors="ignore").split())
+        if "route trace v1" not in trace_text or "affinity: sticky" not in trace_text:
+            raise AssertionError(f"Auto default preview trace did not render sticky affinity: {trace_text}")
+    if name == "affinity-physical-rejection":
+        rejection_text = " ".join((OUT / "affinity-physical-rejection.txt").read_text(errors="ignore").split())
+        if "sticky is supported for Auto user turns only" not in rejection_text:
+            raise AssertionError(f"physical affinity rejection did not name the authored mode: {rejection_text}")
     if name in ("config-agent-renderer", "config-agent-renderer-narrow", "config-agent-renderer-expanded", "config-agent-renderer-failure"):
         validate_config_renderer_capture(name)
     if name == "validate":
@@ -2692,6 +2700,8 @@ def main() -> int:
         ),
         ("preview", True, [(0.5, "/bifrost classifier off\r"), (0.5, "/bifrost preview hello\r")]),
         ("preview-trace", True, [(0.5, "/bifrost classifier off\r"), (0.5, "/bifrost preview --trace hello\r")]),
+        ("preview-trace-auto-default", True, [(0.5, "/bifrost classifier off\r"), (0.5, "/bifrost preview --trace hello\r")], None, [], False, False, True),
+        ("affinity-physical-rejection", True, [(0.5, "physical retention must be rejected\r")], {"schemaVersion": 2, "affinity": {"mode": "sticky"}}),
         (
             "strict-no-route",
             True,

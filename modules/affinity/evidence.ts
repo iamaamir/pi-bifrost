@@ -4,7 +4,7 @@
  */
 
 import type { Evidence } from "../diagnostics/report.ts";
-import type { AffinityMode, PiAffinityModeSource } from "./mode.ts";
+import { affinityObservationEnabled, type AffinityMode, type PiAffinityModeSource } from "./mode.ts";
 import type { AffinityAnchor } from "./observation.ts";
 
 export type AffinityInspectEvidence = {
@@ -16,7 +16,7 @@ export type AffinityInspectEvidence = {
 
 /** Consumers choose whether their access contract permits an existing anchor. */
 export function inspectAffinityFacts(mode: AffinityMode, source: PiAffinityModeSource, anchor?: AffinityAnchor, now?: number): AffinityInspectEvidence {
-  if (mode === "off") return { mode, source, status: "disabled" };
+  if (!affinityObservationEnabled(mode)) return { mode, source, status: "disabled" };
   if (!anchor) return { mode, source, status: "locality_unknown" };
   const date = new Date(anchor.lastSuccessfulDispatchAt);
   return { mode, source, status: "anchored", anchor: {
