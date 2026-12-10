@@ -1,0 +1,145 @@
+name: Issue 536 OS shutdown discriminator
+
+on:
+  push:
+    branches: [investigation/536-os-observer]
+
+permissions:
+  contents: read
+
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 866511c67c8d0b658322404c74d689014fa0ccb6
+          path: a
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ca8239741bd8acf68c2d848a1a76b7d825b6cc89
+          path: b
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.14.0
+      - name: Prepare paired revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/536-os-evidence"
+          for side in a b; do
+            (cd "$side" && npm ci)
+            {
+              git -C "$side" rev-parse HEAD
+              sha256sum "$side/package-lock.json"
+              node --version
+              uname -a
+              nproc
+            } > "$RUNNER_TEMP/536-os-evidence/$side.environment"
+          done
+      - name: Run bounded shutdown and native Pi controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          EVIDENCE="$RUNNER_TEMP/536-os-evidence"
+          cp harness/investigations/536/parent-observe.cjs "$EVIDENCE/"
+          cp harness/investigations/536/os-observe.py "$EVIDENCE/"
+          node --check "$EVIDENCE/parent-observe.cjs"
+          python3 -m py_compile "$EVIDENCE/os-observe.py"
+          for side in a b; do
+            cd "$GITHUB_WORKSPACE/$side"
+            test -z "$(git status --porcelain)"
+            package='@earendil-works/pi-coding-agent'
+            pi_version="$(PKG="./node_modules/$package/package.json" \
+              node -p 'require(process.env.PKG).version')"
+            test "$pi_version" = 1.4.0
+            mkdir -p "$EVIDENCE/$side"
+            for mode in pristine observed; do
+              if [[ "$mode" == observed ]]; then
+                export DIAG536_DIR="$EVIDENCE/$side/$mode"
+                export DIAG536_SAMPLER="$EVIDENCE/os-observe.py"
+                export NODE_OPTIONS="--require=$EVIDENCE/parent-observe.cjs"
+              else
+                unset DIAG536_DIR DIAG536_SAMPLER NODE_OPTIONS
+              fi
+              mkdir -p "$EVIDENCE/$side/$mode"
+              pattern='native failover policy v2: disabled|'
+              pattern+='native failover v2: keeps continuation '
+              pattern+='on successful alternate'
+              rc=0
+              node --test --experimental-strip-types \
+                --test-name-pattern="$pattern" \
+                tests/integration/auto-virtual.test.mjs \
+                > "$EVIDENCE/$side/$mode/auto.tap" 2>&1 || rc=$?
+              printf '%s\n' "$rc" > "$EVIDENCE/$side/$mode/auto.exit"
+            done
+            git rev-parse HEAD > "$EVIDENCE/$side/final-revision"
+            git status --porcelain > "$EVIDENCE/$side/final-status"
+            test ! -s "$EVIDENCE/$side/final-status"
+          done
+          cd "$GITHUB_WORKSPACE/harness"
+          mkdir -p "$EVIDENCE/pi-control" /tmp/536-pi-home /tmp/536-empty-work
+          rc=0
+          env \
+            DIAG536_DIR="$EVIDENCE/pi-control" \
+            DIAG536_SAMPLER="$EVIDENCE/os-observe.py" \
+            NODE_OPTIONS="--require=$EVIDENCE/parent-observe.cjs" \
+            PI_BIN="$GITHUB_WORKSPACE/a/node_modules/.bin/pi" \
+            HOME=/tmp/536-pi-home \
+            PI_CODING_AGENT_DIR=/tmp/536-pi-home/agent \
+            node --input-type=module -e '
+              import { spawn } from "node:child_process";
+              const args = [
+                "--mode", "rpc", "--no-session", "--no-extensions",
+                "--no-mcp", "--no-skills", "--no-prompt-templates",
+                "--no-themes", "--no-context-files", "--offline",
+              ];
+              const env = {
+                PATH: process.env.PATH, HOME: process.env.HOME,
+                PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
+              };
+              const child = spawn(process.env.PI_BIN, args, {
+                cwd: "/tmp/536-empty-work", env,
+                stdio: ["pipe", "pipe", "pipe"],
+              });
+              let output = "", sent = false;
+              const deadline = setTimeout(() => {
+                child.kill("SIGKILL"); process.exitCode = 1;
+              }, 10000);
+              child.stdout.on("data", chunk => {
+                output += chunk;
+                if (!sent && output.includes("\"type\":\"response\"")) {
+                  sent = true; child.stdin.end();
+                }
+              });
+              const request = { type: "get_state", id: "control" };
+              child.stdin.end(JSON.stringify(request) + "\n");
+              child.on("close", (code, signal) => {
+                clearTimeout(deadline);
+                console.log(JSON.stringify({ response: sent, code, signal }));
+                if (!sent || code !== 0) process.exitCode = 1;
+              });
+            ' > "$EVIDENCE/pi-control/control.log" 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$EVIDENCE/pi-control/control.exit"
+          find "$EVIDENCE" -name '*.exit' -print | sort | while read -r file; do
+            printf '%s %s\n' "$file" "$(cat "$file")"
+          done > "$EVIDENCE/exit-summary.txt"
+          cat "$EVIDENCE/exit-summary.txt"
+          if grep -Eq ' [1-9][0-9]*$' "$EVIDENCE/exit-summary.txt"; then
+            exit 1
+          fi
+      - name: Retain evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: issue536-os-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/536-os-evidence
+          if-no-files-found: error
+          retention-days: 14
