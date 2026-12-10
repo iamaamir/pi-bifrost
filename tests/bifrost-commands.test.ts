@@ -590,8 +590,12 @@ function makeCtx(
         const lines = typeof value === "function" && key === "bifrost-output" ? value(undefined, theme).render(200).map((line) => line.trimEnd()) : value;
         calls.push({ kind: "widget", value: `${key}:${lines?.length ?? 0}`, lines: lines as string[] | undefined });
       },
-      setWorkingMessage: (_message?: string) => {},
-      setWorkingVisible: (_visible: boolean) => {},
+      setWorkingMessage: (message?: string) => {
+        calls.push({ kind: "working-message", value: message ?? "" });
+      },
+      setWorkingVisible: (visible: boolean) => {
+        calls.push({ kind: "working-visible", value: visible });
+      },
       setEditorText: (value: string) => {
         calls.push({ kind: "editor", value });
       },
@@ -4684,10 +4688,20 @@ describe("route dispatch", () => {
         if (!saved) { mkdirSync(".pi", { recursive: true }); mkdirSync(".pi/bifrost-probe.json"); }
         await createCommandRouter(makeState() as never)("probe", ctx);
       });
-      const notices = calls.filter((c) => c.kind === "notify").map((c) => String(c.value)).join("\n");
+      const notices = calls
+        .filter((c) => c.kind === "notify")
+        .map((c) => String(c.value).replace(/^(\w+):Probe:\s*/u, "$1:"))
+        .join("\n");
       assert.match(notices, /All 1 models responded successfully/);
-      if (saved) assert.doesNotMatch(notices, /could not be saved/);
-      else assert.match(notices, /could not be saved/);
+      if (saved) {
+        assert.doesNotMatch(notices, /could not be saved/);
+        // With no notice renderer registered, log() falls back to notify, where
+        // success is surfaced as info.
+        assert.match(notices, /^info:All 1 models responded successfully\.$/mu);
+      } else {
+        assert.match(notices, /could not be saved/);
+        assert.match(notices, /^warning:All 1 models responded successfully\. Current probe results could not be saved\.$/mu);
+      }
       const output = JSON.stringify(calls);
       if (saved) assert.match(output, /full results →/);
       else assert.doesNotMatch(output, /full results →/);
@@ -4748,6 +4762,122 @@ describe("route dispatch", () => {
     // returns before reaching the classification pipeline.
     await createCommandRouter(state as never)("benchmark fix the build", ctx as never);
     assert.ok(calls.some((c) => c.kind === "notify" && String(c.value).includes("no categories configured")));
+  });
+
+  it("renders a configured benchmark with tier, source and ordered candidates", async () => {
+    const models = [makeModel("fixture", "model"), makeModel("fixture", "alt")];
+    const { ctx, calls } = makeCtx(models, undefined, undefined, {
+      find: (provider: string, id: string) => models.find((model) => model.provider === provider && model.id === id),
+      getAll: () => models,
+      getAvailable: () => models,
+    } as never);
+    const state = makeState();
+    // general cannot resolve and falls back to review; quick resolves on its own.
+    state.config.models = { general: ["fixture/missing"], review: ["fixture/alt"], quick: ["fixture/model"] };
+    state.config.default = "review";
+    const seenPrompts: string[] = [];
+    state.getPipeline = () => ({
+      classify: async (prompt: string) => {
+        seenPrompts.push(prompt);
+        return { kind: "classified", tier: "general", source: "regex" };
+      },
+    }) as never;
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+    try {
+      await createCommandRouter(state as never)("benchmark", printModeCtx(ctx));
+      await createCommandRouter(state as never)("benchmark fix the build", printModeCtx(ctx));
+    } finally {
+      console.error = original;
+    }
+    // The classifier receives the explicit prompt and, when omitted, the exact default,
+    // and each run's output echoes the prompt it classified.
+    assert.deepEqual(seenPrompts.slice(0, 2), [
+      "Write a short Python function to reverse a string and explain it briefly.",
+      "fix the build",
+    ]);
+    assert.ok(lines.some((line) => line.includes("prompt: Write a short Python function to reverse a string and explain it briefly.")), "output echoes the default prompt");
+    assert.ok(lines.some((line) => line.includes("prompt: fix the build")), "output echoes the explicit prompt");
+    assert.ok(lines.some((line) => line.includes("tier: general")));
+    assert.ok(lines.some((line) => line.includes("source: regex")));
+
+    // Only the print-mode run reaches stderr; the TUI run renders an overlay.
+    // Headless lines carry a "[bifrost] " prefix; normalize it away for matching.
+    const run = lines
+      .slice(0, lines.findIndex((line) => line.includes("prompt: fix the build")))
+      .map((line) => line.replace(/^\[bifrost\] /u, ""));
+    const heading = (tier: string) => run.findIndex((line) => line.trimStart().startsWith(`${tier} (`));
+    const general = heading("general");
+    const review = heading("review");
+    const quick = heading("quick");
+    assert.ok(general >= 0 && review > general && quick > review, "tier blocks are ordered");
+
+    // Each block is sliced at the next tier so a marker in a later block cannot satisfy it.
+    const generalBlock = run.slice(general, review);
+    const reviewBlock = run.slice(review, quick);
+    const quickBlock = run.slice(quick);
+
+    assert.match(generalBlock[0]!, /^  general \(first → review\):$/u);
+    assert.ok(generalBlock.includes("    fallback: requested_tier_unavailable"));
+    assert.equal(generalBlock.some((line) => line.includes("fixture/missing")), false, "an unregistered requested model yields no candidate line");
+    assert.ok(generalBlock.includes("    fallback candidates (review):"));
+    assert.ok(generalBlock.includes("    => fixture/alt ($0.00/1M tokens, ctx 128000)"), "fallback selection is general's");
+
+    assert.match(reviewBlock[0]!, /^  review \(first → review\):$/u);
+    assert.ok(reviewBlock.some((line) => line.trimStart().startsWith("=> fixture/alt")), "review selects its own model");
+    assert.equal(reviewBlock.some((line) => line.includes("fallback candidates")), false, "review needs no fallback");
+
+    assert.match(quickBlock[0]!, /^  quick \(first → quick\):$/u);
+    assert.ok(quickBlock.some((line) => line.trimStart().startsWith("=> fixture/model")), "quick resolves its own model");
+    assert.equal(quickBlock.some((line) => line.includes("fallback candidates")), false, "quick resolves without a fallback");
+
+    assert.ok(calls.some((c) => c.kind === "status" && String(c.value).includes("benchmarking prompt")));
+  });
+
+  it("restores benchmark progress and mode status after rejection", async () => {
+    const { ctx, calls } = makeCtx();
+    const state = makeState();
+    state.config.models = { general: ["fixture/model"] };
+    // Invalid economics makes the restored mode status distinguishable.
+    Object.assign(state, { economicPolicyValid: false });
+    state.getPipeline = () => ({ classify: async () => { throw new Error("classifier down"); } }) as never;
+    await assert.rejects(
+      createCommandRouter(state as never)("benchmark", ctx as never),
+      /classifier down/,
+    );
+    const messages = calls.filter((c) => c.kind === "working-message").map((c) => String(c.value));
+    assert.ok(messages.includes("Classifying benchmark prompt..."), "busy message was set");
+    assert.equal(messages.at(-1), "", "busy message was cleared");
+    const visible = calls.filter((c) => c.kind === "working-visible").map((c) => c.value);
+    assert.equal(visible[0], true);
+    assert.equal(visible.at(-1), false, "working indicator was hidden");
+    const modeStatuses = calls
+      .filter((c) => c.kind === "status" && String(c.value).startsWith("bifrost-state:"))
+      .map((c) => String(c.value));
+    assert.ok(modeStatuses.at(-1)!.includes("routing policy invalid"), "the last mode status is the restored one, not the benchmark status");
+  });
+
+  it("restores benchmark progress and mode status after success", async () => {
+    const models = [makeModel("fixture", "model")];
+    const { ctx, calls } = makeCtx(models, undefined, undefined, {
+      find: (provider: string, id: string) => models.find((model) => model.provider === provider && model.id === id),
+      getAll: () => models,
+      getAvailable: () => models,
+    } as never);
+    const state = makeState();
+    state.config.models = { general: ["fixture/model"] };
+    Object.assign(state, { economicPolicyValid: false });
+    state.getPipeline = () => ({ classify: async () => ({ kind: "unclassified" }) }) as never;
+    await createCommandRouter(state as never)("benchmark", ctx as never);
+    const messages = calls.filter((c) => c.kind === "working-message").map((c) => String(c.value));
+    assert.equal(messages.at(-1), "", "busy message was cleared");
+    const visible = calls.filter((c) => c.kind === "working-visible").map((c) => c.value);
+    assert.equal(visible.at(-1), false, "working indicator was hidden");
+    const modeStatuses = calls
+      .filter((c) => c.kind === "status" && String(c.value).startsWith("bifrost-state:"))
+      .map((c) => String(c.value));
+    assert.ok(modeStatuses.at(-1)!.includes("routing policy invalid"), "the last mode status is the restored one");
   });
 
   it("routes preview", async () => {

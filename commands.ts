@@ -101,7 +101,7 @@ import {
   readRecentCompleteProbeReportCacheHit,
   describeProbeReportCacheAge,
 } from "./probe.ts";
-import { REGISTRY_REFRESH_TTL_MS, setBifrostStatus } from "./ux-status.ts";
+import { REGISTRY_REFRESH_TTL_MS } from "./ux-status.ts";
 import {
   findCandidates,
   resolveConfiguredTier,
@@ -184,7 +184,6 @@ import {
   uiBusy,
   uiDone,
   uiOutput,
-  uiResult,
 } from "./modules/pi/commands/host-ops.ts";
 import { displayPath } from "./ui/format.ts";
 import { handleModeOff, handleModeOn, handleModePin, handleModeUnpin } from "./modules/pi/commands/session.ts";
@@ -194,6 +193,7 @@ import { handleCost } from "./modules/pi/commands/cost.ts";
 import { handleDiagnosticsCommand } from "./modules/pi/commands/diagnostics.ts";
 import { handlePreview } from "./modules/pi/commands/preview.ts";
 import { handleReliabilityCommand } from "./modules/pi/commands/reliability.ts";
+import { handleBenchmark, renderProbeResults } from "./modules/pi/commands/probe-benchmark.ts";
 // `dimoutInspectFields` was exported from here before the #525 extraction;
 // re-exported for compatibility (see modules/pi/commands/diagnostics.ts).
 export { dimoutInspectFields } from "./modules/pi/commands/diagnostics.ts";
@@ -366,13 +366,10 @@ function formatCandidateLines(
 
 // ── Shared tier-resolution + display ───────────────────────
 
-/** Placeholder the text views use when a selection did not resolve. */
-const PREVIEW_NONE = "none";
-
 /**
  * A tier resolution projected for display. `selected` and `selectedTier` are
  * absent when nothing resolved — never the string "none", which is also a legal
- * tier name. Renderers substitute the `PREVIEW_NONE` placeholder themselves.
+ * tier name. Renderers substitute their own "none" placeholder themselves.
  */
 export type BifrostTierDisplay = {
   strategy: string;
@@ -1714,73 +1711,6 @@ function installInitReloadedConfig(
   return false;
 }
 
-function renderProbeResults(
-  ctx: ExtensionContext,
-  results: Awaited<ReturnType<typeof runProbe>>["results"],
-  path: string,
-  persisted: boolean,
-): void {
-  const ok = results.filter((r) => r.status === "ok");
-  const errs = results.filter((r) => r.status === "error");
-  const timeouts = results.filter((r) => r.status === "timeout");
-  const skipped = results.filter((r) => r.status === "skipped");
-
-  const lines = [
-    `--- probe results (${results.length} models) ---`,
-    `  ok:      ${ok.length}`,
-    `  error:   ${errs.length}`,
-    `  timeout: ${timeouts.length}`,
-    `  skipped: ${skipped.length}`,
-    "",
-  ];
-
-  if (errs.length > 0) {
-    lines.push("errors:");
-    for (const e of errs.slice(0, 10)) {
-      lines.push(`  ${e.provider}/${e.model} — error`);
-    }
-    if (errs.length > 10) lines.push(`  ... and ${errs.length - 10} more`);
-  }
-
-  if (timeouts.length > 0) {
-    lines.push("timeouts:");
-    for (const t of timeouts) {
-      lines.push(`  ${t.provider}/${t.model}`);
-    }
-  }
-
-  lines.push(
-    "",
-    persisted ? `full results → ${path}` : "Current probe results could not be saved.",
-  );
-  uiOutput(ctx, lines);
-
-  renderProbeNotice(ctx, ok.length, results.length, path, persisted);
-}
-
-function renderProbeNotice(
-  ctx: ExtensionContext,
-  okCount: number,
-  total: number,
-  path: string,
-  persisted: boolean,
-): void {
-  if (okCount < total) {
-    const message = persisted
-      ? `${okCount}/${total} models responded. Check ${path} for details.`
-      : `${okCount}/${total} models responded. Current probe results could not be saved.`;
-    if (ctx.hasUI && ctx.mode === "tui") logNotice(ctx, "Probe", message, "warning");
-    else log(ctx, message, "warning");
-  } else if (okCount > 0) {
-    const message = persisted
-      ? `All ${okCount} models responded successfully.`
-      : `All ${okCount} models responded successfully. Current probe results could not be saved.`;
-    if (ctx.hasUI && ctx.mode === "tui")
-      logNotice(ctx, "Probe", message, persisted ? "success" : "warning");
-    else log(ctx, message, persisted ? "info" : "warning");
-  }
-}
-
 async function handleInitInner(
   args: string,
   ctx: ExtensionContext,
@@ -2537,72 +2467,6 @@ async function handleInitInner(
   }
 }
 
-
-/**
- * Same precondition as `parsePreviewArgs`: `args` carries the `benchmark`
- * subcommand word, which `BENCHMARK_SUB.length` characters are removed before
- * the default prompt is substituted. Extracting the word to a named constant is
- * all this needed; giving it the explicit-parameter treatment would mean
- * threading the matched subcommand through `CommandFn`, a broader router change
- * than this fix warrants. Behavior is unchanged.
- */
-const BENCHMARK_SUB = "benchmark";
-
-async function handleBenchmark(
-  args: string,
-  ctx: ExtensionContext,
-  state: BifrostState,
-): Promise<void> {
-  const prompt =
-    args.slice(BENCHMARK_SUB.length).trim() ||
-    "Write a short Python function to reverse a string and explain it briefly.";
-  const categories = Object.keys(state.config.models ?? {});
-
-  if (categories.length === 0) {
-    log(ctx, "no categories configured; run /bifrost init first", "warning");
-    return;
-  }
-
-  clearBifrostWidgets(ctx);
-  setBifrostStatus(ctx, "benchmarking prompt...", "accent");
-  uiBusy(ctx, "Classifying benchmark prompt...");
-  let classification;
-  try {
-    classification = await state.getPipeline(ctx).classify(prompt);
-  } finally {
-    uiDone(ctx);
-    syncBifrostModeStatus(ctx, state);
-  }
-  const tier = classification.kind !== "unclassified" ? classification.tier : undefined;
-  const source = classification.kind === "classified" ? classification.source : "fallback";
-
-  const lines = [
-    "--- benchmark ---",
-    `prompt: ${prompt}`,
-    `tier: ${tier ?? "none"}`,
-    `source: ${source}`,
-    "per-tier selection:",
-  ];
-
-  for (const tierName of categories) {
-    const display = resolveTierDisplay(tierName, state, ctx);
-    lines.push(`  ${tierName} (${display.strategy} → ${display.selectedTier ?? PREVIEW_NONE}):`);
-    if (display.fallbackReason) lines.push(`    fallback: ${display.fallbackReason}`);
-    lines.push(...display.requestedCandidateLines.map((line) => `    ${line}`));
-    if (
-      display.fallbackCandidateLines.length > 0 &&
-      display.defaultTier &&
-      display.defaultTier !== tierName
-    ) {
-      lines.push(`    fallback candidates (${display.defaultTier}):`);
-      lines.push(...display.fallbackCandidateLines.map((line) => `    ${line}`));
-    }
-  }
-
-  lines.push("-----------------");
-  await uiResult(ctx, "Bifrost benchmark", lines);
-}
-
 // ── Preview report ─────────────────────────────────────────
 
 // The machine-readable preview report types, builders and renderers live in
@@ -3268,7 +3132,9 @@ export function createCommandRouter(
     spaced("init", (args, ctx) => handleInit(args, ctx, state)),
 
     // Benchmark
-    prefix("benchmark", (args, ctx) => handleBenchmark(args, ctx, state)),
+    prefix("benchmark", (args, ctx) =>
+      handleBenchmark(args, ctx, state, (tier) => resolveTierDisplay(tier, state, ctx)),
+    ),
 
     // Cache
     exact("cache stats", (_args, ctx) => handleCacheStats(ctx, state)),
