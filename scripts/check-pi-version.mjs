@@ -4,9 +4,12 @@
  *
  * Bifrost supports exactly one Pi release. `package.json` holds the pin; this
  * module reads it, so the expected version is never repeated in CI or tests.
- * It reads an `npm query '*' --json` inventory and fails when a required
- * package is missing from the root install or when any Pi-family package,
- * including a nested copy, does not match the pin.
+ * The three direct packages must declare that exact pin in both devDependencies
+ * and peerDependencies, and `pi.minPiVersion` must repeat it: a floor alone
+ * cannot express "this exact version only". It then reads an `npm query '*'
+ * --json` inventory and fails when a required package is missing from the root
+ * install or when any Pi-family package, including a nested copy, does not
+ * match the pin.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,23 +23,32 @@ export const FAMILY_PACKAGES = [
   "agent-core", "ai", "codemode", "coding-agent", "mcp", "schema", "telemetry", "tui",
 ].map((name) => PREFIX + name);
 
-/** Read the single pinned host version from the exact devDependency pins. */
+/** Manifest fields that must each declare the single pinned host version. */
+const PIN_FIELDS = ["devDependencies", "peerDependencies"];
+
+/** Read the single pinned host version from the exact package declarations. */
 export function readPinnedVersion(root) {
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  const pins = DIRECT_PACKAGES.map((name) => {
-    const pin = manifest.devDependencies?.[name];
-    if (typeof pin !== "string" || !EXACT_VERSION.test(pin)) {
-      throw new Error(`Pi dependency ${name} must be an exact version, got ${JSON.stringify(pin ?? null)}`);
+  const declared = [];
+  for (const field of PIN_FIELDS) {
+    for (const name of DIRECT_PACKAGES) {
+      const pin = manifest[field]?.[name];
+      if (typeof pin !== "string" || !EXACT_VERSION.test(pin)) {
+        throw new Error(`Pi ${field} ${name} must be an exact version, got ${JSON.stringify(pin ?? null)}`);
+      }
+      declared.push({ field, name, pin });
     }
-    return pin;
-  });
-  const [version] = pins;
-  const divergent = DIRECT_PACKAGES.filter((_, index) => pins[index] !== version);
+  }
+  const [{ pin: version }] = declared;
+  const divergent = declared.filter((entry) => entry.pin !== version);
   if (divergent.length > 0) {
-    throw new Error(`Pi dependencies disagree on the pinned version: ${DIRECT_PACKAGES.map((name, index) => `${name}@${pins[index]}`).join(", ")}`);
+    throw new Error(`Pi dependency declarations disagree on the pinned version: ${declared.map(({ field, name, pin }) => `${field} ${name}@${pin}`).join(", ")}`);
   }
   const minimum = manifest.pi?.minPiVersion;
-  if (typeof minimum === "string" && minimum !== version) {
+  if (typeof minimum !== "string" || !EXACT_VERSION.test(minimum)) {
+    throw new Error(`pi.minPiVersion must be an exact version, got ${JSON.stringify(minimum ?? null)}`);
+  }
+  if (minimum !== version) {
     throw new Error(`pi.minPiVersion ${minimum} does not match the pinned host ${version}`);
   }
   return version;

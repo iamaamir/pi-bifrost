@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { FAMILY_PACKAGES, readPinnedVersion } from "../scripts/check-pi-version.mjs";
+import { DIRECT_PACKAGES, FAMILY_PACKAGES, readPinnedVersion } from "../scripts/check-pi-version.mjs";
+import { preflight } from "../scripts/verify-release.mjs";
 
 const script = fileURLToPath(new URL("../scripts/check-pi-version.mjs", import.meta.url));
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -16,9 +17,19 @@ function graph(pinned = version) {
   return FAMILY_PACKAGES.map((name) => ({ name, version: pinned, location: `node_modules/${name}` }));
 }
 
-function fixture(pins) {
+function pins(value = version) {
+  return Object.fromEntries(DIRECT_PACKAGES.map((name) => [name, value]));
+}
+
+/** A complete, valid declaration manifest that each red control mutates. */
+function fixture(overrides = {}) {
   const dir = mkdtempSync(join(tmpdir(), "bifrost-pi-version-"));
-  writeFileSync(join(dir, "package.json"), JSON.stringify({ devDependencies: pins }));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({
+    devDependencies: pins(),
+    peerDependencies: pins(),
+    pi: { minPiVersion: version },
+    ...overrides,
+  }));
   return dir;
 }
 
@@ -31,9 +42,36 @@ function validate(inventory, pinnedRoot = root) {
   return { status: result.status, receipt: JSON.parse(result.stdout) };
 }
 
-test("the repository pin is one exact version shared by every direct dependency", () => {
+/** Run the CLI against a mutated declaration manifest and expect a refusal. */
+function rejects(overrides, pattern) {
+  const dir = fixture(overrides);
+  try {
+    const result = spawnSync(process.execPath, [script, dir], { input: "[]", encoding: "utf8", timeout: 10_000 });
+    assert.equal(result.status, 1, `${JSON.stringify(overrides)}: ${result.stderr}`);
+    assert.match(result.stderr, pattern);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("the repository pin is one exact version shared by every declaration", () => {
   assert.match(version, /^\d+\.\d+\.\d+$/u);
   assert.equal(readPinnedVersion(root), version);
+  const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  for (const name of DIRECT_PACKAGES) {
+    assert.equal(manifest.devDependencies[name], version, `${name} devDependency`);
+    assert.equal(manifest.peerDependencies[name], version, `${name} peerDependency`);
+  }
+  assert.equal(manifest.pi.minPiVersion, version);
+});
+
+test("a complete declaration manifest is accepted", () => {
+  const dir = fixture();
+  try {
+    assert.equal(readPinnedVersion(dir), version);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("coherent installed family is accepted", () => {
@@ -74,17 +112,40 @@ test("mismatched direct package is rejected", () => {
   assert.match(receipt.errors.join("\n"), /pi-tui@1\.4\.0.*expected/u);
 });
 
-test("a floating or absent dependency pin is rejected", () => {
-  const floating = fixture({ "@earendil-works/pi-ai": "^" + version, "@earendil-works/pi-coding-agent": version, "@earendil-works/pi-tui": version });
-  const absent = fixture({ "@earendil-works/pi-coding-agent": version, "@earendil-works/pi-tui": version });
-  const divergent = fixture({ "@earendil-works/pi-ai": "1.0.1", "@earendil-works/pi-coding-agent": version, "@earendil-works/pi-tui": version });
+test("a floating, absent or divergent devDependency pin is rejected", () => {
+  rejects({ devDependencies: { ...pins(), "@earendil-works/pi-ai": "^" + version } }, /devDependencies @earendil-works\/pi-ai must be an exact version/u);
+  const absent = pins();
+  delete absent["@earendil-works/pi-coding-agent"];
+  rejects({ devDependencies: absent }, /devDependencies @earendil-works\/pi-coding-agent must be an exact version, got null/u);
+  rejects({ devDependencies: { ...pins(), "@earendil-works/pi-ai": "1.0.1" } }, /disagree on the pinned version/u);
+});
+
+test("an absent, floating or divergent peerDependency pin is rejected", () => {
+  const absent = pins();
+  delete absent["@earendil-works/pi-tui"];
+  rejects({ peerDependencies: absent }, /peerDependencies @earendil-works\/pi-tui must be an exact version, got null/u);
+  rejects({ peerDependencies: { ...pins(), "@earendil-works/pi-coding-agent": "~" + version } }, /peerDependencies @earendil-works\/pi-coding-agent must be an exact version/u);
+  rejects({ peerDependencies: { ...pins(), "@earendil-works/pi-ai": "1.8.0" } }, /disagree on the pinned version/u);
+});
+
+test("an absent, invalid or divergent minimum is rejected", () => {
+  rejects({ pi: {} }, /pi\.minPiVersion must be an exact version, got null/u);
+  rejects({ pi: { minPiVersion: 1.9 } }, /pi\.minPiVersion must be an exact version, got 1\.9/u);
+  rejects({ pi: { minPiVersion: ">=" + version } }, /pi\.minPiVersion must be an exact version/u);
+  rejects({ pi: { minPiVersion: "1.9.1" } }, /pi\.minPiVersion 1\.9\.1 does not match the pinned host/u);
+});
+
+test("the release preflight refuses a malformed declaration before it checks any binary", () => {
+  const absent = pins();
+  delete absent["@earendil-works/pi-ai"];
+  const dir = fixture({ peerDependencies: absent });
   try {
-    for (const [dir, pattern] of [[floating, /must be an exact version/u], [absent, /must be an exact version/u], [divergent, /disagree on the pinned version/u]]) {
-      const result = spawnSync(process.execPath, [script, dir], { input: "[]", encoding: "utf8", timeout: 10_000 });
-      assert.equal(result.status, 1, `${dir}: ${result.stderr}`);
-      assert.match(result.stderr, pattern);
-    }
+    assert.throws(() => preflight(dir), (error) => {
+      assert.match(error.message, /peerDependencies @earendil-works\/pi-ai must be an exact version/u);
+      assert.doesNotMatch(error.message, /agent-tui|PI_BIN|Pi .* is required|Pillow/u);
+      return true;
+    });
   } finally {
-    for (const dir of [floating, absent, divergent]) rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 });
