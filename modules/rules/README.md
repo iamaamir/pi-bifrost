@@ -160,8 +160,8 @@ The child writes each completed verdict immediately using `fs.writeSync` on file
 | `0` | Accepted by the probe |
 | `1` | Rejected by the probe |
 
-The parent consumes complete newline-terminated verdicts in batch order, ignoring empty lines and surplus verdicts
-beyond the batch size. A short or malformed stream preserves the decoded prefix and rejects
+The parent consumes complete newline-terminated verdicts in batch order. Blank lines are malformed.
+It ignores surplus verdicts beyond the batch size. A short or malformed stream preserves only the complete valid prefix and rejects
 the unverified remainder of that batch. On `ETIMEDOUT`, it rejects the first still-pending
 pattern and continues probing the rest. Later batches remain eligible within the aggregate budget.
 

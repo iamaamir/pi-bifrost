@@ -1247,6 +1247,45 @@ describe("provider sign-in state", () => {
     }
   });
 
+  it("keeps candidate preview and probe on the admitted suffix after an unverifiable pattern", async () => {
+    const harness = freshHarness({
+      probeModels: (models) => models.map((model) => ({ model, status: "ok" as const })),
+    });
+    const previous = process.env.BIFROST_PROBE_NODE;
+    const probe = join(harness.cwd, "verifier");
+    // The selected executable consumes stdin. The first pattern stalls;
+    // the later one returns a complete accepted verdict on the next batch.
+    writeFileSync(probe, `#!/bin/sh
+request=$(cat)
+case "$request" in
+  *'"^aaaa$"'*) exec sleep 5 ;;
+  *) printf "0\\n" ;;
+esac
+`, { mode: 0o755 });
+    const candidate = { schemaVersion: 2, default: "review", models: { review: ["alpha/strong"] }, classifier: { enabled: false } };
+    try {
+      harness.writeFile(".pi/bifrost-routes.json", [
+        { pattern: "^aaaa$", model: "gamma/review" },
+        { pattern: "aaaa", model: "beta/code" },
+      ]);
+      process.env.BIFROST_PROBE_NODE = probe;
+      const checked = detailsOf<ConfigAgentCheckResult>(await harness.run({ operation: "check", candidate, probe: true }));
+      assert.deepEqual(checked.probePlan, ["alpha/strong", "beta/code"]);
+      assert.deepEqual(harness.probeCalls(), [["alpha/strong", "beta/code"]]);
+      const preview = detailsOf<ConfigAgentPreviewResult>(await harness.run({ operation: "preview", candidate, prompts: ["aaaa"] }));
+      assert.equal(preview.cases[0]?.selected, "beta/code");
+      // Recover with the actual selected Node executable on a new preparation.
+      process.env.BIFROST_PROBE_NODE = process.execPath;
+      const recovered = detailsOf<ConfigAgentPreviewResult>(await harness.run({ operation: "preview", candidate, prompts: ["aaaa"] }));
+      assert.equal(recovered.cases[0]?.selected, "gamma/review");
+      assert.equal(harness.reloadCalls(), 0);
+    } finally {
+      if (previous === undefined) delete process.env.BIFROST_PROBE_NODE;
+      else process.env.BIFROST_PROBE_NODE = previous;
+      harness.cleanup();
+    }
+  });
+
   it("forwards the caller's cancellation to the probe transport", async () => {
     const controller = new AbortController();
     const harness = freshHarness({

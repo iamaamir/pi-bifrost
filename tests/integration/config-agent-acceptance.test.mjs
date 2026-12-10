@@ -146,10 +146,23 @@ function scriptedDimoutSetup(response, messages) {
 
 function routeScriptedResponse(response, messages) {
   const text = JSON.stringify(messages ?? []);
+  if (text.includes("ax527-rule-marker")) return scriptedRuleCheck(response, messages, text);
   if (text.includes("d498-setup-marker")) return scriptedDimoutSetup(response, messages);
   if (text.includes("dimout-live-inspect-marker")) return scriptedDimoutInspect(response, messages, text);
   if (text.includes("e2e-config-recover-marker")) return scriptedRecoveryResponse(response, messages);
   return scriptedConfigResponse(response, messages, text);
+}
+
+function scriptedRuleCheck(response, messages, text) {
+  if (text.includes("bifrost candidate preview (offline)")) {
+    lastPreviewReport = reportFromMessages(messages, "--- bifrost candidate preview (offline) ---");
+    return textSse(response, "rule check complete");
+  }
+  if (text.includes("bifrost candidate check")) {
+    lastCheckReport = reportFromMessages(messages, "--- bifrost candidate check ---");
+    return toolCallSse(response, "bifrost_config", { operation: "preview", source: "project", patch: PATCH, prompts: ["aaaa"] });
+  }
+  return toolCallSse(response, "bifrost_config", { operation: "check", source: "project", patch: PATCH, probe: true });
 }
 
 function scriptedRecoveryResponse(response, messages) {
@@ -1102,6 +1115,47 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
     }
   });
 
+  it("AX527 candidate rules use verified preview and real probe targets", async (t) => {
+    const env = fixture(port);
+    const modelPath = join(env.home, ".pi", "agent", "models.json");
+    const registry = JSON.parse(readFileSync(modelPath, "utf8"));
+    const models = registry.providers.fake.models;
+    models.push({ ...models[0], id: "safe" }, { ...models[0], id: "rejected" });
+    writeFileSync(modelPath, JSON.stringify(registry));
+    const rulePath = join(env.work, ".pi", "bifrost-routes.json");
+    writeFileSync(rulePath, JSON.stringify([
+      { pattern: "^(a+)+$", model: "fake/rejected" },
+      { pattern: "aaaa", model: "fake/safe" },
+    ]));
+    const start = requests.length;
+    const beforeProbes = probeRequests;
+    const previousReports = [lastCheckReport, lastPreviewReport];
+    lastCheckReport = undefined;
+    lastPreviewReport = undefined;
+    const rpc = startRpc({ ...env, port });
+    try {
+      await rpc.userTurn("check routing ax527-rule-marker");
+      const modelsCalled = requests.slice(start).map(item => item.model);
+      assert.equal(modelsCalled.includes("rejected"), false, "AX527 rejected target must receive zero real probes");
+      assert.equal(modelsCalled.filter(model => model === "safe").length, 1, "AX527 later safe direct target must receive one real probe");
+      assert.equal(probeRequests - beforeProbes, 2, "AX527 only the tier and safe direct model may be probed");
+      assert.match(lastCheckReport ?? "", /live probe \(one primary probe per model\): 2\/2 answered/);
+      assert.match(lastPreviewReport ?? "", /"aaaa" -> .*=> fake\/safe/, "AX527 candidate preview must select the verified later rule");
+      assert.equal(modelsCalled.length, 5, "three scripted generations and two probes; preview must stay offline");
+      const closed = await rpc.close();
+      assert.equal(closed.code, 0, rpc.stderr);
+      assert.equal(closed.violations, "");
+      t.diagnostic(JSON.stringify({ modelsCalled, probes: probeRequests - beforeProbes, preview: lastPreviewReport, outboundViolations: closed.violations }));
+    } finally {
+      await rpc.close();
+      requests.splice(start);
+      probeRequests = beforeProbes;
+      [lastCheckReport, lastPreviewReport] = previousReports;
+      rmSync(env.home, { recursive: true, force: true });
+      rmSync(env.work, { recursive: true, force: true });
+    }
+  });
+
   it("checks and applies in RPC without a confirmation dialog", async () => {
     const env = fixture(port);
     const rpc = startRpc({ ...env, port });
@@ -1285,4 +1339,37 @@ it("fault control: native diagnostics detects a forbidden branch read", { timeou
   assert.equal(proof.baseline.code, 0);
   assert.notEqual(proof.red.code, 0);
   assert.equal(proof.restored.code, 0);
+});
+
+it("AX527-01 fault control: candidate probe must verify effective rules", { timeout: 180_000 }, async (t) => {
+  const proof = await runControlledFault({
+    root: ROOT,
+    testFile: "tests/integration/config-agent-acceptance.test.mjs",
+    targetFile: "config-agent.ts",
+    testName: "AX527 candidate rules use verified preview and real probe targets",
+    expectedRed: "AX527 rejected target must receive zero real probes",
+    mutation(source) {
+      const anchor = "for (const rule of compileRules(loadRules(cwd, afterConfig)))";
+      assert.ok(source.includes(anchor));
+      return source.replace(anchor, "for (const rule of loadRules(cwd, afterConfig))");
+    },
+  });
+  t.diagnostic(JSON.stringify({ fault: "candidate-probe", exits: [proof.baseline.code, proof.red.code, proof.restored.code], red: proof.red.stdout, restored: proof.restored.stdout }));
+});
+
+it("AX527-01 fault control: candidate preview must verify effective rules", { timeout: 180_000 }, async (t) => {
+  const proof = await runControlledFault({
+    root: ROOT,
+    testFile: "tests/integration/config-agent-acceptance.test.mjs",
+    targetFile: "config-agent.ts",
+    testName: "AX527 candidate rules use verified preview and real probe targets",
+    expectedRed: "AX527 candidate preview must select the verified later rule",
+    mutation(source) {
+      const anchor = "}, {}, compileRules);";
+      assert.ok(source.includes(anchor));
+      return 'import { compileRule } from "./modules/rules/compiled.ts";\n'
+        + source.replace(anchor, "}, {}, (rules) => rules.map(compileRule));");
+    },
+  });
+  t.diagnostic(JSON.stringify({ fault: "candidate-preview", exits: [proof.baseline.code, proof.red.code, proof.restored.code], red: proof.red.stdout, restored: proof.restored.stdout }));
 });
