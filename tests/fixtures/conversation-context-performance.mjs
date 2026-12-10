@@ -9,17 +9,27 @@ const HEAP_TOLERANCE_BYTES = 1_048_576;
 const P95_LIMIT_MS = 1;
 const MAX_LIMIT_MS = 5;
 
-function fixture(text, expectHistory) {
+function fixture(text, expectHistory, entries = 3, witnessOutsideTail = false) {
   const user = { role: "user", content: text };
   const assistant = { role: "assistant", content: [{ type: "text", text: "next step" }] };
   const current = { role: "user", content: input.prompt };
-  return { messages: [user, assistant, current], current, settled: { user, assistant }, expectHistory };
+  // The prefix is materialized before timing; the candidate receives the same
+  // already projected host array as production. The last three objects are
+  // identical across the history-size workload pairs.
+  const prefix = Array.from({ length: entries - 3 }, (_, index) => ({
+    role: index % 2 === 0 ? "user" : "assistant", content: `older history ${index}`,
+  }));
+  const messages = witnessOutsideTail ? [user, ...prefix, assistant, current] : [...prefix, user, assistant, current];
+  return { messages, current, settled: { user, assistant }, expectHistory };
 }
 
 const workloads = {
-  "200": fixture("a".repeat(200), true),
-  "2000": fixture("a".repeat(2000), true),
-  "10000": fixture("a".repeat(10000), false),
+  "200": fixture("same bounded exchange", true, 200),
+  "2000": fixture("same bounded exchange", true, 2_000),
+  "10000": fixture("same bounded exchange", true, 10_000),
+  "10000-missing": fixture("same bounded exchange", false, 10_000, true),
+  "text-2000": fixture("a".repeat(2000), true),
+  "text-10000": fixture("a".repeat(10000), false),
   escaped: fixture("\\".repeat(2500), true),
   unicode: fixture("界".repeat(1999), false),
   oversize: fixture("a".repeat(16_001), false),
@@ -62,7 +72,7 @@ function measure(f) {
   const pairs = Array.from({ length: SAMPLE_COUNT }, (_, index) => pair(f, index));
   const captureMs = Array.from({ length: SAMPLE_COUNT }, () => elapsed(() => capture(f)));
   const overhead = summary(pairs.map(([off, on]) => on - off));
-  return { pairs, captureMs, overhead, withinTarget: overhead.p95 <= P95_LIMIT_MS && overhead.max <= MAX_LIMIT_MS };
+  return { entries: f.messages.length, expectHistory: f.expectHistory, pairs, captureMs, overhead, withinTarget: overhead.p95 <= P95_LIMIT_MS && overhead.max <= MAX_LIMIT_MS };
 }
 
 assert.equal(typeof globalThis.gc, "function", "run with --expose-gc");
