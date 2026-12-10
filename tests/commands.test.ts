@@ -2,7 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 // resolveTierDisplay is not exported from commands.ts — it's internal.
-// The handlers (handleInit, handleBenchmark, handlePreview) are also internal.
+// handleBenchmark now lives in modules/pi/commands/probe-benchmark.ts.
+// The handlers (handleInit, handlePreview) are also internal.
 // These are tested via integration tests.
 // This file verifies the routing helpers that commands.ts depends on.
 
