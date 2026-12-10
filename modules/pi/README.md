@@ -59,3 +59,8 @@ reserved future colocated location.
 
 Verify with `npm run typecheck`, `npm run check:arch`, `npm run test:quick` and
 `npm run test:integration`.
+
+The `classifier-context.ts` adapter owns the content-free settlement witness and
+acquisition from native Auto routing messages. It consumes the host-neutral
+[conversation context](../conversation-context/README.md) capability. Branch
+invalidation uses the existing dispatch epochs regardless of reliability mode.

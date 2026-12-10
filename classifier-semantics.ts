@@ -4,11 +4,6 @@ import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_MODEL, type ClassifierBackend, type T
 
 const CLASSIFIER_INSTRUCTION_VERSION = 1;
 
-export interface ClassifierHistory {
-  readonly user: string;
-  readonly assistant: string;
-}
-
 /** Existing direct question; retain byte identity for prompt-only requests. */
 export const DIRECT_CLASSIFIER_INSTRUCTIONS = "Which model tier best fits this coding-agent request? Judge task complexity and consequence, not stated preference or price.";
 
