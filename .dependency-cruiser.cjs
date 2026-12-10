@@ -27,6 +27,13 @@ module.exports = {
     // Keep npm edges (the router rule needs them) but never traverse packages.
     doNotFollow: { path: "node_modules" },
     exclude: { path: ["^dist", "^coverage", "^screenshots", "^reports", "^evidence"] },
+    // Resolve ESM-only packages the way Node does. `typebox` is the schema
+    // builder the host's tool definitions use; it ships an exports map plus a
+    // `module` field and no CommonJS `main`, which the default resolver misses.
+    enhancedResolveOptions: {
+      conditionNames: ["import", "require", "node", "default"],
+      mainFields: ["module", "main"],
+    },
     reporterOptions: {
       dot: { collapsePattern: "node_modules/(?:@[^/]+/[^/]+|[^/]+)" },
     },

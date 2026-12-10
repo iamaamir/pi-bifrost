@@ -27,17 +27,6 @@ jobs:
       group: pr-labels-campaign-${{ github.event.pull_request.number }}
       cancel-in-progress: true
 
-  pi-compatibility:
-    if: >-
-      (github.event.action == 'labeled' &&
-       github.event.label.name == 'ci:pi-compatibility') ||
-      (github.event.action == 'synchronize' &&
-       contains(github.event.pull_request.labels.*.name, 'ci:pi-compatibility'))
-    uses: ./.github/workflows/pi-compatibility.yml # zizmor: ignore[self-repository]
-    concurrency:
-      group: pr-labels-pi-compatibility-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
-
   mutation:
     # Diagnostic only: unlike release-gates, this check is not required for a merge.
     if: >-

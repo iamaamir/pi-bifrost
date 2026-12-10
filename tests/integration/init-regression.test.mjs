@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { after, before, describe, it } from "node:test";
 import { createServer } from "node:http";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,8 +51,10 @@ function startFakeProvider() {
 }
 
 function fixture(port, models, options = {}) {
-  const home = mkdtempSync(join(tmpdir(), "bifrost-init-home-"));
-  const work = mkdtempSync(join(tmpdir(), "bifrost-init-work-"));
+  // The host resolves the loaded extension through its real path, so the
+  // expected config pointer must use the same resolved temp directory.
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "bifrost-init-home-")));
+  const work = realpathSync(mkdtempSync(join(tmpdir(), "bifrost-init-work-")));
   const extensionDir = join(home, "extension");
   mkdirSync(extensionDir, { recursive: true });
   for (const entry of readdirSync(ROOT)) {

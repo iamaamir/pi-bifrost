@@ -96,7 +96,7 @@ function receiptFor(plan, laneId, identity = {}) {
     events: { file: `events-${lane.id}.jsonl`, count: events.length, digest: digestOf(events) },
     state: "completed",
     exitCode: 0,
-    preflight: { passed: true, output: "Pi 1.4.0, agent-tui, and Python Pillow are available." },
+    preflight: { passed: true, output: "Pi pinned host, agent-tui, and Python Pillow are available." },
     checkout: {
       sha: plan.eventSha,
       parents: plan.scope === "merge" ? [plan.baseSha, plan.headSha] : [plan.baseSha],

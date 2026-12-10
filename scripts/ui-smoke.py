@@ -1976,8 +1976,13 @@ def validate_capture_assertions(name: str) -> None:
             raise AssertionError("startup did not render the Bifrost status line")
     if name == "dashboard":
         dashboard_text = (OUT / "dashboard.txt").read_text(errors="ignore")
-        if "→ /bifrost off" not in dashboard_text or "Choose classifier backend" not in dashboard_text:
+        # Pi paginates the root list, so assert Bifrost's selected entry, a
+        # deeper Bifrost command and the page indicator instead of one entry
+        # whose page position the host chooses.
+        if "→ /bifrost off" not in dashboard_text or "/bifrost classifier status" not in dashboard_text:
             raise AssertionError("dashboard picker did not render the root command list")
+        if not re.search(r"\(\d+/\d+\)", dashboard_text):
+            raise AssertionError("dashboard picker lost its bounded page indicator")
         if "(fake) healthy" not in dashboard_text or "Bifrost ·" not in dashboard_text:
             raise AssertionError("dashboard footer is not Pi-owned with a separate Bifrost status")
     if name == "classifier-runtime-invalid":
@@ -2300,14 +2305,22 @@ def run_captures(captures, cancel: threading.Event, *, workers: int) -> list[Pat
     return results
 
 
+def pinned_pi_version() -> str:
+    """package.json owns the single qualified host version; never repeat it."""
+    return json.loads((ROOT / "package.json").read_text())["devDependencies"][
+        "@earendil-works/pi-coding-agent"
+    ]
+
+
 def main() -> int:
     cancel = CaptureStop()
     previous = {sig: signal.signal(sig, cancel.request_stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         version = subprocess.run([PI, "--version"], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
         print(f"[ui-smoke] using pinned Pi {version}")
-        if version != "1.4.0":
-            raise AssertionError(f"expected pinned Pi 1.4.0, got {version}")
+        pinned = pinned_pi_version()
+        if version != pinned:
+            raise AssertionError(f"expected pinned Pi {pinned}, got {version}")
         dimout_observe_config = {
             "schemaVersion": 2, "strategy": "first",
             "models": {"general": ["fake/healthy", "fake/classifier"]},

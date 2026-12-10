@@ -107,7 +107,7 @@ async function modelApiKey(ctx: ExtensionContext, provider: UsageProvider, id: s
   if (signal.aborted) return { kind: "unavailable" };
   const model = supportedModel(ctx, provider, id);
   if (!model) return { kind: "unsupported" };
-  // Pi 1.4.0 cannot cancel this lookup; keep its slot until it settles, then stop.
+  // The registry lookup accepts no abort signal; keep its slot until it settles, then stop.
   const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
   if (signal.aborted) return { kind: "unavailable" };
   if (!auth.ok || typeof auth.apiKey !== "string" || auth.apiKey.length === 0 || auth.apiKey.length > 8192) return { kind: "denied" };

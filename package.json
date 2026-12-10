@@ -67,7 +67,7 @@
     "skills": [
       "./skills/configure-bifrost"
     ],
-    "minPiVersion": "1.0.1",
+    "minPiVersion": "1.9.0",
     "image": "https://iamaamir.github.io/pi-bifrost/social-card.png"
   },
   "crap": {
@@ -124,9 +124,9 @@
     "profile:heap": "node scripts/profile.mjs heap"
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": "*",
-    "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-tui": "*"
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
+    "@earendil-works/pi-tui": "1.9.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-ai": {
@@ -153,9 +153,9 @@
   },
   "devDependencies": {
     "@ast-grep/cli": "^0.51.0",
-    "@earendil-works/pi-ai": "1.4.0",
-    "@earendil-works/pi-coding-agent": "1.4.0",
-    "@earendil-works/pi-tui": "1.4.0",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
+    "@earendil-works/pi-tui": "1.9.0",
     "@hughescr/stryker-bun-runner": "^1.6.0",
     "@stryker-mutator/core": "^10.0.0",
     "@stryker-mutator/tap-runner": "^10.1.1",
@@ -168,11 +168,11 @@
     "knip": "^6.42.1",
     "oxlint": "1.94.0",
     "publint": "0.3.25",
-    "typebox": "1.3.27",
     "typescript": "6.0.3",
     "ws": "8.22.0"
   },
   "dependencies": {
-    "ajv": "^8.20.0"
+    "ajv": "^8.20.0",
+    "typebox": "1.3.27"
   }
 }

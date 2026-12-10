@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       campaign:
-        description: "Bounded expanded campaign: seeded property repeats plus Pi compatibility"
+        description: "Bounded expanded campaign: seeded property repeats"
         required: false
         default: default
         type: choice
@@ -884,18 +884,14 @@ jobs:
           exit "$fail"
 
 
-  # Expanded campaign and compatibility jobs stay opt-in. They run only for a
-  # manual dispatch with campaign=expanded or for the bounded schedule above;
-  # ordinary PR, push, and default manual runs keep only release-gates, so the
-  # required checks never become permanently expensive. Their commands live in
-  # reusable workflows shared with the PR-label router.
+  # Expanded campaign jobs stay opt-in. They run only for a manual dispatch
+  # with campaign=expanded or for the bounded schedule above; ordinary PR,
+  # push, and default manual runs keep only release-gates, so the required
+  # checks never become permanently expensive. Their commands live in a
+  # reusable workflow shared with the PR-label router.
   campaign:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.campaign == 'expanded')
     uses: ./.github/workflows/campaign.yml # zizmor: ignore[self-repository]
     with:
       campaign_repeats: ${{ inputs.campaign_repeats }}
       campaign_seed: ${{ inputs.campaign_seed }}
-
-  pi-compatibility:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.campaign == 'expanded')
-    uses: ./.github/workflows/pi-compatibility.yml # zizmor: ignore[self-repository]

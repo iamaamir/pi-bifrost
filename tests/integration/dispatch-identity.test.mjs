@@ -6,8 +6,11 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { readPinnedVersion } from "../../scripts/check-pi-version.mjs";
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..", "..");
+const PINNED_PI = readPinnedVersion(ROOT);
 const PI = join(ROOT, "node_modules", ".bin", "pi");
 const OBSERVER = join(__dirname, "dispatch-identity-observer.mjs");
 const LATER_HANDLER = join(__dirname, "dispatch-identity-later-handler.mjs");
@@ -231,7 +234,7 @@ describe("pinned Pi dispatch identity evidence", { timeout: 180_000, concurrency
   [false, true].forEach((absentCapability) => {
     [["manual", "healthy-alt"], ["absent", "healthy"], ["expired", "healthy"]].forEach(([kind, expected]) => {
       it(`D451 ${kind} fallback with absent capability=${absentCapability}`, async () => {
-        assert.equal(await readPinnedPiVersion(), process.env.D451_PI_VERSION ?? "1.4.0");
+        assert.equal(await readPinnedPiVersion(), PINNED_PI);
         const home = mkdtempSync(join(tmpdir(), "d451-home-"));
         const work = mkdtempSync(join(tmpdir(), "d451-work-"));
         const report = join(work, "identity.jsonl");
@@ -262,7 +265,7 @@ describe("pinned Pi dispatch identity evidence", { timeout: 180_000, concurrency
   });
 
   it("binds physical and Auto turn_end IDs to the exact persisted assistant entry", async () => {
-    assert.equal(await readPinnedPiVersion(), "1.4.0");
+    assert.equal(await readPinnedPiVersion(), PINNED_PI);
 
     for (const model of ["fake/healthy", "bifrost/auto"]) {
       const home = mkdtempSync(join(tmpdir(), "bifrost-dispatch-home-"));

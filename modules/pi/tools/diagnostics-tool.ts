@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { authorityEvidence } from "../../../runtime-state.ts";
 import { cachedExclusionEvidence, currentClassifierEvidence } from "../diagnostic-peeks.ts";
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import type { BifrostState } from "../state.ts";
 import { isBifrostAuto } from "../../../virtual-model.ts";
 import { affinityEvidence, resolvePiAffinityMode } from "../../../affinity.ts";

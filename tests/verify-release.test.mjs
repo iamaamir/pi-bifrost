@@ -5,12 +5,18 @@ import { setTimeout as delay } from "node:timers/promises";
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { REQUIRED_GATES, runVerification, validateGateLanes } from "../scripts/verify-release.mjs";
+import { DIRECT_PACKAGES, FAMILY_PACKAGES, readPinnedVersion } from "../scripts/check-pi-version.mjs";
 import { processGroupExists } from "../scripts/acceptance/core.mjs";
 import { fixtureGitEnv, withFixtureEnv } from "./fixtures/git-env.mjs";
 
 const scripts = { test: "true", typecheck: "true", "build:router": "true", "test:integration": "true", "test:ui": "true", "test:ui:reliability": "true" };
+// The host pin is owned by package.json, never repeated in a fixture.
+const PINNED_PI = readPinnedVersion(fileURLToPath(new URL("..", import.meta.url)));
+const piPins = Object.fromEntries(DIRECT_PACKAGES.map((name) => [name, PINNED_PI]));
+const piInventory = JSON.stringify(FAMILY_PACKAGES.map((name) => ({ name, version: PINNED_PI, location: `node_modules/${name}` })));
 
 function repository(packageScripts = scripts) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "bifrost-verify-")));
@@ -404,17 +410,24 @@ async function waitForGateCondition(predicate, message, boundMs = 8_000) {
 
 function installCancellationFixture(root) {
   mkdirSync(join(root, "scripts", "acceptance"));
-  for (const file of ["verify-release.mjs", "resolve-test-binary.mjs", "acceptance/core.mjs"]) {
+  for (const file of ["verify-release.mjs", "resolve-test-binary.mjs", "check-pi-version.mjs", "acceptance/core.mjs"]) {
     copyFileSync(new URL("../scripts/" + file, import.meta.url), join(root, "scripts", file));
   }
+  // Real preflight reads the pinned host from this fixture manifest.
+  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts, devDependencies: piPins, pi: { minPiVersion: PINNED_PI } }));
   const bin = join(root, "bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "pi"), "#!/bin/sh\nprintf '1.4.0\\n'\n", { mode: 0o700 });
+  writeFileSync(join(bin, "pi"), `#!/bin/sh\nprintf '${PINNED_PI}\\n'\n`, { mode: 0o700 });
   writeFileSync(join(bin, "python3"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
   // A bounded npm stand-in is its own gate leader. No nested child can escape
   // the fixture; even a cancelled verifier without handlers cannot strand it.
   writeFileSync(join(bin, "npm"), `#!/usr/bin/env node
 const fs = require("node:fs");
+// Preflight validates the installed Pi family before any gate starts.
+if (process.argv[2] === "query") {
+  process.stdout.write(${JSON.stringify(piInventory)});
+  process.exit(0);
+}
 const gate = process.argv[3];
 // The independent watchdog must outlive cancellation setup under concurrent CI load.
 const deadline = setTimeout(() => process.exit(9), 60_000);

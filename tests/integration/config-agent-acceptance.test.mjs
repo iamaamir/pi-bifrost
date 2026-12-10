@@ -1241,13 +1241,15 @@ describe("config agent sign-in evidence", { concurrency: 1, timeout: 180_000 }, 
 });
 
 it("D498 fault control: duplicate native activation cancels startup acquisition", { timeout: 180_000 }, async () => {
-  const testName = "D498 signed-in setup, declared fallback and automatic restoration through the real agent tool";
+  // The pinned host no longer double-notifies a replacement, so this guard is
+  // proven at the deterministic session_start boundary instead of host timing.
+  const testName = "CR504 duplicate native session activation keeps its startup read";
   const proof = await runControlledFault({
     root: ROOT,
-    testFile: "tests/integration/config-agent-acceptance.test.mjs",
+    testFile: "tests/allowance-host-runtime.test.ts",
     targetFile: "index.ts",
     testName,
-    expectedRed: "new session starts a held usage read",
+    expectedRed: "a duplicate activation must keep the startup read",
     mutation(source) {
       const needle = "const activateAllowance = allowanceSession !== ctx.sessionManager;";
       assert.equal(source.split(needle).length, 2);
