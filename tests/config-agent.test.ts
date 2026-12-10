@@ -1274,10 +1274,15 @@ esac
       assert.deepEqual(harness.probeCalls(), [["alpha/strong", "beta/code"]]);
       const preview = detailsOf<ConfigAgentPreviewResult>(await harness.run({ operation: "preview", candidate, prompts: ["aaaa"] }));
       assert.equal(preview.cases[0]?.selected, "beta/code", "AX527 candidate preview must reject the unverifiable first rule");
+      for (const result of [checked, preview]) {
+        assert.ok(result.issues.some(issue => issue.code === "rule_admission" && issue.message.includes(".pi/bifrost-routes.json") && issue.message.includes("timed out")));
+        assert.match(reportText(result), /Rule verification timed out/);
+      }
       // Recover with the actual selected Node executable on a new preparation.
       process.env.BIFROST_PROBE_NODE = process.execPath;
       const recovered = detailsOf<ConfigAgentPreviewResult>(await harness.run({ operation: "preview", candidate, prompts: ["aaaa"] }));
       assert.equal(recovered.cases[0]?.selected, "gamma/review");
+      assert.equal(recovered.issues.some(issue => issue.code === "rule_admission"), false);
       assert.equal(harness.reloadCalls(), 0);
     } finally {
       if (previous === undefined) delete process.env.BIFROST_PROBE_NODE;

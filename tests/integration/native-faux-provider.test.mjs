@@ -107,8 +107,8 @@ async function assertCandidateFaults(root, env, violations, t) {
   const initial = await run();
   assert.equal(initial.status, 0, initial.stdout + initial.stderr);
   const faults = [
-    { name: "candidate-probe", anchor: "for (const rule of compileRules(loadRules(cwd, afterConfig)))", replacement: "for (const rule of loadRules(cwd, afterConfig))", red: "AX527 rejected target must receive zero real probes" },
-    { name: "candidate-preview", anchor: "}, {}, compileRules);", replacement: "}, {}, (rules) => rules.map(compileRule));", prefix: 'import { compileRule } from "./modules/rules/compiled.ts";\n', red: "AX527 candidate preview must select the verified later rule" },
+    { name: "candidate-probe", anchor: "for (const rule of compileRules(policy.rules, policy.report))", replacement: "for (const rule of policy.rules)", red: "AX527 rejected target must receive zero real probes" },
+    { name: "candidate-preview", anchor: "}, {}, (rules) => compileRules(rules, policy.report));", replacement: "}, {}, (rules) => rules.map(compileRule));", prefix: 'import { compileRule } from "./modules/rules/compiled.ts";\n', red: "AX527 candidate preview must select the verified later rule" },
   ];
   for (const fault of faults) await assertCandidateFault({ target, pristine, run, fault, violations, t });
 }

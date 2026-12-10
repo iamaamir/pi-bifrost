@@ -25,7 +25,7 @@ import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { Type } from "@earendil-works/pi-ai";
 import type { ExtensionContext, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { configLayerPaths, exceedsConfigNestingDepth, loadConfigForReload, loadConfigWithSourceOverride, loadRules, type ConfigLoadDiagnostic } from "./config-load.ts";
+import { configLayerPaths, exceedsConfigNestingDepth, loadConfigForReload, loadConfigWithSourceOverride, loadRulePolicy, loadRules, type ConfigLoadDiagnostic } from "./config-load.ts";
 import {
   MAX_CONFIG_SOURCE_BYTES,
   SUPPORTED_SCHEMA_VERSIONS,
@@ -894,6 +894,12 @@ function probeIssues(
     }));
 }
 
+function candidateRulePolicy(cwd: string, config: BifrostConfig, issues: ConfigAgentIssueSummary[]) {
+  const warn = (message: string): void => { issues.push({ severity: "warning", code: "rule_admission", message }); };
+  const policy = loadRulePolicy(cwd, config, warn);
+  return { ...policy, report: (message: string) => warn(`${policy.source}: ${message}`) };
+}
+
 /** What a live probe would actually send to, and what it leaves alone. */
 interface ProbeTargetPlan {
   /** Exact models the transport would be asked for; the only ones it may request. */
@@ -919,6 +925,7 @@ function probeTargets(
   result: ConfigAgentCheckResult,
   catalog: ConfigAgentCatalog,
   cwd: string,
+  issues: ConfigAgentIssueSummary[],
 ): ProbeTargetPlan {
   const afterConfig = (result.effectiveAfter ?? {}) as BifrostConfig;
   const scope = compileRoutingScope(afterConfig.routingScope);
@@ -958,7 +965,8 @@ function probeTargets(
   // Routing compiles rules before matching and drops invalid or unsafe
   // patterns. Reading the raw rules would probe a direct model that no prompt
   // can ever select, which spends the request the opt-in is meant to bound.
-  for (const rule of compileRules(loadRules(cwd, afterConfig))) {
+  const policy = candidateRulePolicy(cwd, afterConfig, issues);
+  for (const rule of compileRules(policy.rules, policy.report)) {
     if (!rule.model.includes("/") || tierNames.has(rule.model)) continue;
     for (const key of probeKeysForEntry(catalog, rule.model)) {
       const provider = providerOf.get(key);
@@ -1790,7 +1798,7 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
     promptExecution: "none" as const,
     cases: [],
     tiers: [],
-    issues: checked.issues,
+    issues: [...checked.issues],
     notes: [] as string[],
   };
   if (checked.status !== "ok" || !checked.effectiveAfter) {
@@ -1805,7 +1813,8 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
   // Preview must route like the active router: rules resolve from the
   // bifrost-routes.json override first, and the candidate's economic policy
   // and declared facts join the snapshot through the same offline helper.
-  const routerConfig = { ...projectRouterConfig(afterConfig), rules: loadRules(cwd, afterConfig) };
+  const policy = candidateRulePolicy(cwd, afterConfig, base.issues);
+  const routerConfig = { ...projectRouterConfig(afterConfig), rules: policy.rules };
   const economics = reconcileComposedEconomics(undefined, undefined, afterConfig.economics, afterConfig.models ?? {});
   const economic = economics.policy ? {
     policy: { ...economics.policy, dimout: afterConfig.economics?.dimout },
@@ -1814,13 +1823,13 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
   let router;
   try {
     const limitIssue = rulePolicyLimitIssue(routerConfig.rules);
-    if (limitIssue) throw new Error(limitIssue);
+    if (limitIssue) throw new Error(`${policy.source}: ${limitIssue}`);
     router = createRouterWithRuleCompiler({
       config: routerConfig,
       registry: routerRegistry(catalog),
       now,
       ...(economic ? { economic } : {}),
-    }, {}, compileRules);
+    }, {}, (rules) => compileRules(rules, policy.report));
   } catch (error) {
     return {
       ...base,
@@ -2441,7 +2450,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
         }
       };
       try {
-        addRuleProviders(loadRules(cwd, effectiveConfig(cwd, deps.extensionDir).config));
+        addRuleProviders(loadRules(cwd, effectiveConfig(cwd, deps.extensionDir).config, () => {}));
       } catch {
         // Same as above: an unreadable stored config is reported by the operation.
       }
@@ -2452,7 +2461,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
         if (prospective.effectiveAfter) {
           const config = prospective.effectiveAfter as unknown as BifrostConfig;
           for (const provider of configProviders(config, catalog)) resolvedProviders.add(provider);
-          addRuleProviders(loadRules(cwd, config));
+          addRuleProviders(loadRules(cwd, config, () => {}));
         }
       }
       const providerAuth = await resolveProviderAuth(ctx.modelRegistry, [...resolvedProviders], { signal });
@@ -2488,7 +2497,9 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
           // Planning is offline and independent of the transport: a host with
           // no probe seam still reports exactly what a probe would target, so
           // the documented plan exists wherever the check is writable.
-          const plan = result.status === "ok" ? probeTargets(result, catalog, cwd) : { models: [], skipped: [] };
+          const ruleIssues: ConfigAgentIssueSummary[] = [];
+          const plan = result.status === "ok" ? probeTargets(result, catalog, cwd, ruleIssues) : { models: [], skipped: [] };
+          result = { ...result, issues: [...result.issues, ...ruleIssues] };
           if (plan.models.length > 0 || plan.skipped.length > 0) {
             result = {
               ...result,

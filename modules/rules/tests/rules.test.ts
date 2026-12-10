@@ -22,7 +22,7 @@ describe("rule compilation and matching", () => {
       });
       assert.equal(result, undefined);
       assert.equal(messages.length, 1);
-      assert.match(messages[0]!, /^\[bifrost\] invalid regex "\*\*\*invalid\[": /);
+      assert.match(messages[0]!, /1 rule\(s\) skipped: Invalid regex pattern \(first at rule 1\)/);
     });
 
     it("precompiled matching preserves rule-order precedence across positions", () => {
@@ -79,6 +79,6 @@ describe("rule compilation and matching", () => {
       });
       assert.deepEqual(compiled.map((rule) => rule.model), ["kept"]);
       assert.equal(messages.length, 1);
-      assert.match(messages[0]!, /^\[bifrost\] invalid regex "\*\*\*invalid\[": /);
+      assert.match(messages[0]!, /1 rule\(s\) skipped: Invalid regex pattern \(first at rule 1\)/);
     });
 });

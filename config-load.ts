@@ -436,28 +436,38 @@ export function configLayerPaths(
   ];
 }
 
-export function loadRules(cwd: string, config: BifrostConfig): RouteRule[] {
-  const routeFiles = [
-    join(cwd, CONFIG_DIR_NAME, "bifrost-routes.json"),
-    join(cwd, "bifrost-routes.json"),
-  ];
+export function loadRules(cwd: string, config: BifrostConfig, report = logRuleLoadIssue): RouteRule[] {
+  return loadRulePolicy(cwd, config, report).rules;
+}
 
-  for (const p of routeFiles) {
-    if (!existsSync(p)) continue;
-    // An existing override owns precedence even when malformed or oversized.
-    try {
-      const source = readBoundedConfigText(p);
-      if (source.text === undefined) {
-        console.error("[bifrost] rejecting unreadable or oversized rule file.");
-        return [];
-      }
-      const rules: unknown = JSON.parse(source.text);
-      return Array.isArray(rules) ? rules : [];
-    } catch {
-      console.error("[bifrost] rejecting invalid rule file.");
-      return [];
-    }
+function logRuleLoadIssue(message: string): void {
+  console.error(`[bifrost] ${message}`);
+}
+
+/** One effective source, including a rejected override. Never fall through. */
+export function loadRulePolicy(cwd: string, config: BifrostConfig, report = logRuleLoadIssue): { rules: RouteRule[]; source: string } {
+  const routeFiles = [join(CONFIG_DIR_NAME, "bifrost-routes.json"), "bifrost-routes.json"];
+  for (const source of routeFiles) {
+    const path = join(cwd, source);
+    if (existsSync(path)) return { source, rules: readRouteRules(path, source, report) };
   }
+  return { source: "Configured rules", rules: Array.isArray(config.rules) ? config.rules : DEFAULT_RULES };
+}
 
-  return Array.isArray(config.rules) ? config.rules : DEFAULT_RULES;
+function readRouteRules(path: string, source: string, report: (message: string) => void): RouteRule[] {
+  try {
+    const input = readBoundedConfigText(path);
+    if (input.oversized) return rejectRouteFile(source, "exceeds 10,000,000 bytes", report);
+    if (input.text === undefined) return rejectRouteFile(source, "is not valid UTF-8", report);
+    const rules: unknown = JSON.parse(input.text);
+    if (Array.isArray(rules)) return rules;
+    return rejectRouteFile(source, "must contain a JSON array", report);
+  } catch {
+    return rejectRouteFile(source, "is unreadable or invalid JSON", report);
+  }
+}
+
+function rejectRouteFile(source: string, reason: string, report: (message: string) => void): RouteRule[] {
+  report(`${source} ${reason}. All regex rules disabled; no lower-priority rules used. Fix the file and reload.`);
+  return [];
 }

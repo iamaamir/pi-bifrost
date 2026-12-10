@@ -65,7 +65,7 @@ async function assertMatrixRoute(harness, faux, entry, index, verifierCalls) {
   const started = performance.now();
   await harness.session.prompt("/bifrost reload");
   const reloadMs = performance.now() - started;
-  const prepared = verifierCalls();
+  const reloaded = verifierCalls();
   const lines = [];
   const originalError = console.error;
   console.error = (...args) => { lines.push(args.join(" ")); };
@@ -76,6 +76,8 @@ async function assertMatrixRoute(harness, faux, entry, index, verifierCalls) {
   const report = JSON.parse(reportLine.slice("[bifrost-json] ".length));
   assert.equal(report.tier, entry.tier, entry.label);
   assert.equal(report.source, entry.source, entry.label);
+  const prepared = verifierCalls();
+  await harness.session.prompt(`/bifrost preview --json ${prompt}`);
   assert.equal(harness.invocations.length, before, "preview must not dispatch");
   faux.setResponses([(_context, _options, _state, model) => {
     harness.invocations.push(`${model.provider}/${model.id}`);
@@ -85,5 +87,5 @@ async function assertMatrixRoute(harness, faux, entry, index, verifierCalls) {
   const expected = entry.tier === "quick" ? "faux/physical-fast" : "faux/physical-capable";
   assert.deepEqual(harness.invocations.slice(before), [expected], entry.label);
   assert.equal(verifierCalls(), prepared, "warm preview and dispatch must not invoke the verifier");
-  console.log(JSON.stringify({ case: entry.label, tier: report.tier, source: report.source, dispatch: expected, reloadMs, reloadVerifierCalls: prepared - initial, warmVerifierCalls: verifierCalls() - prepared, heapUsed: process.memoryUsage().heapUsed }));
+  console.log(JSON.stringify({ case: entry.label, tier: report.tier, source: report.source, dispatch: expected, reloadMs, reloadVerifierCalls: reloaded - initial, firstPreviewVerifierCalls: prepared - reloaded, warmVerifierCalls: verifierCalls() - prepared, heapUsed: process.memoryUsage().heapUsed }));
 }

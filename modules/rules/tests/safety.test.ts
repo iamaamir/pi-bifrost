@@ -288,7 +288,7 @@ setTimeout(() => {}, 5000);
         }
         assert.deepEqual(compiled, []);
         assert.ok(performance.now() - started < 2500, "the verifier test must stay inside its own bound");
-        assert.equal(messages.filter((line) => line.includes("rejecting rule pattern")).length, 1);
+        assert.equal(messages.filter((line) => line.includes("1 rule(s) skipped: Rule verification timed out")).length, 1);
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
@@ -313,10 +313,8 @@ setTimeout(() => {}, 5000);
           console.error = originalError;
         }
         assert.deepEqual(compiled.map((rule) => rule.model), [patterns[0]]);
-        const rejected = messages.filter((line) => line.includes("rejecting rule pattern"));
-        assert.equal(rejected.length, 2);
-        assert.ok(rejected[0]!.includes(patterns[1]!));
-        assert.ok(rejected[1]!.includes(patterns[2]!));
+        assert.equal(messages.length, 1);
+        assert.match(messages[0]!, /2 rule\(s\) skipped: Rule verifier returned incomplete or invalid verdicts/);
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
@@ -339,9 +337,8 @@ setTimeout(() => {}, 5000);
           console.error = originalError;
         }
         assert.deepEqual(compiled.map((rule) => rule.model), [patterns[1]]);
-        const rejected = messages.filter((line) => line.includes("rejecting rule pattern"));
-        assert.equal(rejected.length, 1);
-        assert.ok(rejected[0]!.includes(patterns[0]!));
+        assert.equal(messages.length, 1);
+        assert.match(messages[0]!, /1 rule\(s\) skipped: Unsafe regex/);
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
@@ -497,6 +494,8 @@ process.stdout.write(String(verifyRulePatterns(JSON.parse(process.argv[2])).size
         assert.equal(result.error, undefined, "aggregate verification must finish within its bound");
         assert.equal(result.status, 0, result.stderr);
         assert.equal(result.stdout, "0");
+        assert.equal(result.stderr.split("\n").filter(line => line.includes("10-second budget")).length, 1);
+        assert.ok(result.stderr.length < 600, "shared failures must have bounded output");
         const elapsed = performance.now() - started;
         const calls = readFileSync(probe + ".calls", "utf8").length;
         assert.ok(calls > 1 && calls <= 10, `unexpected verifier calls: ${calls}`);
@@ -570,7 +569,7 @@ console.error = original;
 process.stdout.write(JSON.stringify({
   first,
   second,
-  reported: messages.filter((line) => line.includes("rejecting rule pattern")),
+  reported: messages.filter((line) => line.includes("rule(s) skipped: Unsafe regex")),
 }));`;
       const result = runIsolated(script, moduleUrl);
       assert.equal(result.error, undefined, `classify must finish: ${result.error}`);
@@ -578,7 +577,7 @@ process.stdout.write(JSON.stringify({
       assert.deepEqual(JSON.parse(result.stdout), {
         first: null,
         second: null,
-        reported: Array(2).fill('[bifrost] rejecting rule pattern with unbounded backtracking or unverifiable safety: "^(zz+)+$"'),
+        reported: Array(2).fill("[bifrost] 1 rule(s) skipped: Unsafe regex. Simplify the pattern, then reload. Routing uses remaining rules, classifier or default tier."),
       });
     });
   });

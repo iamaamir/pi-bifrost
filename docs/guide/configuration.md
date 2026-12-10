@@ -218,7 +218,11 @@ Regex rules are case-insensitive and evaluated in configured order. First match 
 
 Despite the property name `model`, a rule value without `/` names a tier. When no source defines `rules`, built-in rules are retained only for tier names present in `models`; custom tier sets start without built-in rules for absent `quick`, `general`, or `frontier` tiers.
 
-A route-file override owns its precedence even when malformed. If `.pi/bifrost-routes.json` exists but is not a JSON array, Bifrost logs the parse error when applicable and disables regex rules instead of falling through to `bifrost-routes.json` or configured rules.
+An existing `.pi/bifrost-routes.json` overrides `bifrost-routes.json` and configured rules. An empty array disables regex rules intentionally. An unreadable, malformed, or oversized override disables regex rules without activating lower-priority rules.
+
+Pi accepts at most 256 effective rules, 4,096 UTF-16 code units per pattern, 512 per target, and 10,000,000 bytes per route file. Exceeding any limit disables the whole regex policy. Fix the reported source and run `/bifrost reload`, then `/bifrost preview <prompt>`.
+
+Pi gives verification a 10-second aggregate budget. This is not a deadline for synchronous matching. If the selected Node executable cannot start, Bifrost skips unverified rules; it does not try another executable. Check `BIFROST_PROBE_NODE` or the selected Node installation, then reload and preview again. See the [Rules module](../../modules/rules/README.md) for the technical contract.
 
 Rules run synchronously on Pi's event loop, so a pattern that can backtrack without bound is rejected instead of being matched. Bifrost logs the rejection and skips that rule, and the prompt falls through to the next rule, the classifier, or the default tier. Rejected shapes are a quantified group whose body carries another variable quantifier (for example `(a+)+`) and an alternation whose branches split the same text ambiguously (for example `(a|aa)+`). Fixed-brace repetition, single-letter alternations such as `(a|b)+`, and noncapturing groups keep working. Test a rule with `/bifrost preview <prompt>` before committing it.
 

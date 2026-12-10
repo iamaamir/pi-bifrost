@@ -1142,10 +1142,14 @@ describe("config agent tool Pi acceptance", { concurrency: 1, timeout: 180_000 }
       assert.match(lastCheckReport ?? "", /live probe \(one primary probe per model\): 2\/2 answered/);
       assert.match(lastPreviewReport ?? "", /"aaaa" -> .*=> fake\/safe/, "AX527 candidate preview must select the verified later rule");
       assert.equal(modelsCalled.length, 5, "three scripted generations and two probes; preview must stay offline");
+      for (const report of [lastCheckReport, lastPreviewReport]) {
+        assert.match(report ?? "", /\.pi\/bifrost-routes\.json: 1 rule\(s\) skipped: Unsafe regex/);
+        assert.match(report ?? "", /Simplify the pattern, then reload/);
+      }
       const closed = await rpc.close();
       assert.equal(closed.code, 0, rpc.stderr);
       assert.equal(closed.violations, "");
-      t.diagnostic(JSON.stringify({ modelsCalled, probes: probeRequests - beforeProbes, preview: lastPreviewReport, outboundViolations: closed.violations }));
+      t.diagnostic(JSON.stringify({ modelsCalled, probes: probeRequests - beforeProbes, check: lastCheckReport, preview: lastPreviewReport, outboundViolations: closed.violations }));
     } finally {
       const closed = await rpc.close();
       assert.equal(closed.violations, "", "AX527 real-path fault must not attempt outbound network");

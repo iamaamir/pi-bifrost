@@ -1,5 +1,5 @@
 import { classifyCompiled, compileRule, type CompiledRule, type RouteRule } from "./compiled.ts";
-import { verifyRulePatterns } from "./safety.ts";
+import { reportRuleIssue, verifyRulePatterns } from "./safety.ts";
 
 export { classifyCompiled, type CompiledRule, type RouteRule };
 
@@ -9,28 +9,31 @@ const MAX_TARGET_CHARS = 512;
 
 /** Host limits use JavaScript string length (UTF-16 code units). Reject the whole policy on overflow. */
 export function rulePolicyLimitIssue(rules: readonly RouteRule[]): string | undefined {
-  if (rules.length > MAX_RULES) return "Rule policy exceeds 256 rules.";
-  for (const rule of rules) {
+  if (rules.length > MAX_RULES) return "Rule policy exceeds 256 rules. All regex rules disabled. Reduce the policy and reload.";
+  for (const [index, rule] of rules.entries()) {
     const issue = ruleLengthIssue(rule);
-    if (issue) return issue;
+    if (issue) return `Rule ${index + 1}: ${issue}`;
   }
   return undefined;
 }
 
 function ruleLengthIssue(rule: RouteRule): string | undefined {
   if (typeof rule?.pattern === "string" && rule.pattern.length > MAX_PATTERN_CHARS) {
-    return "Rule policy exceeds 4096 characters per pattern.";
+    return "Pattern exceeds 4096 UTF-16 code units. All regex rules disabled. Shorten the pattern and reload.";
   }
   if (typeof rule?.model === "string" && rule.model.length > MAX_TARGET_CHARS) {
-    return "Rule policy exceeds 512 characters per target.";
+    return "Target exceeds 512 UTF-16 code units. All regex rules disabled. Shorten the target and reload.";
   }
   return undefined;
 }
 
-function reportInvalidRule(rule: RouteRule, err: unknown): void {
-  const pattern = typeof rule?.pattern === "string" ? rule.pattern.slice(0, 128) : "";
-  const message = err instanceof Error ? err.message.slice(0, 256) : "invalid rule";
-  console.error(`[bifrost] invalid regex "${pattern}": ${message}`);
+function reportInvalidRules(indices: number[], reason: string, report: (message: string) => void): void {
+  if (indices.length === 0) return;
+  report(`${indices.length} rule(s) skipped: ${reason} (first at rule ${indices[0]}). Fix the rule and reload. Routing uses remaining rules, classifier or default tier.`);
+}
+
+function invalidTarget(rule: RouteRule): boolean {
+  return typeof rule?.model !== "string" || rule.model.trim().length === 0;
 }
 
 /** @deprecated Production uses compileRules + classifyCompiled. Verification is per call. */
@@ -39,21 +42,30 @@ export function classify(text: string, rules: readonly RouteRule[]): string | un
 }
 
 /** Compile and verify one effective host policy; invalid and unverifiable rules are dropped. */
-export function compileRules(rules: readonly RouteRule[]): CompiledRule[] {
+export function compileRules(rules: readonly RouteRule[], report = reportRuleIssue): CompiledRule[] {
   const limitIssue = rulePolicyLimitIssue(rules);
   if (limitIssue) {
-    console.error(`[bifrost] rejecting rule policy: ${limitIssue}`);
+    report(limitIssue);
     return [];
   }
-  const compiled: Array<CompiledRule & { pattern: string }> = [];
-  for (const rule of rules) {
-    try {
-      compiled.push({ ...compileRule(rule), pattern: rule.pattern });
-    } catch (err) {
-      reportInvalidRule(rule, err);
-    }
-  }
-  const accepted = verifyRulePatterns(compiled.map((rule) => rule.pattern));
+  const compiled = compileRuleData(rules, report);
+  const accepted = verifyRulePatterns(compiled.map((rule) => rule.pattern), report);
   return compiled.filter((rule) => accepted.has(rule.pattern))
     .map(({ re, model }) => ({ re, model }));
+}
+
+function compileRuleData(rules: readonly RouteRule[], report: (message: string) => void): Array<CompiledRule & { pattern: string }> {
+  const compiled: Array<CompiledRule & { pattern: string }> = [];
+  const targets: number[] = [];
+  const patterns: number[] = [];
+  for (const [index, rule] of rules.entries()) {
+    try {
+      compiled.push({ ...compileRule(rule), pattern: rule.pattern });
+    } catch {
+      (invalidTarget(rule) ? targets : patterns).push(index + 1);
+    }
+  }
+  reportInvalidRules(targets, "Invalid target; use a nonempty tier or model string", report);
+  reportInvalidRules(patterns, "Invalid regex pattern", report);
+  return compiled;
 }
