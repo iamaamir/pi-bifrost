@@ -66,6 +66,15 @@ describe("CI report", () => {
     });
   });
 
+  it("malformed history values cannot crash the trusted renderer", () => {
+    const invalid = { at: { toString: "not callable" }, revision: expectedSha,
+      runId: { toString: "not callable" }, functions: 1, flagged: 0,
+      threshold: 30, max: 1, percentFlagged: 0 };
+    const report = renderCiReport(fixture, { ...trustedContext, crapHistory: [invalid], crapResult: "success" });
+    assert.match(report.markdown, /no current measurement or verified history/);
+    assert.doesNotMatch(report.markdown, /Current successful measurement/);
+  });
+
   it("marks unexecuted gates BLOCKED with the admission reason, not MISSING", () => {
     const rendered = renderCiReport({ schemaVersion: 1, cases: [] }, {
       ...trustedContext, conclusion: "failure",

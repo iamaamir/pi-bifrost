@@ -70,7 +70,9 @@ export function admissionResultsFromJobs(jobs) {
 }
 
 function recordInProducer(record, producer) {
-  const at = Date.parse(record?.at);
+  if (typeof record?.at !== "string" || typeof producer.started_at !== "string"
+    || typeof producer.completed_at !== "string") return false;
+  const at = Date.parse(record.at);
   const start = Date.parse(producer.started_at);
   const end = Date.parse(producer.completed_at);
   return [at, start, end].every(Number.isFinite) && at >= start && at <= end;
@@ -87,7 +89,8 @@ async function resolveCrapResult(api, repository, run, reportData) {
   const producer = jobs.filter((job) => job?.name === "crap-trend");
   if (producer.length !== 1) return "unverified";
   if (producer[0].conclusion !== "success") return producer[0].conclusion;
-  if (!recordInProducer(reportData?.crapHistory?.at(-1), producer[0])) return "unverified";
+  if (!recordInProducer(Array.isArray(reportData?.crapHistory)
+    ? reportData.crapHistory.at(-1) : null, producer[0])) return "unverified";
   const matches = artifacts.filter((artifact) => artifact.name ===
     `crap-history-${run.head_sha}-run-${run.id}-attempt-${run.run_attempt}`);
   if (matches.length !== 1 || matches[0].expired || matches[0].workflow_run?.id !== run.id
@@ -95,8 +98,8 @@ async function resolveCrapResult(api, repository, run, reportData) {
     || !Number.isSafeInteger(matches[0].size_in_bytes) || matches[0].size_in_bytes < 1
     || matches[0].size_in_bytes > MAX_ARCHIVE_BYTES) return "unverified";
   const marker = reportData?.crapRefresh;
-  if (marker?.sha !== run.head_sha || String(marker.runId) !== String(run.id)
-    || String(marker.attempt) !== String(run.run_attempt)
+  if (marker?.sha !== run.head_sha || marker.runId !== String(run.id)
+    || marker.attempt !== String(run.run_attempt)
     || !freshCrapRecord(reportData?.crapHistory, {
       sha: run.head_sha, runId: run.id, attempt: run.run_attempt, result: "success",
     })) return "unverified";
