@@ -150,7 +150,7 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     assert.match(preview.stdout, /ℹ fail 0\b/u, "preview command scenario must not report a failure");
     assert.equal(readFileSync(violations, "utf8"), "", "preview command scenario made blocked outbound attempt");
 
-    const typeSafeBaseline = await runChild({ BIFROST_NATIVE_CLASSIFIER_SCENARIO: "typesafe-auto-prompt-only" });
+    const typeSafeBaseline = await runChild({}, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
     assert.equal(typeSafeBaseline.status, 0, `${typeSafeBaseline.stdout}\n${typeSafeBaseline.stderr}`);
     assert.match(typeSafeBaseline.stdout, /ℹ pass 1\b/u);
     assert.equal(readFileSync(violations, "utf8"), "", "TypeSafe Auto baseline made blocked outbound attempt");
@@ -229,8 +229,8 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     const originalTypeSafe = readFileSync(typeSafePath, "utf8");
     const changedState = originalTypeSafe.replace("state: input.prompt,", "state: { prompt: input.prompt },");
     assert.notEqual(changedState, originalTypeSafe, "fault must change the TypeSafe request state shape");
-    const typeSafeScenario = { BIFROST_NATIVE_CLASSIFIER_SCENARIO: "typesafe-auto-prompt-only" };
-    const copiedChild = join(faultRoot, "tests/fixtures/native-classifier-child.mjs");
+    const typeSafeScenario = {};
+    const copiedChild = join(faultRoot, "tests/fixtures/native-typesafe-context-child.mjs");
     try {
       writeFileSync(typeSafePath, changedState);
       const red = await runChild(typeSafeScenario, copiedChild);
