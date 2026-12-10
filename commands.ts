@@ -147,11 +147,7 @@ import {
   createReliabilityV2Store,
   reliabilityV2Path,
 } from "./runtime-reliability-v2.ts";
-import {
-  classifierMetricsEnabled,
-  type ClassifierMetricsState,
-} from "./classifier-metrics.ts";
-import type { EffectiveBackend } from "./classifier-detection.ts";
+import { classifierMetricsEnabled } from "./classifier-metrics.ts";
 import {
   CLASSIFIER_BACKEND_IDS,
   TYPE_SAFE_API_KEY_ENV,
@@ -160,7 +156,7 @@ import {
   type ClassifierBackend,
 } from "./classifier-backends.ts";
 import { piClassificationSupported } from "./classifier-pi-native.ts";
-import { resolveTypeSafeApiKey, type TypeSafeCredentialSource } from "./typesafe-classifier.ts";
+import { resolveTypeSafeApiKey } from "./typesafe-classifier.ts";
 import { isRuntimeEconomicSource, retireRuntimeEconomicSource } from "./modules/economics/immutability.ts";
 import { reconcileComposedEconomics } from "./economic-composition.ts";
 import type { DimoutIntent } from "./modules/dimout/projection.ts";
@@ -230,6 +226,8 @@ import { handleDiagnosticsCommand } from "./modules/pi/commands/diagnostics.ts";
 // `dimoutInspectFields` was exported from here before the #525 extraction;
 // re-exported for compatibility (see modules/pi/commands/diagnostics.ts).
 export { dimoutInspectFields } from "./modules/pi/commands/diagnostics.ts";
+import { handleClassifierTest } from "./modules/pi/commands/classifier.ts";
+export { buildClassifierTestReport } from "./ui/classifier-test-report.ts";
 
 function installConfigIfTierPoliciesValid(
   state: BifrostState,
@@ -2562,139 +2560,6 @@ async function handleInitInner(
   }
 }
 
-function increasedMetric(
-  after: Readonly<Record<string, number>>,
-  before: Readonly<Record<string, number>>,
-): string | undefined {
-  return Object.entries(after).find(([key, count]) => count > (before[key] ?? 0))?.[0];
-}
-
-export function buildClassifierTestReport(input: {
-  classifier: ClassifierConfig | undefined;
-  result: ClassificationResult;
-  before: ClassifierMetricsState;
-  after: ClassifierMetricsState;
-  credential?: TypeSafeCredentialSource;
-  effectiveBackend?: EffectiveBackend;
-}): string[] {
-  const { classifier, result, before, after, credential } = input;
-  const effective = input.effectiveBackend;
-  const backend = effective?.backend ?? classifier?.backend ?? CLASSIFIER_BACKEND_IDS.prompt;
-  const backendLabel = effective?.auto ? `auto: ${backend} (${effective.reason})` : backend;
-  const judgment = result.kind === "classified" ? result.judgment : undefined;
-  const outcome = increasedMetric(after.outcomes, before.outcomes);
-  // A rejected judgment still names the tier it proposed. Prefer that over the
-  // metrics delta, which is absent whenever metrics are disabled.
-  const attemptedTier =
-    result.classifierAttempt?.backend === backend ? result.classifierAttempt.tier : undefined;
-  const observedTier =
-    judgment?.backend === backend
-      ? judgment.tier
-      : (attemptedTier ?? increasedMetric(after.tiers, before.tiers));
-
-  const acceptedConfidence = judgment?.backend === backend ? judgment.confidence : undefined;
-  const attemptedConfidence =
-    result.classifierAttempt?.backend === backend ? result.classifierAttempt.confidence : undefined;
-  let observedConfidence = increasedMetric(after.confidenceBands, before.confidenceBands) ?? "n/a";
-  if (acceptedConfidence !== undefined) {
-    observedConfidence = String(acceptedConfidence);
-  } else if (attemptedConfidence !== undefined) {
-    observedConfidence = String(attemptedConfidence);
-  }
-
-  const rawPromptModel = classifier?.model;
-  const configuredModel = Array.isArray(rawPromptModel)
-    ? rawPromptModel.join(", ")
-    : rawPromptModel;
-  // A rejected attempt's confidence belongs to the model that produced it, which
-  // may be auto-resolved from the catalog and differ from configured values.
-  const attemptedModel =
-    result.classifierAttempt?.backend === backend ? result.classifierAttempt.model : undefined;
-  const model =
-    judgment?.backend === backend
-      ? judgment.model
-      : (attemptedModel ??
-        (backend === CLASSIFIER_BACKEND_IDS.typesafe
-          ? (classifier?.typesafe?.model ?? TYPE_SAFE_MODEL)
-          : backend === CLASSIFIER_BACKEND_IDS.piNative
-            ? (classifier?.piNative?.model ?? "auto-pick")
-            : configuredModel));
-  const finalResult = result.kind === "unclassified" ? "unclassified" : result.tier;
-  const finalSource = result.kind === "classified" ? result.source : result.kind;
-  const accepted = result.kind === "classified" && judgment?.backend === backend;
-  const lines = [
-    "--- classifier test ---",
-    `backend: ${backendLabel}`,
-    `model: ${model ?? "none"}`,
-    `backend result: ${observedTier ?? "none"}`,
-    `confidence: ${observedConfidence}`,
-    `accepted: ${accepted ? "yes" : "no"}`,
-    `final result: ${finalResult}`,
-    `final source: ${finalSource}`,
-    `final backend: ${judgment?.backend ?? "none"}`,
-    `final model: ${judgment?.model ?? "none"}`,
-    `metric delta: +${Math.max(0, after.total - before.total)} observation(s)`,
-    `classifier fallback: ${result.classifierAttempt?.fallbackKind ?? "none"}`,
-  ];
-  if (backend === CLASSIFIER_BACKEND_IDS.typesafe)
-    lines.push(`credential: ${credential ?? "missing"}`);
-  if (backend !== CLASSIFIER_BACKEND_IDS.prompt && after.total > before.total) {
-    lines.push(`outcome: ${outcome ?? "recorded"}`);
-  }
-  lines.push("-----------------------");
-  return lines;
-}
-
-async function handleClassifierTest(ctx: ExtensionContext, state: BifrostState): Promise<void> {
-  const classifier = state.config.classifier;
-  const enablement = classifierEnablementFor(state, ctx);
-  if (enablement.runtimeStateIssue) {
-    log(
-      ctx,
-      "Classifier is paused because runtime state is invalid. Repair .pi/bifrost-state.json: it must be a JSON object, and enabled and classifierEnabled must be booleans if present. Then run /bifrost reload.",
-      "error",
-    );
-    return;
-  }
-  if (!enablement.enabled) {
-    log(ctx, "Classifier is disabled; run /bifrost classifier on first", "warning");
-    return;
-  }
-  const effective = state.effectiveClassifierBackend(state.config, ctx);
-  const errors = classifierConfigErrors(state.config, effective.backend, true);
-  if (errors.length > 0) {
-    log(ctx, `Classifier test blocked by configuration errors: ${errors.join(" ")}`, "error");
-    return;
-  }
-  const before = state.classifierMetricsStore.snapshot();
-  clearBifrostWidgets(ctx);
-  uiBusy(ctx, "Testing classifier backend...");
-  const prompt = `Assess this small bounded request for tier selection. Verification nonce ${Date.now()}.`;
-  let result;
-  try {
-    result = await state.classifyForSession(ctx, prompt, ctx.signal);
-  } finally {
-    uiDone(ctx);
-    syncBifrostModeStatus(ctx, state);
-  }
-  const after = state.classifierMetricsStore.snapshot();
-  const credential =
-    effective.backend === CLASSIFIER_BACKEND_IDS.typesafe
-      ? resolveTypeSafeApiKey().source
-      : undefined;
-  await uiResult(
-    ctx,
-    "Classifier test",
-    buildClassifierTestReport({
-      classifier,
-      result,
-      before,
-      after,
-      credential,
-      effectiveBackend: effective,
-    }),
-  );
-}
 
 /**
  * Same precondition as `parsePreviewArgs`: `args` carries the `benchmark`
@@ -3844,7 +3709,7 @@ export function createCommandRouter(
     exact("cache clear", (_args, ctx) => handleCacheClear(ctx, state)),
 
     // Classifier
-    exact("classifier test", (_, ctx) => handleClassifierTest(ctx, state)),
+    exact("classifier test", (_args, ctx) => handleClassifierTest(ctx, state)),
     exact("classifier", (_, ctx) => handleClassifierChoose(ctx, state)),
     exact("classifier on", (_, ctx) => {
       if (state.classifierRuntimeStateIssue) {
