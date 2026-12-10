@@ -741,10 +741,13 @@ jobs:
             crapHistoryPath: process.env.CRAP_HISTORY,
             crapHistory: Array.isArray(data?.crapHistory)
               ? data.crapHistory : undefined,
-            crapResult: data?.crapRefresh?.sha === process.env.REPORT_SHA
+            crapResult: process.env.CRAP_RESULT === 'success'
+              && data?.crapRefresh?.sha === process.env.REPORT_SHA
               && data?.crapRefresh?.runId === process.env.REPORT_RUN_ID
               && data?.crapRefresh?.attempt === process.env.REPORT_ATTEMPT
-              ? process.env.CRAP_RESULT : 'unverified',
+              ? 'success' : process.env.CRAP_RESULT === 'failure'
+                ? 'failure' : process.env.CRAP_RESULT === 'skipped'
+                  ? 'skipped' : 'unverified',
             admissionResults: { complexity: process.env.COMPLEXITY_RESULT, staticAnalysis: process.env.STATIC_RESULT },
           });
           const markdown = report + `\n\n### Admission prerequisites\n\n- Complexity: ${process.env.COMPLEXITY_RESULT}\n- Static analysis: ${process.env.STATIC_RESULT}\n`;

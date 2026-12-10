@@ -13,8 +13,10 @@
 // release gate; `tests/mutation-workflow.test.mjs` owns those invariants.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverIntegrationFiles } from "../scripts/verification-plan.mjs";
 
@@ -287,6 +289,30 @@ test("finalize-report joins the parallel evidence into the candidate report", ()
   assert.notEqual(skipping, block, "the fault must remove the tolerant artifact downloads");
   assert.throws(() => assert.match(skipping, /continue-on-error: true/u),
     "artifact downloads must stay tolerant so a failed acceptance still renders");
+});
+
+test("candidate finalizer renders failed refresh history as stale", () => {
+  const root = mkdtempSync(join(tmpdir(), "bifrost-ci-finalizer-"));
+  try {
+    const block = jobs["finalize-report"].split("- name: Render final candidate report")[1]
+      .split("- name: Upload final candidate report")[0];
+    const script = block.split("        run: |\n")[1].trimEnd()
+      .split("\n").map((line) => line.slice(10)).join("\n") + "\n";
+    const input = join(root, "report-data.json");
+    const output = join(root, "ci-report.md");
+    const summary = join(root, "summary.md");
+    writeFileSync(input, JSON.stringify({ schemaVersion: 1, evidence: { schemaVersion: 1, cases: [] } }));
+    const env = { ...process.env, REPORT_INPUT: input, REPORT_OUTPUT: output,
+      GITHUB_STEP_SUMMARY: summary, CRAP_HISTORY: fileURLToPath(new URL("../docs/quality/crap-history.jsonl", import.meta.url)),
+      CRAP_RESULT: "failure", RELEASE_RESULT: "failure", REPORT_SHA: "a".repeat(40),
+      REPORT_RUN_ID: "9001", REPORT_ATTEMPT: "2", COMPLEXITY_RESULT: "success",
+      STATIC_RESULT: "success", REPORT_REPOSITORY: "example/repo", REPORT_SERVER_URL: "https://github.com" };
+    const run = spawnSync("bash", ["-e"], { input: script, encoding: "utf8", env });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(readFileSync(output, "utf8"), /CRAP refresh: failed; no current measurement/);
+    assert.match(readFileSync(output, "utf8"), /Historical snapshot \(not current\)/);
+    assert.match(readFileSync(output, "utf8"), /Workflow attempt duration: unknown/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("report attachment tolerates absent prerequisite artifacts", () => {
