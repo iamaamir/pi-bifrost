@@ -1067,6 +1067,40 @@ describe("bifrost command ui", () => {
     assert.doesNotMatch(output, /Activity/);
   });
 
+  it("treats authored null fallback as the pi-native regex default in status", async () => {
+    const { ctx, calls } = makeCtx();
+    const state: any = makeState();
+    state.config = {
+      models: { general: ["fixture/chat"] },
+      classifier: { backend: "pi-native", minConfidence: 0.65, fallback: null },
+    };
+    state.effectiveClassifierBackend = () => ({ backend: "pi-native", reason: "explicit config", auto: false });
+    await createCommandRouter(state)("classifier status", ctx as never);
+    const output = calls.find((call) => call.kind === "widget")?.lines?.join("\n") ?? "";
+    assert.match(output, /Fallback\s+regex/);
+    assert.doesNotMatch(output, /Fallback model/);
+    assert.match(output, /fallback.*must be|invalid/iu);
+  });
+
+  it("treats authored null fallback as the TypeSafe prompt default in status", async () => {
+    const { ctx, calls } = makeCtx();
+    const state: any = makeState();
+    state.config = {
+      models: { general: ["fixture/chat"] },
+      classifier: {
+        backend: "typesafe",
+        model: "fixture/classifier",
+        fallback: null,
+        typesafe: { model: "jev-1.13.0" },
+      },
+    };
+    await createCommandRouter(state)("classifier status", ctx as never);
+    const output = calls.find((call) => call.kind === "widget")?.lines?.join("\n") ?? "";
+    assert.match(output, /Fallback\s+prompt/);
+    assert.match(output, /Fallback model\s+fixture\/classifier/);
+    assert.match(output, /fallback.*must be|invalid/iu);
+  });
+
   it("names pi-native and its resolved model in classifier test report", () => {
     const metrics = {
       version: 1 as const, model: "typesafe/jev-latest", total: 1,
