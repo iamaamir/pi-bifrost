@@ -432,6 +432,10 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
     return debugMeasure(module, event);
   };
 
+  function lookupEligibleCache(text: string, eligible: boolean | undefined): string | undefined {
+    return eligible === false ? undefined : cacheLookup(text);
+  }
+
   async function classify(text: string, signal?: AbortSignal, options?: { readonly offline?: boolean; readonly directContext?: DirectContext; readonly cacheEligible?: boolean }): Promise<ClassificationResult> {
     const startedAt = performance.now();
     const deadlineAt = totalTimeoutValid && totalTimeoutMs !== undefined ? startedAt + totalTimeoutMs : undefined;
@@ -545,7 +549,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
 
     // Stage 2: cache lookup
     const endCache = measureDebug("pipeline", "cache");
-    const cached = options?.cacheEligible === false ? undefined : cacheLookup(text);
+    const cached = lookupEligibleCache(text, options?.cacheEligible);
     endCache({ hit: !!cached });
     if (cached && tiers.includes(cached)) {
       emitDebug("pipeline", "result", { source: "cache", tier: cached });
