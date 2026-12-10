@@ -55,6 +55,7 @@ jobs:
           python3 -m py_compile "$EVIDENCE/os-observe.py"
           for side in a b; do
             cd "$GITHUB_WORKSPACE/$side"
+            export PATH="$PWD/node_modules/.bin:$PATH"
             test -z "$(git status --porcelain)"
             package='@earendil-works/pi-coding-agent'
             pi_version="$(PKG="./node_modules/$package/package.json" \
