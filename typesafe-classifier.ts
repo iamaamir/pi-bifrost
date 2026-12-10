@@ -229,6 +229,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
   ): Promise<TypeSafeJudgment | undefined> {
     const activeSignal = signal ?? options.signal;
     const cancelled = () => activeSignal?.aborted || (context !== undefined && !context.isCurrent());
+    const contextStale = () => context !== undefined && cancelled();
     const startedAt = performance.now();
     const traceId = `ts-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const trace = (event: string, meta: Record<string, unknown> = {}) => {
@@ -299,12 +300,97 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       trialClaimed = false;
     };
     const deadline = performance.now() + timeoutMs;
-    let history: ClassifierHistory | undefined;
-    if (context) {
-      if (cancelled()) return finish("aborted");
-      history = context.capture();
-      if (cancelled()) return finish("aborted");
+    let body: string;
+    try {
+      if (contextStale()) return finish("aborted");
+      body = JSON.stringify(buildTypeSafeRequest(input, context?.capture()));
+    } catch {
+      // A host authority/capture failure is not a provider miss.
+      return finish("aborted");
     }
+
+    type AttemptResult =
+      | { readonly kind: "finished"; readonly value: TypeSafeJudgment | undefined }
+      | { readonly kind: "retry"; readonly failure: TypeSafeOutcome; readonly delay: number };
+    const done = (outcome: TypeSafeOutcome, judgment?: TypeSafeJudgment): AttemptResult => {
+      const value = finish(outcome, judgment);
+      return { kind: "finished", value: outcome === "success" ? value : undefined };
+    };
+
+    async function runAttempt(attempt: number, remaining: number): Promise<AttemptResult> {
+      const controller = new AbortController();
+      const abort = () => controller.abort(new DOMException("Aborted", "AbortError"));
+      activeSignal?.addEventListener("abort", abort, { once: true });
+      const timer = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), remaining);
+      let response: Response | undefined;
+      let phase: "fetch" | "body" = "fetch";
+      try {
+        if (contextStale()) return done("aborted");
+        trace("request", { attempt, endpoint: TYPESAFE_SYSTEMONE_URL });
+        response = await fetchImpl(TYPESAFE_SYSTEMONE_URL, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+          body,
+          signal: controller.signal,
+          redirect: "error",
+        });
+        if (contextStale()) return done("aborted");
+        trace("response", { attempt, status: response.status, ok: response.ok });
+
+        if (response.ok) {
+          phase = "body";
+          const payload = await readResponseJson(response, controller.signal);
+          if (contextStale()) return done("aborted");
+          const judgment = decodeTypeSafeJudgment(payload, input.tiers, 0);
+          trace("decoded", { attempt, tier: judgment?.tier, confidence: judgment?.confidence, valid: Boolean(judgment) });
+          if (!judgment) {
+            recordFailure("decoder");
+            return done("invalid_response");
+          }
+          recordSuccess();
+          if (judgment.confidence < (options.minConfidence ?? TYPESAFE_MIN_CONFIDENCE)) {
+            trace("low_confidence", { confidence: judgment.confidence, min_confidence: options.minConfidence ?? TYPESAFE_MIN_CONFIDENCE });
+            return done("low_confidence", judgment);
+          }
+          trace("success", { tier: judgment.tier, confidence: judgment.confidence, attempts });
+          return done("success", judgment);
+        }
+
+        const status = response.status;
+        trace("http_failure", { attempt, status, retryable: retryable(status) });
+        if (status === 401 || status === 403) {
+          recordFailure("auth");
+          return done("auth");
+        }
+        if (!retryable(status)) {
+          recordFailure("http");
+          return done("http");
+        }
+        return { kind: "retry", failure: "rate_limited", delay: retryAfterMs(response) ?? 100 * (2 ** (attempt - 1)) };
+      } catch {
+        const callerAborted = Boolean(cancelled());
+        const timedOut = controller.signal.aborted && !callerAborted;
+        trace(phase === "fetch" ? "transport_error" : "decode_error", {
+          attempt,
+          category: callerAborted ? "aborted" : timedOut ? "timeout" : phase === "body" ? "invalid_response" : "network",
+        });
+        if (callerAborted) return done("aborted");
+        if (timedOut) {
+          recordFailure("timeout");
+          return done("timeout");
+        }
+        if (phase === "body") {
+          recordFailure("decoder");
+          return done("invalid_response");
+        }
+        return { kind: "retry", failure: "network", delay: 0 };
+      } finally {
+        clearTimeout(timer);
+        activeSignal?.removeEventListener("abort", abort);
+        await cancelResponseBody(response);
+      }
+    }
+
     let failure: TypeSafeOutcome = "network";
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (cancelled()) return finish("aborted");
@@ -313,89 +399,15 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       trace("attempt", { attempt, remaining_ms: Math.max(0, Math.round(remaining)) });
       if (remaining <= 0) { failure = "timeout"; break; }
 
-      const controller = new AbortController();
-      const abort = () => controller.abort(new DOMException("Aborted", "AbortError"));
-      activeSignal?.addEventListener("abort", abort, { once: true });
-      const timer = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), remaining);
-      let response: Response | undefined;
-      let phase: "fetch" | "body" = "fetch";
-      let shouldRetry = false;
-      let delay = 0;
-      try {
-        trace("request", { attempt, endpoint: TYPESAFE_SYSTEMONE_URL });
-        response = await fetchImpl(TYPESAFE_SYSTEMONE_URL, {
-          method: "POST",
-          headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-          body: JSON.stringify(buildTypeSafeRequest(input, history)),
-          signal: controller.signal,
-          redirect: "error",
-        });
-        if (context && cancelled()) return finish("aborted");
-        trace("response", { attempt, status: response.status, ok: response.ok });
-
-        if (response.ok) {
-          phase = "body";
-          const body = await readResponseJson(response, controller.signal);
-          if (context && cancelled()) return finish("aborted");
-          const judgment = decodeTypeSafeJudgment(body, input.tiers, 0);
-          trace("decoded", { attempt, tier: judgment?.tier, confidence: judgment?.confidence, valid: Boolean(judgment) });
-          if (!judgment) {
-            recordFailure("decoder");
-            return finish("invalid_response");
-          }
-          recordSuccess();
-          if (judgment.confidence < (options.minConfidence ?? TYPESAFE_MIN_CONFIDENCE)) {
-            trace("low_confidence", { confidence: judgment.confidence, min_confidence: options.minConfidence ?? TYPESAFE_MIN_CONFIDENCE });
-            finish("low_confidence", judgment);
-            return undefined;
-          }
-          trace("success", { tier: judgment.tier, confidence: judgment.confidence, attempts });
-          return finish("success", judgment);
-        }
-
-        const status = response.status;
-        trace("http_failure", { attempt, status, retryable: retryable(status) });
-        if (status === 401 || status === 403) {
-          recordFailure("auth");
-          return finish("auth");
-        }
-        if (!retryable(status)) {
-          recordFailure("http");
-          return finish("http");
-        }
-        failure = status === 429 || status === 529 ? "rate_limited" : failure;
-        shouldRetry = true;
-        delay = retryAfterMs(response) ?? 100 * (2 ** (attempt - 1));
-      } catch {
-        const callerAborted = Boolean(cancelled());
-        const timedOut = controller.signal.aborted && !callerAborted;
-        trace(phase === "fetch" ? "transport_error" : "decode_error", {
-          attempt,
-          category: callerAborted ? "aborted" : timedOut ? "timeout" : phase === "body" ? "invalid_response" : "network",
-        });
-        if (callerAborted) return finish("aborted");
-        if (timedOut) {
-          recordFailure("timeout");
-          return finish("timeout");
-        }
-        if (phase === "body") {
-          recordFailure("decoder");
-          return finish("invalid_response");
-        }
-        failure = "network";
-        shouldRetry = true;
-      } finally {
-        clearTimeout(timer);
-        activeSignal?.removeEventListener("abort", abort);
-        await cancelResponseBody(response);
-      }
-
-      if (!shouldRetry || attempt === maxAttempts) break;
-      trace("retry_wait", { attempt, delay_ms: delay });
-      if (delay >= deadline - performance.now()) { failure = "timeout"; break; }
-      if (!await abortableDelay(delay, sleepImpl, activeSignal)) return finish("aborted");
+      const result = await runAttempt(attempt, remaining);
+      if (result.kind === "finished") return result.value;
+      failure = result.failure;
+      if (attempt === maxAttempts) break;
+      trace("retry_wait", { attempt, delay_ms: result.delay });
+      if (result.delay >= deadline - performance.now()) { failure = "timeout"; break; }
+      if (!await abortableDelay(result.delay, sleepImpl, activeSignal)) return finish("aborted");
     }
-    if (context && cancelled()) return finish("aborted");
+    if (contextStale()) return finish("aborted");
     recordFailure(failure);
     trace("failure", { outcome: failure, attempts });
     return finish(failure);
