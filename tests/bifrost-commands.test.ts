@@ -983,6 +983,90 @@ describe("bifrost command ui", () => {
     assert.match(output, /Activity\s+0 observations/);
   });
 
+  it("shows default TypeSafe fallback, minimum confidence, endpoint and credential in status", async () => {
+    const { ctx, calls } = makeCtx();
+    const state: any = makeState();
+    state.config = {
+      models: { general: ["fixture/chat"] },
+      classifier: {
+        backend: "typesafe",
+        model: "fixture/classifier",
+        typesafe: { model: "jev-1.13.0" },
+      },
+    };
+    const previousKey = process.env.TYPESAFE_API_KEY;
+    process.env.TYPESAFE_API_KEY = "fixture-key";
+    try {
+      await createCommandRouter(state)("classifier status", ctx as never);
+    } finally {
+      if (previousKey === undefined) delete process.env.TYPESAFE_API_KEY;
+      else process.env.TYPESAFE_API_KEY = previousKey;
+    }
+    const output = calls.find((call) => call.kind === "widget")?.lines?.join("\n") ?? "";
+    assert.match(output, /Endpoint\s+https:\/\/api\.typesafe\.ai\/v1\/systemone/);
+    assert.match(output, /Minimum confidence\s+0\.8/);
+    assert.match(output, /Credential\s+environment/);
+    assert.match(output, /Fallback\s+prompt/);
+    assert.match(output, /Fallback model\s+fixture\/classifier/);
+  });
+
+  it("defaults pi-native without a prompt model to regex fallback and omits the fallback model", async () => {
+    const { ctx, calls } = makeCtx();
+    const state: any = makeState();
+    state.config = {
+      models: { general: ["fixture/chat"] },
+      classifier: { backend: "pi-native", minConfidence: 0.65 },
+    };
+    state.effectiveClassifierBackend = () => ({ backend: "pi-native", reason: "explicit config", auto: false });
+    await createCommandRouter(state)("classifier status", ctx as never);
+    const output = calls.find((call) => call.kind === "widget")?.lines?.join("\n") ?? "";
+    assert.match(output, /Model\s+auto-pick/);
+    assert.match(output, /Minimum confidence\s+0\.65/);
+    assert.match(output, /Fallback\s+regex/);
+    assert.doesNotMatch(output, /Fallback model/);
+  });
+
+  it("aggregates nonzero classifier attempts into a rounded average latency in status", async () => {
+    const { ctx, calls } = makeCtx();
+    const state: any = makeState();
+    state.config = {
+      models: { general: ["fixture/chat"] },
+      classifier: { backend: "typesafe", model: "fixture/classifier", fallback: "prompt" },
+    };
+    state.classifierMetricsStore = {
+      snapshot: () => ({
+        version: 1, model: "jev-1.13.0", total: 3, outcomes: { success: 2, low_confidence: 1 },
+        tiers: {}, confidenceBands: {}, latencyBuckets: {}, totalLatencyMs: 1001, totalAttempts: 3,
+      }),
+      reload: () => {},
+    };
+    await createCommandRouter(state)("classifier status", ctx as never);
+    const output = calls.find((call) => call.kind === "widget")?.lines?.join("\n") ?? "";
+    assert.match(output, /Activity\s+3 observations/);
+    assert.match(output, /Outcomes\s+low_confidence 1 \u00b7 success 2/);
+    assert.match(output, /Average latency\s+334 ms \(3 attempts\)/);
+  });
+
+  it("shows prompt backend model list, endpoint and method without activity in status", async () => {
+    const { ctx, calls } = makeCtx();
+    const state: any = makeState();
+    state.config = {
+      models: { general: ["fixture/chat"] },
+      classifier: {
+        backend: "prompt",
+        model: ["fixture/a", "fixture/b"],
+        endpoint: "https://example.invalid/classify",
+        method: "POST",
+      },
+    };
+    await createCommandRouter(state)("classifier status", ctx as never);
+    const output = calls.find((call) => call.kind === "widget")?.lines?.join("\n") ?? "";
+    assert.match(output, /Model\s+fixture\/a, fixture\/b/);
+    assert.match(output, /Endpoint\s+https:\/\/example\.invalid\/classify/);
+    assert.match(output, /Method\s+POST/);
+    assert.doesNotMatch(output, /Activity/);
+  });
+
   it("names pi-native and its resolved model in classifier test report", () => {
     const metrics = {
       version: 1 as const, model: "typesafe/jev-latest", total: 1,
@@ -4203,6 +4287,19 @@ describe("route dispatch", () => {
     assert.match(output, /Status\s+Off · blocked \(runtime-state-invalid\)/);
     assert.match(output, /classification is paused/i);
     assert.ok(calls.some((call) => String(call.value).includes("runtime state is invalid")));
+  });
+
+  it("rejects classifier on without a session override when its configuration is invalid", async () => {
+    const { ctx, calls, sessionManager } = makeCtx();
+    const state = makeState() as any;
+    state.config = {
+      models: { general: ["fixture/chat"] },
+      classifier: { backend: "typesafe", typesafe: { model: "wrong-model" } },
+    };
+    await createCommandRouter(state)("classifier on", ctx as never);
+    const output = calls.filter((call) => call.kind === "notify").map((call) => String(call.value)).join("\n");
+    assert.match(output, /error:Classifier remains disabled because its configuration is invalid: TypeSafe classifier model must be exactly "jev-1\.13\.0"\./);
+    assert.deepEqual(state.getClassifierEnablementForSession(sessionManager), { enabled: true, source: "configuration" });
   });
 
   // log() reaches the fake as ctx.ui.notify, recorded as kind "notify" with
