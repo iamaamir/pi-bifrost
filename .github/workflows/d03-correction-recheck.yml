@@ -1,0 +1,137 @@
+name: D03 correction recheck (PR 549)
+on:
+  push:
+    branches: [evidence/549-corrections-c7ba7b2]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  correction:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c7ba7b256903ec96cb10e172a4adce6c36fbb679
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.14.0
+          cache: npm
+      - run: npm ci
+      - name: Record exact revision
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/d03-correction"
+          test "$(git rev-parse HEAD)" = 'c7ba7b256903ec96cb10e172a4adce6c36fbb679'
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD HEAD^{tree} > "$RUNNER_TEMP/d03-correction/revision.txt"
+      - name: Check revision claims
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          npm run check:pr-evidence -- 549 2>&1 | tee "$RUNNER_TEMP/d03-correction/pr-evidence.txt"
+      - name: Execute native journey with fault controls
+        run: |
+          set -o pipefail
+          node --test --experimental-strip-types --test-reporter=spec --test-name-pattern='qualifies the complete native contextual user journey' tests/integration/native-classifier.test.mjs 2>&1 | tee "$RUNNER_TEMP/d03-correction/native.log"
+      - name: Install existing screenshot dependency
+        if: always()
+        run: python -m pip install Pillow==12.3.0
+      - name: Capture actual Pi classifier status and reload notices
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/d03-correction" <<'PY'
+          import importlib.util, json, os, pathlib, sys, tempfile, threading, time
+          root = pathlib.Path.cwd()
+          out = pathlib.Path(sys.argv[1])
+          sys.dont_write_bytecode = True
+          sys.path.insert(0, str(root / "scripts"))
+          spec = importlib.util.spec_from_file_location("bifrost_ui_smoke", root / "scripts/ui-smoke.py")
+          ui = importlib.util.module_from_spec(spec)
+          sys.modules[spec.name] = ui
+          spec.loader.exec_module(ui)
+          workspace = pathlib.Path(tempfile.mkdtemp(prefix="d03-ui-"))
+          home = workspace / "isolated-home"
+          agent = home / ".pi" / "agent"
+          ui.write_agent_fixture(agent, 1)
+          (agent / "auth.json").write_text(json.dumps({"typesafe":{"type":"api_key","key":"fixture-only"}}))
+          source = agent / "bifrost.json"
+          config = {"schemaVersion":2,"enabled":True,"default":"general","models":{"general":["fake/healthy"]},"classifier":{"enabled":True,"backend":"typesafe","fallback":"regex","criteria":{"general":"Ordinary task"},"context":{"enabled":False}},"reliability":{"enabled":False},"cache":{"enabled":False},"affinity":{"mode":"off"},"rules":[]}
+          def install(value):
+              config["classifier"]["context"]["enabled"] = value
+              source.write_text(json.dumps(config))
+          install(False)
+          size = (110, 42)
+          log = out / "context-tui.ansi.log"
+          stop = threading.Event()
+          cancel = threading.Event()
+          capture = None
+          reader = None
+          def frame(label, required):
+              deadline = time.monotonic() + 15
+              text = ""
+              while time.monotonic() < deadline:
+                  screen = ui.Screen(*size)
+                  screen.parse(log.read_text(errors="replace") if log.exists() else "")
+                  text = "\n".join(screen.lines())
+                  normalized = " ".join(text.split())
+                  if all(value in normalized for value in required):
+                      (out / (label + ".txt")).write_text(text)
+                      screen.draw(out / (label + ".png"))
+                      print(label + ": " + " | ".join(required), flush=True)
+                      return
+                  time.sleep(0.1)
+              raise AssertionError(label + " not visible:\n" + text)
+          def send(command):
+              ui.send(capture.master, command + "\r", cancel=cancel)
+              time.sleep(0.7)
+          try:
+              capture = ui.spawn_pi(log, workspace, agent, "bifrost", "auto", size=size, fake_port=1)
+              assert capture.owned and capture.launch_error is None
+              os.set_blocking(capture.master, False)
+              reader = threading.Thread(target=ui.reader, args=(capture.master, stop), daemon=True)
+              reader.start()
+              ui.wait_for_session_ready(log, size, cancel=cancel)
+              send("/bifrost classifier status")
+              frame("01-default-off", ["History Off (prompt only)", "https://api.typesafe.ai/v1/systemone"])
+              install(True)
+              send("/bifrost reload")
+              frame("02-enable-reload", ["Bifrost config reloaded.", "Classifier history: On"])
+              send("/bifrost classifier status")
+              frame("03-enabled", ["History On (up to one settled exchange on Auto user turns)", "https://api.typesafe.ai/v1/systemone"])
+              send("/bifrost classifier off")
+              send("/bifrost classifier status")
+              frame("04-session-disabled", ["History Configured on; inactive"])
+              send("/bifrost classifier on")
+              frame("05-session-enabled", ["Classifier enabled for this Pi session.", "Classifier history: On"])
+              source.write_text("{")
+              send("/bifrost reload")
+              frame("06-rejected-reload", ["Classifier history disabled.", "Repair the configuration and run /bifrost reload"])
+              send("/bifrost classifier status")
+              frame("07-revoked", ["History Off (prompt only)"])
+              install(True)
+              send("/bifrost reload")
+              send("/bifrost classifier status")
+              frame("08-repaired", ["History On (up to one settled exchange on Auto user turns)"])
+              install(False)
+              send("/bifrost reload")
+              send("/bifrost classifier status")
+              frame("09-restored-prompt-only", ["History Off (prompt only)"])
+              ui.assert_no_network_violations(home)
+          finally:
+              result = ui.cleanup_capture(workspace, capture)
+              assert ui.retire_reader(reader, stop)
+              print("TUI cleanup: " + result.detail, flush=True)
+          PY
+          test -z "$(git status --porcelain)"
+      - name: Retain actual evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: d03-recheck-c7ba7b256903ec96cb10e172a4adce6c36fbb679
+          path: ${{ runner.temp }}/d03-correction/
+          if-no-files-found: error
