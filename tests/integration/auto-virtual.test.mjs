@@ -235,8 +235,8 @@ function startRpc({ home, work, model = "bifrost/auto", extensionPath = EXTENSIO
   const notifyWaiters = () => { for (const wake of waiters) wake(); };
   let closeInfo;
   let spawnError;
-  const childClosed = new Promise((resolve) => child.once("close", (code) => {
-    closeInfo = { code };
+  const childClosed = new Promise((resolve) => child.once("close", (code, signal) => {
+    closeInfo = { code, signal };
     notifyWaiters();
     resolve(closeInfo);
   }));
@@ -329,10 +329,12 @@ function startRpc({ home, work, model = "bifrost/auto", extensionPath = EXTENSIO
   let closePromise;
   function close() {
     closePromise ??= (async () => {
+      const started = performance.now();
       child.stdin.end();
       await Promise.race([childClosed, new Promise((resolve) => setTimeout(resolve, 2_000))]);
-      if (!closeInfo) { child.kill("SIGKILL"); await childClosed; }
-      assert.equal(closeInfo.code, 0, stderr);
+      const forced = !closeInfo;
+      if (forced) { child.kill("SIGKILL"); await childClosed; }
+      assert.equal(closeInfo.code, 0, `Pi RPC shutdown: ${JSON.stringify({ ...closeInfo, forced, elapsedMs: Math.round(performance.now() - started) })}\n${stderr}`);
     })();
     return closePromise;
   }
