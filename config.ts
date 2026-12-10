@@ -2,6 +2,7 @@
 // Host-boundary config loading (agent-dir paths, bounded file reads) lives in
 // config-load.ts so the resolve-only router graph stays Pi-independent.
 
+import { isStickyAffinityMode, type AffinityMode } from "./affinity.ts";
 import type { RouteRule } from "./modules/rules/compiled.ts";
 import { findCandidates, modelKey, type RoutingStrategy } from "./routing.ts";
 import type { CacheOptions } from "./cache.ts";
@@ -75,7 +76,7 @@ export interface TierPolicy {
 }
 
 export interface AffinityConfig {
-  mode: "off" | "observe" | "retain-within-tier";
+  mode: AffinityMode;
   /** Report same-provider candidate availability as advisory evidence. */
   providerAdvisory?: boolean;
 }
@@ -851,7 +852,7 @@ export function validateConfig(
   if (affinityRaw !== undefined) {
     if (!criterionObject(affinityRaw)
       || Object.keys(affinityRaw).some((key) => key !== "mode" && key !== "providerAdvisory")
-      || (affinityRaw.mode !== "off" && affinityRaw.mode !== "observe" && affinityRaw.mode !== "retain-within-tier")
+      || (affinityRaw.mode !== "off" && affinityRaw.mode !== "observe" && !isStickyAffinityMode(affinityRaw.mode))
       || (affinityRaw.providerAdvisory !== undefined && typeof affinityRaw.providerAdvisory !== "boolean")) {
       issues.push({ severity: "error", code: "config.affinity_invalid", path: "affinity", message: "affinity must contain a supported mode and optional boolean providerAdvisory." });
     }

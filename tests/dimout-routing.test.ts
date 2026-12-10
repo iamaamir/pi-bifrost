@@ -11,7 +11,7 @@ const firstRelief = makeModel("q", "first");
 const secondRelief = makeModel("q", "second");
 const context = makeCtx([premium, firstRelief, secondRelief]);
 const config = {
-  schemaVersion: 2, strategy: "random", affinity: { mode: "retain-within-tier" },
+  schemaVersion: 2, strategy: "random", affinity: { mode: "sticky" },
   models: { routine: ["p/premium", "q/first", "q/second"] },
 } as const;
 const evidence: ReservePolicy = {

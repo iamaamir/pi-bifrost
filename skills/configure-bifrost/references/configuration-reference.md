@@ -94,10 +94,10 @@ that path makes no classifier call.
 
 ## Affinity
 
-`affinity.mode`: `off`, `observe`, or `retain-within-tier`. Requires schemaVersion 2 or later.
-Pi Auto defaults to retaining a proven successful model, but retention stays
-inside the tier that resolved last, is a preference over eligible candidates, and
-does not cross tiers or override hard exclusions. Physical routing and the
+`affinity.mode`: `off`, `observe`, or `sticky`. Requires schemaVersion 2 or later.
+The legacy `retain-within-tier` value remains valid. Pi Auto defaults to `sticky`.
+It prefers the last successful model only when the newly selected tier includes
+it in the final selection pool. It does not pin the tier or bypass exclusions. Physical routing and the
 resolve-only API stay off unless configured. Bifrost does not manage provider
 prompt caches.
 

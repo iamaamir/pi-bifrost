@@ -2,6 +2,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { lstatSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ALL_STRATEGIES, DEFAULT_RULES, SUPPORTED_SCHEMA_VERSIONS, type BifrostConfig } from "./config.ts";
+import { isStickyAffinityMode } from "./affinity.ts";
 import { guessTier } from "./routing.ts";
 import { isGenerativeModel } from "./virtual-model.ts";
 import { isClassifierBackend } from "./classifier-backends.ts";
@@ -135,7 +136,7 @@ export function serializeBootstrapConfig(
   ] as const) if (value) result[key] = value;
   const routingScope = projectRoutingScope(source.routingScope);
   if (routingScope) result.routingScope = routingScope;
-  if (source.affinity && (source.affinity.mode === "off" || source.affinity.mode === "observe" || source.affinity.mode === "retain-within-tier")) {
+  if (source.affinity && (source.affinity.mode === "off" || source.affinity.mode === "observe" || isStickyAffinityMode(source.affinity.mode))) {
     result.affinity = { mode: source.affinity.mode, ...(typeof source.affinity.providerAdvisory === "boolean" ? { providerAdvisory: source.affinity.providerAdvisory } : {}) };
   }
   return result as BifrostConfig;

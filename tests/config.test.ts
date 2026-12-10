@@ -77,6 +77,7 @@ describe("validateConfig", () => {
 
   it("gates affinity observation behind schema version 2 and validates only advisory fields", () => {
     assert.deepEqual(validateConfig({ ...baseConfig, schemaVersion: 2, affinity: { mode: "observe", providerAdvisory: true } }), []);
+    assert.deepEqual(validateConfig({ ...baseConfig, schemaVersion: 2, affinity: { mode: "sticky" } }), []);
     assert.deepEqual(validateConfig({ ...baseConfig, schemaVersion: 2, affinity: { mode: "retain-within-tier" } }), []);
     assert.ok(validateConfig({ ...baseConfig, affinity: { mode: "observe" } }).some((issue) => issue.code === "config.affinity_requires_schema_v2"));
     assert.ok(validateConfig({ ...baseConfig, schemaVersion: 2, affinity: { mode: "policy" } as never }).some((issue) => issue.code === "config.affinity_invalid"));

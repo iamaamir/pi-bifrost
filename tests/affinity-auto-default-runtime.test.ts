@@ -113,7 +113,7 @@ describe("Pi Auto affinity default", () => {
       await settle("auto-user-1", "auto-assistant-1", allowed);
       const initialInspection = await inspect() as { affinity?: { mode?: string; source?: string; status?: string; anchor?: { model?: string } } };
       assert.deepEqual(initialInspection.affinity, {
-        mode: "retain-within-tier",
+        mode: "sticky",
         source: "auto_default",
         status: "anchored",
         anchor: initialInspection.affinity?.anchor,
@@ -124,7 +124,7 @@ describe("Pi Auto affinity default", () => {
       Math.random = () => 0.99;
       assert.equal((await route(requestFor(secondUser), ctx)).model, allowed, "an uninterrupted conversation retains the successful same-tier model");
       const trace = await preview() as { affinity?: { mode?: string; modeSource?: string; selection?: string; strategyWinner?: string; selectedModel?: string } };
-      assert.equal(trace.affinity?.mode, "retain-within-tier");
+      assert.equal(trace.affinity?.mode, "sticky");
       assert.equal(trace.affinity?.modeSource, "auto_default");
       assert.equal(trace.affinity?.selection, "retained_anchor");
       assert.equal(trace.affinity?.strategyWinner, "fixture/alternate");
@@ -153,7 +153,7 @@ describe("Pi Auto affinity default", () => {
 
       await handlers.get("session_before_tree")?.({} as never, ctx);
       const afterTree = await inspect() as { affinity?: { mode?: string; source?: string; status?: string } };
-      assert.deepEqual(afterTree.affinity, { mode: "retain-within-tier", source: "auto_default", status: "locality_unknown" });
+      assert.deepEqual(afterTree.affinity, { mode: "sticky", source: "auto_default", status: "locality_unknown" });
       const newBranchUser = addUser("auto-user-new-branch", "new branch starts from strategy", "root");
       assert.equal((await route(requestFor(newBranchUser), ctx)).model, alternate, "a new branch starts without the prior branch anchor");
       await settle("auto-user-new-branch", "auto-assistant-new-branch", alternate);

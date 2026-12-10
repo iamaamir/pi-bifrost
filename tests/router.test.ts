@@ -310,7 +310,7 @@ describe("experimental resolve-only router", () => {
     assert.equal(result.decision.affinity?.sameProviderCandidateAvailable, true);
   });
 
-  it("exposes retain-within-tier as an advisory resolve result with an explicit selection source", async () => {
+  for (const mode of ["sticky", "retain-within-tier"] as const) it(`exposes ${mode} as an advisory resolve result with an explicit selection source`, async () => {
     const router = createRouter(snapshot({
       config: {
         schemaVersion: 2,
@@ -318,7 +318,7 @@ describe("experimental resolve-only router", () => {
         default: "general",
         strategy: "random",
         rules: [],
-        affinity: { mode: "retain-within-tier" },
+        affinity: { mode },
       },
       affinity: {
         targetOrigin: "automatic",
@@ -336,7 +336,7 @@ describe("experimental resolve-only router", () => {
       selectedTier: result.decision.affinity.selectedTier,
       selection: result.decision.affinity.selection,
     }, {
-      mode: "retain-within-tier",
+      mode,
       strategyWinner: "fixture/general-model",
       selectedModel: "fixture/quick-model",
       selectedTier: "general",

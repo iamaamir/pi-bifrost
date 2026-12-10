@@ -59,7 +59,7 @@ function stopChild(child) {
 }
 
 function makeFixture(port, {
-  affinityMode = "retain-within-tier",
+  affinityMode = "sticky",
   modelIds = ["alpha", "beta"],
   rules = [],
   randomValues = [0.05, 0.95, 0.95, 0.95],

@@ -64,7 +64,7 @@ function resolverContext(available) {
   };
 }
 
-function resolverConfig({ mode = "retain-within-tier", models, strategy = "random" }) {
+function resolverConfig({ mode = "sticky", models, strategy = "random" }) {
   return { schemaVersion: 2, models, default: "quick", strategy, affinity: { mode } };
 }
 
@@ -229,7 +229,7 @@ describe("G06 affinity policy acceptance", { timeout: 60_000 }, () => {
       anchor: anchorFor("fixture/a"),
       randomValue: 0.9,
     });
-    const oracle = affinityOracle({ mode: "retain-within-tier", pool: ["fixture/a", "fixture/b"], anchorKey: "fixture/a", strategy: "random", randomValue: 0.9 });
+    const oracle = affinityOracle({ mode: "sticky", pool: ["fixture/a", "fixture/b"], anchorKey: "fixture/a", strategy: "random", randomValue: 0.9 });
     const observation = resolution.affinityObservation;
     assert.equal(observation.strategyWinner, oracle.strategyWinner);
     assert.equal(observation.selection, oracle.selection);
@@ -285,7 +285,7 @@ describe("G06 affinity policy acceptance", { timeout: 60_000 }, () => {
       available: [a, b],
       anchor: anchorFor("fixture/a"),
       origin: "explicit_tier",
-      mode: "retain-within-tier",
+      mode: "sticky",
       randomValue: 0.9,
     });
     assert.equal(explicit.resolution.affinityObservation.selection, "not_applicable");
@@ -305,7 +305,7 @@ describe("G06 affinity policy acceptance", { timeout: 60_000 }, () => {
       available: [a, b],
       anchor: anchorFor("fixture/a"),
       origin: "pinned",
-      mode: "retain-within-tier",
+      mode: "sticky",
       randomValue: 0.9,
     });
     assert.equal(pinned.resolution.affinityObservation.selection, "not_applicable");
@@ -321,7 +321,7 @@ describe("G06 affinity policy acceptance", { timeout: 60_000 }, () => {
     const { resolution } = resolve({ resolveConfiguredTier }, {
       config: resolverConfig({ models: { quick: ["fixture/a", "fixture/b"] } }),
       available: [a, b],
-      mode: "retain-within-tier",
+      mode: "sticky",
       randomValue: 0.9,
     });
     assert.equal(resolution.affinityObservation.status, "locality_unknown");
@@ -333,7 +333,7 @@ describe("G06 affinity policy acceptance", { timeout: 60_000 }, () => {
     const config = {
       schemaVersion: 2, enabled: true, default: "quick", strategy: "random",
       classifier: { enabled: false }, models: { quick: ["fixture/a", "fixture/b"] },
-      affinity: { mode: "retain-within-tier" }, reliability: { stateVersion: 1 },
+      affinity: { mode: "sticky" }, reliability: { stateVersion: 1 },
     };
     const harness = makeAdapterHarness(config, [a, b]);
     try {

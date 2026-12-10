@@ -9,7 +9,12 @@ export type AffinityTargetOrigin =
   | "continuation"
   | "retry";
 
-export type AffinityMode = "off" | "observe" | "retain-within-tier";
+export type AffinityMode = "off" | "observe" | "sticky" | "retain-within-tier";
+
+/** Both configuration names enable the same bounded model retention. */
+export function isStickyAffinityMode(mode: unknown): mode is "sticky" | "retain-within-tier" {
+  return mode === "sticky" || mode === "retain-within-tier";
+}
 export type PiAffinitySurface = "auto" | "physical";
 export type PiAffinityModeSource = "config" | "auto_default" | "physical_default";
 export type AffinitySelection = "strategy" | "retained_anchor" | "no_anchor" | "anchor_not_eligible" | "not_applicable";
@@ -21,7 +26,7 @@ export function resolvePiAffinityMode(
 ): { readonly mode: AffinityMode; readonly source: PiAffinityModeSource } {
   if (configuredMode !== undefined) return { mode: configuredMode, source: "config" };
   return surface === "auto"
-    ? { mode: "retain-within-tier", source: "auto_default" }
+    ? { mode: "sticky", source: "auto_default" }
     : { mode: "off", source: "physical_default" };
 }
 

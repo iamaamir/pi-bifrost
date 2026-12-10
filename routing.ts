@@ -5,7 +5,7 @@ import { evaluateReserves, type EconomicSnapshot, type ReserveEvaluation, type R
 import { projectBillingPreference, type BillingPreferenceProjection } from "./economic-preferences.ts";
 import type { DimoutPolicy } from "./modules/dimout/configuration.ts";
 import { projectDimout, type DimoutIntent, type DimoutProjection } from "./modules/dimout/projection.ts";
-import { observeAffinity, type AffinityAnchor, type AffinityMode, type AffinityRouteObservation, type PiAffinityModeSource } from "./affinity.ts";
+import { isStickyAffinityMode, observeAffinity, type AffinityAnchor, type AffinityMode, type AffinityRouteObservation, type PiAffinityModeSource } from "./affinity.ts";
 import { checkProviderScope, compileRoutingScope, type CompiledRoutingScope, type RoutingScope, type RoutingScopeOrigin } from "./routing-scope.ts";
 import {
   modelContextSize as measureContextSize,
@@ -473,7 +473,7 @@ export function resolveConfiguredTier<M extends RoutingModelBase>(
     }
     let selection: AffinityRouteObservation["selection"] = observation.status === "not_applicable" ? "not_applicable"
       : !affinity.anchor ? "no_anchor" as const : "strategy" as const;
-    if (affinityMode === "retain-within-tier" && observation.status !== "not_applicable" && affinity.anchor) {
+    if (isStickyAffinityMode(affinityMode) && observation.status !== "not_applicable" && affinity.anchor) {
       const retainedModel = selectionCandidates.find((candidate) => modelKey(candidate) === affinity.anchor!.modelKey);
       if (!retainedModel) {
         selection = "anchor_not_eligible";

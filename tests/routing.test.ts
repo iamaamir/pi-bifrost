@@ -102,13 +102,13 @@ describe("routing", () => {
       });
     });
 
-    it("retains an automatic anchor only inside the selected tier's final strategy pool", () => {
+    for (const mode of ["sticky", "retain-within-tier"] as const) it(`retains an automatic anchor with ${mode} inside the selected tier's final strategy pool`, () => {
       const ctx = makeCtx([makeModel("fixture", "anchor"), makeModel("fixture", "strategy")]);
       let randomCalls = 0;
       const result = resolveConfiguredTier(ctx, "general", {
         models: { general: ["fixture/anchor", "fixture/strategy"] },
         strategy: "random",
-        affinity: { mode: "retain-within-tier" as never },
+        affinity: { mode },
       }, undefined, undefined, 250, undefined, () => { randomCalls += 1; return 0.75; }, {
         targetOrigin: "automatic",
         anchor: { modelKey: "fixture/anchor", provider: "fixture", lastSuccessfulDispatchAt: 100 },
@@ -123,7 +123,7 @@ describe("routing", () => {
         anchor: { modelKey: "fixture/anchor", provider: "fixture", lastSuccessfulDispatchAt: 100, ageMs: 150 },
         baseStrategyWinner: "fixture/strategy",
         baseStrategyComparison: "selected_other",
-        mode: "retain-within-tier",
+        mode,
         selection: "retained_anchor",
         strategyWinner: "fixture/strategy",
         selectedModel: "fixture/anchor",

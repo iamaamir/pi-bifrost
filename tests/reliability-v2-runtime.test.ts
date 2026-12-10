@@ -732,7 +732,7 @@ describe("reliability v2 registered Auto runtime", () => {
         assert.equal(physicalLog.some((line) => line.includes("PRIVATE_CONFIG_SENTINEL")), false);
         assert.deepEqual(await handlers.get("input")?.({ text: "physical must remain blocked", source: "interactive" } as never, physical), { action: "handled" });
       } finally { console.error = originalPhysicalConsoleError; }
-      assert.ok(physicalLog.some((line) => line.includes("retain-within-tier is supported for Auto user turns only")));
+      assert.ok(physicalLog.some((line) => line.includes("sticky affinity is supported for Auto user turns only")));
       assert.equal(physicalSetModelCalls, 0);
 
       bifrostExtension(pi);
