@@ -26,8 +26,12 @@ else
   # base/before, so the checked-out head itself is the scope (#546). Other
   # branches fetched by the checkout stay out of the candidate verdict.
   head_sha="$1"
-  if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-    echo "candidate secret scan requires full history, not a shallow checkout" >&2
+  # Standalone assignment so a failing probe propagates under set -e, then
+  # require exactly "false": anything else is not affirmative proof of a
+  # complete history (REV550-01).
+  shallow="$(git rev-parse --is-shallow-repository)"
+  if [ "$shallow" != "false" ]; then
+    echo "candidate secret scan requires full history, not a shallow checkout: $shallow" >&2
     exit 1
   fi
   if [ "$(git rev-parse HEAD)" != "$head_sha" ]; then
