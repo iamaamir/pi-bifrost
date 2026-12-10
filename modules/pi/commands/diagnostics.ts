@@ -33,9 +33,8 @@ import { classifierConflictNote, classifierEnablementFor, log, uiResult } from "
 // They own the host effects: capability probes, local sidecar reads, and result
 // emission. Report builders stay with diagnostics.ts; routing and admission
 // authority stay with their owners. (Split step from #525; previously inline
-// in commands.ts. The classifier-status block stays with the classifier
-// family because it shares classifierStatusFacts with /bifrost classifier
-// status.)
+// in commands.ts. The classifier-status facts builder lives with the
+// classifier family in classifier.ts; this module only reads enablement.)
 
 /**
  * State the diagnostics handlers read; no writes, no install/init authority.

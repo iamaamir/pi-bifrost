@@ -44,7 +44,6 @@ import { type SelectItem } from "@earendil-works/pi-tui";
 import { searchableSelect } from "./ui/searchable-select.ts";
 import { createHash } from "node:crypto";
 import { initClassifierSummary, initSavePreviewLines, initSaveSummary } from "./ui/init-save-summary.ts";
-import { classifierStatusPanel, type ClassifierBackendFacts, type ClassifierStatusFacts } from "./ui/classifier-status.ts";
 import {
   constants,
   closeSync,
@@ -59,7 +58,6 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import {
-  classifierReadiness,
   loadRuntimeState,
   runtimeStatePath,
 } from "./runtime-state.ts";
@@ -70,7 +68,6 @@ import {
   DEFAULT_RULES,
   MAX_CONFIG_SOURCE_BYTES,
   PROMPT_ONLY_FIELDS,
-  classifierConfigErrors,
   classifierTotalTimeoutIssue,
   schemaVersionAtLeast,
   validateConfig,
@@ -135,7 +132,6 @@ import { classifierMetricsEnabled } from "./classifier-metrics.ts";
 import {
   CLASSIFIER_BACKEND_IDS,
   TYPE_SAFE_API_KEY_ENV,
-  TYPE_SAFE_ENDPOINT,
   TYPE_SAFE_MODEL,
   type ClassifierBackend,
 } from "./classifier-backends.ts";
@@ -191,7 +187,6 @@ export {
 export { displayPath, formatDiagnosticTimestamp } from "./ui/format.ts";
 import {
   clearBifrostWidgets,
-  classifierConflictNote,
   classifierEnablementFor,
   log,
   syncBifrostModeStatus,
@@ -199,7 +194,6 @@ import {
   uiDone,
   uiOutput,
   uiResult,
-  uiSummary,
 } from "./modules/pi/commands/host-ops.ts";
 import { displayPath } from "./ui/format.ts";
 import { handleModeOff, handleModeOn, handleModePin, handleModeUnpin } from "./modules/pi/commands/session.ts";
@@ -211,7 +205,13 @@ import { handlePreview } from "./modules/pi/commands/preview.ts";
 // `dimoutInspectFields` was exported from here before the #525 extraction;
 // re-exported for compatibility (see modules/pi/commands/diagnostics.ts).
 export { dimoutInspectFields } from "./modules/pi/commands/diagnostics.ts";
-import { handleClassifierTest } from "./modules/pi/commands/classifier.ts";
+import {
+  handleClassifierInherit,
+  handleClassifierOff,
+  handleClassifierOn,
+  handleClassifierStatus,
+  handleClassifierTest,
+} from "./modules/pi/commands/classifier.ts";
 export { buildClassifierTestReport } from "./ui/classifier-test-report.ts";
 
 function installConfigIfTierPoliciesValid(
@@ -2898,78 +2898,6 @@ function readBoundedRegularSnapshot(
 
 
 
-function classifierStatusFacts(state: BifrostState, ctx: ExtensionContext): ClassifierStatusFacts {
-  const classifier = state.config.classifier;
-  const effective = state.effectiveClassifierBackend(state.config, ctx);
-  const backend = effective.backend;
-  const rawModel = classifier?.model;
-  const modelId = Array.isArray(rawModel) ? rawModel.join(", ") : (rawModel ?? "none");
-  const runtime = classifierEnablementFor(state, ctx);
-  const errors = classifierConfigErrors(state.config, backend, runtime.enabled);
-  const fallback =
-    classifier?.fallback ??
-    (backend === CLASSIFIER_BACKEND_IDS.typesafe
-      ? "prompt"
-      : modelId === "none"
-        ? "regex"
-        : "prompt");
-  const fallbackModel = fallback === "regex" ? undefined : modelId;
-  const minConfidence = classifier?.minConfidence ?? 0.8;
-  const detail: ClassifierBackendFacts = {
-    name: backend,
-    auto: effective.auto,
-    reason: effective.reason,
-    ...(backend === CLASSIFIER_BACKEND_IDS.typesafe
-      ? {
-          model: classifier?.typesafe?.model ?? TYPE_SAFE_MODEL,
-          endpoint: TYPE_SAFE_ENDPOINT,
-          minConfidence,
-          credential: resolveTypeSafeApiKey().source,
-          fallback,
-          fallbackModel,
-        }
-      : backend === CLASSIFIER_BACKEND_IDS.piNative
-        ? {
-            model: classifier?.piNative?.model ?? "auto-pick",
-            minConfidence,
-            fallback,
-            fallbackModel,
-          }
-        : {
-            model: modelId,
-            endpoint: classifier?.endpoint ?? "registry",
-            method: classifier?.method ?? "auto",
-          }),
-  };
-  const metrics = state.classifierMetricsStore.snapshot();
-  return {
-    enablement: runtime,
-    ...(runtime.legacyConflict
-      ? { conflictNote: classifierConflictNote(runtime.legacyConflict, runtime.source) }
-      : {}),
-    configured: classifier?.enabled !== false,
-    readiness: classifierReadiness(runtime, errors),
-    backend: detail,
-    ...(errors.length ? { errors } : {}),
-    ...(backend !== CLASSIFIER_BACKEND_IDS.prompt
-      ? {
-          activity: {
-            observations: metrics.total,
-            outcomes: metrics.outcomes,
-            ...(metrics.totalAttempts > 0
-              ? {
-                  averageLatencyMs: Math.round(metrics.totalLatencyMs / metrics.totalAttempts),
-                  attempts: metrics.totalAttempts,
-                }
-              : {}),
-          },
-        }
-      : {}),
-  };
-}
-
-
-
 function dashboardCommands(state: Pick<BifrostState, "enabled" | "pinned">): CommandSpec[] {
   return commandSurface(state).map(({ spec, note }) =>
     note ? { ...spec, description: spec.description + " (" + note + ")" } : spec,
@@ -3542,65 +3470,10 @@ export function createCommandRouter(
     // Classifier
     exact("classifier test", (_args, ctx) => handleClassifierTest(ctx, state)),
     exact("classifier", (_, ctx) => handleClassifierChoose(ctx, state)),
-    exact("classifier on", (_, ctx) => {
-      if (state.classifierRuntimeStateIssue) {
-        log(
-          ctx,
-          "Classifier remains disabled because runtime state is invalid. Repair .pi/bifrost-state.json: it must be a JSON object, and enabled and classifierEnabled must be booleans if present. Then run /bifrost reload.",
-          "error",
-        );
-        return;
-      }
-      const effective = state.effectiveClassifierBackend(state.config, ctx);
-      const errors = classifierConfigErrors(state.config, effective.backend, true);
-      if (errors.length > 0) {
-        log(
-          ctx,
-          `Classifier remains disabled because its configuration is invalid: ${errors.join(" ")}`,
-          "error",
-        );
-        return;
-      }
-      state.setClassifierSessionOverride(ctx.sessionManager, true);
-      syncBifrostModeStatus(ctx, state);
-      debug("command", "classifier_toggle", { enabled: true, persistence: "session" });
-      log(
-        ctx,
-        `Classifier enabled for this Pi session. Backend ${effective.backend} can receive current prompts; configuration was not changed.`,
-      );
-    }),
-    exact("classifier off", (_, ctx) => {
-      state.setClassifierSessionOverride(ctx.sessionManager, false);
-      syncBifrostModeStatus(ctx, state);
-      debug("command", "classifier_toggle", { enabled: false, persistence: "session" });
-      log(ctx, "Classifier disabled for this Pi session; configuration was not changed.");
-    }),
-    exact("classifier inherit", (_, ctx) => {
-      state.setClassifierSessionOverride(ctx.sessionManager, undefined);
-      const enablement = classifierEnablementFor(state, ctx);
-      syncBifrostModeStatus(ctx, state);
-      if (enablement.source === "legacy-conflict" && enablement.legacyConflict) {
-        log(
-          ctx,
-          `Classifier session override cleared; ${classifierConflictNote(enablement.legacyConflict, enablement.source)}.`,
-          "warning",
-        );
-      } else if (enablement.runtimeStateIssue) {
-        log(
-          ctx,
-          `Classifier remains disabled because runtime state is invalid. Repair .pi/bifrost-state.json: it must be a JSON object, and enabled and classifierEnabled must be booleans if present. Then run /bifrost reload.`,
-          "error",
-        );
-      } else {
-        log(
-          ctx,
-          `Classifier now follows configuration for this session (${enablement.enabled ? "enabled" : "disabled"}).`,
-        );
-      }
-    }),
-    exact("classifier status", (_, ctx) => {
-      uiSummary(ctx, classifierStatusPanel(classifierStatusFacts(state, ctx)));
-    }),
+    exact("classifier on", (_args, ctx) => handleClassifierOn(ctx, state)),
+    exact("classifier off", (_args, ctx) => handleClassifierOff(ctx, state)),
+    exact("classifier inherit", (_args, ctx) => handleClassifierInherit(ctx, state)),
+    exact("classifier status", (_args, ctx) => handleClassifierStatus(ctx, state)),
 
     // Debug — show loaded config state
     exact("debug", (_, ctx) => {
