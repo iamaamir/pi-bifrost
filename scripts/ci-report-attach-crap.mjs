@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { readHistory } from "./crap-history.mjs";
-import { freshCrapRecord } from "./ci-report.mjs";
+import { MAX_REPORT_BYTES, freshCrapRecord } from "./ci-report.mjs";
 
 function readInputs(reportPath, historyPath) {
   if (!existsSync(reportPath) || !existsSync(historyPath)) return null;
@@ -15,8 +15,9 @@ function readInputs(reportPath, historyPath) {
 export function attachCrapHistory(reportPath, historyPath, result, sha, runId, attempt) {
   const inputs = readInputs(reportPath, historyPath);
   if (!inputs) return false;
-  const { data, records } = inputs;
-  if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(records) || records.length > 100) return false;
+  const { data } = inputs;
+  if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(inputs.records)) return false;
+  const records = inputs.records.slice(-100);
   if (freshCrapRecord(records, { sha, runId, attempt, result })) {
     data.crapHistory = records;
     data.crapRefresh = { sha, runId, attempt };
@@ -24,7 +25,9 @@ export function attachCrapHistory(reportPath, historyPath, result, sha, runId, a
     // Old default-branch publishers read crapHistory as current; keep stale rows separate.
     data.crapHistorical = records;
   }
-  writeFileSync(reportPath, JSON.stringify(data));
+  const serialized = JSON.stringify(data);
+  if (Buffer.byteLength(serialized) > MAX_REPORT_BYTES) return false;
+  writeFileSync(reportPath, serialized);
   return true;
 }
 

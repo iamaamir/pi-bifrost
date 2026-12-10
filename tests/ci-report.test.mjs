@@ -66,6 +66,17 @@ describe("CI report", () => {
     });
   });
 
+  it("uses the latest bounded history window without promoting an invalid final record", () => {
+    const row = { at: "2026-10-12T10:02:00Z", revision: expectedSha, runId: trustedContext.runId,
+      attempt: trustedContext.attempt, dirty: false, coverageKind: "statement", threshold: 30,
+      functions: 2, flagged: 1, percentFlagged: 50, max: 30 };
+    const rows = Array.from({ length: 101 }, () => ({ ...row }));
+    const context = { ...trustedContext, crapHistory: rows, crapResult: "success" };
+    assert.match(renderCiReport(fixture, context).markdown, /Current successful measurement/);
+    rows[100] = { ...row, revision: "invalid" };
+    assert.doesNotMatch(renderCiReport(fixture, context).markdown, /Current successful measurement/);
+  });
+
   it("malformed history values cannot crash the trusted renderer", () => {
     const invalid = { at: { toString: "not callable" }, revision: expectedSha,
       runId: { toString: "not callable" }, functions: 1, flagged: 0,

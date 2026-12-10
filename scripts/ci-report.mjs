@@ -280,10 +280,12 @@ function safeCrapIdentity(row) {
 }
 
 function safeCrapHistory(records) {
-  if (!Array.isArray(records) || records.length > 100 || records.some((row) =>
+  if (!Array.isArray(records)) return [];
+  const recent = records.slice(-100);
+  if (recent.some((row) =>
     !row || typeof row !== "object" || !safeCrapIdentity(row) || !validCrapNumbers(row)
     || !Number.isFinite(row.percentFlagged) || row.percentFlagged < 0 || row.percentFlagged > 100)) return [];
-  return records;
+  return recent;
 }
 
 function resolveCrapHistory(context) {

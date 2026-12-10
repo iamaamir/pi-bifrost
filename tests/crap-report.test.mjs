@@ -356,6 +356,15 @@ test("missing coverage stays unknown; genuine empty body is fully covered", () =
   assert.equal(coverageFor(null, nonempty), null);
 });
 
+test("empty functions with parameter initializers need measured coverage", () => {
+  const [plain, initialized] = collectFunctions("function plain() {}\nfunction initialized(x = 1) {}");
+  const loc = { start: { line: 2, column: 25 }, end: { line: 2, column: 26 } };
+  assert.equal(coverageFor({ statementMap: {}, s: {} }, plain), 100);
+  assert.equal(coverageFor({ statementMap: {}, s: {} }, initialized), null);
+  assert.equal(coverageFor({ statementMap: { a: loc }, s: { a: 0 } }, initialized), 0);
+  assert.equal(coverageFor({ statementMap: { a: loc }, s: { a: 1 } }, initialized), 100);
+});
+
 test("git status failure records unknown cleanliness", () => {
   const result = { "rev-parse": { status: 0, stdout: "a".repeat(40) + "\n" }, status: { status: 1, stdout: "" } };
   const state = gitState((_cmd, args) => result[args[0]]);
