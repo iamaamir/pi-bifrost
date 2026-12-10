@@ -3,7 +3,7 @@
 ## Requirements
 
 - Use Node.js 24, as CI does. It supports `--experimental-strip-types`.
-- Tests use the pinned Pi 1.4.0 dependency.
+- Tests use the single pinned Pi host from `package.json` (currently 1.9.0). No alternate version is installed or supported; see [Pi host support](docs/dev-tooling.md#pi-host-support).
 - Python 3 and Pillow are needed for `npm run test:ui`.
 - The project dependencies include `agent-tui` for reliability UI tests.
 
