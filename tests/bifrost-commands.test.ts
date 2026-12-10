@@ -4443,6 +4443,62 @@ describe("route dispatch", () => {
     });
   });
 
+  it("attaches an existing v2 sidecar only when the config is version 2", async () => {
+    const { ctx } = makeCtx();
+    const state = makeState();
+    Object.assign(state, { reliabilityV2ConfigValid: true });
+    await inTempDir(async () => {
+      // Seed a valid sidecar through the migration path itself.
+      const sourcePath = reliabilityPath(process.cwd());
+      state.reliabilityStore = { ...makeStore(), path: sourcePath } as never;
+      mkdirSync(join(process.cwd(), ".pi"), { recursive: true });
+      writeFileSync(sourcePath, Buffer.from(JSON.stringify({ version: 1, models: {} })));
+      Object.assign(state.config, { reliability: { enabled: true, stateVersion: 1 }, schemaVersion: 2 });
+      await createCommandRouter(state as never)("reliability migrate", ctx as never);
+      assert.equal(existsSync(reliabilityV2Path(process.cwd())), true, "seeded sidecar");
+
+      Object.assign(state.config, { reliability: { enabled: true, stateVersion: 1 }, schemaVersion: 2 });
+      Object.assign(state, { reliabilityV2Store: undefined });
+      await createCommandRouter(state as never)("reliability migrate", ctx as never);
+      assert.equal(state["reliabilityV2Store" as keyof typeof state], undefined, "v1 config must not attach an existing v2 sidecar");
+
+      Object.assign(state.config, { reliability: { enabled: true, stateVersion: 2 }, schemaVersion: 2 });
+      await createCommandRouter(state as never)("reliability migrate", ctx as never);
+      assert.ok(state["reliabilityV2Store" as keyof typeof state], "v2 config should attach the existing sidecar");
+    });
+  });
+
+  it("attaches the v2 store after a successful migration", async () => {
+    const { ctx } = makeCtx();
+    const state = makeState();
+    Object.assign(state.config, { reliability: { enabled: true, stateVersion: 1 }, schemaVersion: 2 });
+    Object.assign(state, { reliabilityV2ConfigValid: true });
+    await inTempDir(async () => {
+      const sourcePath = reliabilityPath(process.cwd());
+      state.reliabilityStore = { ...makeStore(), path: sourcePath } as never;
+      mkdirSync(join(process.cwd(), ".pi"), { recursive: true });
+      writeFileSync(sourcePath, Buffer.from(JSON.stringify({ version: 1, models: {} })));
+      Object.assign(state, { reliabilityV2Store: undefined });
+      await createCommandRouter(state as never)("reliability migrate", ctx as never);
+      assert.ok(state["reliabilityV2Store" as keyof typeof state], "successful migration should install the prepared store");
+      assert.equal(existsSync(reliabilityV2Path(process.cwd())), true);
+    });
+  });
+
+  it("leaves the v2 store and sidecar untouched when migration admission is rejected", async () => {
+    const { ctx, calls } = makeCtx();
+    const state = makeState();
+    Object.assign(state.config, { reliability: { enabled: true, stateVersion: 2 }, schemaVersion: 2 });
+    Object.assign(state, { reliabilityV2ConfigValid: false });
+    await inTempDir(async () => {
+      Object.assign(state, { reliabilityV2Store: undefined });
+      await createCommandRouter(state as never)("reliability migrate", ctx as never);
+      assert.equal(state["reliabilityV2Store" as keyof typeof state], undefined, "rejected admission must not attach a store");
+      assert.equal(existsSync(reliabilityV2Path(process.cwd())), false, "rejected admission must not write files");
+      assert.ok(calls.some((call) => String(call.value).includes("Repair the reliability settings")));
+    });
+  });
+
   it("rejects an invalid tier policy reload and retains the last-good routing state", async () => {
     const { ctx, calls } = makeCtx();
     const state = makeState();
