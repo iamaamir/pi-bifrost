@@ -23,11 +23,19 @@ routing policy.
 - `commands/session.ts` - session mode handlers (`on`/`off`/`pin`/`unpin`):
   manual-control attribution, virtual-model hand-off, mode persistence and the
   matching status/widget effects.
+- `commands/diagnostics.ts` - `/bifrost validate|inspect` handlers. They own the
+  host effects (capability probes, local sidecar reads, result emission); report
+  builders stay in the diagnostics domain owner.
+- `commands/preview.ts` - `/bifrost preview` handler. It owns classification
+  through the session pipeline and result emission; the pure report code stays
+  in `ui/preview-report.ts`. Tier display is injected by the caller from
+  `resolveTierDisplay` (root adapter, shared with benchmark), so this module
+  never imports back from `commands.ts`.
 - `commands/<family>.ts` - the convention for command families: future families
-  land here one per module (classifier, diagnostics, preview shell, reliability,
-  ...). Each exports Pi host handlers; the explicit `exact()` / `prefix()` /
-  `spaced()` route table and `createCommandRouter` stay in root `commands.ts`
-  until the final router move. Import family files directly; no barrel.
+  land here one per module (classifier, reliability, config, ...). Each exports
+  Pi host handlers; the explicit `exact()` / `prefix()` / `spaced()` route table
+  and `createCommandRouter` stay in root `commands.ts` until the final router
+  move. Import family files directly; no barrel.
   Transactional Init/reconciliation work stays under #235 ownership and is not
   bundled into the generic extraction.
 
