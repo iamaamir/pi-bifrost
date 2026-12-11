@@ -1,0 +1,61 @@
+name: D03 observability qualification (PR 549)
+on:
+  push:
+    branches: [evidence/549-trace-80b986bb]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 80b986bb8108d3af373630f39b31096e04494b72
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.14.0
+          cache: npm
+      - run: npm ci
+      - name: Capture identity and run focused unit and native fault tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/d03-trace"
+          mkdir -p "$evidence"
+          test "$(git rev-parse HEAD)" = '80b986bb8108d3af373630f39b31096e04494b72'
+          test -z "$(git status --porcelain)"
+          {
+            git rev-parse HEAD HEAD^{tree}
+            node --version
+            npm ls @earendil-works/pi-coding-agent @earendil-works/pi-ai --depth=0
+            uname -a
+            lscpu
+            sha256sum package-lock.json debug.ts index.ts modules/pi/classifier-context.ts modules/conversation-context/capture.ts tests/fixtures/native-typesafe-correction-child.mjs
+          } > "$evidence/revision.txt"
+          node --test --experimental-strip-types --test-reporter=spec modules/conversation-context/tests/capture.test.ts tests/debug.test.ts tests/debug-contract.test.mjs 2>&1 | tee "$evidence/unit.log"
+          node --test --experimental-strip-types --test-reporter=spec --test-name-pattern='qualifies the complete native contextual user journey' tests/integration/native-classifier.test.mjs 2>&1 | tee "$evidence/native.log"
+          test -z "$(git status --porcelain)"
+      - name: Measure affected capture and native overhead
+        if: always()
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p "$RUNNER_TEMP/d03-trace"
+          node --test --experimental-strip-types --test-reporter=spec tests/integration/conversation-context-performance.test.mjs 2>&1 | tee "$RUNNER_TEMP/d03-trace/performance.log"
+      - name: Verify current PR evidence claims
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          npm run check:pr-evidence -- 549 2>&1 | tee "$RUNNER_TEMP/d03-trace/pr-evidence.txt"
+      - name: Retain raw evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: d03-observability-80b986bb8108d3af373630f39b31096e04494b72
+          path: ${{ runner.temp }}/d03-trace/
+          if-no-files-found: error
