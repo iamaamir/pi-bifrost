@@ -173,8 +173,8 @@ function findCandidatePool<M extends RoutingModelBase>(
 
   for (const p of patterns) {
     if (p.includes("/")) {
-      const [provider, ...idParts] = p.split("/");
-      const model = ctx.modelRegistry.find(provider!, idParts.join("/"));
+      const separator = p.indexOf("/");
+      const model = ctx.modelRegistry.find(p.slice(0, separator), p.slice(separator + 1));
       if (model) recordModel(model);
       else unresolved.push({ pattern: p, reason: "model_unavailable" });
       continue;
@@ -473,11 +473,12 @@ export function resolveConfiguredTier<M extends RoutingModelBase>(
     }
     let selection: AffinityRouteObservation["selection"] = observation.status === "not_applicable" ? "not_applicable"
       : !affinity.anchor ? "no_anchor" as const : "strategy" as const;
-    if (affinityMode === "retain-within-tier" && observation.status !== "not_applicable" && affinity.anchor) {
-      const retainedModel = selectionCandidates.find((candidate) => modelKey(candidate) === affinity.anchor!.modelKey);
+    const anchor = affinity.anchor;
+    if (affinityMode === "retain-within-tier" && observation.status !== "not_applicable" && anchor) {
+      const retainedModel = selectionCandidates.find((candidate) => modelKey(candidate) === anchor.modelKey);
       if (!retainedModel) {
         selection = "anchor_not_eligible";
-      } else if (resolution.selected && strategyWinner !== affinity.anchor.modelKey) {
+      } else if (resolution.selected && strategyWinner !== anchor.modelKey) {
         resolution.selected = retainedModel;
         targetPool.selected = retainedModel;
         selection = "retained_anchor";

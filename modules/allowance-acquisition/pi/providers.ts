@@ -28,8 +28,9 @@ function decodeTokenPayload(encoded: string): Record<string, unknown> | undefine
 
 function codexAccount(apiKey: string): string | undefined {
   const parts = apiKey.split(".");
-  if (parts.length !== 3) return;
-  const payload = decodeTokenPayload(parts[1]!);
+  const encoded = parts[1];
+  if (parts.length !== 3 || encoded === undefined) return;
+  const payload = decodeTokenPayload(encoded);
   if (!payload) return;
   const auth = payload["https://api.openai.com/auth"];
   if (!record(auth)) return;
