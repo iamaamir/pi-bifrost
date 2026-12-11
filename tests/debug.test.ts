@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { debug, debugLogInfo, debugMeasure, flushDebug, isDebugEnabled, setupDebug } from "../debug.ts";
+import { debug, debugLogInfo, debugMeasure, flushDebug, isDebugEnabled, setupDebug, withDebugRequest } from "../debug.ts";
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -106,6 +106,53 @@ describe("structured debug logger", () => {
       assert.equal(rows.filter((row) => row.id === "first").length, 1);
       const info = await stat(path);
       assert.equal(info.mode & 0o077, 0);
+    } finally {
+      setupDebug({ enabled: false, path }, directory);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("isolates overlapping request scopes and attributes measures at start", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "bifrost-debug-scopes-"));
+    const path = join(directory, "trace.jsonl");
+    try {
+      setupDebug({ enabled: true, path }, directory);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const first = withDebugRequest("first", async () => {
+        debug("test", "first-start");
+        const stop = debugMeasure("test", "first-measure");
+        await gate;
+        debug("test", "first-end");
+        stop();
+      });
+      const secondStop = await withDebugRequest("second", async () => {
+        debug("test", "second-start");
+        const stop = debugMeasure("test", "second-measure");
+        await Promise.resolve();
+        debug("test", "second-end");
+        return stop;
+      });
+      withDebugRequest("other", () => secondStop());
+      release();
+      await first;
+      debug("test", "outside");
+      await flushDebug(1_000);
+      setupDebug({ enabled: false, path }, directory);
+      await withDebugRequest("disabled", async () => {
+        await Promise.resolve();
+        debug("test", "disabled");
+        debugMeasure("test", "disabled-measure")();
+      });
+      setupDebug({ enabled: true, path }, directory);
+      debug("test", "after-disabled");
+      await flushDebug(1_000);
+      const rows = (await readFile(path, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+      assert.deepEqual(rows.map(row => [row.event, row.request_correlation_id]), [
+        ["first-start", "first"], ["second-start", "second"], ["second-end", "second"],
+        ["second-measure", "second"], ["first-end", "first"], ["first-measure", "first"],
+        ["outside", undefined], ["after-disabled", undefined],
+      ]);
     } finally {
       setupDebug({ enabled: false, path }, directory);
       await rm(directory, { recursive: true, force: true });
