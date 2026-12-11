@@ -331,7 +331,7 @@ function startRpc({ home, work, model = "bifrost/auto", extensionPath = EXTENSIO
     closePromise ??= (async () => {
       const started = performance.now();
       child.stdin.end();
-      await Promise.race([childClosed, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+      await Promise.race([childClosed, new Promise((resolve) => setTimeout(resolve, 2_000))]);
       const forced = !closeInfo;
       if (forced) { child.kill("SIGKILL"); await childClosed; }
       assert.equal(closeInfo.code, 0, `Pi RPC shutdown: ${JSON.stringify({ ...closeInfo, forced, elapsedMs: Math.round(performance.now() - started) })}\n${stderr}`);
@@ -1046,6 +1046,7 @@ describe("auto virtual production path", { timeout: 240_000, concurrency: 1 }, (
       const before = await fakeStats(server.port);
       const rpc = startRpc({ home, work, noTools: false, extraExtensions: [createAcceptanceTool(extensionDir)],
         extraEnv: { BIFROST_TEST_TOOL_COUNTER: counterPath, BIFROST_TEST_ALLOWED_ORIGIN: `http://127.0.0.1:${server.port}` } });
+      let testError;
       try {
         if (stateVersion === 2) {
           const migration = await rpc.request({ type: "prompt", message: "/bifrost reliability migrate --fresh" });
@@ -1071,7 +1072,18 @@ describe("auto virtual production path", { timeout: 240_000, concurrency: 1 }, (
         assert.deepEqual(later.map(({ provider, model: selected }) => [provider, selected]),
           [["failnext", "usage-exhausted"], ["backup", "healthy"]],
           "a separate settled turn can still retry one empty allowance failure");
-      } finally { await rpc.close(); }
+      } catch (error) {
+        testError = error;
+        throw error;
+      } finally {
+        try {
+          await rpc.close();
+        } catch (closeError) {
+          if (testError instanceof Error) testError.cause ??= closeError;
+          else if (testError !== undefined) throw new AggregateError([testError, closeError], "test and Pi RPC cleanup both failed");
+          else throw closeError;
+        }
+      }
     } finally {
       await generationGate(server.port, "release", model);
       rmSync(home, { recursive: true, force: true });
