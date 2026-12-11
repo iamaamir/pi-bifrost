@@ -76,17 +76,9 @@ import {
 import {
   configLayerPaths,
   loadConfigForReload,
-  loadConfigWithSourceOverride,
   readBoundedConfigText,
   type ConfigLoadDiagnostic,
 } from "./config-load.ts";
-import {
-  applyConfigMigration,
-  ConfigMigrationError,
-  parseConfigMigrationArgs,
-  planConfigMigration,
-  readConfigMigrationSource,
-} from "./config-migration.ts";
 import {
   cachePath,
   loadCache,
@@ -140,7 +132,6 @@ import {
   type ReconciliationCommandReport,
   type ReconciliationCommandRequest,
   type ReconciliationConfigSource,
-  type ReconciliationRegistrySnapshot,
   type ReconciliationSourceSnapshot,
 } from "./reconciliation-command.ts";
 import {
@@ -194,6 +185,14 @@ import { handleDiagnosticsCommand } from "./modules/pi/commands/diagnostics.ts";
 import { handlePreview } from "./modules/pi/commands/preview.ts";
 import { handleReliabilityCommand } from "./modules/pi/commands/reliability.ts";
 import { handleBenchmark, renderProbeResults } from "./modules/pi/commands/probe-benchmark.ts";
+import {
+  handleConfigMigrationCommand,
+  prospectiveConfigInstallable,
+  prospectiveConfigValidation,
+  reconciliationPaths,
+  reconciliationRegistrySnapshot,
+  setRegistryProviderEvidence,
+} from "./modules/pi/commands/config.ts";
 // `dimoutInspectFields` was exported from here before the #525 extraction;
 // re-exported for compatibility (see modules/pi/commands/diagnostics.ts).
 export { dimoutInspectFields } from "./modules/pi/commands/diagnostics.ts";
@@ -637,28 +636,6 @@ async function runInitProbe(
 }
 
 const MAX_RECONCILIATION_OWNERSHIP_BYTES = 5_000_000;
-
-function reconciliationPaths(source: ReconciliationConfigSource): {
-  configPath: string;
-  ownershipPath: string;
-  journalPath: string;
-} {
-  const cwd = process.cwd();
-  if (source === "workspace") {
-    const metadataDirectory = join(cwd, CONFIG_DIR_NAME);
-    return {
-      configPath: join(cwd, "bifrost.json"),
-      ownershipPath: join(metadataDirectory, "bifrost-reconcile-workspace-ownership.json"),
-      journalPath: join(metadataDirectory, "bifrost-reconcile-workspace.journal"),
-    };
-  }
-  const directory = source === "project" ? join(cwd, CONFIG_DIR_NAME) : getAgentDir();
-  return {
-    configPath: join(directory, "bifrost.json"),
-    ownershipPath: join(directory, "bifrost-reconcile-ownership.json"),
-    journalPath: join(directory, "bifrost-reconcile.journal"),
-  };
-}
 
 type InitCommitFailureContext = {
   readonly locked: boolean;
@@ -1175,118 +1152,6 @@ function initSourceLabel(source: ReconciliationSourceSnapshot): string {
       : "project (.pi/bifrost.json)";
 }
 
-function reconciliationRegistrySnapshot(
-  ctx: ExtensionContext,
-  state: BifrostState,
-  provider: string,
-  now = Date.now(),
-): ReconciliationRegistrySnapshot {
-  let models: ReconciliationRegistrySnapshot["models"] = [];
-  let hasRegistryError = false;
-  const knownProviders = new Set<string>();
-  try {
-    const all = ctx.modelRegistry.getAll();
-    models = all.map((model) => ({
-      provider: model.provider,
-      id: model.id,
-      virtual: isVirtualModel(model),
-    }));
-    for (const model of models) if (!model.virtual) knownProviders.add(model.provider);
-  } catch {
-    hasRegistryError = true;
-  }
-  try {
-    if (ctx.modelRegistry.getProvider(provider)) knownProviders.add(provider);
-  } catch {
-    hasRegistryError = true;
-  }
-  try {
-    hasRegistryError ||= Boolean(ctx.modelRegistry.getError());
-  } catch {
-    hasRegistryError = true;
-  }
-  let authConfigured: boolean | undefined;
-  try {
-    const status = ctx.modelRegistry.getProviderAuthStatus(provider);
-    if (status && typeof status.configured === "boolean") authConfigured = status.configured;
-  } catch {
-    authConfigured = undefined;
-  }
-  const rawEvidence = state.registryInventoryEvidence?.[provider];
-  const refreshEvidence =
-    rawEvidence &&
-    (rawEvidence.status === "complete" ||
-      rawEvidence.status === "partial" ||
-      rawEvidence.status === "stale") &&
-    Number.isFinite(rawEvidence.refreshedAt)
-      ? { status: rawEvidence.status, refreshedAt: rawEvidence.refreshedAt }
-      : undefined;
-  return {
-    models,
-    knownProviders: [...knownProviders],
-    authConfigured,
-    hasRegistryError,
-    forceRefresh: state.forceRegistryRefresh === true,
-    refreshEvidence,
-    now,
-    freshnessTtlMs: REGISTRY_REFRESH_TTL_MS,
-  };
-}
-
-function setRegistryProviderEvidence(
-  state: BifrostState,
-  provider: string,
-  evidence: { readonly status: "complete" | "partial" | "stale"; readonly refreshedAt: number },
-): void {
-  state.registryInventoryEvidence = Object.freeze({
-    ...state.registryInventoryEvidence,
-    [provider]: Object.freeze({ status: evidence.status, refreshedAt: evidence.refreshedAt }),
-  });
-}
-
-interface ProspectiveConfigValidation {
-  readonly installable: boolean;
-  /** Structural findings reported as warnings: they never veto a write. */
-  readonly warnings: readonly ConfigLoadDiagnostic[];
-}
-
-function prospectiveConfigValidation(
-  source: ReconciliationConfigSource,
-  bytes: Uint8Array,
-  state: BifrostState,
-): ProspectiveConfigValidation {
-  const loaded = loadConfigWithSourceOverride(process.cwd(), state.extensionDir, source, bytes);
-  // Schema findings the domain validators own are warnings, so they do not veto
-  // a write: an unrecognized field the user already carries must not stop init
-  // or a classifier change from being saved. Values that make the policy unsafe
-  // are caught by the semantic checks below.
-  if (loaded.diagnostics.length > 0) return { installable: false, warnings: loaded.warnings };
-  const errors = validateTierPolicyConfig(loaded.config).filter(
-    (issue) => issue.severity === "error",
-  );
-  const validation = validateConfig(loaded.config);
-  errors.push(
-    ...validation.filter(
-      (issue) =>
-        issue.severity === "error" &&
-        (issue.code?.startsWith("config.reliability_") ||
-          issue.code?.startsWith("config.affinity_")),
-    ),
-  );
-  return {
-    installable: errors.length === 0 && classifierTotalTimeoutIssue(loaded.config) === undefined,
-    warnings: loaded.warnings,
-  };
-}
-
-function prospectiveConfigInstallable(
-  source: ReconciliationConfigSource,
-  bytes: Uint8Array,
-  state: BifrostState,
-): boolean {
-  return prospectiveConfigValidation(source, bytes, state).installable;
-}
-
 function reconciliationReportLines(report: ReconciliationCommandReport): string[] {
   const lines = [
     "--- config reconcile ---",
@@ -1509,147 +1374,6 @@ async function handleReconciliationCommand(
     clearBifrostWidgets(ctx);
   }
   emitReconciliationReport(ctx, report, request.json);
-}
-
-function emitConfigMigrationReport(
-  ctx: ExtensionContext,
-  report: Record<string, unknown>,
-  json: boolean,
-): void {
-  if (json) {
-    console.error(`${BIFROST_JSON_PREFIX}${JSON.stringify(report)}`);
-    return;
-  }
-  const lines = [
-    `Config migration: ${String(report.status)} (${String(report.source)} source).`,
-    ...(typeof report.reason === "string" ? [`No changes made: ${report.reason}.`] : []),
-    ...(typeof report.proposalDigest === "string"
-      ? [`Review digest: ${report.proposalDigest}`]
-      : []),
-    ...(typeof report.backupPath === "string" ? [`Exact backup: ${report.backupPath}`] : []),
-    ...(report.status === "committed"
-      ? ["Run /bifrost reload to activate the migrated configuration."]
-      : []),
-  ];
-  uiOutput(ctx, lines);
-}
-
-async function handleConfigMigrationCommand(
-  args: string,
-  ctx: ExtensionContext,
-  state: BifrostState,
-): Promise<void> {
-  const commandArgs = args.replace(/^config\s+migrate(?:\s+|$)/iu, "");
-  const parsed = parseConfigMigrationArgs(commandArgs);
-  if (!parsed.ok) {
-    log(
-      ctx,
-      "usage: /bifrost config migrate [--source project|workspace|user] [--apply --proposal <digest>] [--json]",
-      "warning",
-    );
-    return;
-  }
-  const request = parsed.request;
-  const sourcePath = reconciliationPaths(request.source).configPath;
-  let sourceBytes: Buffer;
-  try {
-    sourceBytes = readConfigMigrationSource(sourcePath);
-  } catch {
-    emitConfigMigrationReport(
-      ctx,
-      { version: 1, source: request.source, status: "blocked", reason: "source_invalid" },
-      request.json,
-    );
-    return;
-  }
-
-  const plan = planConfigMigration(request.source, sourceBytes);
-  if (plan.status === "blocked") {
-    emitConfigMigrationReport(
-      ctx,
-      { version: 1, source: request.source, status: "blocked", reason: plan.reason },
-      request.json,
-    );
-    return;
-  }
-  if (plan.status === "current") {
-    emitConfigMigrationReport(
-      ctx,
-      { version: 1, source: request.source, status: "current" },
-      request.json,
-    );
-    return;
-  }
-
-  if (!prospectiveConfigInstallable(request.source, plan.replacementBytes, state)) {
-    emitConfigMigrationReport(
-      ctx,
-      {
-        version: 1,
-        source: request.source,
-        status: "blocked",
-        reason: "merged_config_invalid",
-      },
-      request.json,
-    );
-    return;
-  }
-
-  if (!request.apply) {
-    emitConfigMigrationReport(
-      ctx,
-      {
-        version: 1,
-        source: request.source,
-        status: "ready",
-        proposalDigest: plan.proposalDigest,
-        changes: [{ path: "schemaVersion", from: plan.beforeVersion ?? "absent", to: 2 }],
-      },
-      request.json,
-    );
-    return;
-  }
-  if (request.proposalDigest !== plan.proposalDigest) {
-    emitConfigMigrationReport(
-      ctx,
-      { version: 1, source: request.source, status: "blocked", reason: "proposal_mismatch" },
-      request.json,
-    );
-    return;
-  }
-
-  try {
-    const backupPath = applyConfigMigration({
-      sourcePath,
-      expectedSourceBytes: sourceBytes,
-      replacementBytes: plan.replacementBytes,
-    });
-    emitConfigMigrationReport(
-      ctx,
-      {
-        version: 1,
-        source: request.source,
-        status: "committed",
-        proposalDigest: plan.proposalDigest,
-        backupPath,
-        changes: [{ path: "schemaVersion", from: plan.beforeVersion ?? "absent", to: 2 }],
-      },
-      request.json,
-    );
-  } catch (error) {
-    const migrationError = error instanceof ConfigMigrationError ? error : undefined;
-    emitConfigMigrationReport(
-      ctx,
-      {
-        version: 1,
-        source: request.source,
-        status: "blocked",
-        reason: migrationError?.code ?? "apply_failed",
-        ...(migrationError?.backupPath ? { backupPath: migrationError.backupPath } : {}),
-      },
-      request.json,
-    );
-  }
 }
 
 async function handleConfigCommand(
