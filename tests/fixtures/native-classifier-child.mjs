@@ -18,8 +18,9 @@ for (const name of ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GE
 let runtime;
 let session;
 const providers = [];
-const previous = { cwd: process.cwd(), environment: { ...process.env } };
+const previous = { cwd: process.cwd(), environment: { ...process.env }, fetch: globalThis.fetch };
 after(() => {
+  globalThis.fetch = previous.fetch;
   session?.dispose();
   for (const id of providers) {
     try { runtime?.unregisterProvider(id); } catch {}
@@ -53,6 +54,7 @@ it("routes real AgentSession through Pi-native classifier to a different physica
   const precedenceScenario = scenario === "backend-precedence" || scenario === "backend-precedence-mutant";
   const precedenceMutantScenario = scenario === "backend-precedence-mutant";
   const previewScenario = scenario === "preview-command";
+  const typeSafeBaseline = scenario === "typesafe-auto-prompt-only";
   let classifyMode = scenario === "deadline-late" ? "late" : "success";
   let classifyCalls = 0;
   let classifySignal;
@@ -107,6 +109,7 @@ it("routes real AgentSession through Pi-native classifier to a different physica
     { id: "physical-frontier", reasoning: false }, { id: "prompt-decoy", reasoning: false },
   ] });
   const invocations = [];
+  const generationContexts = [];
   let promptDecoyCalls = 0;
   const promptDecoyResponse = (model) => {
     if (model.id !== "prompt-decoy") return undefined;
@@ -118,12 +121,14 @@ it("routes real AgentSession through Pi-native classifier to a different physica
       const decoy = promptDecoyResponse(model);
       if (decoy) return decoy;
       invocations.push(`${model.provider}/${model.id}`);
+      if (typeSafeBaseline) generationContexts.push(JSON.stringify(_context.messages));
       return fauxAssistantMessage(fauxText(classifyMode === "late" ? "fallback quick response" : "classified general response"));
     },
     (_context, _options, _state, model) => {
       const decoy = promptDecoyResponse(model);
       if (decoy) return decoy;
       invocations.push(`${model.provider}/${model.id}`);
+      if (typeSafeBaseline) generationContexts.push(JSON.stringify(_context.messages));
       return fauxAssistantMessage(fauxText("fallback quick response"));
     },
     (_context, _options, _state, model) => {
@@ -135,11 +140,17 @@ it("routes real AgentSession through Pi-native classifier to a different physica
   ]);
 
   const classifierEnabled = fault !== "disabled";
-  writeFileSync(join(cwd, ".pi", "bifrost.json"), JSON.stringify({
+  writeFileSync(typeSafeBaseline ? join(agentDir, "bifrost.json") : join(cwd, ".pi", "bifrost.json"), JSON.stringify({
     enabled: true,
     default: "quick",
     models: { quick: ["faux/physical-fast"], general: ["faux/physical-capable"], frontier: ["faux/physical-frontier"] },
-    classifier: {
+    classifier: typeSafeBaseline ? {
+      enabled: true,
+      backend: "typesafe",
+      fallback: "regex",
+      minConfidence: 0.8,
+      criteria: { quick: "Small task", general: "Ordinary task", frontier: "Complex task" },
+    } : {
       enabled: classifierEnabled,
       backend: "pi-native",
       piNative: { model: configuredClassifierModel, timeoutMs: 1000 },
@@ -149,6 +160,7 @@ it("routes real AgentSession through Pi-native classifier to a different physica
       minConfidence: previewScenario ? 0.8 : 0,
     },
     cache: { enabled: false },
+    ...(typeSafeBaseline ? { schemaVersion: 2, affinity: { mode: "off" } } : {}),
     rules: [],
   }));
   process.chdir(cwd);
@@ -164,6 +176,20 @@ it("routes real AgentSession through Pi-native classifier to a different physica
   const initialModel = runtime.getModel("faux", "physical-fast");
   assert.ok(initialModel, "distinct initial physical model must be available");
 
+  const typeSafeRequests = [];
+  if (typeSafeBaseline) {
+    // The parent has already proved the deny-all fence. Intercept only the
+    // fixed TypeSafe recipient in-process; all other fetches retain the fence.
+    process.env.TYPESAFE_API_KEY = "fixture-only";
+    globalThis.fetch = async (input, init) => {
+      if (String(input) !== "https://api.typesafe.ai/v1/systemone") return previous.fetch(input, init);
+      typeSafeRequests.push({ method: init?.method, redirect: init?.redirect, body: init?.body });
+      return Response.json({ model: "jev-1.13.0", answers: { tier: {
+        type: "choice", choice: "general", confidence: 0.85,
+        probabilities: { quick: 0.05, general: 0.85, frontier: 0.1 },
+      } } });
+    };
+  }
   const { default: bifrostExtension } = await import(join(root, "index.ts"));
   const hostInventory = { chat: undefined, classifiers: undefined };
   const captureHostInventory = (pi) => {
@@ -184,6 +210,35 @@ it("routes real AgentSession through Pi-native classifier to a different physica
     resourceLoader,
   }));
   await session.bindExtensions({ mode: "print" });
+
+  if (typeSafeBaseline) {
+    const auto = runtime.getModel("bifrost", "auto");
+    assert.ok(auto, "Bifrost Auto must be registered");
+    await session.setModel(auto);
+    const prompts = ["prior native user canary", "continue native request"];
+    for (const prompt of prompts) await session.prompt(prompt);
+    assert.equal(session.model.id, "auto");
+    assert.deepEqual(invocations, ["faux/physical-capable", "faux/physical-capable"]);
+    assert.equal(classifyCalls, 0, "the Pi-native decoy must not classify TypeSafe turns");
+    assert.equal(typeSafeRequests.length, 2, "each Auto turn must invoke the fixed TypeSafe endpoint once");
+    for (const [index, prompt] of prompts.entries()) {
+      assert.deepEqual(typeSafeRequests[index], {
+        method: "POST",
+        redirect: "error",
+        body: JSON.stringify({ state: prompt, model: "jev-1.13.0", questions: { tier: {
+          type: "choice",
+          instructions: "Which model tier best fits this coding-agent request? Judge task complexity and consequence, not stated preference or price.",
+          criteria: { quick: "Small task", general: "Ordinary task", frontier: "Complex task" },
+        } } }),
+      }, "default-off TypeSafe request must retain prompt-only bytes");
+    }
+    assert.equal(generationContexts.length, 2);
+    assert.match(generationContexts[1], /prior native user canary/);
+    assert.match(generationContexts[1], /classified general response/);
+    assert.match(generationContexts[1], /continue native request/);
+    assert.equal(readFileSync(violationPath, "utf8"), "", "TypeSafe baseline must not reach the network");
+    return;
+  }
 
   assert.equal(session.model.provider, "faux");
   assert.equal(session.model.id, "physical-fast");
