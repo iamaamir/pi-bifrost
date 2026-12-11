@@ -6,6 +6,7 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { assertCredentialsAbsent, startFauxHarness } from "./faux-harness.mjs";
 import { classifierCacheKey } from "../../classifier-semantics.ts";
 import { normalize } from "../../cache.ts";
+import { flushDebug } from "../../debug.ts";
 
 const scratch = process.env.BIFROST_NATIVE_CLASSIFIER_SCRATCH;
 const violations = process.env.BIFROST_TEST_NETWORK_VIOLATIONS;
@@ -13,6 +14,8 @@ const enabled = process.env.BIFROST_CONTEXT_ENABLED === "1";
 const branchScenario = process.env.BIFROST_CONTEXT_BRANCH === "1";
 const privacyScenario = process.env.BIFROST_CONTEXT_PRIVACY === "1";
 const timingScenario = process.env.BIFROST_CONTEXT_TIMING === "1";
+const debugTiming = process.env.BIFROST_DEBUG_TIMING === "1";
+const debugEnabled = process.env.BIFROST_DEBUG_ENABLED === "1";
 const timingSamples = 5;
 assert.ok(scratch);
 assert.ok(violations);
@@ -25,13 +28,16 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
   const agentDir = join(scratch, "home", ".pi", "agent");
   mkdirSync(agentDir, { recursive: true });
   const cachePath = join(scratch, "context-cache.jsonl");
+  const debugPath = join(scratch, "debug.jsonl");
   const config = {
     schemaVersion: 2,
+    ...(debugTiming ? { debug: { enabled: debugEnabled, path: debugPath } } : {}),
     enabled: true,
     default: "quick",
     models: { quick: ["faux/fast"], general: ["faux/capable"] },
     classifier: {
       enabled: true, backend: "typesafe", fallback: "regex",
+      ...(debugTiming ? { typesafe: { debug: debugEnabled } } : {}),
       minConfidence: 0.8, criteria: { quick: "Small task", general: "Ordinary task" },
       ...(enabled ? { context: { enabled: true } } : {}),
     },
@@ -77,6 +83,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       }));
     if (timingScenario) {
       await measureNativeTurns(harness, requests, generation);
+      if (debugTiming) await recordDebugTiming(debugPath);
       assert.equal(readFileSync(violations, "utf8"), "");
       return;
     }
@@ -195,5 +202,22 @@ async function measureNativeTurns(harness, requests, generation) {
   assert.ok(generation.every(({ model }) => model === "capable"));
   assert.equal(requests.length, enabled ? timingSamples + 1 : 0, "native timing must measure real classifier cache bypass");
   if (enabled) assert.equal(requests.filter(request => typeof requestState(request) === "object").length, timingSamples, "each timed context-enabled turn must send the previous exchange");
-  console.log("D03_NATIVE_TIMING " + JSON.stringify({ enabled, samplesMs, classifierCalls: requests.length, generationCalls: generation.length }));
+  console.log("D03_NATIVE_TIMING " + JSON.stringify({ enabled, debugEnabled, samplesMs, classifierCalls: requests.length, generationCalls: generation.length }));
+}
+
+async function recordDebugTiming(path) {
+  const start = performance.now();
+  await flushDebug(1_000);
+  const drainMs = performance.now() - start;
+  if (!debugEnabled) {
+    assert.throws(() => readFileSync(path), { code: "ENOENT" });
+    console.log("D03_DEBUG_TIMING " + JSON.stringify({ debugEnabled, drainMs, bytes: 0, events: 0 }));
+    return;
+  }
+  const raw = readFileSync(path, "utf8");
+  const rows = raw.trim().split("\n").map(line => JSON.parse(line));
+  assert.ok(rows.some(row => row.module === "classifier-context" && row.event === "history_captured"));
+  assert.ok(rows.some(row => row.module === "typesafe" && row.event === "request" && row.history === "included"));
+  assert.ok(rows.some(row => row.module === "pipeline" && row.event === "cache" && row.bypassed === true));
+  console.log("D03_DEBUG_TIMING " + JSON.stringify({ debugEnabled, drainMs, bytes: Buffer.byteLength(raw), events: rows.length }));
 }
