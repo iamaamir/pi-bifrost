@@ -11,6 +11,10 @@
   // below can run; the other import rules stay off (issue #531 Tier 1). The
   // default unicorn/typescript/oxc plugins are listed explicitly because this
   // field replaces, rather than extends, oxlint's defaults.
+  "options": {
+    "typeAware": true,
+    "reportUnusedDisableDirectives": "error"
+  },
   "plugins": ["unicorn", "typescript", "oxc", "import"],
   "overrides": [
     {
@@ -61,5 +65,30 @@
     }],
     "eslint/no-async-promise-executor": "error",
     "eslint/no-constant-binary-expression": "error",
+    // Foundation: semantic checks require the pinned typed backend.
+    "typescript/no-unsafe-assignment": "error",
+    "typescript/no-unsafe-argument": "error",
+    "typescript/no-unsafe-call": "error",
+    "typescript/no-unsafe-member-access": "error",
+    "typescript/no-unsafe-return": "error",
+    "typescript/no-unsafe-type-assertion": "error",
+    "typescript/no-unnecessary-type-assertion": "error",
+    "typescript/use-unknown-in-catch-callback-variable": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/await-thenable": "error",
+    "typescript/no-for-in-array": "error",
+    "typescript/switch-exhaustiveness-check": "error",
+    "typescript/strict-boolean-expressions": "error",
+    "typescript/no-unnecessary-condition": "error",
+    "typescript/restrict-plus-operands": "error",
+    "typescript/restrict-template-expressions": "error",
+    "typescript/no-base-to-string": "error",
+    "typescript/only-throw-error": "error",
+    "typescript/no-implied-eval": "error",
+    "typescript/no-unsafe-enum-comparison": "error",
+    "typescript/no-invalid-void-type": "error",
+    "typescript/no-duplicate-type-constituents": "error",
+    "typescript/no-floating-promises": ["error", { "ignoreVoid": false, "checkThenables": true }],
+    "typescript/return-await": ["error", "error-handling-correctness-only"],
   },
 }
