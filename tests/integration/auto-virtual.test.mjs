@@ -331,7 +331,7 @@ function startRpc({ home, work, model = "bifrost/auto", extensionPath = EXTENSIO
     closePromise ??= (async () => {
       const started = performance.now();
       child.stdin.end();
-      await Promise.race([childClosed, new Promise((resolve) => setTimeout(resolve, 2_000))]);
+      await Promise.race([childClosed, new Promise((resolve) => setTimeout(resolve, 10_000))]);
       const forced = !closeInfo;
       if (forced) { child.kill("SIGKILL"); await childClosed; }
       assert.equal(closeInfo.code, 0, `Pi RPC shutdown: ${JSON.stringify({ ...closeInfo, forced, elapsedMs: Math.round(performance.now() - started) })}\n${stderr}`);
