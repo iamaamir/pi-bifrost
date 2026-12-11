@@ -11,6 +11,8 @@ const scratch = process.env.BIFROST_NATIVE_CLASSIFIER_SCRATCH;
 const violations = process.env.BIFROST_TEST_NETWORK_VIOLATIONS;
 const enabled = process.env.BIFROST_CONTEXT_ENABLED === "1";
 const branchScenario = process.env.BIFROST_CONTEXT_BRANCH === "1";
+const privacyScenario = process.env.BIFROST_CONTEXT_PRIVACY === "1";
+const timingScenario = process.env.BIFROST_CONTEXT_TIMING === "1";
 assert.ok(scratch);
 assert.ok(violations);
 assertCredentialsAbsent("typesafe-context");
@@ -31,11 +33,11 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     },
     affinity: { mode: "off" },
     reliability: { enabled: false },
-    cache: { enabled, path: cachePath },
+    cache: { enabled: enabled || timingScenario, path: cachePath },
     rules: [],
   };
   writeFileSync(join(agentDir, "bifrost.json"), JSON.stringify(config));
-  const seed = JSON.stringify({ normalized: normalize("continue native request"), category: "quick", lastUsed: Date.now(), hits: 0,
+  const seed = JSON.stringify({ normalized: normalize("continue native request"), category: timingScenario ? "general" : "quick", lastUsed: Date.now(), hits: 0,
     semanticKey: classifierCacheKey(config, ["quick", "general"], { effectiveBackend: "typesafe", typesafeCredentialAvailable: true }) }) + "\n";
   writeFileSync(cachePath, seed);
   const originalFetch = globalThis.fetch;
@@ -53,7 +55,8 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
   try {
     harness = await startFauxHarness({
       scratch,
-      providers: [{ provider: "faux", models: [{ id: "fast" }, { id: "capable" }], response: "unused" }],
+      providers: [{ provider: "faux", models: [{ id: "fast", reasoning: false }, { id: "capable", reasoning: false }], response: "unused" }],
+      extensionFactories: privacyScenario ? [omitFromGeneration] : [],
       startModel: "faux/fast",
     });
     process.env.TYPESAFE_API_KEY = "fixture-only";
@@ -61,12 +64,18 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     assert.ok(auto);
     await harness.session.setModel(auto);
     const faux = harness.providers.get("faux");
-    const answers = ["first assistant canary", "second response", "restored response", "new witness response", "sibling response", "original response"];
+    const answers = timingScenario ? Array(31).fill("synthetic timing response")
+      : ["first assistant canary", "second response", "restored response", "new witness response", "sibling response", "original response"];
     faux.setResponses(answers.map((answer) =>
       (context, _options, _state, model) => {
         generation.push({ model: model.id, messages: JSON.stringify(context.messages) });
         return fauxAssistantMessage(fauxText(answer));
       }));
+    if (timingScenario) {
+      await measureNativeTurns(harness, requests, generation);
+      assert.equal(readFileSync(violations, "utf8"), "");
+      return;
+    }
     const prompts = ["prior native user canary", "continue native request"];
     await harness.session.prompt(prompts[0]);
     const firstLeaf = harness.session.sessionManager.getLeafId();
@@ -94,9 +103,10 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       }, "default-off TypeSafe request must retain prompt-only bytes");
     }
     assert.match(generation[1].messages, /prior native user canary/);
-    assert.match(generation[1].messages, /first assistant canary/);
+    assertGenerationHistory(generation[1].messages);
     assert.match(generation[1].messages, /continue native request/);
     if (branchScenario) await verifyBranchRestoration(harness, requests, generation, firstLeaf, secondLeaf);
+    if (privacyScenario) await verifyPersistedOmission(harness, requests, generation, secondLeaf);
     assert.equal(readFileSync(violations, "utf8"), "");
   } finally {
     harness?.dispose();
@@ -139,4 +149,46 @@ async function verifyBranchRestoration(harness, requests, generation, firstLeaf,
   assert.equal(requests.length, 6);
   assert.deepEqual(generation.map(({ model }) => model), Array(6).fill("capable"));
   console.log("D03 branch receipt: reliability disabled; away/back, fresh settlement, sibling, restoration; six classifier and six physical dispatches");
+}
+
+function omitFromGeneration(pi) {
+  pi.on("context", (event) => ({
+    messages: event.messages.filter((message) => !isGenerationCanary(message)),
+  }));
+}
+
+function isGenerationCanary(message) {
+  return message.role === "assistant" && JSON.stringify(message.content).includes("first assistant canary");
+}
+
+function assertGenerationHistory(messages) {
+  if (privacyScenario) assert.doesNotMatch(messages, /first assistant canary/, "later Pi transform must remove canary from generation");
+  else assert.match(messages, /first assistant canary/);
+}
+
+async function verifyPersistedOmission(harness, requests, generation, secondLeaf) {
+  assert.ok(secondLeaf);
+  // Native persisted context edit, not a mocked projection. The next route
+  // must not reconstruct the omitted source entry from raw session history.
+  harness.session.sessionManager.appendContextEdit(secondLeaf, null);
+  await harness.session.prompt("continue after persistent omission");
+  assert.equal(requestState(requests[2]), "continue after persistent omission", "persistently omitted history must never reach classifier");
+  assert.doesNotMatch(generation[2].messages, /second response/);
+  assert.equal(requests.length, 3);
+  console.log("D03 privacy receipt: routing-time canary observed only before later transform; persistent omission excluded at both boundaries");
+}
+
+async function measureNativeTurns(harness, requests, generation) {
+  const prompt = "continue native request";
+  await harness.session.prompt(prompt);
+  const samplesMs = [];
+  for (let index = 0; index < 30; index++) {
+    const start = performance.now();
+    await harness.session.prompt(prompt);
+    samplesMs.push(performance.now() - start);
+  }
+  assert.equal(generation.length, 31);
+  assert.ok(generation.every(({ model }) => model === "capable"));
+  assert.equal(requests.length, enabled ? 31 : 0, "native timing must measure real classifier cache bypass");
+  console.log("D03_NATIVE_TIMING " + JSON.stringify({ enabled, samplesMs, classifierCalls: requests.length, generationCalls: generation.length }));
 }
