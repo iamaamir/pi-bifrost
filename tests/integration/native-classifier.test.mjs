@@ -316,3 +316,60 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     if (cleanupSafe) rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+it("qualifies the complete native contextual user journey and discriminating faults", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "bifrost-native-context-journey-"));
+  const violations = join(scratch, "violations.log");
+  const childPath = "tests/fixtures/native-typesafe-journey-child.mjs";
+  let counter = 0;
+  let cleanupSafe = true;
+  async function runJourney(source) {
+    writeFileSync(violations, "");
+    cleanupSafe = false;
+    const result = await runNode(["--test", "--experimental-strip-types", join(source, childPath)], {
+      cwd: root, env: {
+        PATH: process.env.PATH, HOME: join(scratch, "home"),
+        BIFROST_TEST_DENY_ALL: "1", BIFROST_TEST_NETWORK_VIOLATIONS: violations,
+        BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, `journey-${counter++}`),
+        NODE_OPTIONS: `--require=${guard}`,
+      },
+    });
+    cleanupSafe = result.groupTerminated === true;
+    assert.equal(cleanupSafe, true, "journey child process group must settle");
+    return result;
+  }
+  async function green(source) {
+    const result = await runJourney(source);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /D03 native journey /);
+    assert.equal(readFileSync(violations, "utf8"), "");
+    console.log(result.stdout);
+  }
+  async function fault(source, file, from, to, intended) {
+    const path = join(source, file);
+    const original = readFileSync(path, "utf8");
+    const changed = original.replace(from, to);
+    assert.notEqual(changed, original, "fault must modify the intended boundary");
+    try {
+      writeFileSync(path, changed);
+      const red = await runJourney(source);
+      assert.notEqual(red.status, 0, "journey must detect controlled fault");
+      assert.match(red.stdout + red.stderr, intended, "fault must fail intended journey assertion");
+    } finally {
+      writeFileSync(path, original);
+    }
+  }
+  try {
+    await green(root);
+    const source = join(scratch, "fault-source");
+    cpSync(root, source, { recursive: true, filter: path => !path.includes("/.git") && !path.includes("/node_modules") && !path.includes("/coverage") });
+    symlinkSync(join(root, "node_modules"), join(source, "node_modules"));
+    await fault(source, "typesafe-classifier.ts", "buildTypeSafeRequest(input, context?.capture())", "buildTypeSafeRequest(input)", /identical prompt with small context selects quick: physical dispatch exactly once/);
+    await fault(source, "typesafe-classifier.ts", 'activeSignal?.addEventListener("abort", abort, { once: true });', "", /native cancellation must reach the classifier transport signal/);
+    await fault(source, "typesafe-classifier.ts", "status === undefined || status === 429 || status === 529", "status === undefined || status === 402 || status === 429 || status === 529", /contextual classifier failure uses default without replay: classifier call count/);
+    await fault(source, "classifier-semantics.ts", "config.classifier.context?.enabled === true", "true", /default-off second turn: exact classifier state/);
+    await green(source);
+  } finally {
+    if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
+  }
+});
