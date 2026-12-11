@@ -14,8 +14,8 @@ export interface ClassifierHistory {
   readonly assistant: string;
 }
 
-export type HistoryOmission = "current_mismatch" | "assistant_mismatch" | "user_mismatch" | "projection_boundary" | "user_missing" | "tail_limit" | "block_limit" | "text_unavailable_or_limit" | "serialized_limit";
-export type HistoryCapture = { readonly history: ClassifierHistory } | { readonly reason: HistoryOmission };
+type HistoryOmission = "current_mismatch" | "assistant_mismatch" | "user_mismatch" | "projection_boundary" | "user_missing" | "tail_limit" | "block_limit" | "text_unavailable_or_limit" | "serialized_limit";
+type HistoryCapture = { readonly history: ClassifierHistory } | { readonly reason: HistoryOmission };
 
 /** Exact identities supplied by the host lifecycle owner, never copied text. */
 export interface SettledClassifierExchange {
