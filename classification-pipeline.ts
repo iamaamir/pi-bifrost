@@ -384,7 +384,7 @@ export interface PipelineDeps<MClassifier extends { readonly id: string } = { re
 // ── Pipeline interface ─────────────────────────────────────────
 
 export interface ClassificationPipeline<DirectContext = never> {
-  readonly classify: (text: string, signal?: AbortSignal, options?: { readonly offline?: boolean; readonly directContext?: DirectContext }) => Promise<ClassificationResult>;
+  readonly classify: (text: string, signal?: AbortSignal, options?: { readonly offline?: boolean; readonly directContext?: DirectContext; readonly cacheEligible?: boolean }) => Promise<ClassificationResult>;
   /** Cheap local check used to preserve explicit rule ownership before recovery routing. */
   readonly matchRule: (text: string) => string | undefined;
   /** Rules this pipeline classifies with, so other pre-dispatch steps cannot
@@ -432,7 +432,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
     return debugMeasure(module, event);
   };
 
-  async function classify(text: string, signal?: AbortSignal, options?: { readonly offline?: boolean; readonly directContext?: DirectContext }): Promise<ClassificationResult> {
+  async function classify(text: string, signal?: AbortSignal, options?: { readonly offline?: boolean; readonly directContext?: DirectContext; readonly cacheEligible?: boolean }): Promise<ClassificationResult> {
     const startedAt = performance.now();
     const deadlineAt = totalTimeoutValid && totalTimeoutMs !== undefined ? startedAt + totalTimeoutMs : undefined;
     let runController: AbortController | undefined;
@@ -545,7 +545,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
 
     // Stage 2: cache lookup
     const endCache = measureDebug("pipeline", "cache");
-    const cached = cacheLookup(text);
+    const cached = options?.cacheEligible === false ? undefined : cacheLookup(text);
     endCache({ hit: !!cached });
     if (cached && tiers.includes(cached)) {
       emitDebug("pipeline", "result", { source: "cache", tier: cached });

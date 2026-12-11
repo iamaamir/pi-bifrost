@@ -302,9 +302,12 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
     };
     const deadline = performance.now() + timeoutMs;
     let body: string;
+    let historyIncluded = false;
     try {
       if (contextStale()) return finish("aborted");
-      body = JSON.stringify(buildTypeSafeRequest(input, context?.capture()));
+      const history = context?.capture();
+      historyIncluded = history !== undefined;
+      body = JSON.stringify(buildTypeSafeRequest(input, history));
     } catch {
       // A host authority/capture failure is not a provider miss.
       return finish("aborted");
@@ -327,7 +330,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       let phase: "fetch" | "body" = "fetch";
       try {
         if (contextStale()) return done("aborted");
-        trace("request", { attempt, endpoint: TYPESAFE_SYSTEMONE_URL });
+        trace("request", { attempt, endpoint: TYPESAFE_SYSTEMONE_URL, history: historyIncluded ? "included" : "prompt-only" });
         response = await fetchImpl(TYPESAFE_SYSTEMONE_URL, {
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },

@@ -184,6 +184,17 @@ Bifrost's separate classification cache may store normalized prompt words and se
 
 ## Conversation context (opt-in)
 
-Set `classifier.backend` to `typesafe` and `classifier.context.enabled` to `true` in your global Bifrost configuration. This is off by default. Project and workspace configuration cannot enable it. Set the option to `false` and reload to stop sending history.
+Add these settings to `~/.pi/agent/bifrost.json` (merge with your existing global configuration):
 
-For a new Auto user turn, Bifrost may send one previous settled user/assistant exchange to the fixed TypeSafe endpoint at `https://api.typesafe.ai/v1/systemone` (`jev-1.13.0`). It uses Pi's routing-time messages, before later generation-context transformations. A later transform cannot recall a classifier request. Bifrost omits tool arguments/results and reasoning, bounds history, and removes some recognizable credentials and fenced code. Sensitive ordinary text can still remain. Context decisions bypass the prompt cache; missing history uses the prompt alone. Physical routing, preview, other classifiers and child agents never send history.
+```json
+{
+  "classifier": {
+    "backend": "typesafe",
+    "context": { "enabled": true }
+  }
+}
+```
+
+History is off by default. Project and workspace configuration cannot enable it. Set `classifier.context.enabled` to `false` and run `/bifrost reload` to stop sending history. The first eligible turn after enable or reload can use the prompt alone until a new exchange settles. If activation fails, history stays disabled until you repair the configuration and reload. Use `/bifrost classifier status` to inspect the active scope.
+
+For a new Auto user turn, Bifrost may send one previous settled user/assistant exchange to the fixed TypeSafe endpoint at `https://api.typesafe.ai/v1/systemone` (`jev-1.13.0`). It uses Pi's routing-time messages, before later generation-context transformations. A later transform cannot recall a classifier request. Bifrost omits tool arguments/results and reasoning, bounds history, and removes some recognizable credentials and fenced code. Sensitive ordinary text can still remain. Eligible Auto context decisions bypass the prompt cache, even when history is missing or classification falls back. Physical routing and preview retain their existing prompt-only cache behavior. The TypeSafe debug request trace reports whether history was included without recording the history. Physical routing, preview, other classifiers and child agents never send history.

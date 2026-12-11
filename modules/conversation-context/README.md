@@ -26,6 +26,10 @@ Pi or SDK package. The Pi adapter in
 and lifecycle authority. The existing classifier and cache owners decide
 whether and where a request is sent. This is not a public Router SDK API.
 
+## Example
+
+Given a host-authorized settled user message `{ role: "user", content: "Check the tests" }` and assistant message `{ role: "assistant", content: "Tests passed" }`, followed by a current user message, the function returns `{ user: "Check the tests", assistant: "Tests passed" }` when the supplied identities match. Missing proof returns `undefined`.
+
 ## Verify
 
 ```sh

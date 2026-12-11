@@ -6,6 +6,8 @@ import type { EffectiveBackend } from "../../../classifier-detection.ts";
 import { classifierReadiness, type ClassifierEnablement } from "../../../runtime-state.ts";
 import { classifierStatusPanel, type ClassifierActivityFacts, type ClassifierBackendFacts, type ClassifierStatusFacts } from "../../../ui/classifier-status.ts";
 import { debug } from "../../../debug.ts";
+import { classifierContextEnabled } from "../../../classifier-semantics.ts";
+import { isBifrostAuto } from "../../../virtual-model.ts";
 import { classifierConfigErrors } from "../../../config.ts";
 import { resolveTypeSafeApiKey } from "../../../typesafe-classifier.ts";
 import { buildClassifierTestReport } from "../../../ui/classifier-test-report.ts";
@@ -189,6 +191,21 @@ function classifierActivityFact(state: BifrostState, backend: ClassifierBackend)
   return { activity };
 }
 
+function historyScope(state: BifrostState, ctx: ExtensionContext, runtime: ClassifierEnablement, effective: EffectiveBackend, errors: readonly string[]): string {
+  if (!classifierContextEnabled(state.config)) return "Off (prompt only)";
+  if (!runtime.enabled || !state.enabled || state.pinned || !isBifrostAuto(ctx.model)
+      || process.env.PI_SUBAGENT_CHILD === "1" || effective.backend !== CLASSIFIER_BACKEND_IDS.typesafe || errors.length > 0
+      || resolveTypeSafeApiKey().source === "missing") return "Configured on; inactive";
+  return "On (up to one settled exchange on Auto user turns)";
+}
+
+export function classifierHistoryNotice(state: BifrostState, ctx: ExtensionContext): string {
+  const runtime = classifierEnablementFor(state, ctx);
+  const effective = state.effectiveClassifierBackend(state.config, ctx);
+  const scope = historyScope(state, ctx, runtime, effective, classifierConfigErrors(state.config, effective.backend, runtime.enabled));
+  return `Classifier history: ${scope}.`;
+}
+
 /** Stateful facts builder for /bifrost classifier status; panel rendering stays in ui/. */
 function classifierStatusFacts(state: BifrostState, ctx: ExtensionContext): ClassifierStatusFacts {
   const classifier = state.config.classifier;
@@ -201,6 +218,7 @@ function classifierStatusFacts(state: BifrostState, ctx: ExtensionContext): Clas
     configured: classifier?.enabled !== false,
     readiness: classifierReadiness(runtime, errors),
     backend: classifierBackendFacts(effective, classifier),
+    history: historyScope(state, ctx, runtime, effective, errors),
     ...classifierErrorsFact(errors),
     ...classifierActivityFact(state, effective.backend),
   };
@@ -230,7 +248,7 @@ export function handleClassifierOn(ctx: ExtensionContext, state: BifrostState): 
   debug("command", "classifier_toggle", { enabled: true, persistence: "session" });
   log(
     ctx,
-    `Classifier enabled for this Pi session. Backend ${effective.backend} can receive current prompts; configuration was not changed.`,
+    `Classifier enabled for this Pi session. Backend ${effective.backend}. ${classifierHistoryNotice(state, ctx)} Configuration was not changed.`,
   );
 }
 
@@ -273,7 +291,7 @@ export function handleClassifierInherit(ctx: ExtensionContext, state: BifrostSta
   const enablement = classifierEnablementFor(state, ctx);
   syncBifrostModeStatus(ctx, state);
   const notice = classifierInheritNotice(enablement);
-  log(ctx, notice.message, notice.level);
+  log(ctx, `${notice.message} ${classifierHistoryNotice(state, ctx)}`, notice.level);
 }
 
 export function handleClassifierStatus(ctx: ExtensionContext, state: BifrostState): void {
