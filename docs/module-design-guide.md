@@ -123,7 +123,7 @@ Use explicit relative imports by default. Native package import aliases are a re
 
 ### Implementation preferences (non-normative)
 
-Apply the repository-wide [engineering guidance](engineering-guide.md) for local reasoning, direct data flow and justified abstraction. Its examples do not authorize module adoption or migration. Choose techniques by responsibility, correctness and measured workload. Prefer clear, idiomatic TypeScript: narrow structural types, generics preserving caller identity, readonly inputs when mutation is prohibited, discriminated unions, exhaustive checks, satisfies, and unknown at trust boundaries. Use explicit time and randomness inputs where deterministic verification requires them.
+Apply the repository-wide [engineering guidance](engineering-guide.md) for local reasoning, direct data flow, justified abstraction and applicable mandatory engineering contracts from AGENTS.md. Its examples do not authorize module adoption or migration. Choose techniques by responsibility, correctness and measured workload. Prefer clear, idiomatic TypeScript: narrow structural types, generics preserving caller identity, readonly inputs when mutation is prohibited, discriminated unions, exhaustive checks, satisfies, and unknown at trust boundaries. Use explicit time and randomness inputs where deterministic verification requires them.
 
 Separate deterministic decisions from external effects when beneficial. The existing authorized effect owner executes and revalidates where required. Prefer composition and native facilities to unnecessary abstractions. Classes, mutable state and effect-owning implementations are legitimate when their responsibilities warrant them.
 

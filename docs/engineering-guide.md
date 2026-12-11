@@ -6,14 +6,77 @@ Write code that makes correctness apparent. Optimize for the lifetime cost of
 understanding, verifying, debugging and changing the system.
 
 This guide explains the engineering principles in [AGENTS.md](../AGENTS.md).
-It is inspired by John Carmack's emphasis on local reasoning and the safety,
-performance and simplicity goals of TigerStyle. It is not a claim that either
-prescribes every technique below.
+Bifrost adopts an explicit TypeScript adaptation of
+[TigerStyle](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/TIGER_STYLE.md),
+combined with John Carmack-inspired local reasoning. Safety takes precedence,
+then predictable performance, then developer experience. Simplicity supports
+all three. This is Bifrost's contract, not a claim of literal compliance with
+TigerBeetle's Zig-specific rules.
 
 Accepted ADRs, product boundaries, module ownership, the
 [coverage contract](testing-coverage.md), [developer tooling](dev-tooling.md)
 and [agent governance](agent-governance.md) retain their authority. This guide
 adds no approval gate, tool, threshold, migration authority or product feature.
+
+## Adoption and authority
+
+The mandatory engineering contracts in AGENTS.md apply to new or materially
+affected behavior, including tests, tooling and CI where relevant. Apply them
+to the affected boundary, not every unrelated legacy function. A material
+violation is a finding under the existing governance rules. Do not downgrade
+an existing safety requirement, broaden effect authority, or waive required
+evidence to satisfy this guide.
+
+An engineering preference may yield to a concrete requirement or measured
+trade-off. A mandatory safety contract may not be waived by the implementation
+agent. If a contract conflicts with an accepted ADR or host capability, stop
+the affected work and resolve it through the existing owner decision process.
+
+### TigerStyle adaptation
+
+| Principle | Bifrost rule | Adaptation |
+| --- | --- | --- |
+| Safety and direct control | Make valid states and effect authority explicit; prefer simple branches and bounded iteration. | Use discriminated unions and exhaustive handling where appropriate. No blanket ban on recursion: require a proven depth/work bound for input-driven recursion. |
+| Limits | Bound input, queues, retries, concurrency, waits, cache retention and resource growth at the owning boundary. | A finite collection is sufficient only if its size or cost is bounded for the contract. Long-lived host listeners require lifecycle and cleanup, not arbitrary iteration limits. |
+| Assertions | Enforce meaningful preconditions, transitions and postconditions. Check both accepted and rejected states. Use producer/consumer checks when data crosses an independent trust or persistence boundary. | No assertion-density quota. Prefer types, validation or explicit rejection where appropriate. Internal invariant failures must prevent unsafe effects without gratuitously terminating the host. |
+| Error handling | Separate expected operational failure from internal contract failure; preserve useful context and safe settlement. | Use the established result or error contract. Do not turn every error into a crash, success, or silent retry. |
+| Memory | Establish maximum retained data and bounded transient allocation; avoid unnecessary copies. | Node uses managed, dynamic memory. Do not require static allocation or invent an allocator layer. Measure heap/latency for material changes. |
+| Numeric safety | State units and allowed ranges. Validate finite values, safe integers where integral, and arithmetic results that can escape bounds. | JavaScript numbers are not fixed-width integer types. Use bigint only when the actual domain requires it; preserve serialization and API compatibility. |
+| Async authority | Keep effect authority and cleanup explicit. Recheck revocable facts after suspension at the affected commit or dispatch boundary. | Promise.race bounds waiting, not the losing operation. Native Pi owns its lifecycle and retries. |
+| Performance | Estimate input size, operation frequency, network/disk/heap/CPU cost and worst-case amplification before design. Measure material performance claims. | Prefer suitable data structures and bounded batching only when the workload warrants it; do not add background infrastructure speculatively. |
+| Developer experience | Minimize scope, hidden state, indirection and unnecessary dependencies. Name units and important domain distinctions. | Preserve TypeScript conventions and existing contracts. No arbitrary function-length, line-width or helper-count quota. |
+| Technical debt | Resolve material defects and proof gaps in the authorized change before acceptance. | Do not rewrite unrelated legacy code. Record unrelated findings through existing governance when authorized. |
+
+These adaptations are deliberate. In particular, do not import TigerBeetle's
+static-allocation requirement, assertion-count target, Zig naming conventions,
+or fixed function-length limit as Bifrost rules.
+
+### Enforcement and evidence
+
+| Contract | Primary enforcement | Supporting evidence |
+| --- | --- | --- |
+| Valid states and numeric ranges | TypeScript and owning runtime validation | Typecheck; valid, boundary and invalid cases; targeted fault control when applicable |
+| Safety and effect authority | Runtime preconditions, admission and settlement contracts | Affected host/SDK boundary tests, cancellation and rejected-effect cases |
+| Work and resource bounds | Runtime caps, progress/termination conditions and owned cleanup | Limit and limit-plus-one cases, timeout/late completion, resource measurements where material |
+| Dependency direction and ownership | Existing architecture rules and module contracts | check:arch and relevant integration/package checks |
+| Structural rules | Existing AST and lint rules | check:ast, lint and their existing self-tests |
+| Complexity and dead code | Existing complexity, duplication and dead-code checks | Existing budgets; inspect actual data flow and callers |
+| Failure handling and invariants | Runtime error/result contracts | Deterministic fault cases, applicable mutation controls, native journeys |
+| Execution cost | Design cost estimate and bounded mechanisms | bench, profile:cpu, profile:heap or equivalent relevant existing evidence |
+| Local reasoning and abstraction | Implementation self-review and independent Axiom | Concrete source-level consequences, not subjective style scores |
+
+The tools detect only their encoded rules. For example, check:contracts checks
+specific host environment-variable usage, not every business invariant.
+Scheduled mutation measurement is not a release gate; required focused fault
+controls remain governed by the coverage contract. Existing CI qualification
+and revision-bound evidence remain unchanged.
+
+For an affected critical boundary, use the existing task or PR evidence to
+identify the invariant, its owner, the enforcement location, the applicable
+bound or failure behavior, and the test that can distinguish a violation.
+Do not create a parallel registry, a checklist for every helper, or another
+mandatory command. Where a limit is not numerical, state the progress or
+ownership argument and how the affected behavior is verified.
 
 ## Decision procedure
 
@@ -22,7 +85,9 @@ adds no approval gate, tool, threshold, migration authority or product feature.
 2. Compare no change, removal, existing or native mechanisms, and new code.
 3. Choose the simplest sufficient solution. Keep effects and data flow explicit.
 4. Justify material additional state, indirection, copying or abstractions.
-5. Verify the affected behavior and contracts using the existing coverage rules.
+5. Check the applicable mandatory engineering contracts: bounds, numeric ranges,
+   authority after suspension, failure containment and cleanup.
+6. Verify the affected behavior and contracts using the existing coverage rules.
 
 Prefer cohesive code over fragmented code, not inlining at all costs. Prefer
 explicit data flow over shared mutable state, not immutability at all costs.
@@ -393,6 +458,105 @@ if it cannot be used as current admission proof.
 Verify: invalidation and rejected stale authority on actual lifecycle events,
 including relevant native user journeys. Trace output alone is not proof.
 
+### E13. Reject unsafe numeric values at the boundary
+
+Source: [reliability-v2-store.ts](../reliability-v2-store.ts), timestamp,
+lines 155–157; [router.ts](../router.ts), checkSnapshot, lines 621–625.
+
+Avoid (illustrative):
+
+~~~typescript
+const timestampMs = Number(raw);
+if (timestampMs < 0) return undefined;
+~~~
+
+This accepts coercions and does not reject NaN or unsafe integral values.
+
+Prefer (existing reliability-store predicate):
+
+~~~typescript
+return typeof value === "number"
+  && Number.isSafeInteger(value)
+  && value >= 0
+  && value <= MAX_TIMESTAMP;
+~~~
+
+Reason: validate representation and domain bounds before values influence
+expiry, admission or persistence. Include units in new names where useful.
+A valid input does not prove that subsequent arithmetic is safe.
+
+Exception: ratios may require finite fractional numbers. Do not impose an
+integer constraint on a fractional domain or use bigint without a real need.
+
+Verify: zero, exact maximum, maximum plus one, negative, fractional,
+non-finite, unsafe integer and wrong-type values; verify derived arithmetic
+where relevant.
+
+### E14. Bound waiting and reject late results
+
+Source: [router.ts](../router.ts), createClassifier, lines 567–619.
+
+Avoid (illustrative):
+
+~~~typescript
+const judgment = await port.classify(request, signal);
+return judgment;
+~~~
+
+If the caller can cancel or the dependency can stall, this alone provides no
+independent wait bound or post-await admission check.
+
+Prefer (excerpt):
+
+~~~typescript
+const judgment = await Promise.race([response, timedOut, cancelled]);
+if (callerSignal?.aborted || controller.signal.aborted
+    || !isValidJudgment(judgment, tiers)) return undefined;
+~~~
+
+Reason: the existing classifier races completion against timeout and cancel,
+checks the result and clears the timer/listener in finally. The timeout also
+signals cancellation. This bounds the caller's wait; it does not prove the
+provider has stopped or that every dependency settles. The resolve-only SDK
+must not acquire dispatch or retry authority.
+
+Exception: do not add a second timeout or cancellation owner when an existing
+native contract already provides the required bound and settlement guarantees.
+
+Verify: timeout, caller abort, late response, invalid judgment, cleanup and
+no unauthorized downstream effect. For operations with side effects, also
+prove settlement or reject reuse until the owning contract permits it.
+
+### E15. Revalidate authority at a lifecycle transition
+
+Source: [modules/pi/classifier-context.ts](../modules/pi/classifier-context.ts),
+settle and eligibleWitness, lines 84–98.
+
+Avoid (illustrative): treat the witness's creation-time authority check as
+valid forever, then mark it settled even after a branch or model change.
+
+Prefer (excerpt):
+
+~~~typescript
+if (aborted || ctx.sessionManager.getLeafId() !== witness.leaf
+    || !authority(ctx, witness.proof)) {
+  invalidate(ctx.sessionManager, aborted ? "settlement_aborted" : "settlement_changed");
+  return;
+}
+witness.settled = true;
+~~~
+
+Reason: the lifecycle transition checks live authority again; eligibility
+later requires settlement, authority and the current classifier generation.
+A previous successful check is not a permanent authorization. The existing
+witness owner, not diagnostics, decides eligibility.
+
+Exception: immutable inputs within a synchronous pure computation need no
+repeated authority check. Do not duplicate live authority policy in consumers.
+
+Verify: changed branch, aborted settlement, generation mismatch, valid
+settlement and rejection of stale evidence through the actual host boundary.
+
 ## Audit observations and limits
 
 | Observation | Source | Disposition |
@@ -404,6 +568,7 @@ including relevant native user journeys. Trace output alone is not proof.
 | Conditional array spreads in classifierAttemptLines create small intermediate arrays. A direct local push loop is an alternative, not a demonstrated improvement. | ui/preview-report.ts, lines 260–269 | Optional review candidate only; no performance or defect claim. |
 | Snapshot copying and recursive freezing merit ownership and workload analysis before changes. | reliability-v2-store.ts | Measure only if authorized; no refactor implied. |
 | Witness invalidation and authority checks are necessary complexity. | modules/pi/classifier-context.ts | Retain; do not weaken safety for brevity. |
+| Persisted timestamps and SDK clocks have explicit integer ranges; the SDK classifier bounds waiting and rejects cancelled results. | reliability-v2-store.ts; router.ts | Retain; do not infer global numeric or settlement coverage. |
 
 The audit is representative, not a whole-codebase review. No independent
 review verdict, runtime behavior proof, or benchmark is claimed.
@@ -416,8 +581,10 @@ simplest sufficient design. Axiom reviews actual code and callers for material
 unnecessary complexity and contract violations. Prism retains its existing
 user experience responsibility.
 
-A material complexity finding identifies a location, a concrete consequence
-and a simpler or safer alternative. Do not reject a change solely for a
+At the existing review boundary, assess applicable mandatory contracts and
+identify missing proof separately from demonstrated defects. A material
+complexity finding identifies a location, a concrete consequence and a simpler
+or safer alternative. Do not reject a change solely for a
 preference, line count, a local mutation, a helper or a duplicated expression.
 
 Use existing architecture, AST, duplication, dead-code, complexity, contract,
