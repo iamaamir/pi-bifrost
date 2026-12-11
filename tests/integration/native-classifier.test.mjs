@@ -150,6 +150,11 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     assert.match(preview.stdout, /ℹ fail 0\b/u, "preview command scenario must not report a failure");
     assert.equal(readFileSync(violations, "utf8"), "", "preview command scenario made blocked outbound attempt");
 
+    const typeSafeBaseline = await runChild({ BIFROST_NATIVE_CLASSIFIER_SCENARIO: "typesafe-auto-prompt-only" });
+    assert.equal(typeSafeBaseline.status, 0, `${typeSafeBaseline.stdout}\n${typeSafeBaseline.stderr}`);
+    assert.match(typeSafeBaseline.stdout, /ℹ pass 1\b/u);
+    assert.equal(readFileSync(violations, "utf8"), "", "TypeSafe Auto baseline made blocked outbound attempt");
+
     const faultRoot = join(scratch, "late-result-fault-source");
     cpSync(root, faultRoot, { recursive: true, filter: (source) => !source.includes("/.git") && !source.includes("/node_modules") && !source.includes("/coverage") });
     symlinkSync(join(root, "node_modules"), join(faultRoot, "node_modules"));
@@ -219,6 +224,24 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
       "mutant must fail the intended confidence assertion, not startup",
     );
     writeFileSync(indexPath, originalIndex);
+
+    const typeSafePath = join(faultRoot, "typesafe-classifier.ts");
+    const originalTypeSafe = readFileSync(typeSafePath, "utf8");
+    const changedState = originalTypeSafe.replace("state: input.prompt,", "state: { prompt: input.prompt },");
+    assert.notEqual(changedState, originalTypeSafe, "fault must change the TypeSafe request state shape");
+    const typeSafeScenario = { BIFROST_NATIVE_CLASSIFIER_SCENARIO: "typesafe-auto-prompt-only" };
+    const copiedChild = join(faultRoot, "tests/fixtures/native-classifier-child.mjs");
+    try {
+      writeFileSync(typeSafePath, changedState);
+      const red = await runChild(typeSafeScenario, copiedChild);
+      assert.notEqual(red.status, 0, "changed prompt-only bytes must fail the native test");
+      assert.match(`${red.stdout}\n${red.stderr}`, /default-off TypeSafe request must retain prompt-only bytes/, "fault must fail the intended payload assertion");
+    } finally {
+      writeFileSync(typeSafePath, originalTypeSafe);
+    }
+    const typeSafeRestored = await runChild(typeSafeScenario, copiedChild);
+    assert.equal(typeSafeRestored.status, 0, `${typeSafeRestored.stdout}\n${typeSafeRestored.stderr}`);
+    assert.equal(readFileSync(violations, "utf8"), "", "restored TypeSafe baseline made blocked outbound attempt");
 
     for (const fault of ["wrong-tier", "disabled", "no-extension"]) {
       const red = await runChild({ BIFROST_NATIVE_CLASSIFIER_FAULT: fault });
