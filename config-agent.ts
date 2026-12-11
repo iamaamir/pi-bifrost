@@ -1272,7 +1272,7 @@ function authoredStructureIssues(
 ): ConfigAgentIssueSummary[] {
   const changed = changedFields ? new Set(changedFields) : undefined;
   return validateConfigSourceStructure(candidate)
-    .filter((issue) => !changed || (issue.path !== undefined && changed.has(issue.path.split(".")[0]!)))
+    .filter((issue) => !changed || (issue.path !== undefined && changed.has(issue.path.split(".", 1).join(""))))
     .map((issue) => ({
       severity: "error",
       ...(issue.code ? { code: issue.code } : {}),
@@ -2390,7 +2390,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
       const handleOnly = Object.keys(params).every((key) => key === "operation" || key === "proposalHandle");
       const handleMatch = !!saved && saved.sessionId === sessionId
         && operation === "apply" && !!params.proposalHandle && saved.handle === params.proposalHandle && handleOnly;
-      if (handleMatch) request = saved!.request;
+      if (handleMatch) request = saved.request;
       // The caller may also apply the checked candidate by copying its digests
       // instead of the handle; that request names the same candidate, so the
       // warnings the check showed still describe it. Compare the candidate, not

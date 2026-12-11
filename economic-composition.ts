@@ -28,7 +28,7 @@ export function reconcileComposedEconomics(
   if (next?.dimout === undefined) return reconcileEconomicSnapshot(previous, previousPolicy, next, quarantine);
   const inspection = inspectEconomicComposition(next, tiers);
   if (inspection.invalidDimout || inspection.diagnostics.length) throw new Error("Invalid composed economic policy.");
-  const policy = normalizeEconomicPolicy(next)!;
+  const policy = normalizeEconomicPolicy(next);
   const facts = reconcileEconomicEvidence(previous, previousPolicy, { ...policy, observations: next.observations }, quarantine);
   return { ...facts, policy, historyPolicy: policy, dimout: inspection.dimout };
 }
