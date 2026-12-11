@@ -751,7 +751,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   const providerTrialSessionRefs = new Set<WeakRef<object>>();
   const providerTrialSessionRefBySession = new WeakMap<object, WeakRef<object>>();
   const autoRouteProofsBySession = new WeakMap<object, AutoRouteProof[]>();
-  const classifierExchanges = new WeakMap<object, { proof: AutoRouteProof; assistant: WeakRef<object>; leaf: string; settled: boolean }>();
+  const classifierExchanges = new WeakMap<object, { proof: AutoRouteProof; assistant: WeakRef<object>; leaf: string; settled: boolean; classifierGeneration: number }>();
   interface AutoBootstrapRecord {
     promise: Promise<boolean>;
     readonly originalConfig: BifrostConfig;
@@ -1926,7 +1926,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     const leaf = ctx.sessionManager.getLeafId();
     if (!proof || !leaf || !assistant || assistant.role !== "assistant" || assistant.stopReason !== "stop") return;
     if (!contextualAuthority(ctx, proof) || !proof.userMessage.deref() || !entryMatches(ctx, leaf, assistant)) return;
-    classifierExchanges.set(ctx.sessionManager, { proof, assistant: new WeakRef(assistant), leaf, settled: false });
+    classifierExchanges.set(ctx.sessionManager, { proof, assistant: new WeakRef(assistant), leaf, settled: false, classifierGeneration: classifierSessionFor(ctx.sessionManager).generation });
   }
 
   function entryMatches(ctx: ExtensionContext, id: string, message: object): boolean {
@@ -1947,7 +1947,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   function autoClassifierContext(ctx: ExtensionContext, request: ModelRouteRequest, boundary?: AutoUserBoundary): TypeSafeContext | undefined {
     if (request.reason !== "user" || !boundary || !contextualConfigActive(ctx)) return undefined;
     const witness = classifierExchanges.get(ctx.sessionManager);
-    if (!witness?.settled || !contextualAuthority(ctx, witness.proof)) return undefined;
+    if (!witness?.settled || !contextualAuthority(ctx, witness.proof)
+      || witness.classifierGeneration !== classifierSessionFor(ctx.sessionManager).generation) return undefined;
     const priorUser = witness.proof.userMessage.deref();
     const priorAssistant = witness.assistant.deref();
     if (!priorUser || !priorAssistant) return undefined;
@@ -3211,10 +3212,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     autoRouteProofsBySession.set(session, proofs);
   }
 
-  function saveClassifierDecision(prompt: string, result: ClassificationResult): void {
+  function saveClassifierDecision(prompt: string, result: ClassificationResult, cacheEligible: boolean): void {
     try {
       if (result.kind !== "classified" || result.source !== "classifier"
-        || !classifierCacheEnabled(state.config, effectiveBackendOf(state.config, detectionEngine).backend)) return;
+        || !cacheEligible) return;
       const maxEntries = state.config.cache?.maxEntries ?? DEFAULT_MAX_ENTRIES;
       state.cacheEntries = updateCache(state.cacheEntries, prompt, result.tier, maxEntries, activeClassifierCacheKey(state.config, detectionEngine));
       discardAllClassifierPipelines();
@@ -3721,6 +3722,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             throw new Error("Bifrost: virtual auto was disabled or pinned during routing; select a physical model");
           }
           const classificationConfig = state.config;
+          const cacheEligible = classifierCacheEnabled(classificationConfig, effectiveBackendOf(classificationConfig, detectionEngine).backend);
           const classificationGeneration = state.configGeneration ?? 0;
           const classifierSession = classifierSessionFor(ctx.sessionManager);
           const classifierGeneration = classifierSession.generation;
@@ -3933,7 +3935,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             throw new Error("Bifrost classifier settings changed during routing; no model was dispatched. Resubmit after repair.");
           }
           assertClassifierCurrent();
-          saveClassifierDecision(prompt, classification);
+          saveClassifierDecision(prompt, classification, cacheEligible);
           const dimoutDetail = dimoutRouteDetail(resolved);
           log(ctx, `Bifrost auto: ${activeRouteTier ?? classification.tier} → ${modelKey(model)} (${activeRecoveryToken ? "allowance recovery" : classification.kind === "classified" ? classification.source : "fallback"}${resolved.fallbackReason ? `; ${resolved.fallbackReason}` : ""}${resolved.skipped.length > 0 ? `; ${resolved.skipped.length} skipped: ${resolved.skipped.map((s) => s.key).join(", ")}` : ""}${dimoutDetail ? `; ${dimoutDetail}` : ""})`);
           return model;
@@ -4834,6 +4836,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       setBifrostWorkingMessage(ctx, forcedTier ? `Bifrost using ${forcedTier}...` : "Bifrost classifying...");
       const endClassify = debugMeasure("input", "classify");
       const classificationConfig = state.config;
+      const cacheEligible = classifierCacheEnabled(classificationConfig, effectiveBackendOf(classificationConfig, detectionEngine).backend);
       const classificationGeneration = state.configGeneration ?? 0;
       const observationOwner = dimoutObservations.capture(ctx, classificationGeneration, state.dimoutPolicy?.mode, state.dimoutPolicy?.enabled);
       const classifierSession = classifierSessionFor(ctx.sessionManager);
@@ -5051,7 +5054,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         classification.source === "classifier"
       ) {
         const maxEntries = state.config.cache?.maxEntries ?? DEFAULT_MAX_ENTRIES;
-        if (classifierCacheEnabled(state.config, effectiveBackendOf(state.config, detectionEngine).backend)) {
+        if (cacheEligible) {
           const endCacheSave = debugMeasure("input", "cacheSave");
           state.cacheEntries = updateCache(state.cacheEntries, promptText, tier, maxEntries, activeClassifierCacheKey(state.config, detectionEngine));
           discardAllClassifierPipelines();

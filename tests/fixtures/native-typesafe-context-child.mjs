@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { it } from "node:test";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { assertCredentialsAbsent, startFauxHarness } from "./faux-harness.mjs";
+import { classifierCacheKey } from "../../classifier-semantics.ts";
+import { normalize } from "../../cache.ts";
 
 const scratch = process.env.BIFROST_NATIVE_CLASSIFIER_SCRATCH;
 const violations = process.env.BIFROST_TEST_NETWORK_VIOLATIONS;
@@ -15,7 +17,8 @@ assertCredentialsAbsent("typesafe-context");
 it("preserves the prompt-only TypeSafe request on native Auto turns", async () => {
   const agentDir = join(scratch, "home", ".pi", "agent");
   mkdirSync(agentDir, { recursive: true });
-  writeFileSync(join(agentDir, "bifrost.json"), JSON.stringify({
+  const cachePath = join(scratch, "context-cache.jsonl");
+  const config = {
     schemaVersion: 2,
     enabled: true,
     default: "quick",
@@ -26,9 +29,13 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       ...(enabled ? { context: { enabled: true } } : {}),
     },
     affinity: { mode: "off" },
-    cache: { enabled: false },
+    cache: { enabled, path: cachePath },
     rules: [],
-  }));
+  };
+  writeFileSync(join(agentDir, "bifrost.json"), JSON.stringify(config));
+  const seed = JSON.stringify({ normalized: normalize("continue native request"), category: "quick", lastUsed: Date.now(), hits: 0,
+    semanticKey: classifierCacheKey(config, ["quick", "general"], { effectiveBackend: "typesafe", typesafeCredentialAvailable: true }) }) + "\n";
+  writeFileSync(cachePath, seed);
   const originalFetch = globalThis.fetch;
   const requests = [];
   const generation = [];
@@ -61,7 +68,8 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     for (const prompt of prompts) await harness.session.prompt(prompt);
     assert.equal(harness.session.model.id, "auto");
     assert.deepEqual(generation.map(({ model }) => model), ["capable", "capable"]);
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 2, "context-enabled decisions must bypass existing prompt cache");
+    assert.equal(readFileSync(cachePath, "utf8"), seed, "context-enabled decisions must not change the prompt cache");
     for (const [index, prompt] of prompts.entries()) {
       if (enabled && index === 1) {
         const body = JSON.parse(requests[index].body);
