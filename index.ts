@@ -147,34 +147,59 @@ function classifierOutcomeLabel(outcome: TypeSafeObservation["outcome"]): string
   }
 }
 
+function classifierAttemptSummary(
+  attempt: ClassificationResult["classifierAttempt"],
+): string | undefined {
+  if (!attempt) return undefined;
+
+  const backend = attempt.backend === "typesafe" ? "TypeSafe" : "Pi-native";
+  const outcome = attempt.outcome === "success"
+    ? "returned no usable tier"
+    : attempt.outcome.replaceAll("_", " ");
+  return `${backend} ${outcome}`;
+}
+
 function autoRouteClassificationLabel(
   result: ClassificationResult,
   configuredFallback: "prompt" | "regex" | undefined,
 ): string {
   const attempt = result.classifierAttempt;
-  const cause = attempt
-    ? `${attempt.backend === "typesafe" ? "TypeSafe" : "Pi-native"} ${attempt.outcome === "success" ? "returned no usable tier" : attempt.outcome.replaceAll("_", " ")}`
-    : undefined;
+  const cause = classifierAttemptSummary(attempt);
+  const path = cause ? [cause] : [];
 
-  if (result.kind === "classified") {
-    if (attempt?.fallbackKind === "regex") {
-      const promptFallback = configuredFallback === "prompt" ? "prompt fallback did not select a tier → " : "";
-      return `fallback: ${cause ? `${cause} → ` : ""}${promptFallback}regex matched`;
-    }
-    if (attempt?.fallbackKind === "prompt") {
-      return `fallback: ${cause ? `${cause} → ` : ""}prompt classifier${attempt.fallbackModel ? ` (${attempt.fallbackModel})` : ""}`;
-    }
-    return result.source;
+  switch (result.kind) {
+    case "classified":
+      if (attempt?.fallbackKind === "regex") {
+        if (configuredFallback === "prompt") {
+          path.push("prompt fallback did not select a tier");
+        }
+        path.push("regex matched");
+        return `fallback: ${path.join(" → ")}`;
+      }
+
+      if (attempt?.fallbackKind === "prompt") {
+        const promptClassifier = attempt.fallbackModel
+          ? `prompt classifier (${attempt.fallbackModel})`
+          : "prompt classifier";
+        path.push(promptClassifier);
+        return `fallback: ${path.join(" → ")}`;
+      }
+
+      return result.source;
+
+    case "fallback":
+      if (attempt?.fallbackKind === "default") {
+        if (configuredFallback === "prompt") {
+          path.push("prompt fallback did not select a tier");
+        }
+        path.push("regex no match");
+      }
+      path.push(`default ${result.tier}`);
+      return `fallback: ${path.join(" → ")}`;
+
+    case "unclassified":
+      return "fallback: no tier selected";
   }
-
-  if (result.kind === "fallback") {
-    const regexFallback = attempt?.fallbackKind === "default"
-      ? `${configuredFallback === "prompt" ? "prompt fallback did not select a tier → " : ""}regex no match → `
-      : "";
-    return `fallback: ${[cause, `${regexFallback}default ${result.tier}`].filter(Boolean).join(" → ")}`;
-  }
-
-  return "fallback: no tier selected";
 }
 
 function hasRecentCompleteFailedProbeReport(path: string, catalog: readonly Model<Api>[]): boolean {
