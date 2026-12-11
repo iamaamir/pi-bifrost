@@ -2333,6 +2333,8 @@ def consolidate_interaction_evidence() -> None:
     names = ("dashboard", "dashboard-scrolled", "dashboard-selected", "dashboard-cancelled", "notice-collapsed", "notice-expanded")
     paths = [OUT / "dashboard.ansi.log"]
     paths.extend(OUT / f"{name}{suffix}" for name in names[1:] for suffix in (".txt", ".ansi.log"))
+    if not any(path.exists() for path in paths):
+        return  # Focused integration callers may capture unrelated scenarios only.
     target = OUT / "interaction-evidence.ansi.log"
     with target.open("wb") as output:
         for path in paths:
