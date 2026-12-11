@@ -127,6 +127,24 @@ describe("diagnostic fault-control matrix", { concurrency: 1, timeout: 180_000 }
     console.error("E06 incompatible-projection fault proof", JSON.stringify(result));
   });
 
+  it("SDK invalid-anchor admission is detected before classification", async () => {
+    const result = await prove({
+      testFile: "tests/router.test.ts",
+      targetFile: "router.ts",
+      testName: "rejects malformed and future affinity anchors before a granted classifier can run",
+      expectedRed: "Missing expected exception",
+      mutation: (source) => {
+        const admission = mutateOnce(source,
+          "  if (snapshot.affinity !== undefined) checkedAffinitySnapshot(snapshot.affinity, snapshot.now);",
+          "  if (snapshot.affinity !== undefined && false) checkedAffinitySnapshot(snapshot.affinity, snapshot.now);");
+        return mutateOnce(admission,
+          "freezeTree(checkedAffinitySnapshot(normalized.affinity, now))",
+          "freezeTree(normalized.affinity)");
+      },
+    });
+    console.error("E06 SDK invalid-anchor fault proof", JSON.stringify(result));
+  });
+
   it("reliability-disabled cached exclusion cannot be short-circuited", async () => {
     const result = await prove({
       testFile: "tests/diagnostic-tool.test.ts",
