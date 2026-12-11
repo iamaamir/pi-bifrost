@@ -2007,6 +2007,10 @@ def capture(
             assert_no_network_violations(home)
         check_cancel(cancel)
         validate_capture_output(name)
+        if name == "preview":
+            final_stats = fake_stats(fake_port)
+            if len(final_stats["stats"]) != len(before["stats"]):
+                raise AssertionError("physical retention rejection must not produce a provider attempt")
         return png_path
     finally:
         capture_error = sys.exc_info()[1]

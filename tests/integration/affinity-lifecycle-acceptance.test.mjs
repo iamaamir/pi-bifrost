@@ -312,6 +312,10 @@ async function runBranchJourney(affinityMode) {
     beforeStats = controlAfter;
     await pi.prompt("branch-lifecycle first same-tier synthetic turn");
     await pi.prompt("branch-lifecycle second same-tier synthetic turn");
+    const reload = await pi.command("prompt", { message: "/bifrost reload" });
+    assert.equal(reload?.disposition, "handled", "the reload command is handled without a generation");
+    assert.match(JSON.stringify(pi.records), /Bifrost config reloaded/, "the real RPC reload completes before the next route");
+    await pi.prompt("branch-lifecycle post-reload same-tier synthetic turn");
     await pi.prompt("frontier branch-lifecycle explicit other-tier synthetic turn");
     const originalStats = await pi.command("get_session_stats");
     const originalEntries = (await pi.command("get_entries")).entries;
@@ -336,36 +340,36 @@ async function runBranchJourney(affinityMode) {
     assert.equal(forkedBranch.ids.includes(discardedAssistantId), false, "the chosen fork point discards the previous successful assistant proof");
 
     await pi.prompt("branch-lifecycle same-tier prompt on forked branch");
-    const reload = await pi.command("prompt", { message: "/bifrost reload" });
-    assert.equal(reload?.disposition, "handled", "the reload command is handled without a generation");
-    assert.match(JSON.stringify(pi.records), /Bifrost config reloaded/, "the real RPC reload completes before shutdown");
     afterStats = await fakeStats(fakeServer.port);
     await pi.close();
     const routes = routeProjection(fixture.work);
-    assert.equal(routes.length, 4, "one route decision per RPC prompt");
+    assert.equal(routes.length, 5, "one route decision per RPC prompt");
     assert.equal(routes[0].selected, "fake/alpha");
     assert.equal(routes[1].strategyWinner, "fake/beta");
     assert.equal(routes[1].selected, "fake/alpha", "a proven same-tier anchor wins over the next random strategy result");
     assert.equal(routes[1].affinitySelection, "retained_anchor");
-    for (const route of [routes[0], routes[1]]) {
+    assert.equal(routes[2].strategyWinner, "fake/beta");
+    assert.equal(routes[2].selected, "fake/beta", "a real config reload drops the in-memory anchor and routes from strategy");
+    assert.equal(routes[2].affinitySelection, "no_anchor");
+    for (const route of [routes[0], routes[1], routes[2]]) {
       assert.equal(route.affinityMode, expectedMode, "the effective mode is reported");
       assert.equal(route.affinityModeSource, expectedSource, "the mode source is reported");
       }
-    assert.equal(routes[2].selectedTier, "frontier");
-    assert.equal(routes[2].selected, "fake/beta", "an explicit other tier bypasses the quick-tier anchor");
-    assert.equal(routes[2].affinitySelection, "not_applicable");
-    assert.equal(routes[3].strategyWinner, "fake/beta");
-    assert.equal(routes[3].selected, "fake/beta", "the forked branch uses its strategy result instead of the discarded branch anchor");
-    assert.equal(routes[3].affinitySelection, "no_anchor", "the forked branch has no proven anchor from the discarded branch");
+    assert.equal(routes[3].selectedTier, "frontier");
+    assert.equal(routes[3].selected, "fake/beta", "an explicit other tier bypasses the quick-tier anchor");
+    assert.equal(routes[3].affinitySelection, "not_applicable");
+    assert.equal(routes[4].strategyWinner, "fake/beta");
+    assert.equal(routes[4].selected, "fake/beta", "the forked branch uses its strategy result instead of the discarded branch anchor");
+    assert.equal(routes[4].affinitySelection, "no_anchor", "the forked branch has no proven anchor from the discarded branch");
 
     const attemptCounts = Object.fromEntries(Object.entries(afterStats.attempts)
       .map(([model, count]) => [model, count - (beforeStats.attempts[model] ?? 0)])
       .filter(([, count]) => count > 0));
-    assert.deepEqual(attemptCounts, { alpha: 2, beta: 2 }, "the four user prompts produce exactly four counted fake-provider attempts");
+    assert.deepEqual(attemptCounts, { alpha: 2, beta: 3 }, "the five user prompts produce exactly five counted fake-provider attempts");
     const generatedCounts = Object.fromEntries(["alpha", "beta"].map((model) => [model, afterStats.stats
       .filter((stat) => stat.model === model && stat.kind === "generation").length - beforeStats.stats
       .filter((stat) => stat.model === model && stat.kind === "generation").length]).filter(([, count]) => count > 0));
-    assert.deepEqual(generatedCounts, { alpha: 2, beta: 2 }, "two retained/explicit and two strategy-selected generations reach the expected models");
+    assert.deepEqual(generatedCounts, { alpha: 2, beta: 3 }, "two retained turns and three strategy/explicit turns reach the expected models");
     const evidence = {
       event: "affinity_branch_lifecycle",
       mode: expectedMode,
