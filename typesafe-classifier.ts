@@ -4,7 +4,7 @@ import type { ReliabilityStore } from "./reliability-store.ts";
 import { debug as bifrostDebug } from "./debug.ts";
 import type { TypeSafeObservation, TypeSafeOutcome } from "./classifier-metrics.ts";
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_API_KEY_ENV, TYPE_SAFE_CREDENTIAL_KEY, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, type ClassificationJudgment, type ClassifierRequest } from "./classifier-backends.ts";
-import { abortableDelay, criterionText, finite, sleep } from "./classifier-semantics.ts";
+import { abortableDelay, criterionText, CONTEXT_CLASSIFIER_INSTRUCTIONS, DIRECT_CLASSIFIER_INSTRUCTIONS, finite, sleep, type ClassifierHistory } from "./classifier-semantics.ts";
 
 /** Compatibility exports for the TypeSafe provider seam and benchmark. */
 export const TYPESAFE_SYSTEMONE_URL = TYPE_SAFE_ENDPOINT;
@@ -44,16 +44,22 @@ export interface TypeSafeOptions {
   readonly observe?: (observation: TypeSafeObservation) => void;
 }
 
-export function buildTypeSafeRequest(input: TypeSafeInput): Record<string, unknown> {
+/** Per-decision authority; the host supplies a lazy, bounded projection. */
+export interface TypeSafeContext {
+  readonly isCurrent: () => boolean;
+  readonly capture: () => ClassifierHistory | undefined;
+}
+
+export function buildTypeSafeRequest(input: TypeSafeInput, history?: ClassifierHistory): Record<string, unknown> {
   const criteria: Record<string, string> = {};
   for (const tier of input.tiers) criteria[tier] = criterionText(input.criteria[tier] ?? tier);
   return {
-    state: input.prompt,
+    state: history ? { prompt: input.prompt, previous_exchange: history } : input.prompt,
     model: TYPESAFE_MODEL,
     questions: {
       tier: {
         type: "choice",
-        instructions: "Which model tier best fits this coding-agent request? Judge task complexity and consequence, not stated preference or price.",
+        instructions: history ? CONTEXT_CLASSIFIER_INSTRUCTIONS : DIRECT_CLASSIFIER_INSTRUCTIONS,
         criteria,
       },
     },
@@ -218,8 +224,10 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
     input: TypeSafeInput,
     signal?: AbortSignal,
     onObservation?: (observation: TypeSafeObservation) => void,
+    context?: TypeSafeContext,
   ): Promise<TypeSafeJudgment | undefined> {
     const activeSignal = signal ?? options.signal;
+    const cancelled = () => activeSignal?.aborted || (context !== undefined && !context.isCurrent());
     const startedAt = performance.now();
     const traceId = `ts-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const trace = (event: string, meta: Record<string, unknown> = {}) => {
@@ -269,6 +277,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       if (!warnedMissingKey) { warnedMissingKey = true; console.error(`[bifrost] TypeSafe classifier disabled: configure ~/.pi/agent/auth.json or ${TYPE_SAFE_API_KEY_ENV}`); }
       return finish("missing_key");
     }
+    if (context && cancelled()) return finish("aborted");
     const key = circuitKey();
     const now = Date.now();
     if (options.reliability) {
@@ -289,9 +298,15 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       trialClaimed = false;
     };
     const deadline = performance.now() + timeoutMs;
+    let history: ClassifierHistory | undefined;
+    if (context) {
+      if (cancelled()) return finish("aborted");
+      history = context.capture();
+      if (cancelled()) return finish("aborted");
+    }
     let failure: TypeSafeOutcome = "network";
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      if (activeSignal?.aborted) return finish("aborted");
+      if (cancelled()) return finish("aborted");
       attempts = attempt;
       const remaining = deadline - performance.now();
       trace("attempt", { attempt, remaining_ms: Math.max(0, Math.round(remaining)) });
@@ -310,15 +325,17 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
         response = await fetchImpl(TYPESAFE_SYSTEMONE_URL, {
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-          body: JSON.stringify(buildTypeSafeRequest(input)),
+          body: JSON.stringify(buildTypeSafeRequest(input, history)),
           signal: controller.signal,
           redirect: "error",
         });
+        if (context && cancelled()) return finish("aborted");
         trace("response", { attempt, status: response.status, ok: response.ok });
 
         if (response.ok) {
           phase = "body";
           const body = await readResponseJson(response, controller.signal);
+          if (context && cancelled()) return finish("aborted");
           const judgment = decodeTypeSafeJudgment(body, input.tiers, 0);
           trace("decoded", { attempt, tier: judgment?.tier, confidence: judgment?.confidence, valid: Boolean(judgment) });
           if (!judgment) {
@@ -349,7 +366,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
         shouldRetry = true;
         delay = retryAfterMs(response) ?? 100 * (2 ** (attempt - 1));
       } catch {
-        const callerAborted = activeSignal?.aborted ?? false;
+        const callerAborted = Boolean(cancelled());
         const timedOut = controller.signal.aborted && !callerAborted;
         trace(phase === "fetch" ? "transport_error" : "decode_error", {
           attempt,
@@ -377,6 +394,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       if (delay >= deadline - performance.now()) { failure = "timeout"; break; }
       if (!await abortableDelay(delay, sleepImpl, activeSignal)) return finish("aborted");
     }
+    if (context && cancelled()) return finish("aborted");
     recordFailure(failure);
     trace("failure", { outcome: failure, attempts });
     return finish(failure);
