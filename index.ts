@@ -163,43 +163,35 @@ function autoRouteClassificationLabel(
   result: ClassificationResult,
   configuredFallback: "prompt" | "regex" | undefined,
 ): string {
+  if (result.kind === "unclassified") {
+    return "fallback: no tier selected";
+  }
+
   const attempt = result.classifierAttempt;
   const cause = classifierAttemptSummary(attempt);
-  const path = cause ? [cause] : [];
+  const prefix = cause ? `fallback: ${cause} → ` : "fallback: ";
+  const regexPrefix = configuredFallback === "prompt"
+    ? `${prefix}prompt fallback did not select a tier → `
+    : prefix;
 
-  switch (result.kind) {
-    case "classified":
-      if (attempt?.fallbackKind === "regex") {
-        if (configuredFallback === "prompt") {
-          path.push("prompt fallback did not select a tier");
-        }
-        path.push("regex matched");
-        return `fallback: ${path.join(" → ")}`;
-      }
+  if (result.kind === "classified") {
+    if (attempt?.fallbackKind === "regex") {
+      return `${regexPrefix}regex matched`;
+    }
 
-      if (attempt?.fallbackKind === "prompt") {
-        const promptClassifier = attempt.fallbackModel
-          ? `prompt classifier (${attempt.fallbackModel})`
-          : "prompt classifier";
-        path.push(promptClassifier);
-        return `fallback: ${path.join(" → ")}`;
-      }
+    if (attempt?.fallbackKind === "prompt") {
+      const model = attempt.fallbackModel;
+      return `${prefix}prompt classifier${model ? ` (${model})` : ""}`;
+    }
 
-      return result.source;
-
-    case "fallback":
-      if (attempt?.fallbackKind === "default") {
-        if (configuredFallback === "prompt") {
-          path.push("prompt fallback did not select a tier");
-        }
-        path.push("regex no match");
-      }
-      path.push(`default ${result.tier}`);
-      return `fallback: ${path.join(" → ")}`;
-
-    case "unclassified":
-      return "fallback: no tier selected";
+    return result.source;
   }
+
+  if (attempt?.fallbackKind === "default") {
+    return `${regexPrefix}regex no match → default ${result.tier}`;
+  }
+
+  return `${prefix}default ${result.tier}`;
 }
 
 function hasRecentCompleteFailedProbeReport(path: string, catalog: readonly Model<Api>[]): boolean {
