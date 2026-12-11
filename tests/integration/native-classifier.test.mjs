@@ -323,10 +323,10 @@ it("qualifies the complete native contextual user journey and discriminating fau
   const childPath = "tests/fixtures/native-typesafe-journey-child.mjs";
   let counter = 0;
   let cleanupSafe = true;
-  async function runJourney(source) {
+  async function runJourney(source, fixture = childPath) {
     writeFileSync(violations, "");
     cleanupSafe = false;
-    const result = await runNode(["--test", "--experimental-strip-types", join(source, childPath)], {
+    const result = await runNode(["--test", "--experimental-strip-types", join(source, fixture)], {
       cwd: root, env: {
         PATH: process.env.PATH, HOME: join(scratch, "home"),
         BIFROST_TEST_DENY_ALL: "1", BIFROST_TEST_NETWORK_VIOLATIONS: violations,
@@ -338,23 +338,24 @@ it("qualifies the complete native contextual user journey and discriminating fau
     assert.equal(cleanupSafe, true, "journey child process group must settle");
     return result;
   }
-  async function green(source) {
-    const result = await runJourney(source);
+  async function green(source, fixture = childPath, receipt = /D03 native journey /) {
+    const result = await runJourney(source, fixture);
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /D03 native journey /);
+    assert.match(result.stdout, receipt);
     assert.equal(readFileSync(violations, "utf8"), "");
     console.log(result.stdout);
   }
-  async function fault(source, file, from, to, intended) {
+  async function fault(source, file, from, to, intended, fixture = childPath) {
     const path = join(source, file);
     const original = readFileSync(path, "utf8");
     const changed = original.replace(from, to);
     assert.notEqual(changed, original, "fault must modify the intended boundary");
     try {
       writeFileSync(path, changed);
-      const red = await runJourney(source);
+      const red = await runJourney(source, fixture);
       assert.notEqual(red.status, 0, "journey must detect controlled fault");
       assert.match(red.stdout + red.stderr, intended, "fault must fail intended journey assertion");
+      console.log("D03 fault receipt " + JSON.stringify({ file, intended: String(intended), status: red.status, output: red.stdout + red.stderr }));
     } finally {
       writeFileSync(path, original);
     }
@@ -369,6 +370,13 @@ it("qualifies the complete native contextual user journey and discriminating fau
     await fault(source, "typesafe-classifier.ts", "status === undefined || status === 429 || status === 529", "status === undefined || status === 402 || status === 429 || status === 529", /contextual classifier failure uses default without replay: classifier call count/);
     await fault(source, "classifier-semantics.ts", "config.classifier.context?.enabled === true", "true", /default-off second turn: exact classifier state/);
     await green(source);
+    const correction = "tests/fixtures/native-typesafe-correction-child.mjs";
+    await green(root, correction, /D03 correction receipt /);
+    await fault(source, "classification-pipeline.ts", "eligible === false ? undefined : cacheLookup(text)", "cacheLookup(text)", /Auto with missing witness must bypass cache lookup/, correction);
+    await fault(source, "index.ts", "saveClassifierDecision(prompt, classification, cacheEligible)", "saveClassifierDecision(prompt, classification, true)", /Auto with missing witness must bypass cache write/, correction);
+    await fault(source, "commands.ts", "    revokeClassifierContext(state, ctx, reloadLog);", "", /rejected activation must report revoked history/, correction);
+    await fault(source, "typesafe-classifier.ts", 'history: historyIncluded ? "included" : "prompt-only"', 'history: "prompt-only"', /actual-send trace must match the intercepted request shape/, correction);
+    await green(source, correction, /D03 correction receipt /);
   } finally {
     if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
   }
