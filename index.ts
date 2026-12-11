@@ -402,12 +402,11 @@ function reserveExclusionSummary(resolution: RoutedModelResolution): ReserveExcl
   return { count: candidates.size, reasonCodes, tiers: [...tiers].sort() };
 }
 
-/** Dimout detail for the existing route notice; empty unless policy narrowed the pool. */
+/** Dimout detail for the route notice; empty unless policy selected from alternatives. */
 function dimoutRouteDetail(resolution: RoutedModelResolution): string {
   const dimout = resolution.primary.dimout;
   if (dimout?.status !== "preferred") return "";
-  const count = dimout.modelKeys.length;
-  return `Dimout: selection pool limited to ${count} eligible alternative${count === 1 ? "" : "s"}`;
+  return "Dimout: usage pressure; selected alternative";
 }
 
 function routingPolicyInvalid(state: Pick<BifrostState, "tierPolicyValid" | "economicPolicyValid" | "reliabilityV2ConfigValid" | "affinityConfigValid">): boolean {
@@ -1147,8 +1146,16 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     for (const [tier, rule] of Object.entries(state.dimoutPolicy.tiers)) {
       const scope = state.economicPolicy.scopes[rule.scopeRef];
       const models = state.config.models?.[tier];
-      if (scope?.kind !== "provider" || models === undefined) continue;
-      if (runtimeAllowanceScopeBlocker(state.economicPolicy, rule.scopeRef, supportsUsageProvider)) continue;
+      if (scope?.kind !== "provider" || models === undefined) {
+        debug("allowance", "scope_skipped", { tier, scopeRef: rule.scopeRef,
+          reason: scope?.kind !== "provider" ? "provider_scope_unavailable" : "tier_models_unavailable" });
+        continue;
+      }
+      const blocker = runtimeAllowanceScopeBlocker(state.economicPolicy, rule.scopeRef, supportsUsageProvider);
+      if (blocker) {
+        debug("allowance", "scope_blocked", { tier, scopeRef: rule.scopeRef, reason: blocker });
+        continue;
+      }
       const list = pools.get(scope.provider) ?? [];
       const expanded = findCandidates(ctx, models).map(modelKey);
       // Keep an exact configured model the registry no longer has, so resolution reports
@@ -1189,6 +1196,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     return true;
   }
   function commitAllowance(ctx: ExtensionContext, result: ActiveAllowanceResult): void {
+    debug("allowance", "acquisition_result", { provider: result.provider, kind: result.kind,
+      windowIds: result.windows?.map((window) => window.id), observedAt: result.observedAt, retryAfterMs: result.retryAfterMs });
     try {
       if (result.kind === "denied" || result.kind === "unsupported") {
         retireAllowanceFacts(result.provider);
@@ -1203,6 +1212,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         if (!policy) return;
         const publication = publishDimoutRuntimeEvidence(state.economicSnapshot, policy,
           { provider: result.provider, model: `${result.provider}/usage` }, result.windows, result.observedAt);
+        debug("allowance", "publication_result", { provider: result.provider, accepted: publication.accepted,
+          code: publication.code, diagnosticCodes: publication.diagnostics.map((item) => item.code) });
         if (publication.accepted) {
           state.economicPolicy = policy;
           state.economicSnapshot = publication.snapshot;
@@ -1213,18 +1224,35 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     } catch { allowanceDiagnostic("allowance.acquisition_unavailable", result.provider); }
   }
   function startAllowanceAcquisition(ctx: ExtensionContext, force = false): void {
-    if (process.env.PI_SUBAGENT_CHILD === "1" || !state.enabled || state.config.enabled === false
-      || state.pinned || !state.dimoutPolicy?.enabled) return;
+    const blockReason = process.env.PI_SUBAGENT_CHILD === "1" ? "child_agent"
+      : !state.enabled || state.config.enabled === false ? "routing_disabled"
+        : state.pinned ? "pinned" : !state.dimoutPolicy?.enabled ? "dimout_disabled" : undefined;
+    if (blockReason) {
+      debug("allowance", "acquisition_skipped", { reason: blockReason, force });
+      return;
+    }
+    debug("allowance", "acquisition_check", { force, generation: state.configGeneration ?? 0 });
     const config = state.config;
     const generation = state.configGeneration ?? 0;
     const epoch = allowanceEpoch;
     let sessionId: string;
+    debug("allowance", "session_binding_check", { bound: allowanceSession === ctx.sessionManager, force });
     try {
       if (allowanceSession !== ctx.sessionManager) return;
       sessionId = ctx.sessionManager.getSessionId();
-    } catch { return; }
-    for (const binding of allowanceBindings(ctx)) {
-      if (!force && hasFreshAllowance(binding)) continue;
+    } catch {
+      debug("allowance", "acquisition_skipped", { reason: "session_id_unavailable", force });
+      return;
+    }
+    const bindings = allowanceBindings(ctx);
+    debug("allowance", "bindings_resolved", { providers: bindings.map((binding) => ({
+      provider: binding.provider.provider, modelIds: binding.modelIds,
+    })) });
+    for (const binding of bindings) {
+      const fresh = hasFreshAllowance(binding);
+      debug("allowance", "provider_evaluated", { provider: binding.provider.provider,
+        modelIds: binding.modelIds, fresh, force });
+      if (!force && fresh) continue;
       allowanceAcquisition.demand(ctx, binding, () => {
         try {
           return state.config === config && (state.configGeneration ?? 0) === generation
@@ -1267,6 +1295,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   }
 
   pi.on("turn_start", (_event, ctx) => {
+    debug("allowance", "turn_start", { dimoutEnabled: Boolean(state.dimoutPolicy?.enabled),
+      routingEnabled: state.enabled && state.config.enabled !== false, pinned: state.pinned,
+      childAgent: process.env.PI_SUBAGENT_CHILD === "1" });
     if (!state.dimoutPolicy?.enabled || !state.enabled || state.pinned) return;
     startAllowanceAcquisition(ctx);
     assessAllowanceRules(ctx);

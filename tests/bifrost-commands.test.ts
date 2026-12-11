@@ -5270,7 +5270,7 @@ describe("diagnostics commands", () => {
     }
   });
 
-  it("adds reserve freshness to inspect without exposing allowance values", async () => {
+  it("adds reserve freshness and bounded allowance ratios to inspect", async () => {
     const h = diagnosticHarness();
     const now = Date.now();
     const state = h.state as unknown as {
@@ -5321,6 +5321,11 @@ describe("diagnostics commands", () => {
         { window: "monthly", period: "month-2", unit: "ratio", applicability: "current" },
       ],
     });
+    const dimoutRule = report.economics.dimout.rules[0];
+    assert.equal(dimoutRule.threshold, 0.25);
+    assert.equal(dimoutRule.windowFacts[0].windowId, "monthly");
+    assert.equal(dimoutRule.windowFacts[0].remainingRatio, 0.8);
+    assert.equal(dimoutRule.windowFacts[0].observedAt, now - 10);
     assert.doesNotMatch(JSON.stringify(report), /"remaining"\s*:/);
     (h.context as unknown as { mode: string }).mode = "cli";
     const text = (await withStubs(() => createCommandRouter(h.state as never)("inspect", h.context as never))).join("\n");
@@ -5328,6 +5333,7 @@ describe("diagnostics commands", () => {
     assert.match(text, /Dimout: enabled \(1 configured tier\)/);
     assert.match(text, /source=manual-estimate scope=local authority=estimated freshness=current/);
     assert.match(text, /weekly:week-7\(reset\), monthly:month-2\(current\)/);
+    assert.match(text, /Threshold: 25%\. Windows: monthly=80%\./);
     assert.doesNotMatch(text, /\b(?:0\.1|0\.8)\b/);
   });
 

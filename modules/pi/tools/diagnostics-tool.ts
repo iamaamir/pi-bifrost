@@ -91,13 +91,13 @@ function v2Circuits(state: DiagnosticState, provider: string, model: string, now
   return [...evidence, providerCircuit(state, provider, now)];
 }
 
-function economics(state: DiagnosticState, tier: string, now: number): Evidence {
+function economics(state: DiagnosticState, tier: string, now: number): Evidence[] {
   const source = "economics";
   const { economicPolicy: policy, economicSnapshot: snapshot, dimoutPolicy: dimout } = state;
-  if (state.economicPolicyValid === false) return unavailable(source, "invalid_policy");
-  if (!dimout?.enabled) return { source, status: "disabled" };
+  if (state.economicPolicyValid === false) return [unavailable(source, "invalid_policy")];
+  if (!dimout?.enabled) return [{ source, status: "disabled" }];
   const rule = Object.hasOwn(dimout.tiers, tier) ? dimout.tiers[tier] : undefined;
-  if (!rule || !policy || !snapshot) return unavailable(source, "missing_rule_or_evidence");
+  if (!rule || !policy || !snapshot) return [unavailable(source, "missing_rule_or_evidence")];
   const diagnostics = state.getAllowanceDiagnostics?.() ?? state.economicDiagnostics ?? [];
   return dimoutEvidence(dimout, policy, snapshot, tier, rule, now, diagnostics);
 }
@@ -122,7 +122,7 @@ function collect(state: DiagnosticState, ctx: ExtensionContext, request: Request
   switch (request.subject) {
     case "summary": return [authority(state, ctx)];
     case "classifier": return [classifier(state, ctx, peeks)];
-    case "economics": return [economics(state, request.tier!, now)];
+    case "economics": return economics(state, request.tier!, now);
     case "affinity": {
       return [affinity(state, ctx)];
     }
@@ -137,7 +137,7 @@ function collect(state: DiagnosticState, ctx: ExtensionContext, request: Request
 export function createDiagnosticsTool(state: DiagnosticState, peeks: Peeks) {
   return {
     name: "bifrost_diagnostics", label: "Bifrost diagnostics",
-    description: "Read current Bifrost evidence without changing routing or configuration. Use one subject; reliability needs provider and optional model ID, economics needs tier. Unknown or unavailable facts do not prove eligibility. Use bifrost_config for configuration changes.",
+    description: "Read current Bifrost evidence without changing routing or configuration. Use one subject; reliability needs provider and optional model ID, economics needs tier and includes safe allowance-window IDs and remaining ratios. Unknown or unavailable facts do not prove eligibility. Use bifrost_config for configuration changes.",
     parameters: Type.Object({ subject: Type.Optional(Type.Union(subjects.map(subject => Type.Literal(subject)))),
       provider: Type.Optional(Type.String({ maxLength: 256 })), model: Type.Optional(Type.String({ maxLength: 256 })), tier: Type.Optional(Type.String({ maxLength: 256 })) }, { additionalProperties: false }),
     executionMode: "sequential" as const,

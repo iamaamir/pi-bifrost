@@ -72,8 +72,8 @@ export const usageProviders: readonly UsageProvider[] = Object.freeze([
 
 type BindingResult =
   | { readonly kind: "ok"; readonly provider: UsageProvider; readonly apiKey: string }
-  | { readonly kind: "unsupported" }
-  | { readonly kind: "denied" }
+  | { readonly kind: "unsupported"; readonly reason: string; readonly modelId?: string }
+  | { readonly kind: "denied"; readonly reason: string; readonly modelId?: string }
   | { readonly kind: "unavailable" };
 
 function configuredModelId(provider: string, candidate: string): string | undefined {
@@ -95,36 +95,43 @@ export function configuredModelIds(provider: string, pools: readonly (readonly s
   return ids.size <= 64 ? [...ids] : [];
 }
 
-function supportedModel(ctx: ExtensionContext, provider: UsageProvider, id: string) {
+function resolveSupportedModel(ctx: ExtensionContext, provider: UsageProvider, id: string) {
   const model = ctx.modelRegistry.find(provider.provider, id);
-  if (!model || model.api !== provider.api || model.baseUrl !== provider.modelBaseUrl) return;
+  if (!model) return { kind: "unsupported", reason: "model_missing_from_registry" } as const;
+  if (model.api !== provider.api) return { kind: "unsupported", reason: "model_api_mismatch" } as const;
+  if (model.baseUrl !== provider.modelBaseUrl) return { kind: "unsupported", reason: "model_origin_mismatch" } as const;
   if (ctx.modelRegistry.getRegisteredProviderConfig(provider.provider)
-    || ctx.modelRegistry.getRegisteredNativeProvider(provider.provider)) return;
-  return model;
+    || ctx.modelRegistry.getRegisteredNativeProvider(provider.provider)) return { kind: "unsupported", reason: "provider_override_present" } as const;
+  return { kind: "supported", model } as const;
 }
 
 async function modelApiKey(ctx: ExtensionContext, provider: UsageProvider, id: string, signal: AbortSignal): Promise<BindingResult> {
   if (signal.aborted) return { kind: "unavailable" };
-  const model = supportedModel(ctx, provider, id);
-  if (!model) return { kind: "unsupported" };
+  const supported = resolveSupportedModel(ctx, provider, id);
+  if (supported.kind === "unsupported") return { kind: "unsupported", reason: supported.reason, modelId: id };
+  const { model } = supported;
   // The registry lookup accepts no abort signal; keep its slot until it settles, then stop.
   const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
   if (signal.aborted) return { kind: "unavailable" };
-  if (!auth.ok || typeof auth.apiKey !== "string" || auth.apiKey.length === 0 || auth.apiKey.length > 8192) return { kind: "denied" };
-  if (auth.baseUrl !== undefined && auth.baseUrl !== model.baseUrl) return { kind: "unsupported" };
+  if (!auth.ok || typeof auth.apiKey !== "string" || auth.apiKey.length === 0 || auth.apiKey.length > 8192) {
+    return { kind: "denied", reason: "credential_unavailable", modelId: id };
+  }
+  if (auth.baseUrl !== undefined && auth.baseUrl !== model.baseUrl) {
+    return { kind: "unsupported", reason: "credential_origin_mismatch", modelId: id };
+  }
   return { kind: "ok", provider, apiKey: auth.apiKey };
 }
 
 /** Resolve every configured physical candidate; ambiguity fails closed. */
 export async function resolveUsageBinding(ctx: ExtensionContext, provider: UsageProvider, modelIds: readonly string[], signal: AbortSignal): Promise<BindingResult> {
-  if (!modelIds.length || modelIds.length > 64) return { kind: "unsupported" };
+  if (!modelIds.length || modelIds.length > 64) return { kind: "unsupported", reason: "model_inventory_invalid" };
   let apiKey: string | undefined;
   for (const id of modelIds) {
     const auth = await modelApiKey(ctx, provider, id, signal);
     if (auth.kind !== "ok") return auth;
-    if (apiKey !== undefined && auth.apiKey !== apiKey) return { kind: "unsupported" };
+    if (apiKey !== undefined && auth.apiKey !== apiKey) return { kind: "unsupported", reason: "mixed_credentials", modelId: id };
     apiKey = auth.apiKey;
   }
-  if (!apiKey || !provider.requestHeaders(apiKey)) return { kind: "unsupported" };
+  if (!apiKey || !provider.requestHeaders(apiKey)) return { kind: "unsupported", reason: "credential_binding_invalid" };
   return { kind: "ok", provider, apiKey };
 }
