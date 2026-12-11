@@ -1712,7 +1712,9 @@ describe("G03 replay guard integrity anchor", () => {
     assert.equal(receipt.phases.restoredGreen, 0);
   });
 
-  it("proves autoBoundaryStillActive faults the synthetic tool side-effect no-replay assertion", async () => {
+  // Temporary owner-authorized quarantine (#536): restored-green Pi RPC shutdown can time out.
+  // Keep the inner no-replay test and restore this fault proof after the shutdown defect is fixed.
+  it("proves autoBoundaryStillActive faults the synthetic tool side-effect no-replay assertion", { skip: "Temporary quarantine: Pi RPC shutdown (#536)" }, async () => {
     const proof = FAULT_PROOFS.autoBoundaryToolSideEffect;
     const hash = createHash("sha256").update(readFileSync(EXTENSION_PATH, "utf8")).digest("hex");
     const receipt = await runReplayGuardFaultProof({ root: ROOT, proof, log: (message) => process.stderr.write(`${message}\n`) });
