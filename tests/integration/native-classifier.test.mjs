@@ -246,6 +246,22 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     assert.equal(typeSafeRestored.status, 0, `${typeSafeRestored.stdout}\n${typeSafeRestored.stderr}`);
     assert.equal(readFileSync(violations, "utf8"), "", "restored TypeSafe baseline made blocked outbound attempt");
 
+    const semanticsPath = join(faultRoot, "classifier-semantics.ts");
+    const originalSemantics = readFileSync(semanticsPath, "utf8");
+    const enabledCache = originalSemantics.replace(" && !classifierContextEnabled(config)", "");
+    assert.notEqual(enabledCache, originalSemantics, "fault must remove contextual cache guard");
+    try {
+      writeFileSync(semanticsPath, enabledCache);
+      const red = await runChild({ BIFROST_CONTEXT_ENABLED: "1" }, copiedChild);
+      assert.notEqual(red.status, 0, "cache guard fault must fail native context scenario");
+      assert.match(`${red.stdout}\n${red.stderr}`, /context-enabled decisions must (bypass existing prompt cache|not change the prompt cache)|capable/, "cache guard fault must fail a dispatch or cache assertion");
+    } finally {
+      writeFileSync(semanticsPath, originalSemantics);
+    }
+    const contextRestored = await runChild({ BIFROST_CONTEXT_ENABLED: "1" }, copiedChild);
+    assert.equal(contextRestored.status, 0, `${contextRestored.stdout}\n${contextRestored.stderr}`);
+    assert.equal(readFileSync(violations, "utf8"), "", "restored context scenario made blocked outbound attempt");
+
     for (const fault of ["wrong-tier", "disabled", "no-extension"]) {
       const red = await runChild({ BIFROST_NATIVE_CLASSIFIER_FAULT: fault });
       assert.notEqual(red.status, 0, `fault ${fault} must turn the dispatch assertions RED`);
