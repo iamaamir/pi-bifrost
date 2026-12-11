@@ -10,6 +10,7 @@ import { normalize } from "../../cache.ts";
 const scratch = process.env.BIFROST_NATIVE_CLASSIFIER_SCRATCH;
 const violations = process.env.BIFROST_TEST_NETWORK_VIOLATIONS;
 const enabled = process.env.BIFROST_CONTEXT_ENABLED === "1";
+const branchScenario = process.env.BIFROST_CONTEXT_BRANCH === "1";
 assert.ok(scratch);
 assert.ok(violations);
 assertCredentialsAbsent("typesafe-context");
@@ -29,6 +30,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       ...(enabled ? { context: { enabled: true } } : {}),
     },
     affinity: { mode: "off" },
+    reliability: { enabled: false },
     cache: { enabled, path: cachePath },
     rules: [],
   };
@@ -59,13 +61,17 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     assert.ok(auto);
     await harness.session.setModel(auto);
     const faux = harness.providers.get("faux");
-    faux.setResponses(["first assistant canary", "second response"].map((answer) =>
+    const answers = ["first assistant canary", "second response", "restored response", "new witness response", "sibling response", "original response"];
+    faux.setResponses(answers.map((answer) =>
       (context, _options, _state, model) => {
         generation.push({ model: model.id, messages: JSON.stringify(context.messages) });
         return fauxAssistantMessage(fauxText(answer));
       }));
     const prompts = ["prior native user canary", "continue native request"];
-    for (const prompt of prompts) await harness.session.prompt(prompt);
+    await harness.session.prompt(prompts[0]);
+    const firstLeaf = harness.session.sessionManager.getLeafId();
+    await harness.session.prompt(prompts[1]);
+    const secondLeaf = harness.session.sessionManager.getLeafId();
     assert.equal(harness.session.model.id, "auto");
     assert.deepEqual(generation.map(({ model }) => model), ["capable", "capable"]);
     assert.equal(requests.length, 2, "context-enabled decisions must bypass existing prompt cache");
@@ -90,9 +96,47 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     assert.match(generation[1].messages, /prior native user canary/);
     assert.match(generation[1].messages, /first assistant canary/);
     assert.match(generation[1].messages, /continue native request/);
+    if (branchScenario) await verifyBranchRestoration(harness, requests, generation, firstLeaf, secondLeaf);
     assert.equal(readFileSync(violations, "utf8"), "");
   } finally {
     harness?.dispose();
     globalThis.fetch = originalFetch;
   }
 });
+
+function requestState(request) {
+  return JSON.parse(request.body).state;
+}
+
+async function navigate(session, id) {
+  assert.ok(id, "native assistant leaf must exist");
+  const result = await session.navigateTree(id, { summarize: false });
+  assert.equal(result.cancelled, false);
+  assert.equal(session.sessionManager.getLeafId(), id);
+}
+
+async function verifyBranchRestoration(harness, requests, generation, firstLeaf, secondLeaf) {
+  const session = harness.session;
+  // Both branch transitions happen without generation. The restored projection
+  // still contains the exact old identities, so identity alone cannot pass.
+  await navigate(session, firstLeaf);
+  await navigate(session, secondLeaf);
+  await session.prompt("restore original leaf");
+  assert.equal(requestState(requests[2]), "restore original leaf", "restored branch must invalidate old settled witness");
+  assert.match(generation[2].messages, /second response/, "restoration must retain the old generation history");
+  await session.prompt("use new witness");
+  assert.deepEqual(requestState(requests[3]), { prompt: "use new witness", previous_exchange: {
+    user: "restore original leaf", assistant: "restored response",
+  } }, "new successful settlement must restore eligibility");
+  await navigate(session, firstLeaf);
+  await session.prompt("sibling branch");
+  assert.equal(requestState(requests[4]), "sibling branch", "sibling branch must not disclose previous branch");
+  assert.doesNotMatch(generation[4].messages, /second response|restored response/);
+  await navigate(session, secondLeaf);
+  await session.prompt("return from sibling");
+  assert.equal(requestState(requests[5]), "return from sibling", "restored original must not disclose sibling witness");
+  assert.doesNotMatch(generation[5].messages, /sibling response/);
+  assert.equal(requests.length, 6);
+  assert.deepEqual(generation.map(({ model }) => model), Array(6).fill("capable"));
+  console.log("D03 branch receipt: reliability disabled; away/back, fresh settlement, sibling, restoration; six classifier and six physical dispatches");
+}
