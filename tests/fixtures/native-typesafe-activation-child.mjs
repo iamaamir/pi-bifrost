@@ -84,7 +84,7 @@ function diskRace() {
 
 function uiFixture(notices) {
   const noop = () => {};
-  return new Proxy({
+  return {
     select: async (_title, choices) => {
       const picked = choices.find(choice => String(choice).startsWith("typesafe"));
       assert.ok(picked, "TypeSafe backend must be offered");
@@ -93,12 +93,19 @@ function uiFixture(notices) {
     confirm: async () => true,
     notify: message => notices.push(message),
     theme: { fg: (_color, text) => text },
+    setStatus: noop, setWorkingMessage: noop, setWorkingVisible: noop,
+    setWorkingIndicator: noop, setHiddenThinkingLabel: noop, setWidget: noop,
+    setFooter: noop, setHeader: noop, setTitle: noop, pasteToEditor: noop,
+    setEditorText: noop, addAutocompleteProvider: noop, setEditorComponent: noop,
+    setToolsExpanded: noop, getEditorComponent: () => undefined,
+    input: async () => undefined, editor: async () => undefined,
+    getTheme: () => undefined, setTheme: () => ({ success: false, error: "fixture" }),
     getEditorText: () => "",
     getToolsExpanded: () => false,
     getAllThemes: () => [],
     onTerminalInput: () => noop,
     custom: async () => undefined,
-  }, { get: (target, key) => target[key] ?? noop });
+  };
 }
 
 async function prepareReconcile(session, notices) {
