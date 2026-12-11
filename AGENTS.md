@@ -26,12 +26,42 @@ For terminal UI work, read the [terminal design system](docs/ui-design-system.md
 
 ## Engineering principles
 
-- **Correctness:** Safety-critical contracts MUST define and enforce their invariants at the appropriate ownership and trust boundaries. The responsible owner chooses suitable types, runtime validation, assertions, guards and behavioral tests. Tests alone cannot contain unsafe runtime effects. Verify legitimate behavior and rejection or safe containment of violations.
-- **Design:** Write readable, cohesive, maintainable and extensible code. Find the existing owner and callers before adding behavior. Separate concerns, keep dependencies explicit and avoid duplicate policy or state ownership. Apply DRY and SOLID proportionately; do not force patterns or speculative abstractions.
-- **Simplicity:** Prefer the smallest sufficient change and suitable native or existing mechanisms. Consider removal or no change. Validate specifications against running code; use clearly marked throwaway prototypes for unresolved assumptions, not production shortcuts.
-- **Performance:** Understand expected workloads and resource costs. Measure before optimizing; prefer appropriate algorithms and data structures over speculative optimization.
-- **Bounds:** Bound critical work, retries and retained resources. Preserve cancellation, cleanup and effect authority.
-- **Clarity:** Use self-documenting names and structure. Explain non-obvious intent, invariants and trade-offs in comments; keep public-contract JSDoc. Remove stale, redundant or narrating comments and commented-out code.
+Optimize for correctness and the lifetime cost of understanding, verifying,
+debugging and changing code. Prefer the simplest sufficient resulting system,
+not the smallest diff. Follow the relevant examples in
+[engineering guidance](docs/engineering-guide.md) for non-trivial implementation
+and review. Examples guide judgment; they are not automatic transformations.
+
+- **Correctness:** Safety-critical contracts MUST define and enforce their
+  invariants at the appropriate ownership and trust boundaries. The responsible
+  owner chooses suitable types, runtime validation, assertions, guards and
+  behavioral tests. Tests alone cannot contain unsafe runtime effects. Verify
+  legitimate behavior and rejection or safe containment of violations.
+- **Local reasoning:** Make inputs, outputs, dependencies and effects explicit.
+  Keep related decisions together. Prefer direct control flow and exhaustive
+  handling of known states. Avoid hidden dependencies and temporal coupling.
+- **State:** Keep one authoritative owner of each fact and policy. Prefer derived
+  values and pure computations when clearer. Keep necessary mutation local and
+  bounded. Preserve explicit lifecycle transitions and ownership.
+- **Abstraction:** Find existing owners and callers. Prefer reuse, removal or
+  no change before adding mechanisms. Extract only to reduce meaningful
+  complexity, protect a contract, establish ownership or isolate a real boundary.
+  Limited code duplication is preferable to coupling unrelated policies.
+  Do not duplicate authoritative policy or safety invariants.
+- **Native mechanisms:** Prefer suitable language, host and existing mechanisms.
+  Validate assumptions against running code. Use clearly marked throwaway
+  prototypes for unresolved assumptions, not production shortcuts.
+- **Performance and bounds:** Understand workloads, algorithms, allocation, I/O
+  and resource lifetime. Avoid unnecessary work. Measure before optimizing.
+  Bound critical work, retries and retained resources. Preserve cancellation,
+  cleanup and effect authority.
+- **Clarity:** Use self-documenting names and structure. Explain non-obvious
+  intent, invariants and trade-offs in comments; keep public-contract JSDoc.
+  Remove stale, redundant or narrating comments and commented-out code.
+
+Engineering preferences never override safety, accepted contracts or mandatory
+verification. Justify material added complexity with a concrete requirement.
+Do not make unrelated refactors to comply with an example.
 
 ## Product boundary
 
