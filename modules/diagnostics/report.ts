@@ -1,5 +1,5 @@
 /** Domain-neutral, passive evidence and bounded report composition. */
-import { statuses, type Evidence, type Fact } from "./contracts.ts";
+import { statuses, type Evidence } from "./contracts.ts";
 export type { Evidence } from "./contracts.ts";
 export const unavailable = (source: string, reason = "source_unavailable"): Evidence => ({ source, status: "unavailable", reason });
 
@@ -60,7 +60,7 @@ function validFacts(facts: Evidence["facts"]): boolean {
   let count = 0;
   for (const key in facts) {
     if (!Object.hasOwn(facts, key)) continue;
-    if (++count > 32 || !identifier(key) || !validFact(facts[key]!)) return false;
+    if (++count > 32 || !identifier(key) || !validFact(facts[key])) return false;
   }
   return true;
 }
@@ -70,7 +70,7 @@ function projectEvidence(entry: Evidence): Evidence {
     facts: entry.facts ? { ...entry.facts } : undefined };
 }
 
-function validFact(value: Fact): boolean {
+function validFact(value: unknown): boolean {
   return typeof value === "string" ? identifier(value) : typeof value === "boolean" || Number.isFinite(value);
 }
 
