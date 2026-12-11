@@ -32,9 +32,40 @@ export function escapeDimoutId(value: string, max = 256): string {
   return bounded.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
 }
 
-export function dimoutRuleLine(rule: { tier: string; state: string; reason: string; acquisitionReason?: string }): string {
+type DimoutRuleLineInput = {
+  tier: string;
+  state: string;
+  reason: string;
+  acquisitionReason?: string;
+  threshold?: number;
+  windowFacts?: readonly { windowId: string; remainingRatio: number }[];
+  omittedWindowFacts?: number;
+};
+
+export function dimoutRuleLine(rule: DimoutRuleLineInput): string {
+  return `${escapeDimoutId(rule.tier)} · ${rule.state}: ${ruleDetail(rule)}${thresholdText(rule.threshold)}${windowFactsText(rule.windowFacts)}${omittedWindowText(rule.omittedWindowFacts)}`;
+}
+
+function ruleDetail(rule: DimoutRuleLineInput): string {
   const cause = rule.reason === "missing_fact" ? rule.acquisitionReason ?? rule.reason : rule.reason;
   const detail = rule.state === "pressure" ? "Allowance pressure." : rule.state === "healthy" ? "Above threshold." : dimoutReasonText(cause);
   const extra = rule.acquisitionReason && cause !== rule.acquisitionReason ? ` Acquisition: ${dimoutReasonText(rule.acquisitionReason)}` : "";
-  return `${escapeDimoutId(rule.tier)} · ${rule.state}: ${detail}${extra}`;
+  return `${detail}${extra}`;
+}
+
+function thresholdText(threshold?: number): string {
+  return threshold === undefined ? "" : ` Threshold: ${percent(threshold)}.`;
+}
+
+function windowFactsText(facts: DimoutRuleLineInput["windowFacts"]): string {
+  const readings = (facts ?? []).map(({ windowId, remainingRatio }) => `${escapeDimoutId(windowId, 64)}=${percent(remainingRatio)}`).join(", ");
+  return readings ? ` Windows: ${readings}.` : "";
+}
+
+function omittedWindowText(omitted?: number): string {
+  return omitted ? ` ${omitted} more window(s) omitted.` : "";
+}
+
+function percent(ratio: number): string {
+  return `${Math.round(ratio * 10_000) / 100}%`;
 }

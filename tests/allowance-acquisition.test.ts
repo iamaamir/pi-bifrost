@@ -31,13 +31,13 @@ it("binds active reads only to configured native provider models and one credent
   const mismatch = { ...ctx, modelRegistry: { ...ctx.modelRegistry,
     getApiKeyAndHeaders: async (model: { id: string }) => ({ ok: true, apiKey: model.id === "a" ? token : "other" }),
   } } as unknown as ExtensionContext;
-  assert.deepEqual(await resolveUsageBinding(mismatch, codex, ["a", "b"], signal), { kind: "unsupported" });
+  assert.deepEqual(await resolveUsageBinding(mismatch, codex, ["a", "b"], signal), { kind: "unsupported", reason: "mixed_credentials", modelId: "b" });
   const claimless = { ...codex, requestHeaders: () => undefined };
-  assert.deepEqual(await resolveUsageBinding(ctx, claimless, ["a"], signal), { kind: "unsupported" }, "Codex account header is required");
+  assert.deepEqual(await resolveUsageBinding(ctx, claimless, ["a"], signal), { kind: "unsupported", reason: "credential_binding_invalid" }, "Codex account header is required");
   const denied = { ...ctx, modelRegistry: { ...ctx.modelRegistry,
     getApiKeyAndHeaders: async () => ({ ok: false }),
   } } as unknown as ExtensionContext;
-  assert.deepEqual(await resolveUsageBinding(denied, codex, ["a"], signal), { kind: "denied" });
+  assert.deepEqual(await resolveUsageBinding(denied, codex, ["a"], signal), { kind: "denied", reason: "credential_unavailable", modelId: "a" });
   const beforeCancellation = authCalls;
   assert.deepEqual(await resolveUsageBinding(ctx, codex, ["a", "b"], AbortSignal.abort()), { kind: "unavailable" });
   assert.equal(authCalls, beforeCancellation, "pre-cancelled work cannot start native authentication");

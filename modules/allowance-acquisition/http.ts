@@ -1,5 +1,7 @@
 const MAX_BODY_BYTES = 64 * 1024;
 
+export type UsageReadTrace = (event: string, fields: Record<string, unknown>) => void;
+
 export type UsageReadResult =
   | { readonly kind: "ok"; readonly payload: unknown; readonly receivedAt: number }
   | { readonly kind: "denied" }
@@ -64,18 +66,56 @@ async function cancelBody(response: Response): Promise<void> {
 }
 
 /** One read-only GET. Caller owns deadline, cancellation and credential resolution. */
-export async function readUsage(endpoint: string, origin: string, headers: HeadersInit, signal: AbortSignal): Promise<UsageReadResult> {
-  const url = trustedUrl(endpoint, origin);
-  if (!url || signal.aborted) return { kind: "unavailable" };
+function notify(trace: UsageReadTrace | undefined, event: string, fields: Record<string, unknown> = {}): void {
+  try { trace?.(event, fields); } catch { /* Diagnostics must not change acquisition. */ }
+}
+
+async function decodeResponse(response: Response, signal: AbortSignal, trace: UsageReadTrace | undefined, receivedAt: number): Promise<UsageReadResult> {
   try {
-    const response = await fetch(url, { method: "GET", headers, redirect: "error", signal });
-    const receivedAt = Date.now();
-    const status = responseStatus(response, receivedAt);
-    if (status) {
-      await cancelBody(response);
-      return status;
-    }
-    try { return { kind: "ok", payload: await readBody(response, signal), receivedAt }; }
-    catch { return { kind: signal.aborted ? "unavailable" : "invalid" }; }
-  } catch { return { kind: "unavailable" }; }
+    const payload = await readBody(response, signal);
+    notify(trace, "http_response_body_decoded");
+    return { kind: "ok", payload, receivedAt };
+  } catch {
+    const kind = signal.aborted ? "unavailable" : "invalid";
+    notify(trace, "http_response_body_rejected", { kind, reason: signal.aborted ? "cancelled" : "invalid_or_oversized" });
+    return { kind };
+  }
+}
+
+async function performUsageRequest(url: URL, headers: HeadersInit, signal: AbortSignal, trace?: UsageReadTrace): Promise<UsageReadResult> {
+  let response: Response;
+  try {
+    response = await fetch(url, { method: "GET", headers, redirect: "error", signal });
+  } catch {
+    notify(trace, "http_transport_failed", { reason: signal.aborted ? "cancelled" : "network_or_redirect" });
+    return { kind: "unavailable" };
+  }
+  const receivedAt = Date.now();
+  notify(trace, "http_response_received", { status: response.status, ok: response.ok });
+  const status = responseStatus(response, receivedAt);
+  if (status) {
+    await cancelBody(response);
+    notify(trace, "http_response_classified", { kind: status.kind });
+    return status;
+  }
+  return decodeResponse(response, signal, trace, receivedAt);
+}
+
+export async function readUsage(
+  endpoint: string,
+  origin: string,
+  headers: HeadersInit,
+  signal: AbortSignal,
+  trace?: UsageReadTrace,
+): Promise<UsageReadResult> {
+  const url = trustedUrl(endpoint, origin);
+  if (!url) {
+    notify(trace, "http_request_rejected", { reason: "untrusted_endpoint" });
+    return { kind: "unavailable" };
+  }
+  if (signal.aborted) {
+    notify(trace, "http_request_cancelled", { stage: "before_fetch" });
+    return { kind: "unavailable" };
+  }
+  return performUsageRequest(url, headers, signal, trace);
 }
