@@ -370,6 +370,8 @@ test("git status failure records unknown cleanliness", () => {
   const state = gitState((_cmd, args) => result[args[0]]);
   assert.deepEqual(state, { revision: "a".repeat(40), dirty: null });
   assert.match(renderTrend([{ at: "2026-01-01", revision: state.revision, dirty: state.dirty, threshold: 30, functions: 1, flagged: 0, max: 1 }], 30), /unknown working-tree status/);
+  assert.deepEqual(gitState(() => ({ status: 1, stdout: "" })), { revision: "unknown", dirty: null });
+  assert.deepEqual(gitState(() => { throw new Error("no git"); }), { revision: "unknown", dirty: null });
 });
 
 test("real c8 maps empty declarations and same-line functions without false credit", () => {

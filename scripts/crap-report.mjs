@@ -496,15 +496,15 @@ export function gitState(run = spawnSync) {
       typeof revision.stdout !== "string" ||
       revision.stdout.trim() === ""
     ) {
-      return { revision: "unknown", dirty: false };
+      return { revision: "unknown", dirty: null };
     }
     const status = run("git", ["status", "--porcelain"], { encoding: "utf8" });
     if (status.status !== 0 || typeof status.stdout !== "string") return { revision: revision.stdout.trim(), dirty: null };
     return { revision: revision.stdout.trim(), dirty: status.stdout.trim() !== "" };
   } catch {
-    // Not a Git checkout, for example an unpacked tarball; the revision is
-    // optional, so record it as unknown instead of failing.
-    return { revision: "unknown", dirty: false };
+    // Not a Git checkout, for example an unpacked tarball; the revision and
+    // cleanliness are unknown instead of failing or claiming clean.
+    return { revision: "unknown", dirty: null };
   }
 }
 
