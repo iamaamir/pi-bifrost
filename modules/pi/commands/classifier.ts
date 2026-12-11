@@ -7,7 +7,7 @@ import { classifierReadiness, type ClassifierEnablement } from "../../../runtime
 import { classifierStatusPanel, type ClassifierActivityFacts, type ClassifierBackendFacts, type ClassifierStatusFacts } from "../../../ui/classifier-status.ts";
 import { debug } from "../../../debug.ts";
 import { classifierContextEnabled } from "../../../classifier-semantics.ts";
-import { isBifrostAuto } from "../../../virtual-model.ts";
+import { classifierHistoryEligible } from "../classifier-context.ts";
 import { classifierConfigErrors } from "../../../config.ts";
 import { resolveTypeSafeApiKey } from "../../../typesafe-classifier.ts";
 import { buildClassifierTestReport } from "../../../ui/classifier-test-report.ts";
@@ -191,10 +191,9 @@ function classifierActivityFact(state: BifrostState, backend: ClassifierBackend)
   return { activity };
 }
 
-function historyScope(state: BifrostState, ctx: ExtensionContext, runtime: ClassifierEnablement, effective: EffectiveBackend, errors: readonly string[]): string {
+function historyScope(state: BifrostState, ctx: ExtensionContext, runtime: ClassifierEnablement, errors: readonly string[]): string {
   if (!classifierContextEnabled(state.config)) return "Off (prompt only)";
-  if (!runtime.enabled || !state.enabled || state.pinned || !isBifrostAuto(ctx.model)
-      || process.env.PI_SUBAGENT_CHILD === "1" || effective.backend !== CLASSIFIER_BACKEND_IDS.typesafe || errors.length > 0
+  if (!classifierHistoryEligible(state, ctx, runtime.enabled) || errors.length > 0
       || resolveTypeSafeApiKey().source === "missing") return "Configured on; inactive";
   return "On (up to one settled exchange on Auto user turns)";
 }
@@ -202,7 +201,7 @@ function historyScope(state: BifrostState, ctx: ExtensionContext, runtime: Class
 export function classifierHistoryNotice(state: BifrostState, ctx: ExtensionContext): string {
   const runtime = classifierEnablementFor(state, ctx);
   const effective = state.effectiveClassifierBackend(state.config, ctx);
-  const scope = historyScope(state, ctx, runtime, effective, classifierConfigErrors(state.config, effective.backend, runtime.enabled));
+  const scope = historyScope(state, ctx, runtime, classifierConfigErrors(state.config, effective.backend, runtime.enabled));
   return `Classifier history: ${scope}.`;
 }
 
@@ -218,7 +217,7 @@ function classifierStatusFacts(state: BifrostState, ctx: ExtensionContext): Clas
     configured: classifier?.enabled !== false,
     readiness: classifierReadiness(runtime, errors),
     backend: classifierBackendFacts(effective, classifier),
-    history: historyScope(state, ctx, runtime, effective, errors),
+    history: historyScope(state, ctx, runtime, errors),
     ...classifierErrorsFact(errors),
     ...classifierActivityFact(state, effective.backend),
   };

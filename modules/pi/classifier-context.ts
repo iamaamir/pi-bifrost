@@ -25,6 +25,12 @@ function entryMatches(ctx: ExtensionContext, id: string, message: object): boole
   return entry?.type === "message" && entry.message === message;
 }
 
+/** Shared host scope for routing and status. A settled witness is checked separately. */
+export function classifierHistoryEligible(state: Pick<BifrostState, "config" | "enabled" | "pinned">, ctx: ExtensionContext, classifierEnabled: boolean): boolean {
+  return classifierContextEnabled(state.config) && state.enabled && !state.pinned
+    && isBifrostAuto(ctx.model) && process.env.PI_SUBAGENT_CHILD !== "1" && classifierEnabled;
+}
+
 function completed(event: AgentBeforeSettleEvent, ctx: ExtensionContext): boolean {
   return event.outcome === "completed" && !event.continue && !event.context.canContinue
     && event.context.pendingMessages.length === 0 && !ctx.signal?.aborted;
@@ -40,9 +46,7 @@ export function createPiClassifierContext(deps: Dependencies) {
 
   function enabled(ctx: ExtensionContext): boolean {
     const state = deps.getState();
-    return classifierContextEnabled(state.config) && state.enabled && !state.pinned
-      && isBifrostAuto(ctx.model) && process.env.PI_SUBAGENT_CHILD !== "1"
-      && deps.classifierEnabled(ctx);
+    return classifierHistoryEligible(state, ctx, deps.classifierEnabled(ctx));
   }
 
   function authority(ctx: ExtensionContext, boundary: Authority): boolean {
