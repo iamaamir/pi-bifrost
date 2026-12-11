@@ -58,6 +58,7 @@ it("records paired D03 extraction and native cache-bypass performance samples", 
       pairs.push({ block, order, ...runs, deltasMs: runs.on.samplesMs.map((value, i) => value - runs.off.samplesMs[i]) });
     }
     assert.equal(pairs.flatMap(pair => pair.deltasMs).length, 30);
+    await measureDebugPairs(execute, scratch);
     for (const pair of pairs) console.log("D03_NATIVE_PAIRED " + JSON.stringify(pair));
     // Timing targets are reported independently of functional correctness:
     // noisy CI measurements outside the target remain unqualified, never a pass.
@@ -66,3 +67,37 @@ it("records paired D03 extraction and native cache-bypass performance samples", 
     else console.error("retained benchmark scratch:", scratch);
   }
 });
+
+async function measureDebugPairs(execute, scratch) {
+  const pairs = [];
+  for (let block = 0; block < 6; block++) {
+    const order = block % 2 === 0 ? [false, true] : [true, false];
+    const runs = {};
+    for (const debugEnabled of order) {
+      const stdout = await execute(["--test", "--experimental-strip-types", "tests/fixtures/native-typesafe-context-child.mjs"], {
+        BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, `debug-${block}-${debugEnabled ? "on" : "off"}`),
+        BIFROST_CONTEXT_TIMING: "1", BIFROST_CONTEXT_ENABLED: "1",
+        BIFROST_DEBUG_TIMING: "1", BIFROST_DEBUG_ENABLED: debugEnabled ? "1" : "0",
+      });
+      const native = receipt(stdout, "D03_NATIVE_TIMING ");
+      const logging = receipt(stdout, "D03_DEBUG_TIMING ");
+      assert.equal(native.enabled, true);
+      assert.equal(native.debugEnabled, debugEnabled);
+      assert.equal(logging.debugEnabled, debugEnabled);
+      assert.equal(native.samplesMs.length, 5);
+      assert.equal(native.classifierCalls, 6);
+      assert.equal(native.generationCalls, 6);
+      runs[debugEnabled ? "on" : "off"] = { ...native, logging };
+    }
+    const deltasMs = runs.on.samplesMs.map((value, index) => value - runs.off.samplesMs[index]);
+    const pair = { block, order, ...runs, deltasMs };
+    pairs.push(pair);
+    console.log("D03_DEBUG_PAIRED " + JSON.stringify(pair));
+  }
+  const deltas = pairs.flatMap(pair => pair.deltasMs).sort((a, b) => a - b);
+  assert.equal(deltas.length, 30);
+  console.log("D03_DEBUG_SUMMARY " + JSON.stringify({
+    samples: deltas.length, medianDeltaMs: (deltas[14] + deltas[15]) / 2,
+    p95DeltaMs: deltas[Math.ceil(deltas.length * 0.95) - 1], maxDeltaMs: deltas.at(-1),
+  }));
+}
