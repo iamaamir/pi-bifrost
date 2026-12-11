@@ -70,10 +70,15 @@ if (out) {
       let tick = now();
       const timer = setInterval(() => { const t = now(); if (t - tick > 150) log("parent-loop-gap", { elapsedMs: t - tick }); tick = t; }, 50);
       timer.unref();
-      child.once("close", () => clearInterval(timer));
+      let deadlineTimer;
+      child.once("close", () => { clearInterval(timer); clearTimeout(deadlineTimer); });
       const end = child.stdin.end;
       child.stdin.end = function() {
         log("parent-eof");
+        deadlineTimer ??= setTimeout(() => log("original-deadline", {
+          exitCode: child.exitCode, signalCode: child.signalCode,
+        }), 2_000);
+        deadlineTimer.unref();
         return end.apply(this, arguments);
       };
       const kill = child.kill;
