@@ -92,7 +92,7 @@ import { createCommandRouter, getBifrostCommandCompletions, reloadBifrostConfig,
 import { configAgentConfigDigest, createBifrostConfigTool, resolveProviderAuth, summarizeEconomicConfig } from "./config-agent.ts";
 import { reportText } from "./config-agent-report.ts";
 import { renderConfigAgentResult } from "./config-agent-renderer.ts";
-import { setupDebug, debug, debugMeasure, isDebugEnabled, flushDebug } from "./debug.ts";
+import { setupDebug, debug, debugMeasure, isDebugEnabled, withDebugRequest, flushDebug } from "./debug.ts";
 import { parseInlineOverride } from "./inline-override.ts";
 import { BIFROST_AUTO_ID, BIFROST_AUTO_PROVIDER, isBifrostAuto, isVirtualModel } from "./virtual-model.ts";
 import { createDispatchOwnership, RuntimeReliabilityTracker, allowancePauseNotice, ProviderAdmissionBlocked, providerAdmissionNotice, providerBlockState } from "./runtime-reliability.ts";
@@ -1110,7 +1110,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       state.classifierRuntimeStateIssue,
     ),
     setClassifierSessionOverride: (manager, enabled) => {
-      conversationContext.invalidate(manager);
+      conversationContext.invalidate(manager, "classifier_override");
       classifierSessionFor(manager).override = enabled;
       invalidatePipeline(manager);
     },
@@ -1330,7 +1330,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   };
 
   state.onManualControl = (session, action) => {
-    conversationContext.invalidate(session);
+    conversationContext.invalidate(session, "manual_control");
     retireAllowanceBinding();
     dimoutObservations.hideAll();
     cancelAutoBootstrap(session);
@@ -1912,6 +1912,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     classifierEnabled: (ctx) => classifierEnablementFor(ctx).enabled,
     classifierGeneration: (manager) => classifierSessionFor(manager).generation,
     lastProof: (manager) => autoRouteProofsBySession.get(manager)?.at(-1),
+    trace: (manager, turn, event, reason, requestId) => debugLifecycle("classifier-context", event, manager, turn, { reason, request_correlation_id: requestId ?? null }),
   });
 
   function debugRequestTurn(ctx: ExtensionContext, request: ModelRouteRequest): object | undefined {
@@ -3667,7 +3668,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             throw new Error("Bifrost: virtual auto was disabled or pinned during routing; select a physical model");
           }
           const classificationConfig = state.config;
-          const cacheEligible = classifierCacheEnabled(classificationConfig, effectiveBackendOf(classificationConfig, detectionEngine).backend, conversationContext.eligibleForDecision(ctx, request));
+          const contextualDecision = conversationContext.eligibleForDecision(ctx, request);
+          const cacheEligible = classifierCacheEnabled(classificationConfig, effectiveBackendOf(classificationConfig, detectionEngine).backend, contextualDecision);
+          debugLifecycle("classifier-context", "cache_policy", ctx.sessionManager, correlationTurn, {
+            request_correlation_id: requestCorrelationId ?? null, eligible: cacheEligible, reason: contextualDecision ? "contextual_decision" : "prompt_only_policy",
+          });
           const classificationGeneration = state.configGeneration ?? 0;
           const classifierSession = classifierSessionFor(ctx.sessionManager);
           const classifierGeneration = classifierSession.generation;
@@ -3681,7 +3686,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
               ? { kind: "classified", tier: recoveryRuleTier, source: "regex" }
               : forcedTier
             ? { kind: "classified", tier: forcedTier, source: "inline" }
-            : await classifyForSession(ctx, prompt, signal, { cacheEligible, directContext: (contextualRoute = conversationContext.forRoute(ctx, request, autoBoundary)) });
+            : await withDebugRequest(requestCorrelationId, () => classifyForSession(ctx, prompt, signal, { cacheEligible, directContext: (contextualRoute = conversationContext.forRoute(ctx, request, autoBoundary, requestCorrelationId)) }));
           assertClassifierCurrent();
           if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
             terminalRouteCategory = "classifier_state_changed";
@@ -4099,7 +4104,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_start", async (_event, ctx) => {
-    conversationContext.invalidate(ctx.sessionManager);
+    conversationContext.invalidate(ctx.sessionManager, "session_start");
     v2Receipts.advanceBranch(ctx.sessionManager);
     // Native RPC can bind the same replacement twice; do not cancel its startup read.
     const activateAllowance = allowanceSession !== ctx.sessionManager;
@@ -4147,7 +4152,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_before_tree", async (_event, ctx) => {
-    conversationContext.invalidate(ctx.sessionManager);
+    conversationContext.invalidate(ctx.sessionManager, "branch_changed");
     v2Receipts.advanceBranch(ctx.sessionManager);
     retireAllowanceBinding();
     dimoutObservations.reset(ctx.sessionManager);
@@ -4163,7 +4168,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    conversationContext.invalidate(ctx.sessionManager);
+    conversationContext.invalidate(ctx.sessionManager, "session_shutdown");
     allowanceSession = undefined;
     retireAllowanceBinding();
     dimoutObservations.reset(ctx.sessionManager);
@@ -4540,7 +4545,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       debug("bifrost", "model_select.restore", { model: modelKey(event.model) });
       return;
     }
-    conversationContext.invalidate(ctx.sessionManager);
+    conversationContext.invalidate(ctx.sessionManager, "model_selection");
     retireAllowanceBinding();
     dimoutObservations.hideAll();
     // Selecting the virtual profile is an explicit request for per-prompt routing.

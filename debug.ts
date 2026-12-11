@@ -9,6 +9,7 @@ import { mkdirSync, appendFileSync } from "node:fs";
 import { appendFile, rename, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { performance } from "node:perf_hooks";
+import { AsyncLocalStorage } from "node:async_hooks";
 
 export interface DebugConfig {
   enabled?: boolean;
@@ -169,6 +170,18 @@ export function setupDebug(cfg: DebugConfig, cwd: string) {
 
 // ── Public API ────────────────────────────────────────────────────
 
+const requestCorrelation = new AsyncLocalStorage<string>();
+
+/** Propagate only an opaque host-generated request ID across classification awaits. */
+export function withDebugRequest<T>(id: string | undefined, run: () => T): T {
+  return id && debugEnabled ? requestCorrelation.run(id, run) : run();
+}
+
+function requestDebugFields(): Record<string, string> {
+  const id = requestCorrelation.getStore();
+  return id ? { request_correlation_id: id } : {};
+}
+
 /** Log a discrete event. Async — queued and flushed via setImmediate. */
 export function debug(
   module: string,
@@ -177,7 +190,7 @@ export function debug(
 ) {
   if (!debugEnabled) return;
   try {
-    buffer.push(JSON.stringify({ ts: new Date().toISOString(), module, event, entryType: "event", ...runCorrelation, ...meta }));
+    buffer.push(JSON.stringify({ ts: new Date().toISOString(), module, event, entryType: "event", ...runCorrelation, ...requestDebugFields(), ...meta }));
   } catch {
     buffer.push(JSON.stringify({ ts: new Date().toISOString(), module, event, entryType: "event", ...runCorrelation, _meta_error: "unserializable" }));
   }
@@ -200,6 +213,7 @@ export function debugMeasure(module: string, event: string) {
         event,
         entryType: "measure",
         ...runCorrelation,
+        ...requestDebugFields(),
         duration_ms: +(performance.now() - startedAt).toFixed(3),
         ...meta,
       };

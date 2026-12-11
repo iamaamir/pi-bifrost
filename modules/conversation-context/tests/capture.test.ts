@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { captureClassifierHistory, type ContextMessage } from "../capture.ts";
+import { captureClassifierHistory, inspectClassifierHistory, type ContextMessage } from "../capture.ts";
 
 const message = (role: string, content: unknown): ContextMessage => ({ role, content });
 const user = message("user", "prior user");
@@ -66,4 +66,22 @@ it("rejects a host projection which omits or replaces the prior user or assistan
   assert.equal(captureClassifierHistory([user, current], current, settled), undefined);
   assert.equal(captureClassifierHistory([{ ...user, content: "edited" }, assistant, current], current, settled), undefined);
   assert.equal(captureClassifierHistory([user, { ...assistant, content: "edited" }, current], current, settled), undefined);
+});
+
+it("reports bounded omission reasons without returning content", () => {
+  assert.deepEqual(inspectClassifierHistory([user, assistant, { ...current }], current, settled), { reason: "current_mismatch" });
+  assert.deepEqual(inspectClassifierHistory([user, { ...assistant }, current], current, settled), { reason: "assistant_mismatch" });
+  assert.deepEqual(inspectClassifierHistory([{ ...user }, assistant, current], current, settled), { reason: "user_mismatch" });
+  assert.deepEqual(inspectClassifierHistory([user, message("system", "private"), assistant, current], current, settled), { reason: "projection_boundary" });
+  const tail = Array.from({ length: 30 }, () => message("toolResult", []));
+  assert.deepEqual(inspectClassifierHistory([user, ...tail, assistant, current], current, settled), { reason: "tail_limit" });
+  for (const [content, reason] of [
+    [Array.from({ length: 32 }, () => ({ type: "text", text: "x" })), "block_limit"],
+    ["a".repeat(16_001), "text_unavailable_or_limit"],
+    ["界".repeat(2_000), "serialized_limit"],
+  ] as const) {
+    const prior = message("user", content);
+    assert.deepEqual(inspectClassifierHistory([prior, assistant, current], current, { user: prior, assistant }), { reason });
+  }
+  assert.deepEqual(inspectClassifierHistory([user, assistant, current], current, settled), { history: { user: "prior user", assistant: "prior answer" } });
 });

@@ -63,12 +63,33 @@ function configFixture(cachePath, debugPath) {
 async function checkTrace(debugPath, requests) {
   await flushDebug();
   const raw = readFileSync(debugPath, "utf8");
-  const records = raw.trim().split("\n").map(line => JSON.parse(line)).filter(record => record.module === "typesafe" && record.event === "request");
+  const events = raw.trim().split("\n").map(line => JSON.parse(line));
+  const records = events.filter(record => record.module === "typesafe" && record.event === "request");
   assert.deepEqual(records.map(({ endpoint, history }) => ({ endpoint, history })), requests.map(state => ({
     endpoint, history: typeof state === "string" ? "prompt-only" : "included",
   })), "actual-send trace must match the intercepted request shape");
-  assert.doesNotMatch(raw, /synthetic-history-canary-549/);
-  return records.map(({ endpoint, history }) => ({ endpoint, history }));
+  assert.doesNotMatch(raw, /synthetic-history-canary-549|fixture-only|inspect zebra cache decoy|repair sapphire parser fallback/);
+  const contexts = events.filter(record => record.module === "classifier-context");
+  assert.ok(contexts.some(record => record.event === "history_omitted" && record.reason === "witness_missing"), "missing witness reason must be visible");
+  assert.ok(contexts.some(record => record.event === "history_captured" && record.reason === "bounded_exchange"));
+  assert.ok(contexts.some(record => record.event === "witness_created"));
+  assert.ok(contexts.some(record => record.event === "witness_settled"));
+  assert.ok(contexts.some(record => record.event === "witness_invalidated" && record.reason === "classifier_override"));
+  assert.ok(contexts.some(record => record.event === "permission_revoked" && record.reason === "activation_rejected"));
+  for (const [index, send] of records.entries()) {
+    const id = send.request_correlation_id;
+    assert.equal(typeof id, "string", "TypeSafe trace must share routing request correlation");
+    const joined = events.filter(record => record.request_correlation_id === id);
+    assert.ok(joined.some(record => record.module === "virtual" && record.event === "request"));
+    assert.ok(joined.some(record => record.module === "classifier-context" && record.event === "cache_policy"));
+    assert.ok(joined.some(record => record.module === "pipeline" && record.event === "direct.attempt"));
+    const cancelled = requests[index]?.prompt === revokePrompt;
+    assert.equal(joined.some(record => record.module === "virtual" && record.event === "dispatch"), !cancelled, "correlated dispatch must match request settlement");
+    if (send.history === "included") assert.ok(joined.some(record => record.module === "classifier-context" && record.event === "history_captured"));
+  }
+  return { sends: records.map(({ endpoint, history, request_correlation_id }) => ({ endpoint, history, request_correlation_id })),
+    contextEvents: contexts.map(({ event, reason, request_correlation_id, turn_correlation_id }) => ({ event, reason, request_correlation_id, turn_correlation_id })),
+    correlated: records.length };
 }
 
 async function checkCache(session, requests, dispatches, cachePath, seed) {
@@ -245,8 +266,8 @@ it("qualifies disclosure notices, cache scope and rejected activation", async ()
     assert.equal(dispatches.at(-1), "fast", "physical cache hit must dispatch its tier");
     assert.ok(fallbackInputs.every(input => !input.includes(canary)), "other recipient must never receive prior history");
     const trace = await checkTrace(debugPath, requests);
-    assert.ok(trace.some(record => record.history === "included"));
-    assert.ok(trace.some(record => record.history === "prompt-only"));
+    assert.ok(trace.sends.some(record => record.history === "included"));
+    assert.ok(trace.sends.some(record => record.history === "prompt-only"));
     assert.equal(readFileSync(violations, "utf8"), "");
     console.log("D03 correction receipt " + JSON.stringify({ requests, dispatches, output, trace, fallbackInputs: fallbackInputs.length }));
   } finally {
