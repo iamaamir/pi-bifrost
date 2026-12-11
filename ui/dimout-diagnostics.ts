@@ -22,7 +22,7 @@ const REASON_TEXT: Readonly<Record<string, string>> = {
 };
 
 export function dimoutReasonText(reason: string): string {
-  return Object.hasOwn(REASON_TEXT, reason) ? REASON_TEXT[reason]! : "Check allowance evidence in inspect.";
+  return Object.hasOwn(REASON_TEXT, reason) ? REASON_TEXT[reason] : "Check allowance evidence in inspect.";
 }
 
 export function escapeDimoutId(value: string, max = 256): string {

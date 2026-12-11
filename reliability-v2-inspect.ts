@@ -37,8 +37,8 @@ export function reliabilityV2SectionEvidence(inspect: ReliabilityV2InspectEviden
 /** Legacy full inspection only. The bounded tool uses the exact-scope projection. */
 export function inspectReliabilityV2Facts(snapshot: Readonly<ReliabilityV2State>, observationsEnabled: boolean, cooldownOnAllowanceExhausted: boolean): ReliabilityV2InspectEvidence {
   const scopes = Object.entries(snapshot.scopes).flatMap(([scopeKey, scope]) => {
-    const match = /^model:(\d+):(.+)$/.exec(scopeKey);
-    const model = match && Number(match[1]) === match[2]!.length ? match[2] : undefined;
+    const [, length, candidate] = /^model:(\d+):(.+)$/.exec(scopeKey) ?? [];
+    const model = Number(length) === candidate?.length ? candidate : undefined;
     return model ? [inspectV2ModelScope(model, scope)] : [];
   });
   const observations = Object.values(snapshot.settledOutcomes).flatMap(({ observation }) => observation ? [{

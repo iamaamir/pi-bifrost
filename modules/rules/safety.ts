@@ -129,7 +129,7 @@ function patternHasSuperlinearShape(pattern: string): boolean {
       || frame.branches.some((other, j) => j !== k && other.startsWith(branch)),
   );
   for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern[i]!;
+    const ch = pattern.charAt(i);
     if (escape) { escape = false; continue; }
     if (ch === "\\") { escape = true; continue; }
     if (inClass) { if (ch === "]") inClass = false; continue; }
@@ -147,27 +147,27 @@ function patternHasSuperlinearShape(pattern: string): boolean {
       i = bodyStart - 1;
       continue;
     }
-    if (ch === "|" && frames.length > 0) {
-      const frame = frames[frames.length - 1]!;
+    const frame = frames.at(-1);
+    if (ch === "|" && frame) {
       frame.branches.push(pattern.slice(frame.branchStart, i));
       frame.branchStart = i + 1;
       continue;
     }
-    if (ch === ")" && frames.length > 0) {
-      const frame = frames[frames.length - 1]!;
+    if (ch === ")" && frame) {
       frame.branches.push(pattern.slice(frame.branchStart, i));
       if (classifyQuantifier(pattern, i + 1) === "unbounded"
         && (frame.bodyVarQuant || (frame.branches.length > 1 && overlaps(frame)))) {
         return true;
       }
       frames.pop();
-      if (frames.length > 0) frames[frames.length - 1]!.bodyVarQuant ||= frame.bodyVarQuant;
+      const parent = frames.at(-1);
+      if (parent) parent.bodyVarQuant ||= frame.bodyVarQuant;
       continue;
     }
     if (ch === "*" || ch === "+" || ch === "?" || ch === "{") {
       const kind = classifyQuantifier(pattern, i);
       if (kind === "bounded" || kind === "unbounded") {
-        if (frames.length > 0) frames[frames.length - 1]!.bodyVarQuant = true;
+        if (frame) frame.bodyVarQuant = true;
       }
       if (ch === "{") {
         const close = pattern.indexOf("}", i + 1);
