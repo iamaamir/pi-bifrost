@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 80b986bb8108d3af373630f39b31096e04494b72
+          ref: ecfe4d820cc335e5479d524778033801f2514d71
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -25,7 +25,7 @@ jobs:
           set -euo pipefail
           evidence="$RUNNER_TEMP/d03-trace"
           mkdir -p "$evidence"
-          test "$(git rev-parse HEAD)" = '80b986bb8108d3af373630f39b31096e04494b72'
+          test "$(git rev-parse HEAD)" = 'ecfe4d820cc335e5479d524778033801f2514d71'
           test -z "$(git status --porcelain)"
           {
             git rev-parse HEAD HEAD^{tree}
@@ -37,6 +37,7 @@ jobs:
           } > "$evidence/revision.txt"
           node --test --experimental-strip-types --test-reporter=spec modules/conversation-context/tests/capture.test.ts tests/debug.test.ts tests/debug-contract.test.mjs 2>&1 | tee "$evidence/unit.log"
           node --test --experimental-strip-types --test-reporter=spec --test-name-pattern='qualifies the complete native contextual user journey' tests/integration/native-classifier.test.mjs 2>&1 | tee "$evidence/native.log"
+          node --test --experimental-strip-types --test-reporter=spec --test-name-pattern='keeps the debug trace inside an explicit key allowlist and free of canaries' tests/integration/command-privacy-acceptance.test.mjs 2>&1 | tee "$evidence/privacy.log"
           test -z "$(git status --porcelain)"
       - name: Measure affected capture and native overhead
         if: always()
@@ -56,6 +57,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: d03-observability-80b986bb8108d3af373630f39b31096e04494b72
+          name: d03-observability-ecfe4d820cc335e5479d524778033801f2514d71
           path: ${{ runner.temp }}/d03-trace/
           if-no-files-found: error
