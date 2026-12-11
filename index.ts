@@ -1224,11 +1224,20 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     } catch { allowanceDiagnostic("allowance.acquisition_unavailable", result.provider); }
   }
   function startAllowanceAcquisition(ctx: ExtensionContext, force = false): void {
-    const blockReason = process.env.PI_SUBAGENT_CHILD === "1" ? "child_agent"
-      : !state.enabled || state.config.enabled === false ? "routing_disabled"
-        : state.pinned ? "pinned" : !state.dimoutPolicy?.enabled ? "dimout_disabled" : undefined;
-    if (blockReason) {
-      debug("allowance", "acquisition_skipped", { reason: blockReason, force });
+    if (process.env.PI_SUBAGENT_CHILD === "1") {
+      debug("allowance", "acquisition_skipped", { reason: "child_agent", force });
+      return;
+    }
+    if (!state.enabled || state.config.enabled === false) {
+      debug("allowance", "acquisition_skipped", { reason: "routing_disabled", force });
+      return;
+    }
+    if (state.pinned) {
+      debug("allowance", "acquisition_skipped", { reason: "pinned", force });
+      return;
+    }
+    if (!state.dimoutPolicy?.enabled) {
+      debug("allowance", "acquisition_skipped", { reason: "dimout_disabled", force });
       return;
     }
     debug("allowance", "acquisition_check", { force, generation: state.configGeneration ?? 0 });

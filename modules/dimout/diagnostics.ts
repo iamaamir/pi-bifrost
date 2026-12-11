@@ -89,7 +89,8 @@ export function dimoutEvidence(dimout: DimoutPolicy, policy: ReservePolicy, snap
       threshold: rule.remainingRatioAtOrBelow, validUntil: window.validUntil,
       ...(window.resetsAt === undefined ? {} : { resetsAt: window.resetsAt }) },
   }));
-  if (fact.windowFacts.length > MAX_DIAGNOSTIC_WINDOWS) windows.push({ source: "economics_windows", status: "truncated",
-    reason: "window_limit", facts: { omitted: fact.windowFacts.length - MAX_DIAGNOSTIC_WINDOWS } });
-  return [summary, ...windows];
+  const omitted = fact.windowFacts.length - windows.length;
+  if (omitted === 0) return [summary, ...windows];
+  return [summary, ...windows, { source: "economics_windows", status: "truncated",
+    reason: "window_limit", facts: { omitted } }];
 }
