@@ -14,6 +14,9 @@ export interface ClassifierHistory {
   readonly assistant: string;
 }
 
+export type HistoryOmission = "current_mismatch" | "assistant_mismatch" | "user_mismatch" | "projection_boundary" | "tail_limit" | "block_limit" | "text_unavailable_or_limit" | "serialized_limit";
+export type HistoryCapture = { readonly history: ClassifierHistory } | { readonly reason: HistoryOmission };
+
 /** Exact identities supplied by the host lifecycle owner, never copied text. */
 export interface SettledClassifierExchange {
   readonly user: object;
@@ -31,13 +34,23 @@ export function captureClassifierHistory(
   current: object,
   settled: SettledClassifierExchange,
 ): ClassifierHistory | undefined {
+  const result = inspectClassifierHistory(messages, current, settled);
+  return "history" in result ? result.history : undefined;
+}
+
+/** Same bounded capture, with a content-free omission reason for the host. */
+export function inspectClassifierHistory(
+  messages: readonly ContextMessage[],
+  current: object,
+  settled: SettledClassifierExchange,
+): HistoryCapture {
   const end = messages.length - 1;
   const latest = messages[end];
   const assistant = messages[end - 1];
-  if (latest !== current || latest?.role !== "user") return undefined;
-  if (assistant?.role !== "assistant" || assistant !== settled.assistant) return undefined;
+  if (latest !== current || latest?.role !== "user") return { reason: "current_mismatch" };
+  if (assistant?.role !== "assistant" || assistant !== settled.assistant) return { reason: "assistant_mismatch" };
   const user = findWitnessedUser(messages, end, settled.user);
-  return user ? buildHistory(user.content, assistant.content) : undefined;
+  return typeof user === "string" ? { reason: user } : buildHistory(user.content, assistant.content);
 }
 
 function blockCount(content: unknown): number {
@@ -45,17 +58,17 @@ function blockCount(content: unknown): number {
   return Array.isArray(content) ? content.length : MAX_BLOCKS + 1;
 }
 
-function findWitnessedUser(messages: readonly ContextMessage[], end: number, expected: object): ContextMessage | undefined {
+function findWitnessedUser(messages: readonly ContextMessage[], end: number, expected: object): ContextMessage | HistoryOmission {
   let blocks = 0;
   const start = Math.max(0, messages.length - MAX_MESSAGES);
   for (let index = end - 1; index >= start; index--) {
     const message = messages[index]!;
     blocks += blockCount(message.content);
-    if (blocks > MAX_BLOCKS) return undefined;
-    if (message.role === "user") return message === expected ? message : undefined;
-    if (!isIntermediate(message.role)) return undefined;
+    if (blocks > MAX_BLOCKS) return "block_limit";
+    if (message.role === "user") return message === expected ? message : "user_mismatch";
+    if (!isIntermediate(message.role)) return "projection_boundary";
   }
-  return undefined;
+  return "tail_limit";
 }
 
 function isIntermediate(role: ContextMessage["role"]): boolean {
@@ -80,13 +93,13 @@ function isTextBlock(block: unknown): block is { type: "text"; text: string } {
     && "text" in block && typeof block.text === "string";
 }
 
-function buildHistory(userContent: unknown, assistantContent: unknown): ClassifierHistory | undefined {
+function buildHistory(userContent: unknown, assistantContent: unknown): HistoryCapture {
   const user = ordinaryText(userContent, false, MAX_SOURCE_UNITS);
-  if (!user) return undefined;
+  if (!user) return { reason: "text_unavailable_or_limit" };
   const assistant = ordinaryText(assistantContent, true, MAX_SOURCE_UNITS - user.length);
-  if (!assistant) return undefined;
+  if (!assistant) return { reason: "text_unavailable_or_limit" };
   const history = { user: redactHistory(user), assistant: redactHistory(assistant) };
-  return Buffer.byteLength(JSON.stringify(history), "utf8") <= MAX_HISTORY_BYTES ? history : undefined;
+  return Buffer.byteLength(JSON.stringify(history), "utf8") <= MAX_HISTORY_BYTES ? { history } : { reason: "serialized_limit" };
 }
 
 /** Best-effort removal of fenced code and recognizable credential assignments. */

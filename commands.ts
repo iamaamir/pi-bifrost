@@ -2998,6 +2998,7 @@ function revokeClassifierContext(state: BifrostState, ctx: ExtensionContext, rel
   if (state.config.classifier?.context?.enabled !== true) return;
   state.config = { ...state.config, classifier: { ...state.config.classifier, context: { enabled: false } } };
   state.invalidatePipeline();
+  debug("classifier-context", "permission_revoked", { reason: "activation_rejected" });
   reloadLog(ctx, "Classifier history disabled. Repair the configuration and run /bifrost reload.", "warning");
 }
 

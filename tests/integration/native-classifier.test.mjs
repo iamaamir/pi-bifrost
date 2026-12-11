@@ -275,7 +275,7 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     // Restore the old reliability-v2-only lifecycle behavior, not a synthetic
     // invalidation flag. Both effects of the native branch boundary are removed.
     const staleBranch = originalIndex.replace(
-      '    conversationContext.invalidate(ctx.sessionManager);\n    v2Receipts.advanceBranch(ctx.sessionManager);\n    retireAllowanceBinding();',
+      '    conversationContext.invalidate(ctx.sessionManager, "branch_changed");\n    v2Receipts.advanceBranch(ctx.sessionManager);\n    retireAllowanceBinding();',
       '    retireAllowanceBinding();',
     );
     assert.notEqual(staleBranch, originalIndex, "fault must remove the native branch invalidation boundary");
@@ -376,6 +376,8 @@ it("qualifies the complete native contextual user journey and discriminating fau
     await fault(source, "index.ts", "saveClassifierDecision(prompt, classification, cacheEligible)", "saveClassifierDecision(prompt, classification, true)", /Auto with missing witness must bypass cache write/, correction);
     await fault(source, "commands.ts", "    revokeClassifierContext(state, ctx, reloadLog);", "", /rejected activation must report revoked history/, correction);
     await fault(source, "typesafe-classifier.ts", 'history: historyIncluded ? "included" : "prompt-only"', 'history: "prompt-only"', /actual-send trace must match the intercepted request shape/, correction);
+    await fault(source, "debug.ts", "...requestDebugFields(), ...meta", "...meta", /TypeSafe trace must share routing request correlation/, correction);
+    await fault(source, "modules/pi/classifier-context.ts", '"witness_missing"', '"unknown"', /missing witness reason must be visible/, correction);
     await green(source, correction, /D03 correction receipt /);
   } finally {
     if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });

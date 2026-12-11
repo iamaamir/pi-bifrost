@@ -3,7 +3,7 @@ import type { BifrostState } from "./state.ts";
 import { classifierContextEnabled } from "../../classifier-semantics.ts";
 import { isBifrostAuto } from "../../virtual-model.ts";
 import type { TypeSafeContext } from "../../typesafe-classifier.ts";
-import { captureClassifierHistory } from "../conversation-context/capture.ts";
+import { inspectClassifierHistory } from "../conversation-context/capture.ts";
 
 type Manager = ExtensionContext["sessionManager"];
 type Epochs = { readonly branchEpoch: number; readonly manualGeneration: number };
@@ -18,6 +18,7 @@ interface Dependencies {
   readonly classifierEnabled: (ctx: ExtensionContext) => boolean;
   readonly classifierGeneration: (manager: Manager) => number;
   readonly lastProof: (manager: Manager) => PriorProof | undefined;
+  readonly trace: (manager: object, turn: object | undefined, event: string, reason: string, requestId?: string) => void;
 }
 
 function entryMatches(ctx: ExtensionContext, id: string, message: object): boolean {
@@ -40,8 +41,10 @@ function completed(event: AgentBeforeSettleEvent, ctx: ExtensionContext): boolea
 export function createPiClassifierContext(deps: Dependencies) {
   const witnesses = new WeakMap<object, Witness>();
 
-  function invalidate(manager: object): void {
+  function invalidate(manager: object, reason: string): void {
+    const witness = witnesses.get(manager);
     witnesses.delete(manager);
+    if (witness) deps.trace(manager, witness.proof.userMessage.deref(), "witness_invalidated", reason);
   }
 
   function enabled(ctx: ExtensionContext): boolean {
@@ -57,7 +60,7 @@ export function createPiClassifierContext(deps: Dependencies) {
   }
 
   function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
-    invalidate(ctx.sessionManager);
+    invalidate(ctx.sessionManager, "next_settlement");
     if (!enabled(ctx) || !completed(event, ctx)) return;
     const proof = deps.lastProof(ctx.sessionManager);
     const assistant = event.context.llmMessages.at(-1);
@@ -66,16 +69,18 @@ export function createPiClassifierContext(deps: Dependencies) {
     if (!authority(ctx, proof) || !proof.userMessage.deref() || !entryMatches(ctx, leaf, assistant)) return;
     witnesses.set(ctx.sessionManager, { proof, assistant: new WeakRef(assistant), leaf, settled: false,
       classifierGeneration: deps.classifierGeneration(ctx.sessionManager) });
+    deps.trace(ctx.sessionManager, proof.userMessage.deref(), "witness_created", "completion_observed");
   }
 
   function settle(ctx: ExtensionContext, aborted: boolean): void {
     const witness = witnesses.get(ctx.sessionManager);
     if (!witness) return;
     if (aborted || ctx.sessionManager.getLeafId() !== witness.leaf || !authority(ctx, witness.proof)) {
-      invalidate(ctx.sessionManager);
+      invalidate(ctx.sessionManager, aborted ? "settlement_aborted" : "settlement_changed");
       return;
     }
     witness.settled = true;
+    deps.trace(ctx.sessionManager, witness.proof.userMessage.deref(), "witness_settled", "completion_confirmed");
   }
 
   function eligibleWitness(ctx: ExtensionContext, witness: Witness | undefined): witness is Witness {
@@ -87,17 +92,22 @@ export function createPiClassifierContext(deps: Dependencies) {
     return request.reason === "user" && enabled(ctx);
   }
 
-  function forRoute(ctx: ExtensionContext, request: ModelRouteRequest, boundary?: Boundary): TypeSafeContext | undefined {
-    if (!boundary || !eligibleForDecision(ctx, request)) return undefined;
+  function forRoute(ctx: ExtensionContext, request: ModelRouteRequest, boundary?: Boundary, requestId?: string): TypeSafeContext | undefined {
+    const omit = (reason: string): undefined => {
+      deps.trace(ctx.sessionManager, boundary?.message, "history_omitted", reason, requestId);
+      return undefined;
+    };
+    if (!eligibleForDecision(ctx, request)) return omit("scope_inactive");
+    if (!boundary) return omit("boundary_unproved");
     const witness = witnesses.get(ctx.sessionManager);
-    if (!eligibleWitness(ctx, witness)) return undefined;
+    if (!eligibleWitness(ctx, witness)) return omit(witness ? "witness_stale_or_unsettled" : "witness_missing");
     const user = witness.proof.userMessage.deref();
     const assistant = witness.assistant.deref();
-    if (!user || !assistant) return undefined;
-    return routeContext(ctx, request, boundary, witness, { user, assistant });
+    if (!user || !assistant) return omit("witness_collected");
+    return routeContext(ctx, request, boundary, witness, { user, assistant }, requestId);
   }
 
-  function routeContext(ctx: ExtensionContext, request: ModelRouteRequest, boundary: Boundary, witness: Witness, exchange: { user: object; assistant: object }): TypeSafeContext | undefined {
+  function routeContext(ctx: ExtensionContext, request: ModelRouteRequest, boundary: Boundary, witness: Witness, exchange: { user: object; assistant: object }, requestId?: string): TypeSafeContext | undefined {
     const config = deps.getState().config;
     const controller = new AbortController();
     const current = () => deps.getState().config === config && authority(ctx, boundary)
@@ -106,12 +116,23 @@ export function createPiClassifierContext(deps: Dependencies) {
       && ctx.sessionManager.getLeafId() === boundary.entryId && entryMatches(ctx, boundary.entryId, boundary.message)
       && !request.signal?.aborted && !ctx.signal?.aborted;
     const isCurrent = () => {
-      if (!current()) controller.abort(new Error("Classifier context authority changed"));
+      if (!current() && !controller.signal.aborted) {
+        controller.abort(new Error("Classifier context authority changed"));
+        deps.trace(ctx.sessionManager, boundary.message, "authority_revoked", "authority_changed", requestId);
+      }
       return !controller.signal.aborted;
     };
     if (!isCurrent()) return undefined;
-    return { signal: controller.signal, isCurrent, capture: () =>
-      captureClassifierHistory(request.messages, boundary.message, exchange) };
+    const capture = () => {
+      const result = inspectClassifierHistory(request.messages, boundary.message, exchange);
+      if ("history" in result) {
+        deps.trace(ctx.sessionManager, boundary.message, "history_captured", "bounded_exchange", requestId);
+        return result.history;
+      }
+      deps.trace(ctx.sessionManager, boundary.message, "history_omitted", result.reason, requestId);
+      return undefined;
+    };
+    return { signal: controller.signal, isCurrent, capture };
   }
 
   return { invalidate, remember, settle, forRoute, eligibleForDecision };
