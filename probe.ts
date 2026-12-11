@@ -204,9 +204,9 @@ function failureDetails(result: ProbeResult): { reason: string; httpStatus?: num
   }
   if (/\b429\b|rate[ -]?limit/.test(error)) return { reason: "rate_limited", ...(httpStatus ? { httpStatus } : {}) };
   if (/\b402\b|quota|credit|billing|usage limit/.test(error)) return { reason: "allowance_exhausted", ...(httpStatus ? { httpStatus } : {}) };
-  const unsupported = /(?:unsupported|unknown|unrecognized|not supported)[^\n]{0,100}?\b(temperature|max_tokens|max_output_tokens|max_completion_tokens|reasoning|service_tier)\b/i.exec(result.error ?? "");
-  if (unsupported && SAFE_PARAMETER_NAMES.has(unsupported[1]!.toLowerCase())) {
-    return { reason: "unsupported_parameter", parameter: unsupported[1]!.toLowerCase(), ...(httpStatus ? { httpStatus } : {}) };
+  const unsupported = /(?:unsupported|unknown|unrecognized|not supported)[^\n]{0,100}?\b(temperature|max_tokens|max_output_tokens|max_completion_tokens|reasoning|service_tier)\b/i.exec(result.error ?? "")?.[1]?.toLowerCase();
+  if (unsupported && SAFE_PARAMETER_NAMES.has(unsupported)) {
+    return { reason: "unsupported_parameter", parameter: unsupported, ...(httpStatus ? { httpStatus } : {}) };
   }
   return { reason: httpStatus ? "http_error" : "provider_error", ...(httpStatus ? { httpStatus } : {}) };
 }

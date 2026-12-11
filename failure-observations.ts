@@ -151,10 +151,11 @@ export function isNormalizedFailureObservation(
   let scopeKeys: PropertyKey[] = [];
   try {
     scopeKeys = scope ? Reflect.ownKeys(scope) : [];
-    if (scope && scopeKeys.some((key) => typeof key !== "string"
-      || (key !== "kind" && key !== "modelKey")
-      || !Object.getOwnPropertyDescriptor(scope, key)
-      || !("value" in Object.getOwnPropertyDescriptor(scope, key)!))) return false;
+    if (scope && scopeKeys.some((key) => {
+      const descriptor = Object.getOwnPropertyDescriptor(scope, key);
+      return typeof key !== "string" || (key !== "kind" && key !== "modelKey")
+        || !descriptor || !("value" in descriptor);
+    })) return false;
   } catch {
     return false;
   }

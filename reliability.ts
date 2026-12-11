@@ -195,7 +195,7 @@ export function recordModelFailure(
       : current.openUntil;
   const storedReason = boundAllowanceObservation && allowanceCooldownUntil !== undefined
     ? `${boundAllowanceObservation.category}:${boundAllowanceObservation.categoryEvidence}:model-only`
-    : preserveActiveAllowanceMarker ? current.lastFailureReason! : reason;
+    : preserveActiveAllowanceMarker ? current.lastFailureReason : reason;
 
   return {
     ...state,
