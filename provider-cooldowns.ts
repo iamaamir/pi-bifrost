@@ -90,8 +90,8 @@ export class ProviderCooldownStore {
     const state = this.store.readSnapshot();
     const providers = new Set<string>();
     for (const key of Object.keys(state.scopes)) {
-      const decoded = /^model:\d+:bifrost-provider-(?:usage|rate|trial)\/([A-Za-z0-9][A-Za-z0-9._:+@-]{0,200})$/.exec(key);
-      if (decoded) providers.add(decoded[1]!);
+      const decoded = /^model:\d+:bifrost-provider-(?:usage|rate|trial)\/([A-Za-z0-9][A-Za-z0-9._:+@-]{0,200})$/.exec(key)?.[1];
+      if (decoded) providers.add(decoded);
     }
     return [...providers].map((providerId) => {
       const usage = scope(state, providerScopeModelKey("usage", providerId));
@@ -134,7 +134,8 @@ export class ProviderCooldownStore {
   }
 
   async pauseRate(providerId: string, retryAt?: number, now = Date.now()): Promise<number> {
-    const delay = Number.isSafeInteger(retryAt) && retryAt! > now ? Math.min(retryAt! - now, MAX_RATE_PAUSE_MS) : 5_000;
+    const requested = retryAt ?? Number.NaN;
+    const delay = Number.isSafeInteger(requested) && requested > now ? Math.min(requested - now, MAX_RATE_PAUSE_MS) : 5_000;
     const acceptedRetryAt = now + delay;
     return this.pause(providerScopeModelKey("rate", providerId), now, acceptedRetryAt - now);
   }

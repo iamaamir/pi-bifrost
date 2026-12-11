@@ -71,10 +71,10 @@ function lookupIndex(entries: CacheEntry[]): LookupIndex {
   if (!index) {
     const byToken = new Map<string, number[]>();
     const byNormalized = new Map<string, number>();
-    for (let i = 0; i < entries.length; i++) {
-      const normalized = entries[i]!.normalized;
+    for (const [i, entry] of entries.entries()) {
+      const normalized = entry.normalized;
       if (!byNormalized.has(normalized)) byNormalized.set(normalized, i);
-      for (const token of entryTokenSet(entries[i]!)) {
+      for (const token of entryTokenSet(entry)) {
         const list = byToken.get(token);
         if (list) list.push(i);
         else byToken.set(token, [i]);

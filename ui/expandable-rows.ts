@@ -58,8 +58,9 @@ export class ExpandableRows {
       this.lastHeight = height;
       this.offset = Math.min(this.offset, Math.max(0, this.visible.length - height));
     }
+    let rowStart = 0;
     if (!this.wrappedLines.length) this.wrappedLines = this.visible.flatMap(({ row, depth }, index) => {
-      this.rowStarts[index] = index ? this.rowStarts[index - 1]! + this.wrappedLineCounts[index - 1]! : 0;
+      this.rowStarts[index] = rowStart;
       const marker = row.children?.length ? (this.expanded.has(row.id) ? "▾ " : "▸ ") : "  ";
       const indent = Math.min(depth, Math.floor(Math.max(0, width - 14) / 2));
       const prefix = `${"  ".repeat(indent)}${marker}`;
@@ -67,6 +68,7 @@ export class ExpandableRows {
       const available = Math.max(1, width - visibleWidth(prefix) - 2);
       const wrapped = wrapCells(text, available);
       this.wrappedLineCounts[index] = wrapped.length;
+      rowStart += wrapped.length;
       return wrapped.map((part, line) => {
         return { rowIndex: index, part: line, prefix: line === 0 ? prefix : "  ", text: part };
       });
