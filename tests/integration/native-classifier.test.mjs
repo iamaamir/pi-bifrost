@@ -378,7 +378,7 @@ it("qualifies the complete native contextual user journey and discriminating fau
     await fault(source, "typesafe-classifier.ts", 'history: historyIncluded ? "included" : "prompt-only"', 'history: "prompt-only"', /actual-send trace must match the intercepted request shape/, correction);
     await fault(source, "commands.ts", 'debug("command", "dispatch", { command: route.value });', 'debug("command", "dispatch", { command: sub });', /The input was expected to not match the regular expression/, correction);
     await fault(source, "debug.ts", "...requestDebugFields(), ...meta", "...meta", /TypeSafe trace must share routing request correlation/, correction);
-    await fault(source, "modules/pi/classifier-context.ts", '"witness_missing"', '"unknown"', /missing witness reason must be visible/, correction);
+    await fault(source, "modules/pi/classifier-context.ts", '"witness_missing"', '"unknown"', /undeclared context reason: history_omitted\/unknown/, correction);
     await green(source, correction, /D03 correction receipt /);
   } finally {
     if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
