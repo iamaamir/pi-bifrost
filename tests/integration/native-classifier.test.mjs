@@ -381,3 +381,64 @@ it("qualifies the complete native contextual user journey and discriminating fau
     if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+it("qualifies alternate native activation rejections and physical cache persistence", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "bifrost-native-activation-"));
+  const violations = join(scratch, "violations.log");
+  const fixture = "tests/fixtures/native-typesafe-activation-child.mjs";
+  const scenarios = ["policy", "classifier", "reconcile", "setup", "physical"];
+  let counter = 0;
+  let cleanupSafe = true;
+  async function runCase(source, scenario) {
+    writeFileSync(violations, "");
+    cleanupSafe = false;
+    const result = await runNode(["--test", "--experimental-strip-types", join(source, fixture)], {
+      cwd: root, env: {
+        PATH: process.env.PATH, HOME: join(scratch, "home"),
+        BIFROST_TEST_DENY_ALL: "1", BIFROST_TEST_NETWORK_VIOLATIONS: violations,
+        BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, `case-${counter++}`),
+        BIFROST_CONTEXT_ACTIVATION_CASE: scenario,
+        NODE_OPTIONS: `--require=${guard}`,
+      },
+    });
+    cleanupSafe = result.groupTerminated === true;
+    assert.equal(cleanupSafe, true, "activation child process group must settle");
+    return result;
+  }
+  async function green(source, scenario) {
+    const result = await runCase(source, scenario);
+    assert.equal(result.status, 0, scenario + ": " + result.stdout + result.stderr);
+    assert.match(result.stdout, /D03 activation receipt /);
+    assert.equal(readFileSync(violations, "utf8"), "");
+    console.log(result.stdout);
+  }
+  async function fault(source, scenario, file, from, to, intended) {
+    const path = join(source, file);
+    const original = readFileSync(path, "utf8");
+    const changed = original.replace(from, to);
+    assert.notEqual(changed, original, "fault must change exact target");
+    try {
+      writeFileSync(path, changed);
+      const result = await runCase(source, scenario);
+      assert.notEqual(result.status, 0, scenario + ": fault must fail");
+      assert.match(result.stdout + result.stderr, intended, scenario + ": discriminating fault");
+      console.log("D03 activation fault " + JSON.stringify({ scenario, file, intended: String(intended), status: result.status, output: result.stdout + result.stderr }));
+    } finally {
+      writeFileSync(path, original);
+    }
+  }
+  try {
+    for (const scenario of scenarios) await green(root, scenario);
+    const source = join(scratch, "fault-source");
+    cpSync(root, source, { recursive: true, filter: path => !path.includes("/.git") && !path.includes("/node_modules") && !path.includes("/coverage") });
+    symlinkSync(join(root, "node_modules"), join(source, "node_modules"));
+    await fault(source, "policy", "commands.ts", "if (!installed) revokeClassifierContext(state, ctx, reloadLog);", "", /policy: rejected activation must revoke history/);
+    for (const scenario of ["classifier", "reconcile", "setup"]) {
+      await fault(source, scenario, "commands.ts", "    revokeClassifierContext(state, ctx, reloadLog);", "", /rejected activation must revoke history/);
+    }
+    await fault(source, "physical", "index.ts", "if (cacheEligible) {", "if (false) {", /physical miss must persist classifier cache entry/);
+    for (const scenario of scenarios) await green(source, scenario);
+  } finally {
+    if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
+  }
+});
