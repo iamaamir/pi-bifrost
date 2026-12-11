@@ -202,7 +202,7 @@ test("publisher marks failed refresh history stale despite valid head and retain
 });
 
 test("producer failure survives unavailable artifact lookup but success remains unverified", async () => {
-  for (const [conclusion, label] of [["failure", "failed"], ["skipped", "skipped"], ["success", "unavailable or unverified"]]) {
+  for (const [conclusion, label] of [["failure", "failed"], ["skipped", "skipped"], ["cancelled", "cancelled"], ["success", "unavailable or unverified"]]) {
     const value = fixture();
     value.api.listJobs = async () => [{ name: "crap-trend", conclusion }];
     value.api.listArtifacts = async () => { throw new Error("unavailable"); };

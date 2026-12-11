@@ -312,6 +312,9 @@ test("candidate finalizer renders failed refresh history as stale", () => {
     assert.match(readFileSync(output, "utf8"), /CRAP refresh: failed; no current measurement/);
     assert.match(readFileSync(output, "utf8"), /Historical snapshot \(not current\)/);
     assert.match(readFileSync(output, "utf8"), /Workflow attempt duration: unknown/);
+    const cancelled = spawnSync("bash", ["-e"], { input: script, encoding: "utf8", env: { ...env, CRAP_RESULT: "cancelled" } });
+    assert.equal(cancelled.status, 0, cancelled.stderr);
+    assert.match(readFileSync(output, "utf8"), /CRAP refresh: cancelled; no current measurement/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

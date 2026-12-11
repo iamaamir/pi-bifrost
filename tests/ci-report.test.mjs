@@ -57,7 +57,7 @@ describe("CI report", () => {
     const context = { ...trustedContext, crapHistory: [row], crapResult: "success" };
     assert.match(renderCiReport(fixture, context).markdown, /Current successful measurement/);
     [
-      { crapResult: "failure" }, { crapResult: "skipped" }, { attempt: "3" },
+      { crapResult: "failure" }, { crapResult: "skipped" }, { crapResult: "cancelled" }, { attempt: "3" },
       { sha: "b".repeat(40) }, { crapHistory: [{ ...row, revision: "c".repeat(40) }] },
       { crapHistory: [{ ...row, runId: "9002" }] },
       { crapHistory: [{ ...row, dirty: null }] },
