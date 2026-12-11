@@ -92,12 +92,11 @@ async function resetProvider(
   state: ReliabilityState,
   rest: string,
 ): Promise<void> {
-  const match = /^reset\s+--provider\s+([A-Za-z0-9][A-Za-z0-9._:+@-]{0,200})$/u.exec(rest);
-  if (!match) {
+  const providerId = /^reset\s+--provider\s+([A-Za-z0-9][A-Za-z0-9._:+@-]{0,200})$/u.exec(rest)?.[1];
+  if (!providerId) {
     log(ctx, "usage: /bifrost reliability reset --provider <provider-id>", "warning");
     return;
   }
-  const providerId = match[1]!;
   const known = knownProviders(state, ctx);
   try {
     providerScopeModelKey("usage", providerId);
