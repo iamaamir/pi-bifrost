@@ -5,6 +5,7 @@ import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { after, describe, it } from "node:test";
+import { readPinnedVersion } from "../scripts/check-pi-version.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TEST_FILE = fileURLToPath(import.meta.url);
@@ -128,6 +129,7 @@ describe("bounded live acceptance profile", () => {
     } });
     assert.equal(result.cases.length, 1);
     assert.equal(result.cases[0].status, "passed", JSON.stringify(result.cases[0]));
+    assert.equal(result.cases[0].boundary, `pinned Pi ${readPinnedVersion(ROOT)} AgentSession + Bifrost extension + allowlisted native provider transport`);
     assert.deepEqual(result.cases[0].attempts, { "fixture/live-fixture": 4 });
     assert.equal(provider.calls(), 4, "probe, physical turn, Auto turn, and restart turn each use one actual HTTP request");
     assert.deepEqual(provider.redirects(), ["error", "error", "error", "error"]);

@@ -5,6 +5,7 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRouter } from "../router.ts";
+import { readPinnedVersion } from "./check-pi-version.mjs";
 import { resolveConfiguredTier } from "../routing.ts";
 import { type ReliabilityState } from "../reliability.ts";
 import { emptyEconomicSnapshot, publishEconomicObservation, type EconomicSignal, type ReservePolicy } from "../economic-signals.ts";
@@ -258,6 +259,7 @@ const repoDir = realpathSync(resolve(parseArg("--repo-dir", moduleRepoDir)));
 if (repoDir !== moduleRepoDir) throw new Error("--repo-dir must identify the checkout that supplies this benchmark's imported resolver modules.");
 const baseline = await loadBaseline(baselineDir);
 const candidate = candidateIdentity(repoDir);
+const piVersion = readPinnedVersion(repoDir);
 const rows: Array<Record<string, unknown>> = [];
 for (const count of candidatesCounts) {
   for (const tierCount of tierCounts) {
@@ -308,7 +310,7 @@ const report = {
     cpuModel: cpu?.model ?? "unknown",
     logicalCpuCount: cpus().length,
     memoryBytes: totalmem(),
-    repoPeerPiVersion: "1.0.1",
+    repoPeerPiVersion: piVersion,
     hostPiVersion: "not used by this resolver harness",
   },
   methodology: {
