@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { moduleSourceFiles } from "../../module-tests.mjs";
+import { readPinnedVersion } from "../../check-pi-version.mjs";
 
 const LIVE_PROMPT = "Reply with exactly BIFROST-LIVE-OK.";
 const LIVE_RESPONSE = "BIFROST-LIVE-OK";
@@ -103,11 +104,11 @@ function writeEvidence(artifactDir, evidence) {
   return path;
 }
 
-function resultCase({ id, startedAt, attempts, status, detail, exclusions = [], artifacts = [] }) {
+function resultCase({ piVersion, id, startedAt, attempts, status, detail, exclusions = [], artifacts = [] }) {
   return {
     id,
     requirements: ["live-physical-session", "live-auto-session", "live-probe-consistency", "live-restart"],
-    boundary: "pinned Pi 1.0.1 AgentSession + Bifrost extension + allowlisted native provider transport",
+    boundary: `pinned Pi ${piVersion} AgentSession + Bifrost extension + allowlisted native provider transport`,
     status,
     startedAt,
     endedAt: new Date().toISOString(),
@@ -223,6 +224,7 @@ function requireReadFile(path) {
 /** Run bounded, real Pi sessions. `dependencies` exists for offline tests only. */
 export async function runProfile({ root, artifactDir, options, dependencies = {} }) {
   const parsed = validateLiveOptions(options);
+  const piVersion = readPinnedVersion(root);
   const startedAt = new Date().toISOString();
   const counts = new Map();
   const transportFailures = new Map();
@@ -548,7 +550,7 @@ export async function runProfile({ root, artifactDir, options, dependencies = {}
     };
     const file = writeEvidence(artifactDir, evidence);
     artifacts.push(basename(file));
-    return { cases: [resultCase({ id: "live-session-journeys", startedAt, attempts: Object.fromEntries(counts), status, detail, exclusions, artifacts })] };
+    return { cases: [resultCase({ piVersion, id: "live-session-journeys", startedAt, attempts: Object.fromEntries(counts), status, detail, exclusions, artifacts })] };
   }
 }
 

@@ -331,10 +331,7 @@ function startRpc({ home, work, model = "bifrost/auto", extensionPath = EXTENSIO
     closePromise ??= (async () => {
       const started = performance.now();
       child.stdin.end();
-      // Bounded teardown wait. A host that is merely slow to drain under CI load
-      // still exits well inside this window; a hung host is killed below and
-      // fails the exit-code assertion, so the bound never hides a stall.
-      await Promise.race([childClosed, new Promise((resolve) => setTimeout(resolve, 15_000))]);
+      await Promise.race([childClosed, new Promise((resolve) => setTimeout(resolve, 2_000))]);
       const forced = !closeInfo;
       if (forced) { child.kill("SIGKILL"); await childClosed; }
       assert.equal(closeInfo.code, 0, `Pi RPC shutdown: ${JSON.stringify({ ...closeInfo, forced, elapsedMs: Math.round(performance.now() - started) })}\n${stderr}`);

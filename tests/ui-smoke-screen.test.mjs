@@ -113,6 +113,38 @@ with tempfile.TemporaryDirectory() as directory:
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it("rejects missing native picker and notice interaction witnesses", () => {
+    const script = `
+import importlib.util, pathlib, sys, tempfile
+spec = importlib.util.spec_from_file_location("ui_smoke", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+sys.modules["ui_smoke"] = module
+spec.loader.exec_module(module)
+notice = "Notice expansion fixture\\nMain message stays visible.\\n"
+fixtures = [
+    ("dashboard-scrolled", "→ /bifrost validate (12/27)", "(12/27)"),
+    ("dashboard-selected", "Bifrost validate: validation (loaded effective config)", "Bifrost validate"),
+    ("dashboard-cancelled", "picker-returned-control", "picker-returned-control"),
+    ("notice-collapsed", notice + "Collapsed fixture summary (ctrl+o to expand)", "(ctrl+o to expand)"),
+    ("notice-expanded", notice + "Expanded fixture detail", "Expanded fixture detail"),
+]
+with tempfile.TemporaryDirectory() as directory:
+    module.OUT = pathlib.Path(directory)
+    for name, good, witness in fixtures:
+        path = module.OUT / (name + ".txt")
+        path.write_text(good)
+        module.validate_capture_assertions(name)
+        path.write_text(good.replace(witness, ""))
+        try:
+            module.validate_capture_assertions(name)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(name + " accepted its missing interaction witness")
+`;
+    execFileSync("python3", ["-B", "-c", script, join(ROOT, "scripts/ui-smoke.py")], { cwd: ROOT, stdio: "pipe" });
+  });
+
   it("defers the wrap at the terminal edge", () => {
     const rows = render(`${"A".repeat(WIDTH)}\r\n${"B"}`);
     assert.equal(rows[0], "A".repeat(WIDTH));

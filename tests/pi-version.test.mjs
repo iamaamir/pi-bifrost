@@ -65,6 +65,18 @@ test("the repository pin is one exact version shared by every declaration", () =
   assert.equal(manifest.pi.minPiVersion, version);
 });
 
+test("current installation pages name the exact supported host", () => {
+  for (const path of ["docs/index.html", "docs/llms.txt"]) {
+    const text = readFileSync(join(root, path), "utf8");
+    const versions = [...text.matchAll(/\bPi (\d+\.\d+\.\d+)( or newer)?/gu)];
+    assert.ok(versions.length > 0, `${path} must state the supported host`);
+    for (const match of versions) {
+      assert.equal(match[1], version, `${path} must match the pin`);
+      assert.equal(match[2], undefined, `${path} must not promise newer hosts`);
+    }
+  }
+});
+
 test("a complete declaration manifest is accepted", () => {
   const dir = fixture();
   try {

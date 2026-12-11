@@ -1493,6 +1493,8 @@ def capture(
         check_cancel(cancel)
         launch_pending = True
         launch_options: dict[str, Any] = {"extension": extension} if automatic_allowance else {}
+        if name in ("notice-collapsed", "notice-expanded"):
+            launch_options["extension"] = ROOT / "tests/fixtures/ui-expandable-notice.mjs"
         if name in ("classifier-select-provider", "classifier-clear-pin", "classifier-search", "classifier-search-empty"):
             launch_options["classifier_fixture"] = True
         capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size,
@@ -1976,15 +1978,35 @@ def validate_capture_assertions(name: str) -> None:
             raise AssertionError("startup did not render the Bifrost status line")
     if name == "dashboard":
         dashboard_text = (OUT / "dashboard.txt").read_text(errors="ignore")
-        # Pi paginates the root list, so assert Bifrost's selected entry, a
-        # deeper Bifrost command and the page indicator instead of one entry
-        # whose page position the host chooses.
+        # Native picker renders ten rows; deeper actions are exercised below.
         if "→ /bifrost off" not in dashboard_text or "/bifrost classifier status" not in dashboard_text:
             raise AssertionError("dashboard picker did not render the root command list")
-        if not re.search(r"\(\d+/\d+\)", dashboard_text):
+        if "(1/27)" not in dashboard_text:
             raise AssertionError("dashboard picker lost its bounded page indicator")
         if "(fake) healthy" not in dashboard_text or "Bifrost ·" not in dashboard_text:
             raise AssertionError("dashboard footer is not Pi-owned with a separate Bifrost status")
+    if name == "dashboard-scrolled":
+        text = (OUT / f"{name}.txt").read_text(errors="ignore")
+        if "→ /bifrost validate" not in text or "(12/27)" not in text:
+            raise AssertionError("native picker did not reach the offscreen validate command")
+    if name == "dashboard-selected":
+        text = (OUT / f"{name}.txt").read_text(errors="ignore")
+        if "Bifrost validate" not in text or "validation (loaded effective config)" not in text:
+            raise AssertionError("native picker did not select and execute the offscreen command")
+    if name == "dashboard-cancelled":
+        text = (OUT / f"{name}.txt").read_text(errors="ignore")
+        if "picker-returned-control" not in text or "↑↓ navigate" in text or "Bifrost validate" in text:
+            raise AssertionError("native picker cancellation did not return control without executing")
+    if name in ("notice-collapsed", "notice-expanded"):
+        text = (OUT / f"{name}.txt").read_text(errors="ignore")
+        expanded = name == "notice-expanded"
+        for required in ("Notice expansion fixture", "Main message stays visible."):
+            if required not in text:
+                raise AssertionError(f"native notice lost {required!r}")
+        if ("Expanded fixture detail" in text) != expanded or ("Collapsed fixture summary" in text) == expanded:
+            raise AssertionError("native notice did not switch collapsed and expanded details")
+        if ("(ctrl+o to expand)" in text) == expanded:
+            raise AssertionError("native notice expansion hint does not match its state")
     if name == "classifier-runtime-invalid":
         runtime_log = (OUT / "classifier-runtime-invalid.ansi.log").read_text(errors="ignore")
         runtime_text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\\\)", "", runtime_log).lower()
@@ -2431,6 +2453,11 @@ def main() -> int:
             ["fail"],
         ),
         ("dashboard", True, [(1.0, "/bifrost\r")]),
+        ("dashboard-scrolled", True, [(0.5, "/bifrost\r"), (0.5, "\x1b[B" * 11)]),
+        ("dashboard-selected", True, [(0.5, "/bifrost\r"), (0.5, "\x1b[B" * 11), (0.5, "\r"), (0.5, "\r")]),
+        ("dashboard-cancelled", True, [(0.5, "/bifrost\r"), (0.5, "\x1b[B" * 11), (0.5, "\x1b"), (0.5, "picker-returned-control")]),
+        ("notice-collapsed", True, [(0.5, "/fixture-notice\r")], None, (), False, False, False, None, None, False, (60, 24)),
+        ("notice-expanded", True, [(0.5, "/fixture-notice\r"), (0.5, "\x0f")], None, (), False, False, False, None, None, False, (60, 24)),
         ("classifier-select-provider", True,
          [(0.5, "/bifrost classifier\r"), (0.5, "\x1b[B\x1b[B\r"), (0.5, "zzzzzz"), (0.5, "\r"), (0.5, "\x15"), (0.5, "class-b"), (0.5, "\r"), (0.5, "route this request\r")],
          {"classifier": {"enabled": True, "backend": "prompt", "criteria": {"general": "General work"}}}, (), False, False, True),
