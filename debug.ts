@@ -205,6 +205,7 @@ export function debug(
 export function debugMeasure(module: string, event: string) {
   if (!debugEnabled) return (_meta?: Record<string, unknown>) => {};
   const startedAt = performance.now();
+  const correlation = requestDebugFields();
   return (meta?: Record<string, unknown>) => {
     if (!debugEnabled) return;
     try {
@@ -214,7 +215,7 @@ export function debugMeasure(module: string, event: string) {
         event,
         entryType: "measure",
         ...runCorrelation,
-        ...requestDebugFields(),
+        ...correlation,
         duration_ms: +(performance.now() - startedAt).toFixed(3),
         ...meta,
       };
@@ -227,6 +228,7 @@ export function debugMeasure(module: string, event: string) {
           event,
           entryType: "measure",
           ...runCorrelation,
+          ...correlation,
           duration_ms: data.duration_ms,
           _meta_error: "unserializable",
         }));
