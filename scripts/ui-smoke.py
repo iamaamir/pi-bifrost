@@ -2327,6 +2327,21 @@ def run_captures(captures, cancel: threading.Event, *, workers: int) -> list[Pat
     return results
 
 
+def consolidate_interaction_evidence() -> None:
+    # Preserve all successful witness text and terminal streams in one bounded
+    # inventory entry; keep each screenshot separately for review.
+    names = ("dashboard", "dashboard-scrolled", "dashboard-selected", "dashboard-cancelled", "notice-collapsed", "notice-expanded")
+    paths = [OUT / "dashboard.ansi.log"]
+    paths.extend(OUT / f"{name}{suffix}" for name in names[1:] for suffix in (".txt", ".ansi.log"))
+    target = OUT / "interaction-evidence.ansi.log"
+    with target.open("wb") as output:
+        for path in paths:
+            output.write(f"\n--- {path.name} ---\n".encode())
+            output.write(path.read_bytes())
+    for path in paths:
+        path.unlink()
+
+
 def pinned_pi_version() -> str:
     """package.json owns the single qualified host version; never repeat it."""
     return json.loads((ROOT / "package.json").read_text())["devDependencies"][
@@ -2635,11 +2650,16 @@ def main() -> int:
         if index < 0 and shards > 1:
             # The shard processes rebuild the same capture list and take
             # disjoint slices of it, so each publishes only its own outputs.
-            return run_shards(shards, cancel)
+            result = run_shards(shards, cancel)
+            if result == 0:
+                consolidate_interaction_evidence()
+            return result
         selected = captures if shards == 1 else captures[index::shards]
         if not selected:
             print(f"[ui-smoke] shard {index + 1}/{shards} owns no captures")
         results = run_captures(selected, cancel, workers=1 if shards > 1 else 2)
+        if shards == 1:
+            consolidate_interaction_evidence()
         print("[ui-smoke] done")
         for p in results:
             print(p)
