@@ -329,9 +329,10 @@ function reliabilityV2ScopeLines(reliability: NonNullable<InspectReport["reliabi
         `source=${observation.source}`,
     );
   }
-  if ((reliability.observationCount ?? 0) > RELIABILITY_V2_OBSERVATION_DISPLAY_LIMIT)
+  const observationCount = reliability.observationCount ?? 0;
+  if (observationCount > RELIABILITY_V2_OBSERVATION_DISPLAY_LIMIT)
     lines.push(
-      `  ... ${reliability.observationCount! - RELIABILITY_V2_OBSERVATION_DISPLAY_LIMIT} more observations`,
+      `  ... ${observationCount - RELIABILITY_V2_OBSERVATION_DISPLAY_LIMIT} more observations`,
     );
   return lines;
 }
