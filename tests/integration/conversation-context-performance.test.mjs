@@ -31,18 +31,34 @@ it("records paired D03 extraction and native cache-bypass performance samples", 
     const measured = receipt(capture, "D03_CAPTURE_TIMING ");
     console.log("D03_CAPTURE_TIMING " + JSON.stringify(measured));
     assert.equal(measured.sampleCount, 30);
-    assert.equal(Object.keys(measured.results).length, 6);
-    const runs = [];
-    for (const enabled of [false, true]) {
-      const stdout = await execute(["--test", "--experimental-strip-types", "tests/fixtures/native-typesafe-context-child.mjs"], {
-        BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, enabled ? "on" : "off"),
-        BIFROST_CONTEXT_TIMING: "1", BIFROST_CONTEXT_ENABLED: enabled ? "1" : "0",
-      });
-      const native = receipt(stdout, "D03_NATIVE_TIMING ");
-      assert.equal(native.samplesMs.length, 30);
-      runs.push(native);
+    assert.equal(Object.keys(measured.results).length, 9);
+    for (const count of [200, 2_000, 10_000]) {
+      assert.equal(measured.results[count].entries, count);
+      assert.equal(measured.results[count].expectHistory, true);
+      assert.equal(measured.results[count].pairs.length, 30);
     }
-    console.log("D03_NATIVE_PAIRED " + JSON.stringify({ runs, deltasMs: runs[1].samplesMs.map((value, i) => value - runs[0].samplesMs[i]) }));
+    assert.equal(measured.results["10000-missing"].entries, 10_000);
+    const pairs = [];
+    // Six independent matched blocks of five measured turns after one warmup.
+    // Alternate OFF/ON then ON/OFF; each condition starts in an isolated
+    // session with the same seeded cache, model and synthetic prompt.
+    for (let block = 0; block < 6; block++) {
+      const order = block % 2 === 0 ? [false, true] : [true, false];
+      const runs = {};
+      for (const enabled of order) {
+        const stdout = await execute(["--test", "--experimental-strip-types", "tests/fixtures/native-typesafe-context-child.mjs"], {
+          BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, `block-${block}-${enabled ? "on" : "off"}`),
+          BIFROST_CONTEXT_TIMING: "1", BIFROST_CONTEXT_ENABLED: enabled ? "1" : "0",
+        });
+        const native = receipt(stdout, "D03_NATIVE_TIMING ");
+        assert.equal(native.samplesMs.length, 5);
+        assert.equal(native.enabled, enabled);
+        runs[enabled ? "on" : "off"] = native;
+      }
+      pairs.push({ block, order, ...runs, deltasMs: runs.on.samplesMs.map((value, i) => value - runs.off.samplesMs[i]) });
+    }
+    assert.equal(pairs.flatMap(pair => pair.deltasMs).length, 30);
+    for (const pair of pairs) console.log("D03_NATIVE_PAIRED " + JSON.stringify(pair));
     // Timing targets are reported independently of functional correctness:
     // noisy CI measurements outside the target remain unqualified, never a pass.
   } finally {

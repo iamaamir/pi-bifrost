@@ -13,9 +13,13 @@ const enabled = process.env.BIFROST_CONTEXT_ENABLED === "1";
 const branchScenario = process.env.BIFROST_CONTEXT_BRANCH === "1";
 const privacyScenario = process.env.BIFROST_CONTEXT_PRIVACY === "1";
 const timingScenario = process.env.BIFROST_CONTEXT_TIMING === "1";
+const timingSamples = 5;
 assert.ok(scratch);
 assert.ok(violations);
 assertCredentialsAbsent("typesafe-context");
+// Pi captures network policy when it constructs ModelRuntime. Retain the
+// deny-all fence; disable native catalog refresh rather than allow it.
+process.env.PI_OFFLINE = "1";
 
 it("preserves the prompt-only TypeSafe request on native Auto turns", async () => {
   const agentDir = join(scratch, "home", ".pi", "agent");
@@ -64,7 +68,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     assert.ok(auto);
     await harness.session.setModel(auto);
     const faux = harness.providers.get("faux");
-    const answers = timingScenario ? Array(31).fill("synthetic timing response")
+    const answers = timingScenario ? Array(timingSamples + 1).fill("synthetic timing response")
       : ["first assistant canary", "second response", "restored response", "new witness response", "sibling response", "original response"];
     faux.setResponses(answers.map((answer) =>
       (context, _options, _state, model) => {
@@ -182,13 +186,14 @@ async function measureNativeTurns(harness, requests, generation) {
   const prompt = "continue native request";
   await harness.session.prompt(prompt);
   const samplesMs = [];
-  for (let index = 0; index < 30; index++) {
+  for (let index = 0; index < timingSamples; index++) {
     const start = performance.now();
     await harness.session.prompt(prompt);
     samplesMs.push(performance.now() - start);
   }
-  assert.equal(generation.length, 31);
+  assert.equal(generation.length, timingSamples + 1);
   assert.ok(generation.every(({ model }) => model === "capable"));
-  assert.equal(requests.length, enabled ? 31 : 0, "native timing must measure real classifier cache bypass");
+  assert.equal(requests.length, enabled ? timingSamples + 1 : 0, "native timing must measure real classifier cache bypass");
+  if (enabled) assert.equal(requests.filter(request => typeof requestState(request) === "object").length, timingSamples, "each timed context-enabled turn must send the previous exchange");
   console.log("D03_NATIVE_TIMING " + JSON.stringify({ enabled, samplesMs, classifierCalls: requests.length, generationCalls: generation.length }));
 }
