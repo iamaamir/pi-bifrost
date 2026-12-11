@@ -41,8 +41,11 @@ make "the gate measured nothing" a failure.
 - Rule scope is verified by a real `ast-grep scan` against a temp tree, not only
   by `ast-grep test`.
 - Extension rules (`no-as-any`, `no-debugger`, `no-console-log`,
-  `no-process-exit`) apply to root extension sources only; `tests/`, `ui/`, and
-  `scripts/` are excluded by the rule, not by the runner.
+  `no-process-exit`) apply to shipped root, module and UI TypeScript sources.
+  Repository tests, module-local tests and standalone scripts remain excluded
+  by the rules, not the runner. The host termination rule also rejects
+  direct `process.abort` and literal computed exit/abort calls. The structural
+  rule does not resolve aliases or arbitrary computed keys.
 
 ### Duplication (jscpd)
 

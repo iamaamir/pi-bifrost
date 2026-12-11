@@ -12,6 +12,5 @@ files:
 ignores:
   - "tests/**"
   - "modules/**/tests/**"
-  - "ui/**"
   - "scripts/**"
   - ".worktrees/**"
