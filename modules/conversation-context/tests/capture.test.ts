@@ -72,6 +72,7 @@ it("reports bounded omission reasons without returning content", () => {
   assert.deepEqual(inspectClassifierHistory([user, assistant, { ...current }], current, settled), { reason: "current_mismatch" });
   assert.deepEqual(inspectClassifierHistory([user, { ...assistant }, current], current, settled), { reason: "assistant_mismatch" });
   assert.deepEqual(inspectClassifierHistory([{ ...user }, assistant, current], current, settled), { reason: "user_mismatch" });
+  assert.deepEqual(inspectClassifierHistory([assistant, current], current, settled), { reason: "user_missing" });
   assert.deepEqual(inspectClassifierHistory([user, message("system", "private"), assistant, current], current, settled), { reason: "projection_boundary" });
   const tail = Array.from({ length: 30 }, () => message("toolResult", []));
   assert.deepEqual(inspectClassifierHistory([user, ...tail, assistant, current], current, settled), { reason: "tail_limit" });

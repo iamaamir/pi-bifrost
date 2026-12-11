@@ -26,10 +26,19 @@ function entryMatches(ctx: ExtensionContext, id: string, message: object): boole
   return entry?.type === "message" && entry.message === message;
 }
 
+type HistoryScope = Pick<BifrostState, "config" | "enabled" | "pinned">;
+
+function inactiveScope(state: HistoryScope, ctx: ExtensionContext, classifierEnabled: boolean): string | undefined {
+  if (!classifierContextEnabled(state.config)) return state.config.classifier?.context?.enabled === true ? "recipient_inactive" : "opt_in_off";
+  if (!state.enabled || state.pinned) return "routing_inactive";
+  if (!isBifrostAuto(ctx.model)) return "physical_model";
+  if (process.env.PI_SUBAGENT_CHILD === "1") return "child_agent";
+  return classifierEnabled ? undefined : "classifier_inactive";
+}
+
 /** Shared host scope for routing and status. A settled witness is checked separately. */
-export function classifierHistoryEligible(state: Pick<BifrostState, "config" | "enabled" | "pinned">, ctx: ExtensionContext, classifierEnabled: boolean): boolean {
-  return classifierContextEnabled(state.config) && state.enabled && !state.pinned
-    && isBifrostAuto(ctx.model) && process.env.PI_SUBAGENT_CHILD !== "1" && classifierEnabled;
+export function classifierHistoryEligible(state: HistoryScope, ctx: ExtensionContext, classifierEnabled: boolean): boolean {
+  return inactiveScope(state, ctx, classifierEnabled) === undefined;
 }
 
 function completed(event: AgentBeforeSettleEvent, ctx: ExtensionContext): boolean {
@@ -97,7 +106,9 @@ export function createPiClassifierContext(deps: Dependencies) {
       deps.trace(ctx.sessionManager, boundary?.message, "history_omitted", reason, requestId);
       return undefined;
     };
-    if (!eligibleForDecision(ctx, request)) return omit("scope_inactive");
+    if (request.reason !== "user") return omit("non_user_request");
+    const inactive = inactiveScope(deps.getState(), ctx, deps.classifierEnabled(ctx));
+    if (inactive) return omit(inactive);
     if (!boundary) return omit("boundary_unproved");
     const witness = witnesses.get(ctx.sessionManager);
     if (!eligibleWitness(ctx, witness)) return omit(witness ? "witness_stale_or_unsettled" : "witness_missing");

@@ -550,7 +550,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
     // Stage 2: cache lookup
     const endCache = measureDebug("pipeline", "cache");
     const cached = lookupEligibleCache(text, options?.cacheEligible);
-    endCache({ hit: !!cached });
+    endCache({ hit: !!cached, bypassed: options?.cacheEligible === false });
     if (cached && tiers.includes(cached)) {
       emitDebug("pipeline", "result", { source: "cache", tier: cached });
       return { kind: "classified", tier: cached, source: "cache" };

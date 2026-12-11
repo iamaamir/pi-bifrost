@@ -14,7 +14,7 @@ export interface ClassifierHistory {
   readonly assistant: string;
 }
 
-export type HistoryOmission = "current_mismatch" | "assistant_mismatch" | "user_mismatch" | "projection_boundary" | "tail_limit" | "block_limit" | "text_unavailable_or_limit" | "serialized_limit";
+export type HistoryOmission = "current_mismatch" | "assistant_mismatch" | "user_mismatch" | "projection_boundary" | "user_missing" | "tail_limit" | "block_limit" | "text_unavailable_or_limit" | "serialized_limit";
 export type HistoryCapture = { readonly history: ClassifierHistory } | { readonly reason: HistoryOmission };
 
 /** Exact identities supplied by the host lifecycle owner, never copied text. */
@@ -68,7 +68,7 @@ function findWitnessedUser(messages: readonly ContextMessage[], end: number, exp
     if (message.role === "user") return message === expected ? message : "user_mismatch";
     if (!isIntermediate(message.role)) return "projection_boundary";
   }
-  return "tail_limit";
+  return start > 0 ? "tail_limit" : "user_missing";
 }
 
 function isIntermediate(role: ContextMessage["role"]): boolean {
