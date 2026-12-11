@@ -69,7 +69,7 @@ const DEBUG_KEY_ALLOWLIST = new Set([
   "routingEnabled", "budget_scope", "reason", "scope", "target", "action",
   "allowed", "claimed", "generation", "depth", "origin", "modelCount",
   "evidence", "issueCount", "exitCode", "stderrPresent", "streamingBehavior",
-  "length", "outcome", "match", "hit", "entries", "model", "outputChars",
+  "length", "outcome", "match", "hit", "bypassed", "eligible", "entries", "model", "outputChars",
   "outputPresent", "provider", "status", "transport", "tier", "tiers",
   "trace_id", "runId", "kind", "source", "strategy", "skipped", "cacheHit",
   "classifierBackend", "classifierModel", "thinkingLevel", "fallback",
@@ -96,7 +96,7 @@ const SENSITIVE_KEYS = new Set([
 // TypeSafe service URL addressed by the gated `request` row; that row is only
 // reachable once a credential exists, so it is declared here rather than
 // exercised by the missing-credential witness.
-const DEBUG_BASE_KEYS = ["ts", "module", "event", "entryType", "pattern_run_id", "_meta_error"];
+const DEBUG_BASE_KEYS = ["ts", "module", "event", "entryType", "pattern_run_id", "_meta_error", "request_correlation_id"];
 const PI_NATIVE_TRACE_KEYS = new Set([
   ...DEBUG_BASE_KEYS,
   "trace_id", "model", "tiers", "prompt_length", "timeout_ms", "max_attempts",
@@ -108,7 +108,7 @@ const TYPESAFE_TRACE_KEYS = new Set([
   "trace_id", "model", "tiers", "prompt_length", "timeout_ms", "max_attempts",
   "outcome", "attempts", "tier", "confidence", "elapsed_ms", "attempt",
   "remaining_ms", "endpoint", "status", "ok", "valid", "min_confidence",
-  "retryable", "delay_ms", "category",
+  "retryable", "delay_ms", "category", "history",
 ]);
 
 /**

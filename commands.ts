@@ -3232,13 +3232,13 @@ export function createCommandRouter(
 
     for (const route of routes) {
       if (route.match(sub)) {
-        debug("command", "dispatch", { command: sub });
+        debug("command", "dispatch", { command: route.value });
         await route.handler(trimmed, ctx);
         return;
       }
     }
 
-    debug("command", "picker", { command: sub });
+    debug("command", "picker", { command: "unmatched" });
     if (!ctx.hasUI) {
       log(ctx, `Unknown /bifrost subcommand: ${trimmed}`, "warning");
       return;
