@@ -32,3 +32,8 @@ npm run check:arch
 npm run test:integration
 node --test --experimental-strip-types tests/bifrost-commands.test.ts
 ```
+
+- Keep classifier context acquisition and settlement in `classifier-context.ts`.
+  Use existing dispatch epochs and classifier generations. Do not retain a
+  transcript, recreate context from session entries, or move the pure
+  conversation-context policy into the Pi adapter.

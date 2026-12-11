@@ -1,92 +1,110 @@
-import type { ModelRouteRequest } from "@earendil-works/pi-coding-agent";
-import type { ClassifierHistory } from "../../classifier-semantics.ts";
+import type { AgentBeforeSettleEvent, ExtensionContext, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
+import type { BifrostState } from "./state.ts";
+import { classifierContextEnabled } from "../../classifier-semantics.ts";
+import { isBifrostAuto } from "../../virtual-model.ts";
+import type { TypeSafeContext } from "../../typesafe-classifier.ts";
+import { captureClassifierHistory } from "../conversation-context/capture.ts";
 
-const MAX_MESSAGES = 32;
-const MAX_BLOCKS = 32;
-const MAX_SOURCE_UNITS = 16_000;
-const MAX_HISTORY_BYTES = 6_000;
+type Manager = ExtensionContext["sessionManager"];
+type Epochs = { readonly branchEpoch: number; readonly manualGeneration: number };
+type Authority = Epochs & { readonly sessionId: string; readonly configGeneration: number };
+type Boundary = Authority & { readonly entryId: string; readonly message: object };
+type PriorProof = Authority & { readonly userMessage: WeakRef<object> };
+type Witness = { readonly proof: PriorProof; readonly assistant: WeakRef<object>; readonly leaf: string; readonly classifierGeneration: number; settled: boolean };
 
-type RouteMessage = ModelRouteRequest["messages"][number];
-
-/** Exact identities supplied by the host lifecycle owner, never copied text. */
-export interface SettledClassifierExchange {
-  readonly user: object;
-  readonly assistant: object;
+interface Dependencies {
+  readonly getState: () => Pick<BifrostState, "config" | "enabled" | "pinned" | "configGeneration">;
+  readonly getEpochs: (manager: Manager) => Epochs;
+  readonly classifierEnabled: (ctx: ExtensionContext) => boolean;
+  readonly classifierGeneration: (manager: Manager) => number;
+  readonly lastProof: (manager: Manager) => PriorProof | undefined;
 }
 
-/**
- * Read only the bounded tail of an already authorized routing-time projection.
- * The caller owns consent/configuration, session/branch identity, settlement,
- * cancellation and the deadline. Missing evidence is not permission to search
- * raw session entries. No history is retained here.
- */
-export function captureClassifierHistory(
-  messages: readonly RouteMessage[],
-  current: object,
-  settled: SettledClassifierExchange,
-): ClassifierHistory | undefined {
-  const end = messages.length - 1;
-  const latest = messages[end];
-  const assistant = messages[end - 1];
-  if (latest !== current || latest?.role !== "user") return undefined;
-  if (assistant?.role !== "assistant" || assistant !== settled.assistant) return undefined;
-  const user = findWitnessedUser(messages, end, settled.user);
-  return user ? buildHistory(user.content, assistant.content) : undefined;
+function entryMatches(ctx: ExtensionContext, id: string, message: object): boolean {
+  const entry = ctx.sessionManager.getEntry(id);
+  return entry?.type === "message" && entry.message === message;
 }
 
-function blockCount(content: unknown): number {
-  if (typeof content === "string") return 1;
-  return Array.isArray(content) ? content.length : MAX_BLOCKS + 1;
+function completed(event: AgentBeforeSettleEvent, ctx: ExtensionContext): boolean {
+  return event.outcome === "completed" && !event.continue && !event.context.canContinue
+    && event.context.pendingMessages.length === 0 && !ctx.signal?.aborted;
 }
 
-function findWitnessedUser(messages: readonly RouteMessage[], end: number, expected: object): RouteMessage | undefined {
-  let blocks = 0;
-  const start = Math.max(0, messages.length - MAX_MESSAGES);
-  for (let index = end - 1; index >= start; index--) {
-    const message = messages[index]!;
-    blocks += blockCount(message.content);
-    if (blocks > MAX_BLOCKS) return undefined;
-    if (message.role === "user") return message === expected ? message : undefined;
-    if (!isIntermediate(message.role)) return undefined;
+/** One content-free settlement witness per host session. Epochs belong to the existing dispatch owner. */
+export function createPiClassifierContext(deps: Dependencies) {
+  const witnesses = new WeakMap<object, Witness>();
+
+  function invalidate(manager: object): void {
+    witnesses.delete(manager);
   }
-  return undefined;
-}
 
-function isIntermediate(role: RouteMessage["role"]): boolean {
-  return role === "assistant" || role === "toolResult";
-}
-
-function ordinaryText(content: unknown, allowThinking: boolean, remaining: number): string | undefined {
-  if (typeof content === "string") return content.length <= remaining ? content : undefined;
-  if (!Array.isArray(content) || content.length > MAX_BLOCKS) return undefined;
-  let text = "";
-  for (const block of content) {
-    if (allowThinking && block?.type === "thinking") continue;
-    if (!isTextBlock(block)) return undefined;
-    if (text.length + block.text.length > remaining) return undefined;
-    text += block.text;
+  function enabled(ctx: ExtensionContext): boolean {
+    const state = deps.getState();
+    return classifierContextEnabled(state.config) && state.enabled && !state.pinned
+      && isBifrostAuto(ctx.model) && process.env.PI_SUBAGENT_CHILD !== "1"
+      && deps.classifierEnabled(ctx);
   }
-  return text;
-}
 
-function isTextBlock(block: unknown): block is { type: "text"; text: string } {
-  return typeof block === "object" && block !== null && "type" in block && block.type === "text"
-    && "text" in block && typeof block.text === "string";
-}
+  function authority(ctx: ExtensionContext, boundary: Authority): boolean {
+    const epochs = deps.getEpochs(ctx.sessionManager);
+    return ctx.sessionManager.getHeader()?.id === boundary.sessionId
+      && epochs.branchEpoch === boundary.branchEpoch && epochs.manualGeneration === boundary.manualGeneration
+      && (deps.getState().configGeneration ?? 0) === boundary.configGeneration && enabled(ctx);
+  }
 
-function buildHistory(userContent: unknown, assistantContent: unknown): ClassifierHistory | undefined {
-  const user = ordinaryText(userContent, false, MAX_SOURCE_UNITS);
-  if (!user) return undefined;
-  const assistant = ordinaryText(assistantContent, true, MAX_SOURCE_UNITS - user.length);
-  if (!assistant) return undefined;
-  const history = { user: redactHistory(user), assistant: redactHistory(assistant) };
-  return Buffer.byteLength(JSON.stringify(history), "utf8") <= MAX_HISTORY_BYTES ? history : undefined;
-}
+  function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
+    invalidate(ctx.sessionManager);
+    if (!enabled(ctx) || !completed(event, ctx)) return;
+    const proof = deps.lastProof(ctx.sessionManager);
+    const assistant = event.context.llmMessages.at(-1);
+    const leaf = ctx.sessionManager.getLeafId();
+    if (!proof || !leaf || assistant?.role !== "assistant" || assistant.stopReason !== "stop") return;
+    if (!authority(ctx, proof) || !proof.userMessage.deref() || !entryMatches(ctx, leaf, assistant)) return;
+    witnesses.set(ctx.sessionManager, { proof, assistant: new WeakRef(assistant), leaf, settled: false,
+      classifierGeneration: deps.classifierGeneration(ctx.sessionManager) });
+  }
 
-/** Best-effort removal of fenced code and recognizable credential assignments. */
-function redactHistory(text: string): string {
-  return text
-    .replace(/```[\s\S]*?(?:```|$)/gu, "[code omitted]")
-    .replace(/\b(?:api[_-]?key|password|access[_-]?token|secret)\s*[:=]\s*["']?[^\s"']+/giu, "[credential omitted]")
-    .replace(/\bBearer\s+[^\s"']+/giu, "[credential omitted]");
+  function settle(ctx: ExtensionContext, aborted: boolean): void {
+    const witness = witnesses.get(ctx.sessionManager);
+    if (!witness) return;
+    if (aborted || ctx.sessionManager.getLeafId() !== witness.leaf || !authority(ctx, witness.proof)) {
+      invalidate(ctx.sessionManager);
+      return;
+    }
+    witness.settled = true;
+  }
+
+  function eligibleWitness(ctx: ExtensionContext, witness: Witness | undefined): witness is Witness {
+    return witness?.settled === true && authority(ctx, witness.proof)
+      && witness.classifierGeneration === deps.classifierGeneration(ctx.sessionManager);
+  }
+
+  function forRoute(ctx: ExtensionContext, request: ModelRouteRequest, boundary?: Boundary): TypeSafeContext | undefined {
+    if (request.reason !== "user" || !boundary || !enabled(ctx)) return undefined;
+    const witness = witnesses.get(ctx.sessionManager);
+    if (!eligibleWitness(ctx, witness)) return undefined;
+    const user = witness.proof.userMessage.deref();
+    const assistant = witness.assistant.deref();
+    if (!user || !assistant) return undefined;
+    return routeContext(ctx, request, boundary, witness, { user, assistant });
+  }
+
+  function routeContext(ctx: ExtensionContext, request: ModelRouteRequest, boundary: Boundary, witness: Witness, exchange: { user: object; assistant: object }): TypeSafeContext | undefined {
+    const config = deps.getState().config;
+    const controller = new AbortController();
+    const current = () => deps.getState().config === config && authority(ctx, boundary)
+      && witnesses.get(ctx.sessionManager) === witness
+      && deps.classifierGeneration(ctx.sessionManager) === witness.classifierGeneration
+      && ctx.sessionManager.getLeafId() === boundary.entryId && entryMatches(ctx, boundary.entryId, boundary.message)
+      && !request.signal?.aborted && !ctx.signal?.aborted;
+    const isCurrent = () => {
+      if (!current()) controller.abort(new Error("Classifier context authority changed"));
+      return !controller.signal.aborted;
+    };
+    if (!isCurrent()) return undefined;
+    return { signal: controller.signal, isCurrent, capture: () =>
+      captureClassifierHistory(request.messages, boundary.message, exchange) };
+  }
+
+  return { invalidate, remember, settle, forRoute };
 }
