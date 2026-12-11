@@ -248,7 +248,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
       const providerAvailable = async (): Promise<boolean> => {
         try {
           return !options.onProviderSelected || await abortableResult(
-            Promise.resolve().then(() => options.onProviderSelected!(resolved.model)), controller.signal,
+            Promise.resolve().then(() => options.onProviderSelected?.(resolved.model) ?? false), controller.signal,
           );
         } catch {
           return false;

@@ -37,8 +37,8 @@ const MAX_CONFIG_NESTING_DEPTH = 128;
 
 export function exceedsConfigNestingDepth(value: unknown): boolean {
   const pending: Array<{ value: unknown; depth: number }> = [{ value, depth: 0 }];
-  while (pending.length > 0) {
-    const current = pending.pop()!;
+  let current: { value: unknown; depth: number } | undefined;
+  while ((current = pending.pop()) !== undefined) {
     if (!current.value || typeof current.value !== "object") continue;
     if (current.depth > MAX_CONFIG_NESTING_DEPTH) return true;
     for (const child of Object.values(current.value)) pending.push({ value: child, depth: current.depth + 1 });
