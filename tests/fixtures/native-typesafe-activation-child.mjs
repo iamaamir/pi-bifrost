@@ -92,6 +92,7 @@ function uiFixture(notices) {
     },
     confirm: async () => true,
     notify: message => notices.push(message),
+    theme: { fg: (_color, text) => text },
     getEditorText: () => "",
     getToolsExpanded: () => false,
     getAllThemes: () => [],
@@ -251,7 +252,7 @@ it("qualifies native activation rejection or physical cache persistence", async 
     const refresh = harness.runtime.refresh.bind(harness.runtime);
     harness.runtime.refresh = options => refresh({ ...options, providers: ["faux"], allowNetwork: false });
     if (scenario === "classifier") {
-      await harness.session.bindExtensions({ mode: "rpc", uiContext: uiFixture(notices) });
+      await harness.session.bindExtensions({ mode: "rpc", uiContext: uiFixture(notices), onError: error => console.error("Native UI extension error:", error) });
     }
     const result = scenario === "physical"
       ? await checkPhysical(harness, requests, dispatches, cachePath, notices)
