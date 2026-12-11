@@ -382,7 +382,10 @@ test("real c8 maps empty declarations and same-line functions without false cred
     const source = "if (false) {\n  function empty() {}\n}\nexport const left = () => 1; export const right = () => 2;\nright();\n";
     writeFileSync(file, source);
     const c8 = fileURLToPath(new URL("../node_modules/c8/bin/c8.js", import.meta.url));
-    const run = spawnSync(process.execPath, [c8, "--reporter=json", `--reports-dir=${coverageDir}`, process.execPath, file], { encoding: "utf8", cwd: root });
+    // c8 defaults its temp directory to NODE_V8_COVERAGE. Point the fixture at
+    // its own path so a child c8 cannot race the outer coverage run's temp dir.
+    const env = { ...process.env, NODE_V8_COVERAGE: join(coverageDir, "tmp") };
+    const run = spawnSync(process.execPath, [c8, "--reporter=json", `--reports-dir=${coverageDir}`, process.execPath, file], { encoding: "utf8", cwd: root, env });
     assert.equal(run.status, 0, run.stderr);
     const entry = Object.values(JSON.parse(readFileSync(join(coverageDir, "coverage-final.json"), "utf8")))[0];
     assert.ok(entry, "real c8 entry exists");
@@ -397,7 +400,7 @@ test("real c8 maps empty declarations and same-line functions without false cred
     const tsFile = join(root, "sample.ts");
     writeFileSync(tsFile, source);
     // Drive the actual CLI with real c8 coverage for this exact TS file.
-    const tsCoverage = spawnSync(process.execPath, [c8, "--reporter=json", `--reports-dir=${coverageDir}`, process.execPath, tsFile], { encoding: "utf8", cwd: root });
+    const tsCoverage = spawnSync(process.execPath, [c8, "--reporter=json", `--reports-dir=${coverageDir}`, process.execPath, tsFile], { encoding: "utf8", cwd: root, env });
     assert.equal(tsCoverage.status, 0, tsCoverage.stderr);
     writeFileSync(join(root, "package.json"), JSON.stringify({ crap: { coverage: join(coverageDir, "coverage-final.json") } }));
     const cli = fileURLToPath(new URL("../scripts/crap-report.mjs", import.meta.url));
