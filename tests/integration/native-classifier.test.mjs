@@ -230,7 +230,7 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
 
     const typeSafePath = join(faultRoot, "typesafe-classifier.ts");
     const originalTypeSafe = readFileSync(typeSafePath, "utf8");
-    const changedState = originalTypeSafe.replace("state: input.prompt,", "state: { prompt: input.prompt },");
+    const changedState = originalTypeSafe.replace(": input.prompt,\n    model: TYPESAFE_MODEL", ": { prompt: input.prompt },\n    model: TYPESAFE_MODEL");
     assert.notEqual(changedState, originalTypeSafe, "fault must change the TypeSafe request state shape");
     const typeSafeScenario = {};
     const copiedChild = join(faultRoot, "tests/fixtures/native-typesafe-context-child.mjs");

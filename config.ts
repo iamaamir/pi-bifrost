@@ -776,10 +776,7 @@ export function validateConfig(
       }
     }
   }
-  const contextValue: unknown = classifier?.context;
-  if (contextValue !== undefined && !validClassifierContext(contextValue)) {
-    issues.push({ severity: "error", message: "Classifier context must contain only an optional boolean enabled field." });
-  }
+  issues.push(...classifierContextIssues(classifier?.context));
   const criteriaValue: unknown = classifier?.criteria;
   if (criteriaValue !== undefined && !criterionObject(criteriaValue)) {
     issues.push({ severity: "error", message: "Classifier criteria must be an object keyed by tier." });
@@ -995,6 +992,11 @@ function mergeObj<T extends object>(
 ): T | undefined {
   if (base === undefined && override === undefined) return undefined;
   return { ...base, ...override } as T;
+}
+
+function classifierContextIssues(value: unknown): ConfigIssue[] {
+  if (value === undefined || validClassifierContext(value)) return [];
+  return [{ severity: "error", message: "Classifier context must contain only an optional boolean enabled field." }];
 }
 
 export function validClassifierContext(value: unknown): boolean {

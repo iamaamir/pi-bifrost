@@ -228,13 +228,13 @@ function reservedDescriptionEntries(document: Record<string, unknown>): { readon
 }
 
 /** Parse and validate each layer before merging; cross-layer references are checked after composition. */
-function classifierContextSourceIssue(layer: ConfigSourceLayer, semantic: Record<string, unknown>): string | undefined {
+function classifierContextSourceIssues(layer: ConfigSourceLayer, semantic: Record<string, unknown>): string[] {
   const classifier = semantic.classifier;
-  if (!criterionObject(classifier) || classifier.context === undefined) return undefined;
-  if (!validClassifierContext(classifier.context)) return "classifier.context must contain only an optional boolean enabled field.";
-  if ((classifier.context as { enabled?: boolean }).enabled !== true) return undefined;
-  return layer === "global" && classifier.backend === "typesafe" ? undefined
-    : "classifier.context.enabled can only be true in global config with explicit classifier.backend typesafe.";
+  if (!criterionObject(classifier) || classifier.context === undefined) return [];
+  if (!validClassifierContext(classifier.context)) return ["classifier.context must contain only an optional boolean enabled field."];
+  if ((classifier.context as { enabled?: boolean }).enabled !== true) return [];
+  return layer === "global" && classifier.backend === "typesafe" ? []
+    : ["classifier.context.enabled can only be true in global config with explicit classifier.backend typesafe."];
 }
 
 function loadConfigLayers(
@@ -339,11 +339,12 @@ function loadConfigLayers(
       continue;
     }
     const semantic = stripConfigMetadata(source);
-    const contextIssue = classifierContextSourceIssue(layer, semantic);
-    if (contextIssue) { addDiagnostic(layer, contextIssue); continue; }
     reservedKeys.push({ layer, declaredVersion: source.schemaVersion, paths: reserved.map(({ path }) => path) });
     // Requirements have no metadata fields; validate their authored keys before stripping.
-    const sourceDiagnostics = sourcePolicyDiagnostics({ ...semantic, ...(Object.hasOwn(source, "requirements") ? { requirements: source.requirements } : {}) });
+    const sourceDiagnostics = [
+      ...sourcePolicyDiagnostics({ ...semantic, ...(Object.hasOwn(source, "requirements") ? { requirements: source.requirements } : {}) }),
+      ...classifierContextSourceIssues(layer, semantic),
+    ];
     if (sourceDiagnostics.length) {
       for (const message of sourceDiagnostics) addDiagnostic(layer, `${layer} config ${message}`);
       continue;
