@@ -60,3 +60,10 @@ it("omits fenced code and obvious credential assignments without reading tool co
     user: "[credential omitted]\n[code omitted]", assistant: "prior answer",
   });
 });
+
+it("rejects a host projection which omits or replaces the prior user or assistant", () => {
+  assert.equal(captureClassifierHistory([assistant, current], current, settled), undefined);
+  assert.equal(captureClassifierHistory([user, current], current, settled), undefined);
+  assert.equal(captureClassifierHistory([{ ...user, content: "edited" }, assistant, current], current, settled), undefined);
+  assert.equal(captureClassifierHistory([user, { ...assistant, content: "edited" }, current], current, settled), undefined);
+});
