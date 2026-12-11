@@ -18,7 +18,7 @@ import { effectiveWindowStamp } from "../../../modules/economics/immutability.ts
 import { dimoutRuleLine } from "../../../ui/dimout-diagnostics.ts";
 import { formatDiagnosticTimestamp } from "../../../ui/format.ts";
 import { showInspectView } from "../../../ui/inspect-view.ts";
-import { resolvePiAffinityMode } from "../../affinity/mode.ts";
+import { affinityModeIsOff, resolvePiAffinityMode } from "../../affinity/mode.ts";
 import { inspectAffinityFacts } from "../../affinity/evidence.ts";
 import { isBifrostAuto } from "../../../virtual-model.ts";
 import { ReliabilityV2StoreError } from "../../../reliability-v2-store.ts";
@@ -74,7 +74,7 @@ function inspectAffinity(
 ): AffinityInspectEvidence | undefined {
   const surface = isBifrostAuto(ctx.model) && state.enabled && !state.pinned ? "auto" : "physical";
   const { mode, source } = resolvePiAffinityMode(state.config.affinity?.mode, surface);
-  return inspectAffinityFacts(mode, source, mode === "off" ? undefined : state.getAffinityAnchor?.(ctx));
+  return inspectAffinityFacts(mode, source, affinityModeIsOff(mode) ? undefined : state.getAffinityAnchor?.(ctx));
 }
 
 function parseDiagnosticJsonFlag(
