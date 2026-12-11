@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { exportCiReportIfConfigured, makeReportData, renderCiReport, validateReportData, writeCiReport } from "../scripts/ci-report.mjs";
+import { exportCiReportIfConfigured, freshCrapRecord, makeReportData, renderCiReport, validateReportData, writeCiReport } from "../scripts/ci-report.mjs";
 
 const temporary = [];
 after(() => temporary.forEach((path) => rmSync(path, { recursive: true, force: true })));
@@ -64,6 +64,15 @@ describe("CI report", () => {
     ].forEach((changed) => {
       assert.match(renderCiReport(fixture, { ...context, ...changed }).markdown, /Historical snapshot \(not current\)/);
     });
+  });
+
+  it("fresh CRAP requires a complete numeric record including percentFlagged", () => {
+    const row = { at: "2026-10-12T10:02:00Z", revision: expectedSha, runId: trustedContext.runId,
+      attempt: trustedContext.attempt, dirty: false, coverageKind: "statement", threshold: 30,
+      functions: 2, flagged: 1, percentFlagged: 50, max: 30 };
+    const identity = { sha: expectedSha, runId: trustedContext.runId, attempt: trustedContext.attempt, result: "success" };
+    assert.equal(freshCrapRecord([row], identity), row);
+    assert.equal(freshCrapRecord([{ ...row, percentFlagged: undefined }], identity), null);
   });
 
   it("uses the latest bounded history window without promoting an invalid final record", () => {

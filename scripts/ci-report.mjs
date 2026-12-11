@@ -191,7 +191,8 @@ function validCrapNumbers(record) {
   return Number.isSafeInteger(record.functions) && record.functions >= 0
     && Number.isSafeInteger(record.flagged) && record.flagged >= 0
     && record.flagged <= record.functions && Number.isFinite(record.max)
-    && Number.isFinite(record.threshold) && record.threshold > 0;
+    && Number.isFinite(record.threshold) && record.threshold > 0
+    && Number.isFinite(record.percentFlagged) && record.percentFlagged >= 0 && record.percentFlagged <= 100;
 }
 
 export function freshCrapRecord(records, { sha, runId, attempt, result }) {
@@ -283,8 +284,7 @@ export function safeCrapHistory(records) {
   if (!Array.isArray(records)) return [];
   const recent = records.slice(-100);
   if (recent.some((row) =>
-    !row || typeof row !== "object" || !safeCrapIdentity(row) || !validCrapNumbers(row)
-    || !Number.isFinite(row.percentFlagged) || row.percentFlagged < 0 || row.percentFlagged > 100)) return [];
+    !row || typeof row !== "object" || !safeCrapIdentity(row) || !validCrapNumbers(row))) return [];
   return recent;
 }
 
