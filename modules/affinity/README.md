@@ -41,7 +41,14 @@ The resolver has already chosen `fixture/b` from the final pool
 ```ts
 decideAffinityRetention({
   mode: "sticky", // retain-within-tier is the legacy alias
-  observation: { version: 1, status: "current_eligible", snapshotAsOf: 250 },
+  observation: {
+    version: 1,
+    status: "current_eligible",
+    snapshotAsOf: 250,
+    anchor: { modelKey: "fixture/a", provider: "fixture", lastSuccessfulDispatchAt: 100, ageMs: 150 },
+    baseStrategyWinner: "fixture/b",
+    baseStrategyComparison: "selected_other",
+  },
   anchorModelKey: "fixture/a",
   eligibleModelKeys: ["fixture/a", "fixture/b"],
   strategyWinner: "fixture/b",

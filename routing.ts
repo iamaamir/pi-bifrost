@@ -459,12 +459,13 @@ export function resolveConfiguredTier<M extends RoutingModelBase>(
         : resolution.fallback ?? resolution.primary);
     const targetOrigin = affinity?.intrinsicOrigin ?? affinity?.targetOrigin ?? "automatic";
     const selectionCandidates = targetPool.selectionCandidates ?? targetPool.healthyCandidates;
+    const eligibleModelKeys = selectionCandidates.map(modelKey);
     const strategyWinner = resolution.selected ? modelKey(resolution.selected) : undefined;
     let observation: ReturnType<typeof observeAffinity>;
     try {
       observation = observeAffinity({
         targetOrigin,
-        eligibleModelKeys: selectionCandidates.map(modelKey),
+        eligibleModelKeys,
         ...(strategyWinner ? { baseStrategyWinner: strategyWinner } : {}),
         ...(affinity?.anchor ? { anchor: affinity.anchor } : {}),
         snapshotAsOf: routeNow,
@@ -473,11 +474,14 @@ export function resolveConfiguredTier<M extends RoutingModelBase>(
     } catch {
       observation = Object.freeze({ version: 1, status: "not_applicable", snapshotAsOf: routeNow });
     }
+    // Read the anchor only from validated observation facts. A rejected anchor
+    // must not be inspected again after the observation's error boundary.
+    const retentionAnchorModelKey = observation.status === "not_applicable" ? undefined : observation.anchor?.modelKey;
     const retention = decideAffinityRetention({
       mode: affinityMode,
       observation,
-      ...(affinity.anchor ? { anchorModelKey: affinity.anchor.modelKey } : {}),
-      eligibleModelKeys: selectionCandidates.map(modelKey),
+      ...(retentionAnchorModelKey !== undefined ? { anchorModelKey: retentionAnchorModelKey } : {}),
+      eligibleModelKeys,
       ...(strategyWinner ? { strategyWinner } : {}),
     });
     if (retention.retainedModelKey !== undefined) {

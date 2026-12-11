@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
-import { makeModel } from "../helpers.ts";
+import { makeCtx, makeModel } from "../helpers.ts";
 import bifrostExtension from "../../index.ts";
 import { resolveConfiguredTier } from "../../routing.ts";
 import { buildRouteDecisionSummary } from "../../classification-pipeline.ts";
@@ -382,6 +382,25 @@ describe("G06 affinity policy acceptance", { timeout: 60_000 }, () => {
       rmSync(mutantScratch, { recursive: true, force: true });
     }
     assert.equal(readFileSync(join(ROOT, "routing.ts"), "utf8"), pristineRouting);
+  });
+
+  it("preserves the strategy result when the anchor cannot be observed", () => {
+    const ctx = makeCtx([makeModel("fixture", "a"), makeModel("fixture", "b")]);
+    const anchor = { provider: "fixture", lastSuccessfulDispatchAt: 100 };
+    Object.defineProperty(anchor, "modelKey", { get() { throw new Error("unreadable anchor"); } });
+    let draws = 0;
+    const result = resolveConfiguredTier(ctx, "quick", {
+      models: { quick: ["fixture/a", "fixture/b"] },
+      strategy: "random",
+      affinity: { mode: "sticky" },
+    }, undefined, undefined, 250, undefined, () => { draws += 1; return 0.9; }, {
+      targetOrigin: "automatic",
+      anchor,
+    }).resolution;
+    assert.equal(`${result.selected.provider}/${result.selected.id}`, "fixture/b", "observation failure keeps the strategy winner");
+    assert.equal(result.affinityObservation?.status, "not_applicable");
+    assert.equal(result.affinityObservation?.selection, "not_applicable");
+    assert.equal(draws, 1, "the failed observation does not rerun the strategy");
   });
 
   it("drops the anchor after a branch reset and falls back to strategy", () => {
