@@ -45,7 +45,7 @@ export function assertContextTraceValues(row) {
     assert.equal(typeof row.hit, "boolean");
   }
   if (row.module === "classifier-context") {
-    assert.ok(CONTEXT_REASONS[row.event]?.includes(row.reason), "declared context reason");
+    assert.ok(CONTEXT_REASONS[row.event]?.includes(row.reason), `undeclared context reason: ${row.event}/${row.reason}`);
     if (row.event === "cache_policy") assert.equal(typeof row.eligible, "boolean");
   }
   if (row.module === "typesafe" && row.event === "request") {

@@ -34,8 +34,8 @@ previous exchange to understand what "it" means.
 
 ```mermaid
 flowchart TD
-    A["You send a prompt"] --> B{"Does a routing rule match?"}
-    B -->|Yes| H["Select a model"]
+    A["You send a prompt"] --> B{"Does a rule name a specific model?"}
+    B -->|Yes| H["Check which model can answer"]
     B -->|No| C{"Can Bifrost use conversation history?"}
     C -->|Yes| D{"Is the previous exchange available and within the limits?"}
     D -->|Yes| E["TypeSafe reads the prompt and previous exchange"]
@@ -43,12 +43,16 @@ flowchart TD
     C -->|No| G{"Can Bifrost reuse a saved classification?"}
     G -->|Yes| H
     G -->|No| F
-    E --> I{"Classification successful?"}
+    E --> I{"Request cancelled?"}
     F --> I
-    I -->|Yes| H
-    I -->|No| J["Use the configured fallback"]
-    J --> H
-    H --> K["Selected model answers your prompt"]
+    I -->|Yes| S["Stop without sending the prompt to a generation model"]
+    I -->|No| J{"Classification successful?"}
+    J -->|Yes| H
+    J -->|No| R["Try configured alternatives: prompt-only classification, rules, then default"]
+    R --> H
+    H --> M{"Is a model available and the request still valid?"}
+    M -->|No| S
+    M -->|Yes| K["Selected model answers your prompt"]
     K --> L["Completed exchange can help classify your next prompt"]
 ```
 
@@ -60,7 +64,9 @@ previous exchange is available. Other classifiers receive only the current
 prompt. If permission changes during classification, Bifrost stops the
 affected request.
 
-Explicit model or tier choices can bypass classification.
+Explicit model or tier choices can bypass classification. Rules that select
+a group of models run after the configured classifiers fail. If no model
+can answer, Bifrost stops without generation.
 
 ## Example
 
