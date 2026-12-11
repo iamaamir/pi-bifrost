@@ -391,7 +391,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       } finally {
         clearTimeout(timer);
         activeSignal?.removeEventListener("abort", abort);
-        await cancelResponseBody(response);
+        void cancelResponseBody(response);
       }
     }
 

@@ -21,6 +21,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
+import { assertContextTraceValues, PI_NATIVE_TRACE_KEYS, TYPESAFE_TRACE_KEYS, SENSITIVE_KEYS } from "../fixtures/classifier-trace-contract.mjs";
 import { after, before, describe, it } from "node:test";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -80,13 +81,6 @@ const DEBUG_KEY_ALLOWLIST = new Set([
 
 // A sensitive channel is any key whose value could carry raw user/provider
 // text. None may ever appear in the trace, even inside `decision`.
-const SENSITIVE_KEYS = new Set([
-  "prompt", "prompts", "message", "messages", "content", "response",
-  "responseBody", "request", "requestBody", "body", "apiKey", "api_key",
-  "authorization", "secret", "credentials", "endpoint", "url", "error",
-  "errorText", "errorMessage", "stack", "criteria", "systemPrompt",
-]);
-
 // ── declared per-backend detailed-trace key sets ────────────────
 // The pi-native and TypeSafe classifiers emit their own debug rows when their
 // gate is open. Each row must stay inside that backend's declared set; these are
@@ -96,21 +90,6 @@ const SENSITIVE_KEYS = new Set([
 // TypeSafe service URL addressed by the gated `request` row; that row is only
 // reachable once a credential exists, so it is declared here rather than
 // exercised by the missing-credential witness.
-const DEBUG_BASE_KEYS = ["ts", "module", "event", "entryType", "pattern_run_id", "_meta_error", "request_correlation_id"];
-const PI_NATIVE_TRACE_KEYS = new Set([
-  ...DEBUG_BASE_KEYS,
-  "trace_id", "model", "tiers", "prompt_length", "timeout_ms", "max_attempts",
-  "outcome", "attempts", "tier", "confidence", "elapsed_ms", "cause", "provider",
-  "attempt", "remaining_ms", "valid", "min_confidence", "stop_reason", "retryable",
-]);
-const TYPESAFE_TRACE_KEYS = new Set([
-  ...DEBUG_BASE_KEYS,
-  "trace_id", "model", "tiers", "prompt_length", "timeout_ms", "max_attempts",
-  "outcome", "attempts", "tier", "confidence", "elapsed_ms", "attempt",
-  "remaining_ms", "endpoint", "status", "ok", "valid", "min_confidence",
-  "retryable", "delay_ms", "category", "history",
-]);
-
 /**
  * Named per-backend trace contract. The backend's rows must be present (a silent
  * non-emission is a failure, not a pass), must identify their backend, must
@@ -118,35 +97,6 @@ const TYPESAFE_TRACE_KEYS = new Set([
  * Key sets do not constrain values, so callers keep their sensitive-string and
  * canary checks as well.
  */
-const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const CONTEXT_REASONS = {
-  history_omitted: ["non_user_request", "opt_in_off", "recipient_inactive", "routing_inactive", "physical_model", "child_agent", "classifier_inactive", "boundary_unproved", "witness_missing", "witness_stale_or_unsettled", "witness_collected", "current_mismatch", "assistant_mismatch", "user_mismatch", "projection_boundary", "user_missing", "tail_limit", "block_limit", "text_unavailable_or_limit", "serialized_limit"],
-  history_captured: ["bounded_exchange"],
-  witness_created: ["completion_observed"],
-  witness_settled: ["completion_confirmed"],
-  witness_invalidated: ["next_settlement", "settlement_aborted", "settlement_changed", "classifier_override", "manual_control", "session_start", "branch_changed", "session_shutdown", "model_selection"],
-  authority_revoked: ["authority_changed"],
-  permission_revoked: ["activation_rejected"],
-  cache_policy: ["contextual_decision", "prompt_only_policy"],
-};
-
-function assertContextTraceValues(row) {
-  if (Object.hasOwn(row, "request_correlation_id") && row.request_correlation_id !== null) {
-    assert.match(row.request_correlation_id, REQUEST_ID, "opaque request correlation");
-  }
-  if (row.module === "pipeline" && row.event === "cache") {
-    assert.equal(typeof row.bypassed, "boolean");
-    assert.equal(typeof row.hit, "boolean");
-  }
-  if (row.module === "classifier-context") {
-    assert.ok(CONTEXT_REASONS[row.event]?.includes(row.reason), "declared context reason");
-    if (row.event === "cache_policy") assert.equal(typeof row.eligible, "boolean");
-  }
-  if (row.module === "typesafe" && row.event === "request") {
-    assert.ok(["included", "prompt-only"].includes(row.history), "declared history scope");
-  }
-}
-
 function assertBackendTraceContract(rows, backend, declared) {
   const own = rows.filter((row) => row.module === backend);
   assert.ok(own.length > 0, `${backend} trace must emit at least one row when its gate is open`);
