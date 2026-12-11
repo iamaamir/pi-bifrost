@@ -53,3 +53,28 @@ it("does not retry a contextual request after revocation", async () => {
   assert.equal(await classify(input, undefined, undefined, { isCurrent: () => current, capture: () => history }), undefined);
   assert.equal(calls, 1);
 });
+
+it("returns an aborted result even when stale response cleanup never settles", { timeout: 2_000 }, async () => {
+  let current = true;
+  let cancellations = 0;
+  let calls = 0;
+  let outcome: string | undefined;
+  const classify = createTypeSafeClassifier({
+    apiKey: "fixture",
+    observe: observation => { outcome = observation.outcome; },
+    fetchImpl: async () => {
+      calls++;
+      current = false;
+      return new Response(new ReadableStream({
+        cancel() {
+          cancellations++;
+          return new Promise<void>(() => {});
+        },
+      }));
+    },
+  });
+  assert.equal(await classify(input, undefined, undefined, { isCurrent: () => current, capture: () => history }), undefined);
+  assert.equal(outcome, "aborted");
+  assert.equal(calls, 1);
+  assert.equal(cancellations, 1);
+});
