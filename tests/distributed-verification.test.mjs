@@ -449,6 +449,8 @@ sys.modules["ui_smoke"] = module
 spec.loader.exec_module(module)
 module.OUT = pathlib.Path(sys.argv[2]) / "screenshots" / "ui-smoke"
 module.OUT.mkdir(parents=True)
+module.consolidate_interaction_evidence()
+assert not list(module.OUT.iterdir()), "unrelated focused captures must not create an interaction bundle"
 captures = next(node.value for node in ast.walk(ast.parse(source.read_text()))
                 if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "captures" for target in node.targets))
 for capture in captures.elts:

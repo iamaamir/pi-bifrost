@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { it } from "node:test";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { assertCredentialsAbsent, startFauxHarness } from "./faux-harness.mjs";
@@ -76,7 +76,11 @@ function diskRace() {
   fs.writeFileSync = (path, ...args) => { const result = write(path, ...args); afterSave(path); return result; };
   syncBuiltinESMExports();
   return {
-    arm(saved, invalid) { assert.equal(armed, undefined); armed = { saved, invalid }; },
+    arm(saved, invalid) {
+      assert.equal(armed, undefined);
+      // process.cwd() resolves macOS /var aliases; match the same saved file.
+      armed = { saved: join(fs.realpathSync(dirname(saved)), basename(saved)), invalid };
+    },
     observed,
     restore() { fs.renameSync = rename; fs.writeFileSync = write; syncBuiltinESMExports(); },
   };
@@ -169,7 +173,7 @@ function assertActivationOutput(output, race) {
     assert.match(output, /totalTimeoutMs must be a safe integer/, "effective policy rejection must reach validator");
     assert.equal(race.observed.length, 0);
   } else {
-    assert.equal(race.observed.length, 1, scenario + ": real save must precede external edit");
+    assert.equal(race.observed.length, 1, scenario + ": real save must precede external edit: " + output);
     assert.match(output, /global config is not valid JSON|project config is not valid JSON/, scenario + ": post-save activation must reject source");
     if (scenario === "reconcile") assert.equal(report(output).status, "committed");
     if (scenario === "setup") assert.match(output, /Configuration was saved, but could not be activated|Setup information was saved, but configuration could not be activated/);
