@@ -366,7 +366,8 @@ function crapSectionFor(context) {
 }
 
 function refreshLabel(result) {
-  return result === "failure" ? "failed" : result === "skipped" ? "skipped" : "unavailable or unverified";
+  return result === "failure" ? "failed" : result === "skipped" ? "skipped"
+    : result === "cancelled" ? "cancelled" : "unavailable or unverified";
 }
 
 export function renderCiReport(inputData, context = {}) {

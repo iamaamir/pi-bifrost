@@ -747,7 +747,8 @@ jobs:
               && data?.crapRefresh?.attempt === process.env.REPORT_ATTEMPT
               ? 'success' : process.env.CRAP_RESULT === 'failure'
                 ? 'failure' : process.env.CRAP_RESULT === 'skipped'
-                  ? 'skipped' : 'unverified',
+                  ? 'skipped' : process.env.CRAP_RESULT === 'cancelled'
+                    ? 'cancelled' : 'unverified',
             admissionResults: { complexity: process.env.COMPLEXITY_RESULT, staticAnalysis: process.env.STATIC_RESULT },
           });
           const markdown = report + `\n\n### Admission prerequisites\n\n- Complexity: ${process.env.COMPLEXITY_RESULT}\n- Static analysis: ${process.env.STATIC_RESULT}\n`;
