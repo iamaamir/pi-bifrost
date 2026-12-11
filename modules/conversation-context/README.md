@@ -26,62 +26,41 @@ Pi or SDK package. The Pi adapter in
 and lifecycle authority. The existing classifier and cache owners decide
 whether and where a request is sent. This is not a public Router SDK API.
 
-## User prompt flow
+## How your prompt reaches a model
 
-The following diagram shows the normal Auto user turn. Explicit overrides
-and recovery decisions can select a tier without classification.
+For example, you ask Bifrost to review some code. After the reply, you
+say "Fix it". With conversation context enabled, Bifrost can use the
+previous exchange to understand what "it" means.
 
 ```mermaid
-sequenceDiagram
-    actor User
-    participant Pi
-    participant Host as Pi routing adapter
-    participant Pipeline as Classification pipeline
-    participant Capture as Conversation context
-    participant TS as TypeSafe service
-    participant Model as Generation provider
-
-    User->>Pi: Submit prompt
-    Pi->>Host: Route request with current messages
-    Host->>Host: Check global opt-in, Auto scope and authority
-    Note over Host: Context-eligible decisions bypass cache reads and writes, even without history.
-    Host->>Host: Validate current boundary and prior settlement witness
-    Host->>Pipeline: Prompt, cache policy, optional capture capability
-    alt Explicit rule matches
-        Pipeline-->>Host: Rule tier
-    else No rule match
-        Pipeline->>Pipeline: Check cache if eligible
-        alt Cache hit
-            Pipeline-->>Host: Cached tier
-        else Cache miss or bypass
-            opt TypeSafe direct classifier selected
-                Pipeline->>Host: Invoke direct classifier
-                opt Valid context capability
-                    Host->>Capture: Inspect bounded messages by exact identity
-                    Capture-->>Host: Prior exchange or omission
-                end
-                Host->>Host: Recheck authority before send
-                Host->>TS: Prompt with optional bounded history
-                TS-->>Pipeline: Classification judgment
-            end
-            Note over Pipeline: Other classifier paths and configured prompt fallback use the current prompt only.
-            Pipeline-->>Host: Classified tier or fallback
-        end
-    end
-    Host->>Host: Recheck routing authority and select eligible model
-    Host-->>Pi: Route decision
-    Pi->>Model: Generate using normal Pi context
-    Model-->>Pi: Response
-    Pi->>Host: Observe and confirm settlement
-    Note over Host: Retain weak identity witness for the next eligible turn, not history text.
-    Pi-->>User: Response
+flowchart TD
+    A["You send a prompt"] --> B{"Does a routing rule match?"}
+    B -->|Yes| H["Select a model"]
+    B -->|No| C{"Can Bifrost use conversation history?"}
+    C -->|Yes| D{"Is the previous exchange available and within the limits?"}
+    D -->|Yes| E["TypeSafe reads the prompt and previous exchange"]
+    D -->|No| F["Classify the current prompt only"]
+    C -->|No| G{"Can Bifrost reuse a saved classification?"}
+    G -->|Yes| H
+    G -->|No| F
+    E --> I{"Classification successful?"}
+    F --> I
+    I -->|Yes| H
+    I -->|No| J["Use the configured fallback"]
+    J --> H
+    H --> K["Selected model answers your prompt"]
+    K --> L["Completed exchange can help classify your next prompt"]
 ```
 
-The capture module has no network access. Only the TypeSafe direct
-classifier can receive the bounded history. If authority changes, cancel
-the stale contextual request. Missing or rejected history does not enable
-the cache for an otherwise context-eligible decision. Physical routing,
-child agents and preview do not receive this history capability.
+Conversation history is off by default. When enabled, only TypeSafe can
+receive up to one previous completed exchange for Auto user prompts.
+Sensitive text can remain after filtering. Bifrost does not save or reuse
+classification results for these history-enabled decisions, even if no
+previous exchange is available. Other classifiers receive only the current
+prompt. If permission changes during classification, Bifrost stops the
+affected request.
+
+Explicit model or tier choices can bypass classification.
 
 ## Example
 
