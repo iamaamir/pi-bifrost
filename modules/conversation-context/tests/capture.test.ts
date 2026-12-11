@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import type { ModelRouteRequest } from "@earendil-works/pi-coding-agent";
-import { captureClassifierHistory } from "../modules/pi/classifier-context.ts";
+import { captureClassifierHistory, type ContextMessage } from "../capture.ts";
 
-type Message = ModelRouteRequest["messages"][number];
-const message = (role: string, content: unknown): Message => ({ role, content } as Message);
+const message = (role: string, content: unknown): ContextMessage => ({ role, content });
 const user = message("user", "prior user");
 const assistant = message("assistant", [{ type: "text", text: "prior answer" }]);
 const current = message("user", "continue");

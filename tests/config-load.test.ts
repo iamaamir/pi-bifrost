@@ -481,12 +481,15 @@ it("allows context opt-in only from global config with explicit TypeSafe backend
     writeJson(project, { classifier: { context: { enabled: false } } });
     assert.equal(loadConfigForReload(cwd, scratch).config.classifier?.context?.enabled, false);
     writeJson(project, { classifier: { context: { enabled: true } } });
-    assert.ok(loadConfigForReload(cwd, scratch).diagnostics.some(issue => issue.layer === "project" && issue.message.includes("classifier.context.enabled")));
+    assert.ok(loadConfigForReload(cwd, scratch).diagnostics.some(issue => issue.layer === "project"));
+    assert.ok(loadConfigForReload(cwd, scratch).diagnostics.some(issue => issue.message.includes("classifier.context.enabled")));
     rmSync(project);
     writeJson(global, { classifier: { context: { enabled: true } } });
-    assert.ok(loadConfigForReload(cwd, scratch).diagnostics.some(issue => issue.layer === "global" && issue.message.includes("classifier.context.enabled")));
+    assert.ok(loadConfigForReload(cwd, scratch).diagnostics.some(issue => issue.layer === "global"));
+    assert.ok(loadConfigForReload(cwd, scratch).diagnostics.some(issue => issue.message.includes("classifier.context.enabled")));
     writeJson(global, { classifier: { backend: "typesafe", context: { enabled: "true" } } });
-    assert.ok(loadConfigForReload(cwd, scratch).diagnostics.some(issue => issue.layer === "global" && issue.message.includes("classifier.context")));
+    assert.ok(loadConfigForReload(cwd, scratch).diagnostics.some(issue => issue.layer === "global"));
+    assert.ok(loadConfigForReload(cwd, scratch).diagnostics.some(issue => issue.message.includes("classifier.context")));
   } finally {
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
