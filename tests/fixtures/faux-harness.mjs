@@ -361,7 +361,7 @@ function resolveModel(runtime, key) {
  *
  * Returns per-provider faux handles plus the recorded dispatch invocations.
  */
-export async function startFauxHarness({ scratch, bifrost, providers, startModel, selectModel, wipeEnv = false, preserveEnv = [], uncredentialedProviders = [] }) {
+export async function startFauxHarness({ scratch, bifrost, providers, startModel, selectModel, wipeEnv = false, preserveEnv = [], uncredentialedProviders = [], extensionFactories = [] }) {
   assertCredentialsAbsent("faux");
   const previous = { cwd: process.cwd(), env: { ...process.env } };
   if (wipeEnv) {
@@ -426,7 +426,7 @@ export async function startFauxHarness({ scratch, bifrost, providers, startModel
     }
     await runtime.refresh({ allowNetwork: false });
     const { default: bifrostExtension } = await import(join(REPO_ROOT, "index.ts"));
-    const resourceLoader = new DefaultResourceLoader({ cwd: paths.cwd, agentDir: paths.agentDir, extensionFactories: [bifrostExtension] });
+    const resourceLoader = new DefaultResourceLoader({ cwd: paths.cwd, agentDir: paths.agentDir, extensionFactories: [...extensionFactories, bifrostExtension] });
     // The extension factory runs while the session is created, so the virtual
     // `bifrost/auto` model exists only after createAgentSession. Bootstrap on a
     // physical model, then let `selectModel` switch to any virtual model.

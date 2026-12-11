@@ -162,6 +162,11 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     assert.match(branch.stdout, /D03 branch receipt/);
     console.log(branch.stdout);
     assert.equal(readFileSync(violations, "utf8"), "", "branch scenario made blocked outbound attempt");
+    const privacy = await runChild({ BIFROST_CONTEXT_ENABLED: "1", BIFROST_CONTEXT_PRIVACY: "1" }, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
+    assert.equal(privacy.status, 0, `${privacy.stdout}\n${privacy.stderr}`);
+    assert.match(privacy.stdout, /D03 privacy receipt/);
+    console.log(privacy.stdout);
+    assert.equal(readFileSync(violations, "utf8"), "", "privacy scenario made blocked outbound attempt");
 
     const faultRoot = join(scratch, "late-result-fault-source");
     cpSync(root, faultRoot, { recursive: true, filter: (source) => !source.includes("/.git") && !source.includes("/node_modules") && !source.includes("/coverage") });
