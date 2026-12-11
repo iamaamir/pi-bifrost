@@ -149,7 +149,7 @@ function caseInventory(artifactDir) {
   return files.map(({ name, path }) => ({ name, digest: fileDigest(path, MAX_CASE_BYTES) })).sort((left, right) => left.name.localeCompare(right.name));
 }
 
-function captureInventory(root) {
+export function captureInventory(root) {
   const source = join(root, "screenshots", "ui-smoke");
   if (!existsSync(source)) return [];
   const entries = readdirSync(source, { withFileTypes: true }).filter((entry) => CAPTURE.test(entry.name)).sort((left, right) => left.name.localeCompare(right.name));

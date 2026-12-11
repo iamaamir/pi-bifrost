@@ -21,6 +21,7 @@ import {
   VERIFICATION_NODE_VERSION,
 } from "../scripts/verification-plan.mjs";
 import { sanitizeJsonEvent } from "../scripts/acceptance.mjs";
+import { captureInventory } from "../scripts/verification-worker.mjs";
 import { REQUIRED_GATES, sourceHash, workingTreeClean } from "../scripts/verify-release.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -377,6 +378,13 @@ test("the collector CLI fails closed without receipts and accepts a complete sco
     const laneReceipts = receiptsFor(plan, identity).map((entry) => ({ ...entry, receipt: { ...entry.receipt, checkout: { ...entry.receipt.checkout, parents: checkoutParents } } }));
     const caseBody = "{}\n";
     const caseDigest = createHash("sha256").update(caseBody).digest("hex");
+    const captureDir = join(dir, "head-receipt-ui", "captures");
+    mkdirSync(captureDir, { recursive: true });
+    laneReceipts.find(({ lane }) => lane === "ui").receipt.captures = Array.from({ length: 200 }, (_, index) => {
+      const name = `capture-${index}.txt`;
+      writeFileSync(join(captureDir, name), caseBody);
+      return { name, digest: caseDigest };
+    });
     for (const { receipt, lane } of laneReceipts) {
       const laneDir = join(dir, `head-receipt-${lane}`);
       mkdirSync(laneDir, { recursive: true });
@@ -401,6 +409,7 @@ test("the collector CLI fails closed without receipts and accepts a complete sco
       const manifest = JSON.parse(readFileSync(join(outAbs, "result.json"), "utf8"));
       assert.equal(manifest.exitCode, 0);
       assert.equal(manifest.distributed.receipts.length, plan.lanes.length);
+      assert.equal(manifest.distributed.captures, 200, "collector accepts the full bounded UI inventory");
       assert.ok(readFileSync(join(outAbs, "gates", "pinned-pi-integration.log"), "utf8").length > 0);
       assert.ok(existsSync(join(outAbs, "cases", "runtime-preview-router-parity", "parity.json")),
         "worker case artifacts travel with the collected scope");
@@ -427,6 +436,47 @@ test("the collector CLI fails closed without receipts and accepts a complete sco
     rmSync(dir, { recursive: true, force: true });
     rmSync(outAbs, { recursive: true, force: true });
   }
+});
+
+test("complete UI capture outputs fit the real worker inventory without losing interaction evidence", () => {
+  const temporary = mkdtempSync(join(tmpdir(), "bifrost-ui-inventory-"));
+  const fixture = `
+import ast, importlib.util, pathlib, sys
+source = pathlib.Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location("ui_smoke", source)
+module = importlib.util.module_from_spec(spec)
+sys.modules["ui_smoke"] = module
+spec.loader.exec_module(module)
+module.OUT = pathlib.Path(sys.argv[2]) / "screenshots" / "ui-smoke"
+module.OUT.mkdir(parents=True)
+captures = next(node.value for node in ast.walk(ast.parse(source.read_text()))
+                if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "captures" for target in node.targets))
+for capture in captures.elts:
+    for path in module.capture_outputs(capture.elts[0].value):
+        path.write_bytes((path.name + " witness\\n").encode())
+# Other native UI journeys run after ui-smoke.py and publish these witnesses.
+for name in ("init-cancel-narrow", "init-refresh-narrow", "probe-cancel-narrow", "probe-progress-narrow"):
+    for suffix in (".png", ".txt"):
+        (module.OUT / (name + suffix)).write_text(name)
+originals = {path.name: path.read_bytes() for path in module.OUT.iterdir()}
+module.consolidate_interaction_evidence()
+bundle = (module.OUT / "interaction-evidence.ansi.log").read_bytes()
+for name, body in originals.items():
+    path = module.OUT / name
+    if path.exists():
+        assert path.read_bytes() == body, name
+    else:
+        assert b"\\n--- " + name.encode() + b" ---\\n" + body in bundle, name
+`;
+  try {
+    const generated = spawnSync("python3", ["-B", "-c", fixture, join(root, "scripts", "ui-smoke.py"), temporary], { encoding: "utf8" });
+    assert.equal(generated.status, 0, generated.stderr);
+    const inventory = captureInventory(temporary);
+    assert.equal(inventory.length, 200, "all UI journeys must fit the unchanged distributed receipt budget");
+    assert.ok(inventory.some(({ name }) => name === "interaction-evidence.ansi.log"));
+    writeFileSync(join(temporary, "screenshots", "ui-smoke", "overflow.txt"), "overflow");
+    assert.throws(() => captureInventory(temporary), /capture artifact inventory exceeds its file bound/u);
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
 });
 
 test("distributed verification is wired into the required workflow topology", () => {
