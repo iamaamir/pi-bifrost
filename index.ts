@@ -147,6 +147,36 @@ function classifierOutcomeLabel(outcome: TypeSafeObservation["outcome"]): string
   }
 }
 
+function autoRouteClassificationLabel(
+  result: ClassificationResult,
+  configuredFallback: "prompt" | "regex" | undefined,
+): string {
+  const attempt = result.classifierAttempt;
+  const cause = attempt
+    ? `${attempt.backend === "typesafe" ? "TypeSafe" : "Pi-native"} ${attempt.outcome === "success" ? "returned no usable tier" : attempt.outcome.replaceAll("_", " ")}`
+    : undefined;
+
+  if (result.kind === "classified") {
+    if (attempt?.fallbackKind === "regex") {
+      const promptFallback = configuredFallback === "prompt" ? "prompt fallback did not select a tier → " : "";
+      return `fallback: ${cause ? `${cause} → ` : ""}${promptFallback}regex matched`;
+    }
+    if (attempt?.fallbackKind === "prompt") {
+      return `fallback: ${cause ? `${cause} → ` : ""}prompt classifier${attempt.fallbackModel ? ` (${attempt.fallbackModel})` : ""}`;
+    }
+    return result.source;
+  }
+
+  if (result.kind === "fallback") {
+    const regexFallback = attempt?.fallbackKind === "default"
+      ? `${configuredFallback === "prompt" ? "prompt fallback did not select a tier → " : ""}regex no match → `
+      : "";
+    return `fallback: ${[cause, `${regexFallback}default ${result.tier}`].filter(Boolean).join(" → ")}`;
+  }
+
+  return "fallback: no tier selected";
+}
+
 function hasRecentCompleteFailedProbeReport(path: string, catalog: readonly Model<Api>[]): boolean {
   const report = readRecentCompleteProbeReportCacheHit(path, catalog);
   return !!report && report.results.every((result) => result.status === "error" || result.status === "timeout");
@@ -3887,7 +3917,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           assertClassifierCurrent();
           saveClassifierDecision(prompt, classification, cacheEligible);
           const dimoutDetail = dimoutRouteDetail(resolved);
-          log(ctx, `Bifrost auto: ${activeRouteTier ?? classification.tier} → ${modelKey(model)} (${activeRecoveryToken ? "allowance recovery" : classification.kind === "classified" ? classification.source : "fallback"}${resolved.fallbackReason ? `; ${resolved.fallbackReason}` : ""}${resolved.skipped.length > 0 ? `; ${resolved.skipped.length} skipped: ${resolved.skipped.map((s) => s.key).join(", ")}` : ""}${dimoutDetail ? `; ${dimoutDetail}` : ""})`);
+          const classificationLabel = activeRecoveryToken
+            ? "allowance recovery"
+            : autoRouteClassificationLabel(classification, state.config.classifier?.fallback);
+          log(ctx, `Bifrost auto: ${activeRouteTier ?? classification.tier} → ${modelKey(model)} (${classificationLabel}${resolved.fallbackReason ? `; ${resolved.fallbackReason}` : ""}${resolved.skipped.length > 0 ? `; ${resolved.skipped.length} skipped: ${resolved.skipped.map((s) => s.key).join(", ")}` : ""}${dimoutDetail ? `; ${dimoutDetail}` : ""})`);
           return model;
         },
         onDispatch: (model, thinkingLevel, intent) => {
