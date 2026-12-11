@@ -19,6 +19,7 @@ import {
   mergeConfig,
   schemaVersionAtLeast,
   validateConfig,
+  validClassifierContext,
   validateEconomicConfig,
   validateRoutingScopeConfig,
   validateTierPolicyConfigInternal,
@@ -227,6 +228,15 @@ function reservedDescriptionEntries(document: Record<string, unknown>): { readon
 }
 
 /** Parse and validate each layer before merging; cross-layer references are checked after composition. */
+function classifierContextSourceIssue(layer: ConfigSourceLayer, semantic: Record<string, unknown>): string | undefined {
+  const classifier = semantic.classifier;
+  if (!criterionObject(classifier) || classifier.context === undefined) return undefined;
+  if (!validClassifierContext(classifier.context)) return "classifier.context must contain only an optional boolean enabled field.";
+  if ((classifier.context as { enabled?: boolean }).enabled !== true) return undefined;
+  return layer === "global" && classifier.backend === "typesafe" ? undefined
+    : "classifier.context.enabled can only be true in global config with explicit classifier.backend typesafe.";
+}
+
 function loadConfigLayers(
   cwd: string,
   extensionDir: string,
@@ -329,6 +339,8 @@ function loadConfigLayers(
       continue;
     }
     const semantic = stripConfigMetadata(source);
+    const contextIssue = classifierContextSourceIssue(layer, semantic);
+    if (contextIssue) { addDiagnostic(layer, contextIssue); continue; }
     reservedKeys.push({ layer, declaredVersion: source.schemaVersion, paths: reserved.map(({ path }) => path) });
     // Requirements have no metadata fields; validate their authored keys before stripping.
     const sourceDiagnostics = sourcePolicyDiagnostics({ ...semantic, ...(Object.hasOwn(source, "requirements") ? { requirements: source.requirements } : {}) });

@@ -107,6 +107,8 @@ export interface PiNativeConfig {
 export interface ClassifierConfig {
   enabled?: boolean;
   backend?: ClassifierBackend;
+  /** Global opt-in for bounded history sent to the fixed TypeSafe recipient. */
+  context?: { enabled?: boolean };
   /** Optional total external classification budget. Absent preserves backend-specific timeouts. */
   totalTimeoutMs?: number;
   /** Existing prompt classifier model. Also used for explicit TypeSafe prompt fallback. */
@@ -774,6 +776,10 @@ export function validateConfig(
       }
     }
   }
+  const contextValue: unknown = classifier?.context;
+  if (contextValue !== undefined && !validClassifierContext(contextValue)) {
+    issues.push({ severity: "error", message: "Classifier context must contain only an optional boolean enabled field." });
+  }
   const criteriaValue: unknown = classifier?.criteria;
   if (criteriaValue !== undefined && !criterionObject(criteriaValue)) {
     issues.push({ severity: "error", message: "Classifier criteria must be an object keyed by tier." });
@@ -989,6 +995,11 @@ function mergeObj<T extends object>(
 ): T | undefined {
   if (base === undefined && override === undefined) return undefined;
   return { ...base, ...override } as T;
+}
+
+export function validClassifierContext(value: unknown): boolean {
+  return criterionObject(value) && Object.keys(value).every(key => key === "enabled")
+    && (value.enabled === undefined || typeof value.enabled === "boolean");
 }
 
 function criterionObject(value: unknown): value is Record<string, unknown> {

@@ -154,6 +154,9 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     assert.equal(typeSafeBaseline.status, 0, `${typeSafeBaseline.stdout}\n${typeSafeBaseline.stderr}`);
     assert.match(typeSafeBaseline.stdout, /ℹ pass 1\b/u);
     assert.equal(readFileSync(violations, "utf8"), "", "TypeSafe Auto baseline made blocked outbound attempt");
+    const contextual = await runChild({ BIFROST_CONTEXT_ENABLED: "1" }, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
+    assert.equal(contextual.status, 0, `${contextual.stdout}\n${contextual.stderr}`);
+    assert.equal(readFileSync(violations, "utf8"), "", "TypeSafe contextual scenario made blocked outbound attempt");
 
     const faultRoot = join(scratch, "late-result-fault-source");
     cpSync(root, faultRoot, { recursive: true, filter: (source) => !source.includes("/.git") && !source.includes("/node_modules") && !source.includes("/coverage") });

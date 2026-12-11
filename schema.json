@@ -197,6 +197,12 @@
           "enum": ["prompt", "typesafe", "pi-native"],
           "description": "Classifier backend. If omitted, Bifrost detects Pi-managed TypeSafe credentials first, TYPESAFE_API_KEY second, and otherwise uses prompt. An explicit value always wins."
         },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Opt in from global configuration with explicit TypeSafe backend. Bifrost may send one bounded prior exchange from Pi routing-time context to the fixed TypeSafe recipient.",
+          "properties": { "enabled": { "type": "boolean", "default": false } }
+        },
         "totalTimeoutMs": {
           "type": "integer",
           "minimum": 1,

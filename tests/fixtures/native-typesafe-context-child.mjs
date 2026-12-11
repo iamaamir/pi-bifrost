@@ -7,6 +7,7 @@ import { assertCredentialsAbsent, startFauxHarness } from "./faux-harness.mjs";
 
 const scratch = process.env.BIFROST_NATIVE_CLASSIFIER_SCRATCH;
 const violations = process.env.BIFROST_TEST_NETWORK_VIOLATIONS;
+const enabled = process.env.BIFROST_CONTEXT_ENABLED === "1";
 assert.ok(scratch);
 assert.ok(violations);
 assertCredentialsAbsent("typesafe-context");
@@ -22,6 +23,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     classifier: {
       enabled: true, backend: "typesafe", fallback: "regex",
       minConfidence: 0.8, criteria: { quick: "Small task", general: "Ordinary task" },
+      ...(enabled ? { context: { enabled: true } } : {}),
     },
     affinity: { mode: "off" },
     cache: { enabled: false },
@@ -61,6 +63,12 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     assert.deepEqual(generation.map(({ model }) => model), ["capable", "capable"]);
     assert.equal(requests.length, 2);
     for (const [index, prompt] of prompts.entries()) {
+      if (enabled && index === 1) {
+        const body = JSON.parse(requests[index].body);
+        assert.deepEqual(body.state, { prompt, previous_exchange: { user: prompts[0], assistant: "first assistant canary" } }, "settled host exchange must reach TypeSafe only on the next turn");
+        assert.equal(requests[index].redirect, "error");
+        continue;
+      }
       assert.deepEqual(requests[index], {
         method: "POST",
         redirect: "error",
