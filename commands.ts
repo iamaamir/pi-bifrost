@@ -198,6 +198,7 @@ import { handleBenchmark, renderProbeResults } from "./modules/pi/commands/probe
 // re-exported for compatibility (see modules/pi/commands/diagnostics.ts).
 export { dimoutInspectFields } from "./modules/pi/commands/diagnostics.ts";
 import {
+  classifierHistoryNotice,
   handleClassifierInherit,
   handleClassifierOff,
   handleClassifierOn,
@@ -282,9 +283,11 @@ function installReloadedConfig(
       `Bifrost config reload rejected: ${loaded.diagnostics.map(({ message }) => message).join(" ")}`,
       "error",
     );
+    revokeClassifierContext(state, ctx, reloadLog);
     return false;
   }
   const installed = installConfigIfTierPoliciesValid(state, loaded.config, ctx, true, reloadLog);
+  if (!installed) revokeClassifierContext(state, ctx, reloadLog);
   if (installed && loaded.warnings.length > 0) {
     reloadLog(
       ctx,
@@ -2991,17 +2994,17 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
  * reload path. Shared by `/bifrost reload` and by an approved agent apply, so
  * both activate a saved configuration exactly the same way.
  */
-function revokeClassifierContext(state: BifrostState): void {
+function revokeClassifierContext(state: BifrostState, ctx: ExtensionContext, reloadLog: typeof log): void {
   if (state.config.classifier?.context?.enabled !== true) return;
   state.config = { ...state.config, classifier: { ...state.config.classifier, context: { enabled: false } } };
   state.invalidatePipeline();
+  reloadLog(ctx, "Classifier history disabled. Repair the configuration and run /bifrost reload.", "warning");
 }
 
 export function reloadBifrostConfig(state: BifrostState, ctx: ExtensionContext): boolean {
   const done = debugMeasure("command", "reload");
   const loadedConfig = loadConfigForReload(process.cwd(), state.extensionDir);
   if (!installReloadedConfig(state, loadedConfig, ctx)) {
-    revokeClassifierContext(state);
     done({ accepted: false });
     return false;
   }
@@ -3050,7 +3053,7 @@ export function createCommandRouter(
     exact("unpin", (_args, ctx) => handleModeUnpin(ctx, state)),
     exact("reload", (_, ctx) => {
       if (!reloadBifrostConfig(state, ctx)) return;
-      log(ctx, "Bifrost config reloaded");
+      log(ctx, `Bifrost config reloaded. ${classifierHistoryNotice(state, ctx)}`);
     }),
 
     spaced("validate", (args, ctx) => handleDiagnosticsCommand("validate", args, ctx, state)),

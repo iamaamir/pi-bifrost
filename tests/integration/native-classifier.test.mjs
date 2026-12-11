@@ -258,7 +258,7 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
 
     const semanticsPath = join(faultRoot, "classifier-semantics.ts");
     const originalSemantics = readFileSync(semanticsPath, "utf8");
-    const enabledCache = originalSemantics.replace(" && !classifierContextEnabled(config)", "");
+    const enabledCache = originalSemantics.replace(" && !contextualDecision", "");
     assert.notEqual(enabledCache, originalSemantics, "fault must remove contextual cache guard");
     try {
       writeFileSync(semanticsPath, enabledCache);
@@ -364,7 +364,7 @@ it("qualifies the complete native contextual user journey and discriminating fau
     const source = join(scratch, "fault-source");
     cpSync(root, source, { recursive: true, filter: path => !path.includes("/.git") && !path.includes("/node_modules") && !path.includes("/coverage") });
     symlinkSync(join(root, "node_modules"), join(source, "node_modules"));
-    await fault(source, "typesafe-classifier.ts", "buildTypeSafeRequest(input, context?.capture())", "buildTypeSafeRequest(input)", /identical prompt with small context selects quick: physical dispatch exactly once/);
+    await fault(source, "typesafe-classifier.ts", "buildTypeSafeRequest(input, history)", "buildTypeSafeRequest(input)", /identical prompt with small context selects quick: physical dispatch exactly once/);
     await fault(source, "typesafe-classifier.ts", 'activeSignal?.addEventListener("abort", abort, { once: true });', "", /native cancellation must reach the classifier transport signal/);
     await fault(source, "typesafe-classifier.ts", "status === undefined || status === 429 || status === 529", "status === undefined || status === 402 || status === 429 || status === 529", /contextual classifier failure uses default without replay: classifier call count/);
     await fault(source, "classifier-semantics.ts", "config.classifier.context?.enabled === true", "true", /default-off second turn: exact classifier state/);

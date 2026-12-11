@@ -79,8 +79,12 @@ export function createPiClassifierContext(deps: Dependencies) {
       && witness.classifierGeneration === deps.classifierGeneration(ctx.sessionManager);
   }
 
+  function eligibleForDecision(ctx: ExtensionContext, request: ModelRouteRequest): boolean {
+    return request.reason === "user" && enabled(ctx);
+  }
+
   function forRoute(ctx: ExtensionContext, request: ModelRouteRequest, boundary?: Boundary): TypeSafeContext | undefined {
-    if (request.reason !== "user" || !boundary || !enabled(ctx)) return undefined;
+    if (!boundary || !eligibleForDecision(ctx, request)) return undefined;
     const witness = witnesses.get(ctx.sessionManager);
     if (!eligibleWitness(ctx, witness)) return undefined;
     const user = witness.proof.userMessage.deref();
@@ -106,5 +110,5 @@ export function createPiClassifierContext(deps: Dependencies) {
       captureClassifierHistory(request.messages, boundary.message, exchange) };
   }
 
-  return { invalidate, remember, settle, forRoute };
+  return { invalidate, remember, settle, forRoute, eligibleForDecision };
 }

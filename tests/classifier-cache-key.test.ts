@@ -85,7 +85,8 @@ describe("classifier cache semantic key", () => {
 
 it("bypasses the shared cache when fixed TypeSafe conversation context is enabled", () => {
   const config: BifrostConfig = { classifier: { backend: "typesafe", context: { enabled: true } } };
-  assert.equal(classifierCacheEnabled(config, "typesafe"), false);
+  assert.equal(classifierCacheEnabled(config, "typesafe"), true);
+  assert.equal(classifierCacheEnabled(config, "typesafe", true), false);
   assert.equal(classifierCacheEnabled({ classifier: { backend: "typesafe", context: { enabled: false } } }, "typesafe"), true);
   assert.equal(classifierCacheEnabled({ classifier: { backend: "pi-native", piNative: { model: "fixture/jev" } } }, "pi-native"), true);
 });
