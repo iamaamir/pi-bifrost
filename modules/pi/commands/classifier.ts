@@ -6,7 +6,6 @@ import type { EffectiveBackend } from "../../../classifier-detection.ts";
 import { classifierReadiness, type ClassifierEnablement } from "../../../runtime-state.ts";
 import { classifierStatusPanel, type ClassifierActivityFacts, type ClassifierBackendFacts, type ClassifierStatusFacts } from "../../../ui/classifier-status.ts";
 import { debug } from "../../../debug.ts";
-import { classifierContextEnabled } from "../../../classifier-semantics.ts";
 import { classifierHistoryEligible } from "../classifier-context.ts";
 import { classifierConfigErrors } from "../../../config.ts";
 import { resolveTypeSafeApiKey } from "../../../typesafe-classifier.ts";
@@ -192,7 +191,7 @@ function classifierActivityFact(state: BifrostState, backend: ClassifierBackend)
 }
 
 function historyScope(state: BifrostState, ctx: ExtensionContext, runtime: ClassifierEnablement, errors: readonly string[]): string {
-  if (!classifierContextEnabled(state.config)) return "Off (prompt only)";
+  if (state.config.classifier?.context?.enabled !== true) return "Off (prompt only)";
   if (!classifierHistoryEligible(state, ctx, runtime.enabled) || errors.length > 0
       || resolveTypeSafeApiKey().source === "missing") return "Configured on; inactive";
   return "On (up to one settled exchange on Auto user turns)";
@@ -202,7 +201,7 @@ export function classifierHistoryNotice(state: BifrostState, ctx: ExtensionConte
   const runtime = classifierEnablementFor(state, ctx);
   const effective = state.effectiveClassifierBackend(state.config, ctx);
   const scope = historyScope(state, ctx, runtime, classifierConfigErrors(state.config, effective.backend, runtime.enabled));
-  return `Classifier history: ${scope}.`;
+  return `Classifier history: ${scope}.${effective.backend === CLASSIFIER_BACKEND_IDS.typesafe ? ` Recipient: ${TYPE_SAFE_ENDPOINT}.` : ""}`;
 }
 
 /** Stateful facts builder for /bifrost classifier status; panel rendering stays in ui/. */

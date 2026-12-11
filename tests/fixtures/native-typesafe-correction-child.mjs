@@ -1,0 +1,189 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { it } from "node:test";
+import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
+import { assertCredentialsAbsent, startFauxHarness } from "./faux-harness.mjs";
+import { classifierCacheKey } from "../../classifier-semantics.ts";
+import { normalize } from "../../cache.ts";
+import { flushDebug } from "../../debug.ts";
+
+const scratch = process.env.BIFROST_NATIVE_CLASSIFIER_SCRATCH;
+const violations = process.env.BIFROST_TEST_NETWORK_VIOLATIONS;
+assert.ok(scratch);
+assert.ok(violations);
+assertCredentialsAbsent("typesafe-correction");
+process.env.PI_OFFLINE = "1";
+
+const prompt = "inspect zebra cache decoy";
+const canary = "synthetic-history-canary-549";
+const fallback = "repair sapphire parser fallback";
+const endpoint = "https://api.typesafe.ai/v1/systemone";
+
+function answer() {
+  return Response.json({ model: "jev-1.13.0", answers: { tier: {
+    type: "choice", choice: "general", confidence: 0.9, probabilities: { quick: 0.1, general: 0.9 },
+  } } });
+}
+
+async function captureOutput(session, command) {
+  const lines = [];
+  const original = console.error;
+  console.error = (...args) => { lines.push(args.join(" ")); };
+  try { await session.prompt(command); }
+  finally { console.error = original; }
+  return lines.join("\n");
+}
+
+function assertStatus(output, scope) {
+  assert.match(output, scope, "classifier status must report effective history scope");
+  assert.doesNotMatch(output, /synthetic-history-canary-549/);
+}
+
+function configFixture(cachePath, debugPath) {
+  return {
+    schemaVersion: 2, enabled: true, default: "quick",
+    models: { quick: ["faux/fast"], general: ["faux/capable"] },
+    classifier: { enabled: true, backend: "typesafe", model: "faux/classifier", fallback: "prompt",
+      minConfidence: 0.8, criteria: { quick: "Small task", general: "Ordinary task" },
+      context: { enabled: true }, typesafe: { debug: true } },
+    debug: { enabled: true, path: debugPath },
+    affinity: { mode: "off" }, reliability: { enabled: false },
+    cache: { enabled: true, path: cachePath, threshold: 1 }, rules: [],
+  };
+}
+
+async function checkTrace(debugPath, requests) {
+  await flushDebug();
+  const raw = readFileSync(debugPath, "utf8");
+  const records = raw.trim().split("\n").map(line => JSON.parse(line)).filter(record => record.module === "typesafe" && record.event === "request");
+  assert.deepEqual(records.map(({ endpoint, history }) => ({ endpoint, history })), requests.map(state => ({
+    endpoint, history: typeof state === "string" ? "prompt-only" : "included",
+  })), "actual-send trace must match the intercepted request shape");
+  assert.doesNotMatch(raw, /synthetic-history-canary-549/);
+  return records.map(({ endpoint, history }) => ({ endpoint, history }));
+}
+
+async function checkCache(session, requests, dispatches, cachePath, seed) {
+  const preview = await captureOutput(session, "/bifrost preview --offline --json " + prompt);
+  const reportLine = preview.split("\n").find(line => line.startsWith("[bifrost-json] "));
+  assert.ok(reportLine, preview);
+  assert.equal(JSON.parse(reportLine.slice("[bifrost-json] ".length)).source, "cache", "offline preview must preserve prompt-only cache hit");
+  assert.equal(requests.length, 0);
+  await session.prompt(prompt);
+  assert.equal(requests.length, 1, "Auto with missing witness must bypass cache lookup");
+  assert.equal(requests[0], prompt);
+  assert.equal(dispatches.at(-1), "capable");
+  assert.equal(readFileSync(cachePath, "utf8"), seed, "Auto with missing witness must bypass cache write");
+  await session.prompt(prompt);
+  assert.deepEqual(requests[1], { prompt, previous_exchange: { user: prompt, assistant: canary } }, "Auto contextual decision must bypass cache lookup");
+  assert.equal(readFileSync(cachePath, "utf8"), seed, "Auto contextual decision must bypass cache write");
+  await session.prompt(fallback);
+  assert.equal(requests.length, 3);
+  assert.equal(dispatches.at(-1), "capable", "prompt fallback must dispatch its selected tier");
+  assert.equal(readFileSync(cachePath, "utf8"), seed, "Auto prompt fallback must bypass cache write");
+  return preview;
+}
+
+async function checkRevocation(session, configPath, config, requests, output) {
+  writeFileSync(configPath, "{");
+  const rejected = await captureOutput(session, "/bifrost reload");
+  output.push(rejected);
+  assert.match(rejected, /Classifier history disabled\. Repair the configuration and run \/bifrost reload/, "rejected activation must report revoked history");
+  const revoked = await captureOutput(session, "/bifrost classifier status");
+  assertStatus(revoked, /History\s+Off \(prompt only\)/);
+  output.push(revoked);
+  await session.prompt("distinct revoked request alpha");
+  await session.prompt("distinct revoked request beta");
+  assert.deepEqual(requests.slice(-2), ["distinct revoked request alpha", "distinct revoked request beta"], "rejected activation must not disclose history");
+  writeFileSync(configPath, JSON.stringify(config));
+  output.push(await captureOutput(session, "/bifrost reload"));
+  await session.prompt("repaired fresh witness");
+  assert.equal(requests.at(-1), "repaired fresh witness");
+  await session.prompt("repaired contextual request");
+  assert.equal(requests.at(-1).previous_exchange.assistant, canary, "repair must restore history only after fresh settlement");
+}
+
+async function checkSessionControls(session, requests, output) {
+  output.push(await captureOutput(session, "/bifrost classifier off"));
+  const inactive = await captureOutput(session, "/bifrost classifier status");
+  assertStatus(inactive, /History\s+Configured on; inactive/);
+  output.push(inactive);
+  const before = requests.length;
+  await session.prompt("session disabled distinct");
+  assert.equal(requests.length, before);
+  const on = await captureOutput(session, "/bifrost classifier on");
+  assert.match(on, /Classifier history: On \(up to one settled exchange on Auto user turns\)/, "enable notice must report history scope");
+  output.push(on);
+  await session.prompt("session enabled fresh");
+  assert.equal(requests.at(-1), "session enabled fresh");
+  await session.prompt("session enabled followup");
+  assert.equal(requests.at(-1).previous_exchange.assistant, canary);
+}
+
+it("qualifies disclosure notices, cache scope and rejected activation", async () => {
+  const agentDir = join(scratch, "home", ".pi", "agent");
+  mkdirSync(agentDir, { recursive: true });
+  const configPath = join(agentDir, "bifrost.json"), cachePath = join(scratch, "cache.jsonl"), debugPath = join(scratch, "debug.jsonl");
+  const config = configFixture(cachePath, debugPath);
+  writeFileSync(configPath, JSON.stringify(config));
+  const seed = JSON.stringify({ normalized: normalize(prompt), category: "quick", lastUsed: Date.now(), hits: 0,
+    semanticKey: classifierCacheKey(config, ["quick", "general"], { effectiveBackend: "typesafe", typesafeCredentialAvailable: true }) }) + "\n";
+  writeFileSync(cachePath, seed);
+  const originalFetch = globalThis.fetch;
+  const requests = [], dispatches = [], fallbackInputs = [], output = [];
+  globalThis.fetch = async (input, init) => {
+    if (String(input) !== endpoint) return originalFetch(input, init);
+    assert.equal(init.redirect, "error");
+    const state = JSON.parse(init.body).state;
+    requests.push(state);
+    if (state?.prompt === fallback) return new Response("fixture failure", { status: 402 });
+    return answer();
+  };
+  let harness;
+  try {
+    harness = await startFauxHarness({
+      scratch, providers: [{ provider: "faux", models: [{ id: "fast" }, { id: "capable" }, { id: "classifier" }], response: "unused" }],
+      startModel: "faux/fast",
+    });
+    process.env.TYPESAFE_API_KEY = "fixture-only";
+    const { session } = harness;
+    const faux = harness.providers.get("faux");
+    faux.setResponses(Array.from({ length: 48 }, () => (context, _options, _state, model) => {
+      if (model.id === "classifier") {
+        fallbackInputs.push(JSON.stringify(context.messages));
+        return fauxAssistantMessage(fauxText("general"));
+      }
+      dispatches.push(model.id);
+      return fauxAssistantMessage(fauxText(canary));
+    }));
+    await session.setModel(harness.getModel("bifrost/auto"));
+    const status = await captureOutput(session, "/bifrost classifier status");
+    assertStatus(status, /History\s+On \(up to one settled exchange on Auto user turns\)/);
+    assert.match(status, /https:\/\/api.typesafe.ai\/v1\/systemone/);
+    output.push(status);
+    output.push(await checkCache(session, requests, dispatches, cachePath, seed));
+    assert.equal(fallbackInputs.length, 1);
+    assert.match(fallbackInputs[0], /repair sapphire parser fallback/);
+    assert.doesNotMatch(fallbackInputs[0], /synthetic-history-canary-549/, "prompt fallback must never receive prior exchange");
+    await checkSessionControls(session, requests, output);
+    await checkRevocation(session, configPath, config, requests, output);
+
+    // Physical routing still uses its existing cache; manual selection pins,
+    // so unpin through the real command before submitting the cached prompt.
+    await session.setModel(harness.getModel("faux/capable"));
+    await session.prompt("/bifrost unpin");
+    const beforePhysical = requests.length;
+    await session.prompt(prompt);
+    assert.equal(requests.length, beforePhysical, "physical routing must preserve prompt-only cache hit");
+    assert.equal(dispatches.at(-1), "fast", "physical cache hit must dispatch its tier");
+    const trace = await checkTrace(debugPath, requests);
+    assert.ok(trace.some(record => record.history === "included"));
+    assert.ok(trace.some(record => record.history === "prompt-only"));
+    assert.equal(readFileSync(violations, "utf8"), "");
+    console.log("D03 correction receipt " + JSON.stringify({ requests, dispatches, output, trace, fallbackInputs: fallbackInputs.length }));
+  } finally {
+    harness?.dispose();
+    globalThis.fetch = originalFetch;
+  }
+});
