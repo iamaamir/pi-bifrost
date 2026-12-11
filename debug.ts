@@ -170,15 +170,16 @@ export function setupDebug(cfg: DebugConfig, cwd: string) {
 
 // ── Public API ────────────────────────────────────────────────────
 
-const requestCorrelation = new AsyncLocalStorage<string>();
+let requestCorrelation: AsyncLocalStorage<string> | undefined;
 
 /** Propagate only an opaque host-generated request ID across classification awaits. */
 export function withDebugRequest<T>(id: string | undefined, run: () => T): T {
-  return id && debugEnabled ? requestCorrelation.run(id, run) : run();
+  if (!id || !debugEnabled) return run();
+  return (requestCorrelation ??= new AsyncLocalStorage<string>()).run(id, run);
 }
 
 function requestDebugFields(): Record<string, string> {
-  const id = requestCorrelation.getStore();
+  const id = requestCorrelation?.getStore();
   return id ? { request_correlation_id: id } : {};
 }
 

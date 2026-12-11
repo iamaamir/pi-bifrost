@@ -72,6 +72,8 @@ async function checkTrace(debugPath, requests) {
   const contexts = events.filter(record => record.module === "classifier-context");
   assert.ok(contexts.some(record => record.event === "history_omitted" && record.reason === "witness_missing"), "missing witness reason must be visible");
   assert.ok(contexts.some(record => record.event === "history_captured" && record.reason === "bounded_exchange"));
+  assert.ok(contexts.some(record => record.event === "history_omitted" && record.reason === "opt_in_off"));
+  assert.ok(contexts.some(record => record.event === "cache_policy" && record.reason === "contextual_decision" && record.eligible === false));
   assert.ok(contexts.some(record => record.event === "witness_created"));
   assert.ok(contexts.some(record => record.event === "witness_settled"));
   assert.ok(contexts.some(record => record.event === "witness_invalidated" && record.reason === "classifier_override"));
@@ -83,8 +85,12 @@ async function checkTrace(debugPath, requests) {
     assert.ok(joined.some(record => record.module === "virtual" && record.event === "request"));
     assert.ok(joined.some(record => record.module === "classifier-context" && record.event === "cache_policy"));
     assert.ok(joined.some(record => record.module === "pipeline" && record.event === "direct.attempt"));
+    if (joined.some(record => record.module === "classifier-context" && record.event === "cache_policy" && record.reason === "contextual_decision")) {
+      assert.ok(joined.some(record => record.module === "pipeline" && record.event === "cache" && record.bypassed === true), "context cache bypass must be visible");
+    }
     const cancelled = requests[index]?.prompt === revokePrompt;
     assert.equal(joined.some(record => record.module === "virtual" && record.event === "dispatch"), !cancelled, "correlated dispatch must match request settlement");
+    if (cancelled) assert.ok(joined.some(record => record.module === "classifier-context" && record.event === "authority_revoked"), "revoked authority must be correlated");
     if (send.history === "included") assert.ok(joined.some(record => record.module === "classifier-context" && record.event === "history_captured"));
   }
   return { sends: records.map(({ endpoint, history, request_correlation_id }) => ({ endpoint, history, request_correlation_id })),
