@@ -355,7 +355,7 @@ export function buildRouteDecisionSummary<M extends RoutingModelBase>(
  * `cacheLookup` may internally mutate its backing store for LRU
  * tracking — this is an accepted impurity (see ADR candidate #4).
  */
-export interface PipelineDeps<MClassifier extends { readonly id: string } = { readonly id: string }> {
+export interface PipelineDeps<MClassifier extends { readonly id: string } = { readonly id: string }, DirectContext = never> {
   /** Disable process-global debug instrumentation for isolated resolve-only callers. */
   readonly instrumentation?: "none";
   /** Optional total network-classification budget. Absent preserves backend budgets. */
@@ -363,7 +363,7 @@ export interface PipelineDeps<MClassifier extends { readonly id: string } = { re
   /** Query cache. Returns tier or undefined. */
   readonly cacheLookup: (text: string) => string | undefined;
   /** Optional direct backend (typesafe or pi-native) attempted before the prompt classifier. */
-  readonly classifyDirect?: (text: string, tiers: readonly string[], signal?: AbortSignal) => Promise<DirectClassifierOutput>;
+  readonly classifyDirect?: (text: string, tiers: readonly string[], signal?: AbortSignal, context?: DirectContext) => Promise<DirectClassifierOutput>;
   /** Classifier targets in priority order. Empty array = skip LLM. */
   readonly classifierModels: readonly ClassifierModelRef<MClassifier>[];
   /** Invoke the LLM classifier for a single model. Returns tier or undefined. */
@@ -383,8 +383,8 @@ export interface PipelineDeps<MClassifier extends { readonly id: string } = { re
 
 // ── Pipeline interface ─────────────────────────────────────────
 
-export interface ClassificationPipeline {
-  readonly classify: (text: string, signal?: AbortSignal, options?: { readonly offline?: boolean }) => Promise<ClassificationResult>;
+export interface ClassificationPipeline<DirectContext = never> {
+  readonly classify: (text: string, signal?: AbortSignal, options?: { readonly offline?: boolean; readonly directContext?: DirectContext }) => Promise<ClassificationResult>;
   /** Cheap local check used to preserve explicit rule ownership before recovery routing. */
   readonly matchRule: (text: string) => string | undefined;
   /** Rules this pipeline classifies with, so other pre-dispatch steps cannot
@@ -403,10 +403,10 @@ function normalizeJudgment(output: ClassifierOutput, backend: ClassifierBackend)
 
 // ── Factory ────────────────────────────────────────────────────
 
-export function createPipelineFromCompiledRules<MClassifier extends { readonly id: string }>(
-  deps: PipelineDeps<MClassifier>,
+export function createPipelineFromCompiledRules<MClassifier extends { readonly id: string }, DirectContext = never>(
+  deps: PipelineDeps<MClassifier, DirectContext>,
   regexRules: readonly CompiledRule[],
-): ClassificationPipeline {
+): ClassificationPipeline<DirectContext> {
   const {
     cacheLookup,
     classifyDirect,
@@ -432,7 +432,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
     return debugMeasure(module, event);
   };
 
-  async function classify(text: string, signal?: AbortSignal, options?: { readonly offline?: boolean }): Promise<ClassificationResult> {
+  async function classify(text: string, signal?: AbortSignal, options?: { readonly offline?: boolean; readonly directContext?: DirectContext }): Promise<ClassificationResult> {
     const startedAt = performance.now();
     const deadlineAt = totalTimeoutValid && totalTimeoutMs !== undefined ? startedAt + totalTimeoutMs : undefined;
     let runController: AbortController | undefined;
@@ -562,7 +562,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
         endDirect(meta);
       };
       try {
-        const attempt = await invokeExternal((attemptSignal) => classifyDirect(text, tiers, attemptSignal));
+        const attempt = await invokeExternal((attemptSignal) => classifyDirect(text, tiers, attemptSignal, options?.directContext));
         if (attempt.status !== "completed") finishDirect({ outcome: attempt.status });
         if (attempt.status === "aborted") return stop("aborted");
         if (attempt.status === "deadline") markOutcome("deadline");

@@ -2991,10 +2991,17 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
  * reload path. Shared by `/bifrost reload` and by an approved agent apply, so
  * both activate a saved configuration exactly the same way.
  */
+function revokeClassifierContext(state: BifrostState): void {
+  if (state.config.classifier?.context?.enabled !== true) return;
+  state.config = { ...state.config, classifier: { ...state.config.classifier, context: { enabled: false } } };
+  state.invalidatePipeline();
+}
+
 export function reloadBifrostConfig(state: BifrostState, ctx: ExtensionContext): boolean {
   const done = debugMeasure("command", "reload");
   const loadedConfig = loadConfigForReload(process.cwd(), state.extensionDir);
   if (!installReloadedConfig(state, loadedConfig, ctx)) {
+    revokeClassifierContext(state);
     done({ accepted: false });
     return false;
   }

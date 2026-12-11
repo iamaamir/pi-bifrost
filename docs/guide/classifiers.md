@@ -180,3 +180,10 @@ Direct-classifier metrics are content-free and local. With global debug enabled,
 Detailed traces contain bounded operational metadata. Raw prompts, request/response bodies, provider payloads, credentials, authorization headers, and external error text stay out of the log.
 
 Bifrost's separate classification cache may store normalized prompt words and selected tiers. Treat those terms as sensitive. Set `cache.enabled` to `false` to stop cache use. Saved entries remain until `/bifrost cache clear`; see [the local cache](reliability-and-cache.md#local-classification-cache). The selected generation provider receives the prompt.
+
+
+## Conversation context (opt-in)
+
+Set `classifier.backend` to `typesafe` and `classifier.context.enabled` to `true` in your global Bifrost configuration. This is off by default. Project and workspace configuration cannot enable it. Set the option to `false` and reload to stop sending history.
+
+For a new Auto user turn, Bifrost may send one previous settled user/assistant exchange to the fixed TypeSafe endpoint at `https://api.typesafe.ai/v1/systemone` (`jev-1.13.0`). It uses Pi's routing-time messages, before later generation-context transformations. A later transform cannot recall a classifier request. Bifrost omits tool arguments/results and reasoning, bounds history, and removes some recognizable credentials and fenced code. Sensitive ordinary text can still remain. Context decisions bypass the prompt cache; missing history uses the prompt alone. Physical routing, preview, other classifiers and child agents never send history.

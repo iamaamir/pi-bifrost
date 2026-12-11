@@ -46,6 +46,7 @@ export interface TypeSafeOptions {
 
 /** Per-decision authority; the host supplies a lazy, bounded projection. */
 export interface TypeSafeContext {
+  readonly signal?: AbortSignal;
   readonly isCurrent: () => boolean;
   readonly capture: () => ClassifierHistory | undefined;
 }

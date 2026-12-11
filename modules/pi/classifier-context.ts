@@ -28,7 +28,8 @@ export function captureClassifierHistory(
   const end = messages.length - 1;
   const latest = messages[end];
   const assistant = messages[end - 1];
-  if (latest !== current || latest?.role !== "user" || assistant !== settled.assistant || assistant?.role !== "assistant") return undefined;
+  if (latest !== current || latest?.role !== "user") return undefined;
+  if (assistant?.role !== "assistant" || assistant !== settled.assistant) return undefined;
   const user = findWitnessedUser(messages, end, settled.user);
   return user ? buildHistory(user.content, assistant.content) : undefined;
 }
@@ -46,9 +47,13 @@ function findWitnessedUser(messages: readonly RouteMessage[], end: number, expec
     blocks += blockCount(message.content);
     if (blocks > MAX_BLOCKS) return undefined;
     if (message.role === "user") return message === expected ? message : undefined;
-    if (message.role !== "assistant" && message.role !== "toolResult") return undefined;
+    if (!isIntermediate(message.role)) return undefined;
   }
   return undefined;
+}
+
+function isIntermediate(role: RouteMessage["role"]): boolean {
+  return role === "assistant" || role === "toolResult";
 }
 
 function ordinaryText(content: unknown, allowThinking: boolean, remaining: number): string | undefined {
@@ -57,11 +62,16 @@ function ordinaryText(content: unknown, allowThinking: boolean, remaining: numbe
   let text = "";
   for (const block of content) {
     if (allowThinking && block?.type === "thinking") continue;
-    if (block?.type !== "text" || typeof block.text !== "string") return undefined;
+    if (!isTextBlock(block)) return undefined;
     if (text.length + block.text.length > remaining) return undefined;
     text += block.text;
   }
   return text;
+}
+
+function isTextBlock(block: unknown): block is { type: "text"; text: string } {
+  return typeof block === "object" && block !== null && "type" in block && block.type === "text"
+    && "text" in block && typeof block.text === "string";
 }
 
 function buildHistory(userContent: unknown, assistantContent: unknown): ClassifierHistory | undefined {
