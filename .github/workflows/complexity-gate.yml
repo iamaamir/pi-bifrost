@@ -140,9 +140,15 @@ jobs:
           HEAD_SHA: ${{ env.HEAD_SHA }}
         run: |
           set -euo pipefail
-          if git grep -n -F 'complexity-trusted' "$HEAD_SHA" -- '.github/workflows/*.yml' '.github/workflows/*.yaml' ':!.github/workflows/complexity-gate.yml'; then
+          if git grep -q -F 'complexity-trusted' "$HEAD_SHA" -- '.github/workflows/*.yml' '.github/workflows/*.yaml' ':!.github/workflows/complexity-gate.yml' 2>/dev/null; then
             echo "A candidate workflow publishes the protected complexity-trusted context" >&2
             exit 1
+          else
+            grep_status=$?
+            if [ "$grep_status" -ne 1 ]; then
+              echo "Unable to inspect candidate workflow context" >&2
+              exit 1
+            fi
           fi
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -159,17 +165,43 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/complexity-evidence"
           status=0
+          node scripts/check-verification-policy.mjs \
+            > "$RUNNER_TEMP/complexity-evidence/policy.json" 2>/dev/null || status=$?
           node scripts/check-complexity.mjs --target "$MERGE_BASE" --candidate "$HEAD_SHA" \
-            --json > "$RUNNER_TEMP/complexity-evidence/delta.json" || status=$?
+            --json > "$RUNNER_TEMP/complexity-evidence/delta.json" 2>/dev/null || status=$?
           node scripts/check-complexity.mjs --target "$BASE_SHA" --candidate "$MERGE_SHA" \
-            --json > "$RUNNER_TEMP/complexity-evidence/merge.json" || status=$?
+            --json > "$RUNNER_TEMP/complexity-evidence/merge.json" 2>/dev/null || status=$?
           node --input-type=module <<'NODE'
           import { readFileSync } from "node:fs";
           const evidence = process.env.RUNNER_TEMP + "/complexity-evidence";
+          const read = (name) => {
+            try { return JSON.parse(readFileSync(`${evidence}/${name}.json`, "utf8")); }
+            catch { throw new Error(`Missing or invalid ${name} evidence`); }
+          };
+          const log = (value) => console.log(JSON.stringify(value)
+            .replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029"));
+          const policy = read("policy");
+          const env = process.env;
+          const binding = /^[^/\s]+\/[^/\s]+$/u.test(env.GITHUB_REPOSITORY ?? "")
+            && /^[1-9]\d*$/u.test(env.GITHUB_RUN_ID ?? "")
+            && /^[1-9]\d*$/u.test(env.GITHUB_RUN_ATTEMPT ?? "")
+            && policy.version === 1
+            && policy.base === env.BASE_SHA && policy.head === env.HEAD_SHA
+            && policy.mergeBase === env.MERGE_BASE && policy.merge === env.MERGE_SHA
+            && policy.repository === env.GITHUB_REPOSITORY
+            && policy.run === env.GITHUB_RUN_ID && policy.attempt === env.GITHUB_RUN_ATTEMPT;
+          const passed = (result, target, candidate) => result?.status === "passed"
+            && result.target === target && result.candidate === candidate
+            && /^[a-f0-9]{64}$/u.test(result.policyDigest)
+            && Array.isArray(result.findings) && result.findings.length === 0;
+          log({ scope: "verification-policy", ...policy });
+          if (!binding || policy.status !== "passed"
+            || !passed(policy.delta, env.MERGE_BASE, env.HEAD_SHA)
+            || !passed(policy.proposedMerge, env.BASE_SHA, env.MERGE_SHA)) process.exitCode = 1;
           for (const name of ["delta", "merge"]) {
-            const data = JSON.parse(readFileSync(`${evidence}/${name}.json`, "utf8"));
-            console.log(`${name}: ${data.status}${data.error ? ` (${data.error})` : ""}`);
-            for (const finding of data.findings ?? []) console.log(`  ${finding.rule} ${finding.file}: ${finding.message}`);
+            const data = read(name);
+            log({ scope: name, status: data.status, error: data.error, findings: data.findings });
+            if (data.status !== "passed" || data.exitCode !== 0) process.exitCode = 1;
           }
           NODE
           exit "$status"
