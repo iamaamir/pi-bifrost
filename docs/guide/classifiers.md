@@ -223,4 +223,7 @@ guard has not delegated that attempt; a delegated fetch is not proof that
 the remote provider received the request. Unknown fields are not evidence
 of success. A previous configuration generation is historical only.
 The native API identifier alone does not certify arbitrary custom adapters.
+Native guard counts apply only to contextual calls that use the guard; an
+unobserved send is not proof of zero network traffic. The last decision
+records only the most recent Auto observation, not physical or test commands.
 No conversation text, payload, credentials or raw error is retained.

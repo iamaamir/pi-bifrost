@@ -38,6 +38,15 @@ function decisionEvidence(decision: DecisionObservation, currentGeneration: numb
   return { source: "classifier_context_last", status: "available", sourceObservedAt: decision.at, facts };
 }
 
+function recordNativeObservation(decision: DecisionObservation, observation: NativeContextObservation): void {
+  decision.native = observation;
+  decision.at = Date.now();
+  if (observation.api !== undefined && observation.api !== "typesafe-system-one") {
+    decision.history = "omitted";
+    decision.reason = "native_api_unsupported";
+  }
+}
+
 function nativeEvidenceFacts(native: NativeContextObservation): Record<string, Fact> {
   const facts: Record<string, Fact> = {
     stage: native.stage, guard: native.guard, delegatedSends: native.delegatedSends,
@@ -223,15 +232,8 @@ export function createPiClassifierContext(deps: Dependencies) {
     };
     return {
       signal: controller.signal, isCurrent, capture,
-      observeNative(observation) {
-        if (decisions.get(manager) !== decision) return;
-        decision.native = observation;
-        decision.at = Date.now();
-        if (observation.api !== undefined && observation.api !== "typesafe-system-one") {
-          decision.history = "omitted";
-          decision.reason = "native_api_unsupported";
-        }
-      },
+      // A superseded callback can update only its detached decision object.
+      observeNative: observation => recordNativeObservation(decision, observation),
     };
   }
 
