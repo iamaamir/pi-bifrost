@@ -2,7 +2,6 @@ import { identifier } from "../../diagnostics/report.ts";
 
 export const subjects = ["summary", "reliability", "classifier", "economics", "affinity", "inventory", "history"] as const;
 type Subject = typeof subjects[number];
-export type Request = { subject: Subject; provider?: string; model?: string; tier?: string };
 
 export type ParsedRequest =
   | { subject: "reliability"; provider: string; model: string | undefined; tier: undefined }
