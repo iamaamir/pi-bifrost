@@ -57,7 +57,7 @@ Physical selection is the default: Bifrost activates Pi's provider/model before 
 - A message that starts with a configured single-word lowercase tier name uses that tier for one turn. You can type the prefix in either case. The prefix is removed before the model sees the message. Pinned sessions treat tier prefixes as ordinary text.
 - `/bifrost pin` keeps the current physical model for the session. `/bifrost unpin` resumes routing.
 - `/bifrost off` and `/bifrost on` disable or enable routing. Off or pin exits Auto using the last dispatched physical model, or a default-tier model before any dispatch.
-- `/bifrost classifier test` makes a fresh classifier request; `/bifrost classifier status` shows safe operational state.
+- `/bifrost classifier test` makes a fresh synthetic prompt-only classifier request and `/bifrost classifier test context` makes one synthetic contextual request when supported; `/bifrost classifier status` shows safe operational state.
 - `/bifrost reliability` shows active provider pauses and recovery trials. `/bifrost reliability reset --provider <id>` clears one known provider pause unless its recovery trial is active.
 
 ## Optional tier classifiers
