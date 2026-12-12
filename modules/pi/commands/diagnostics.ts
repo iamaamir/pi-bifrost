@@ -370,6 +370,15 @@ function affinityReportLines(report: InspectReport): string[] {
   return lines;
 }
 
+function classifierContextLines(report: InspectReport): string[] {
+  const lines: string[] = [];
+  for (const evidence of report.classifierContext ?? []) {
+    lines.push(evidence.source + ": " + evidence.status + (evidence.reason ? " (" + evidence.reason + ")" : ""));
+    for (const [key, value] of Object.entries(evidence.facts ?? {})) lines.push("  " + key + ": " + value);
+  }
+  return lines;
+}
+
 function renderDiagnosticLines(
   report:
     | ValidateDiagnosticsReport
@@ -403,10 +412,7 @@ function renderDiagnosticLines(
     pushLines(lines, economicsReportLines(report));
     pushLines(lines, reliabilityV2ReportLines(report));
     pushLines(lines, affinityReportLines(report));
-    for (const evidence of report.classifierContext ?? []) {
-      lines.push(evidence.source + ": " + evidence.status + (evidence.reason ? " (" + evidence.reason + ")" : ""));
-      for (const [key, value] of Object.entries(evidence.facts ?? {})) lines.push("  " + key + ": " + value);
-    }
+    pushLines(lines, classifierContextLines(report));
   }
   if (report.diagnostics.length === 0) lines.push("diagnostics: none");
   else lines.push("diagnostics:", ...report.diagnostics.map(renderDiagnostic));

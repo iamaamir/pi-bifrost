@@ -123,6 +123,7 @@ it("proves actual native System One transport: " + scenario, async () => {
   const observed = observeRegistry(runtime, authority);
   const claims = [];
   const outcomes = [];
+  const observations = [];
   let errors = 0;
   try {
     const classify = createPiNativeClassifier({
@@ -143,6 +144,7 @@ it("proves actual native System One transport: " + scenario, async () => {
     });
     const context = scenario === "off" ? undefined : {
       isCurrent: () => authority.current,
+      observeNative: value => observations.push(value),
       capture: () => scenario === "missing" ? undefined : { user: "plan", assistant: "approved" },
     };
     const started = performance.now();
@@ -152,6 +154,18 @@ it("proves actual native System One transport: " + scenario, async () => {
     await Promise.all(observed.pending);
     const records = receiverRecords();
     assertReceipt(observed, records);
+    if (context) {
+      const last = observations[0];
+      assert.equal(last.delegatedSends, records.length);
+      assert.equal(last.outcome, outcomes[0].outcome);
+      assert.equal(last.api, "typesafe-system-one");
+      if (scenario === "auth-revoked") {
+        assert.equal(last.stage, "pre_send");
+        assert.equal(last.guard, "blocked");
+        assert.equal(last.history, "not_observed");
+      }
+      if (scenario === "retry-revoked") assert.equal(last.stage, "retry_wait");
+    }
     assert.equal(judgment?.tier, expected.outcome === "success" ? "general" : undefined);
     assert.equal(errors, expected.errors, "stale result must not record provider failure");
     assert.deepEqual(claims, expected.claim ? ["claim", expected.claim] : [], "exact trial disposition");
