@@ -190,13 +190,15 @@ function classifierActivityFact(state: BifrostState, backend: ClassifierBackend)
   return { activity };
 }
 
+function directTypeSafeCredentialMissing(state: BifrostState): boolean {
+  return state.config.classifier?.backend === CLASSIFIER_BACKEND_IDS.typesafe && resolveTypeSafeApiKey().source === "missing";
+}
+
 function historyScope(state: BifrostState, ctx: ExtensionContext, runtime: ClassifierEnablement, errors: readonly string[]): string {
   if (state.config.classifier?.context?.enabled !== true) return "Off (prompt only)";
   if (!classifierHistoryEligible(state, ctx, runtime.enabled) || errors.length > 0
-      || (state.config.classifier?.backend === CLASSIFIER_BACKEND_IDS.typesafe && resolveTypeSafeApiKey().source === "missing")) return "Configured on; inactive";
-  return state.config.classifier?.backend === CLASSIFIER_BACKEND_IDS.piNative
-    ? "On for supported native TypeSafe models (up to one settled exchange on Auto user turns)"
-    : "On (up to one settled exchange on Auto user turns)";
+      || directTypeSafeCredentialMissing(state)) return "Configured on; inactive";
+  return "On (up to one settled exchange on Auto user turns)";
 }
 
 export function classifierHistoryNotice(state: BifrostState, ctx: ExtensionContext): string {

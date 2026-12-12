@@ -60,7 +60,7 @@ it("records paired D03 extraction and native cache-bypass performance samples", 
     assert.equal(pairs.flatMap(pair => pair.deltasMs).length, 30);
     await measureDebugPairs(execute, scratch);
     await measureDebugPairs(execute, scratch, true);
-    for (const pair of pairs) console.log("D03_NATIVE_PAIRED " + JSON.stringify(pair));
+    pairs.forEach(pair => console.log("D03_NATIVE_PAIRED " + JSON.stringify(pair)));
     // Timing targets are reported independently of functional correctness:
     // noisy CI measurements outside the target remain unqualified, never a pass.
   } finally {
@@ -75,12 +75,8 @@ async function measureDebugPairs(execute, scratch, nativeSystemOne = false) {
     const order = block % 2 === 0 ? [false, true] : [true, false];
     const runs = {};
     for (const debugEnabled of order) {
-      const stdout = await execute(["--test", "--experimental-strip-types", "tests/fixtures/native-typesafe-context-child.mjs"], {
-        BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, `debug-${nativeSystemOne ? "native" : "direct"}-${block}-${debugEnabled ? "on" : "off"}`),
-        BIFROST_CONTEXT_TIMING: "1", BIFROST_CONTEXT_ENABLED: "1",
-        BIFROST_DEBUG_TIMING: "1", BIFROST_DEBUG_ENABLED: debugEnabled ? "1" : "0",
-        BIFROST_NATIVE_SYSTEM_ONE: nativeSystemOne ? "1" : "0",
-      });
+      const stdout = await execute(["--test", "--experimental-strip-types", "tests/fixtures/native-typesafe-context-child.mjs"],
+        debugTimingEnvironment(scratch, block, nativeSystemOne, debugEnabled));
       const native = receipt(stdout, "D03_NATIVE_TIMING ");
       const logging = receipt(stdout, "D03_DEBUG_TIMING ");
       assert.equal(native.enabled, true);
@@ -102,4 +98,13 @@ async function measureDebugPairs(execute, scratch, nativeSystemOne = false) {
     nativeSystemOne, samples: deltas.length, medianDeltaMs: (deltas[14] + deltas[15]) / 2,
     p95DeltaMs: deltas[Math.ceil(deltas.length * 0.95) - 1], maxDeltaMs: deltas.at(-1),
   }));
+}
+
+function debugTimingEnvironment(scratch, block, nativeSystemOne, debugEnabled) {
+  return {
+    BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, `debug-${nativeSystemOne ? "native" : "direct"}-${block}-${debugEnabled ? "on" : "off"}`),
+    BIFROST_CONTEXT_TIMING: "1", BIFROST_CONTEXT_ENABLED: "1",
+    BIFROST_DEBUG_TIMING: "1", BIFROST_DEBUG_ENABLED: debugEnabled ? "1" : "0",
+    BIFROST_NATIVE_SYSTEM_ONE: nativeSystemOne ? "1" : "0",
+  };
 }
