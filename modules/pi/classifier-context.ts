@@ -153,13 +153,18 @@ export function createPiClassifierContext(deps: Dependencies) {
     return request.reason === "user" && enabled(ctx);
   }
 
-  function forRoute(ctx: ExtensionContext, request: ModelRouteRequest, boundary?: Boundary, requestId?: string): TypeSafeContext | undefined {
+  function beginObservation(ctx: ExtensionContext, requestId?: string): DecisionObservation {
     const decision: DecisionObservation = {
       sessionId: ctx.sessionManager.getSessionId(),
       configGeneration: deps.getState().configGeneration ?? 0,
       requestId, at: Date.now(), history: "not_observed",
     };
     decisions.set(ctx.sessionManager, decision);
+    return decision;
+  }
+
+  function forRoute(ctx: ExtensionContext, request: ModelRouteRequest, boundary?: Boundary, requestId?: string): TypeSafeContext | undefined {
+    const decision = beginObservation(ctx, requestId);
     const omit = (reason: string): undefined => {
       decision.history = "omitted";
       decision.reason = reason;
