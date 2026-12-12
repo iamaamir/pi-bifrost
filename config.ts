@@ -7,7 +7,7 @@ import { findCandidates, modelKey, type RoutingStrategy } from "./routing.ts";
 import type { CacheOptions } from "./cache.ts";
 import type { DebugConfig } from "./debug.ts";
 import type { ReliabilityConfig } from "./reliability.ts";
-import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, type ClassifierBackend, type TierCriterion } from "./classifier-backends.ts";
+import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, isClassifierBackend, type ClassifierBackend, type TierCriterion } from "./classifier-backends.ts";
 import { emptyEconomicSnapshot, publishEconomicObservation, type EconomicSignal, type ReservePolicy } from "./economic-signals.ts";
 import { inspectEconomicComposition, type ComposedEconomicConfig } from "./economic-composition.ts";
 import { publishEconomicEvidence } from "./modules/economics/publication.ts";
@@ -451,7 +451,7 @@ export function validateTierPolicyConfig(config: BifrostConfig): ConfigIssue[] {
 }
 
 export function validateEconomicConfig(config: BifrostConfig, boundary: "effective" | "source" = "effective"): ConfigIssue[] {
-  const raw = (config as unknown as Record<string, unknown>)["economics"];
+  const raw: unknown = config.economics;
   if (raw === undefined) return [];
   const issues: ConfigIssue[] = [];
   const add = (code: string, path: string, message: string): void => {
@@ -663,7 +663,7 @@ export function validateRoutingScopeConfig(config: BifrostConfig): ConfigIssue[]
       }
     }
   }
-  for (const conflict of routingScopeConflicts(raw as RoutingScope)) {
+  for (const conflict of routingScopeConflicts(raw)) {
     add("config.routing_scope_conflict", "routingScope", conflict);
   }
   return issues;
@@ -712,7 +712,7 @@ function validClassifierFallback(value: unknown): boolean {
 }
 
 export interface ValidateConfigOptions {
-  readonly effectiveClassifierBackend?: ClassifierBackend;
+  readonly effectiveClassifierBackend?: string;
   readonly classifierEnabled?: boolean;
 }
 
@@ -730,9 +730,9 @@ export function validateConfig(
   }
   const modelKeys = Object.keys(config.models ?? {});
   const rawClassifier = config.classifier;
-  let classifier = rawClassifier;
+  let classifier: (Omit<ClassifierConfig, "backend"> & { backend?: string }) | undefined = rawClassifier;
   if (options.effectiveClassifierBackend && rawClassifier?.backend === undefined) {
-    const resolved = { ...rawClassifier, backend: options.effectiveClassifierBackend } as ClassifierConfig & Record<string, unknown>;
+    const resolved = { ...rawClassifier, backend: options.effectiveClassifierBackend };
     if (options.effectiveClassifierBackend !== CLASSIFIER_BACKEND_IDS.prompt) {
       for (const field of PROMPT_ONLY_FIELDS) delete resolved[field];
     }
@@ -745,7 +745,7 @@ export function validateConfig(
   if (classifierEnabled) {
     const totalTimeoutIssue = classifierTotalTimeoutIssue(config);
     if (totalTimeoutIssue) issues.push(totalTimeoutIssue);
-    if (classifier?.backend && !Object.values(CLASSIFIER_BACKEND_IDS).includes(classifier.backend)) {
+    if (classifier?.backend && !isClassifierBackend(classifier.backend)) {
       issues.push({ severity: "error", message: `Unknown classifier backend "${classifier.backend}".` });
     }
     if (classifier?.backend === CLASSIFIER_BACKEND_IDS.typesafe) {
