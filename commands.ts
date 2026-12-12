@@ -345,7 +345,7 @@ function promptClassifierModelAvailable(
  * actually carries one; otherwise selection is unavailable (a cancel),
  * never a second disconnected runtime.
  */
-function hostModelRuntime(registry: unknown): ModelRuntime | undefined {
+export function hostModelRuntime(registry: unknown): ModelRuntime | undefined {
   if (registry === null || typeof registry !== "object") return undefined;
   const candidate: unknown = Reflect.get(registry, "runtime");
   return candidate instanceof ModelRuntime ? candidate : undefined;

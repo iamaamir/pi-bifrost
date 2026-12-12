@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
+import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { hostModelRuntime } from "../commands.ts";
+import { readJson } from "../config-load.ts";
 import { validateEconomicConfig, type BifrostConfig, type EconomicConfig } from "../config.ts";
 import { normalizeEconomicPolicy, reconcileEconomicSnapshot } from "../economic-config.ts";
 import type { EconomicSnapshotReconciliation as RootReconciliation } from "../economic-config.ts";
@@ -302,6 +307,57 @@ describe("economic config integration", () => {
       assert.equal(fresh.snapshot.signals.length, 1);
       assert.equal(fresh.snapshot.signals[0]?.revision, 2);
       assert.equal(fresh.quarantinedSourceRevisions.has(sourceId), false);
+    }
+  });
+
+  // Wave-1 A3 adjudication: raw-record projection keeps downstream codes.
+  it("reports invalid mode as the only issue, without a spurious observation cascade", () => {
+    const economics: unknown = { ...config(), mode: "bogus" };
+    const issues = validateEconomicConfig({ schemaVersion: 2 }, "effective", economics);
+    assert.deepEqual(issues.map(({ code, severity }) => [code, severity]), [
+      ["config.economics_policy_invalid_mode", "error"],
+    ]);
+  });
+
+  it("does not throw on a null observation entry", () => {
+    const economics: unknown = { ...config(), observations: [null] };
+    const issues = validateEconomicConfig({ schemaVersion: 2 }, "effective", economics);
+    assert.ok(issues.some((issue) => issue.code === "config.economics_observation_invalid" && issue.severity === "error"));
+  });
+
+  it("preserves primary codes for malformed containers and authority", () => {
+    const raw = (economics: unknown) => validateEconomicConfig({ schemaVersion: 2 }, "effective", economics);
+    assert.ok(raw({ ...config(), scopes: "x" }).some((i) => i.code === "config.economics_policy_invalid_scopes"));
+    assert.ok(raw({ ...config(), sources: {} }).some((i) => i.code === "config.economics_policy_source_limit"));
+    assert.ok(raw({ ...config(), admission: {} }).some((i) => i.code === "config.economics_policy_rule_limit"));
+    const authoritative = raw({ ...config(), sources: [{ id: "manual", scopeRef: "selected", authority: "authoritative" }] });
+    assert.ok(authoritative.some((i) => i.code === "config.economics_authority_forbidden"));
+    assert.ok(raw("x").some((i) => i.code === "config.economics_invalid"));
+  });
+
+  it("recovers the genuine ModelRuntime from a pinned-Pi ModelRegistry, and cancels otherwise", () => {
+    const fakeRuntime = Object.assign(Object.create(ModelRuntime.prototype) as ModelRuntime, {
+      getAvailableSnapshot: () => [], getModel: () => undefined, getError: () => undefined,
+      refresh: async () => ({ errors: new Map() }),
+    });
+    assert.equal(hostModelRuntime(new ModelRegistry(fakeRuntime)), fakeRuntime);
+    assert.equal(hostModelRuntime({ getAvailable: () => [] }), undefined);
+    assert.equal(hostModelRuntime(null), undefined);
+  });
+
+  it("readJson returns unknown JSON and supports the validator form", () => {
+    const dir = mkdtempSync(join(tmpdir(), "bifrost-readjson-"));
+    try {
+      const good = join(dir, "good.json");
+      const bad = join(dir, "bad.json");
+      writeFileSync(good, '{"ok":true}\n');
+      writeFileSync(bad, "{nope\n");
+      assert.deepEqual(readJson(good), { ok: true });
+      assert.equal(readJson(good, (v) => (typeof v === "object" && v !== null && "ok" in v ? "typed" : undefined)), "typed");
+      assert.equal(readJson(bad), undefined);
+      assert.equal(readJson(join(dir, "missing.json")), undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
