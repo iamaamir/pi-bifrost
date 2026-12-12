@@ -68,7 +68,7 @@ export function dimoutRuleLine(rule: DimoutRuleLineInput): string {
   const readings = (rule.windowFacts ?? []).map(({ windowId, remainingRatio }) =>
     `${escapeDimoutId(windowId, 64)}=${percent(remainingRatio)}`).join(", ");
   const windows = readings ? ` Windows: ${readings}.` : "";
-  const omitted = rule.omittedWindowFacts
+  const omitted = rule.omittedWindowFacts !== undefined && rule.omittedWindowFacts !== 0 && !Number.isNaN(rule.omittedWindowFacts)
     ? ` ${rule.omittedWindowFacts} more window(s) omitted.`
     : "";
   return `${escapeDimoutId(rule.tier)} · ${rule.state}: ${ruleDetail(rule)}${threshold}${windows}${omitted}`;
