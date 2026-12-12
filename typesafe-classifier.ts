@@ -49,6 +49,7 @@ export interface TypeSafeOptions {
 export interface NativeContextObservation {
   readonly model?: string;
   readonly api?: string;
+  readonly contextQualified?: boolean;
   readonly stage: "discovery" | "admission" | "capture" | "native_call" | "pre_send" | "response" | "retry_wait";
   readonly guard: "not_observed" | "not_used" | "blocked" | "delegated";
   readonly delegatedSends: number;

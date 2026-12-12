@@ -1,6 +1,8 @@
 import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
 import type { AuthOperationOptions, ClassifierApi, ClassifierContext, ClassifierModel, ClassifierResult, ModelsClassifierOptions } from "@earendil-works/pi-ai";
+import { classify as classifySystemOne } from "@earendil-works/pi-ai/api/typesafe-system-one";
+import { getBuiltinClassifierModels, type BuiltinProvider } from "@earendil-works/pi-ai/providers/all";
 import type { ReliabilityStore } from "./reliability-store.ts";
 import { debug as bifrostDebug } from "./debug.ts";
 import type { TypeSafeObservation, TypeSafeOutcome } from "./classifier-metrics.ts";
@@ -33,6 +35,8 @@ export interface PiClassifierRegistry {
   getModelOfType(type: "classifier", provider: string, modelId: string): ClassifierModel<ClassifierApi> | undefined;
   getAvailableOfType(type: "classifier", provider?: string, options?: AuthOperationOptions): Promise<readonly ClassifierModel<ClassifierApi>[]>;
   classify(model: ClassifierModel<ClassifierApi>, context: ClassifierContext, options?: ModelsClassifierOptions): Promise<ClassifierResult>;
+  getRegisteredNativeProvider?(provider: string): unknown;
+  getRegisteredProviderConfig?(provider: string): { classifiers?: Partial<Record<ClassifierApi, { classify: unknown }>> } | undefined;
 }
 
 /** Feature-detect host classification support. Structural only — no host-name checks. */
@@ -112,9 +116,21 @@ function buildContext(request: ClassifierRequest, history?: ClassifierHistory): 
   };
 }
 
+/** Pi 1.9 composes extension classifiers over built-in implementations.
+ * Native provider objects hide their implementation maps; do not infer capability from their API names.
+ */
+function qualifiedSystemOne(registry: PiClassifierRegistry, model: ClassifierModel<ClassifierApi>): boolean {
+  if (model.api !== "typesafe-system-one") return false;
+  if (!registry.getRegisteredNativeProvider || !registry.getRegisteredProviderConfig) return false;
+  if (registry.getRegisteredNativeProvider(model.provider)) return false;
+  const override = registry.getRegisteredProviderConfig(model.provider)?.classifiers?.[model.api];
+  if (override) return override.classify === classifySystemOne;
+  // The Pi catalog lookup returns an empty array for unknown providers.
+  return getBuiltinClassifierModels(model.provider as BuiltinProvider).some(entry => entry.api === model.api);
+}
+
 /** Log the prepared registry input, not host-owned HTTP credentials or body. */
 function logSystemOneInput(resolved: ResolvedClassifierModel, context: ClassifierContext, traceId: string): void {
-  if (resolved.model.api !== "typesafe-system-one") return;
   bifrostDebug("classifier", "request_content", {
     backend: "pi-native", model: resolved.id, native_api: resolved.model.api,
     trace_id: traceId, stage: "registry_input", request: context,
@@ -228,6 +244,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     let delegatedSends = 0;
     let sentHistory: NativeContextObservation["history"] = "not_observed";
     let api: string | undefined;
+    let contextQualified: boolean | undefined;
     function contextualRequestOptions(history: ClassifierHistory | undefined): ModelsClassifierOptions {
       // Pi owns the URL, payload and credentials. Check authority immediately
       // before sending, and leave retries to Bifrost.
@@ -268,7 +285,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         model: judgment?.model ?? resolvedModelId,
         tier: judgment?.tier,
         confidence: judgment?.confidence,
-        native_api: api, stage, guard, delegated_sends: delegatedSends, history: sentHistory,
+        native_api: api, context_qualified: contextQualified, stage, guard, delegated_sends: delegatedSends, history: sentHistory,
         elapsed_ms: Math.round(performance.now() - startedAt),
       });
       if (!observed) {
@@ -287,7 +304,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           console.error("[bifrost] pi-native observation failed");
         }
         try {
-          directContext?.observeNative?.({ model: resolvedModelId, api, stage, guard, delegatedSends, history: sentHistory, outcome });
+          directContext?.observeNative?.({ model: resolvedModelId, api, contextQualified, stage, guard, delegatedSends, history: sentHistory, outcome });
         } catch {
           console.error("[bifrost] pi-native context observation failed");
         }
@@ -360,14 +377,15 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         trialClaimed = false;
       };
 
-      const contextual = resolved.model.api === "typesafe-system-one" ? directContext : undefined;
+      contextQualified = qualifiedSystemOne(options.registry, resolved.model);
+      const contextual = contextQualified ? directContext : undefined;
       if (!contextual) guard = "not_used";
       stage = "capture";
       const history = captureHistory(contextual);
       if (isCancelled()) return finish("aborted");
 
       const context = buildContext(request, history);
-      logSystemOneInput(resolved, context, traceId);
+      if (contextQualified) logSystemOneInput(resolved, context, traceId);
       const requestOptions = contextual
         ? contextualRequestOptions(history)
         : { signal: controller.signal };
@@ -409,6 +427,12 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         trace("attempt", { attempt, model: resolved.id, remaining_ms: Math.max(0, Math.round(remaining)) });
         if (remaining <= 0) { failure = "timeout"; break; }
 
+        // Pi captures its provider synchronously before awaiting request-time auth.
+        if (contextual && !qualifiedSystemOne(options.registry, resolved.model)) {
+          contextQualified = false;
+          cancel();
+          return finish("aborted");
+        }
         stage = "native_call";
         let result: ClassifierResult | undefined;
         try {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
-import { createProvider, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { assertCredentialsAbsent, startFauxHarness } from "./faux-harness.mjs";
 import { classifierCacheKey } from "../../classifier-semantics.ts";
 import { normalize } from "../../cache.ts";
@@ -629,25 +629,11 @@ async function configureNativeSystemOne(runtime) {
     api: "fixture-classify", baseUrl: "https://fixture.invalid/unused/v1", input: ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64_000,
   };
-  const provider = createProvider({
-    id: "fixture-system",
-    auth: {
-      apiKey: {
-        name: "fixture",
-        resolve: async () => {
-          const gate = authGate;
-          if (gate?.armed && !gate.enteredAuth) {
-            gate.enteredAuth = true;
-            gate.entered.resolve();
-            await gate.release.promise;
-          }
-          return { auth: { apiKey: "fixture-only", baseUrl: nativeBaseUrl } };
-        },
-      },
-    },
+  runtime.registerProvider("fixture-system", {
+    apiKey: "fixture-only", baseUrl: "https://fixture.invalid/unused/v1",
     models: [{
-      type: "classifier", provider: "fixture-system", id: "fixture-jev", name: "Fixture Jev",
-      api: "typesafe-system-one", baseUrl: "https://fixture.invalid/unused/v1", input: ["text"],
+      type: "classifier", id: "fixture-jev", name: "Fixture Jev",
+      api: "typesafe-system-one", input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64_000,
     }, ...receiverOrigin ? [otherModel] : []],
     classifiers: {
@@ -665,7 +651,18 @@ async function configureNativeSystemOne(runtime) {
       } },
     },
   });
-  runtime.registerNativeProvider(provider);
+  const getAuth = runtime.getAuth.bind(runtime);
+  runtime.getAuth = async (model, options) => {
+    const result = await getAuth(model, options);
+    if (typeof model === "string" || model.provider !== "fixture-system") return result;
+    const gate = authGate;
+    if (gate?.armed && !gate.enteredAuth) {
+      gate.enteredAuth = true;
+      gate.entered.resolve();
+      await gate.release.promise;
+    }
+    return result && { ...result, auth: { ...result.auth, baseUrl: nativeBaseUrl } };
+  };
   await runtime.setRuntimeApiKey("fixture-system", "fixture-only");
   if (receiverOrigin) {
     const original = runtime.classify.bind(runtime);

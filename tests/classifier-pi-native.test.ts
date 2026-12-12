@@ -56,6 +56,8 @@ function harness(impl: {
   let calls = 0;
   let listCalls = 0;
   const registry: PiClassifierRegistry = {
+    getRegisteredNativeProvider: () => undefined,
+    getRegisteredProviderConfig: () => undefined,
     getModelOfType: (_type, provider, id) => {
       lookups.push(`${provider}/${id}`);
       return impl.byId?.find((entry) => entry.provider === provider && entry.id === id);
@@ -714,4 +716,18 @@ it("treats failed history capture as cancellation, not a provider miss", async (
   assert.equal(result, undefined);
   assert.equal(h.calls(), 0);
   assert.equal(observations[0]?.outcome, "aborted");
+});
+
+it("does not capture history for an opaque native adapter using the System One API", async () => {
+  const target = { ...model(), api: "typesafe-system-one" } as ClassifierModel<ClassifierApi>;
+  const h = harness({ listed: [target], results: [answer()] });
+  const registry = { ...h.registry, getRegisteredNativeProvider: () => ({}) };
+  const observations: NativeContextObservation[] = [];
+  const result = await createPiNativeClassifier({ registry })(request, undefined, undefined, {
+    isCurrent: () => true, capture: () => assert.fail("unqualified adapter must not capture history"),
+    observeNative: value => observations.push(value),
+  });
+  assert.equal(result?.tier, "general");
+  assert.deepEqual(h.contexts[0]?.state, { prompt: request.prompt });
+  assert.equal(observations[0]?.contextQualified, false);
 });

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
-import { createProvider } from "@earendil-works/pi-ai";
 import { classify as classifySystemOne } from "@earendil-works/pi-ai/api/typesafe-system-one";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createPiNativeClassifier } from "../../classifier-pi-native.ts";
@@ -38,23 +37,22 @@ assert.ok(expected);
 async function createRuntime(authority) {
   mkdirSync(scratch, { recursive: true });
   const runtime = await ModelRuntime.create({ authPath: join(scratch, "auth.json"), modelsPath: null, refreshOnCreate: false });
-  const provider = createProvider({
-    id: providerId,
-    auth: { apiKey: {
-      name: "fixture",
-      resolve: async () => {
-        if (authority.armed && authority.revokeOnAuth) authority.current = false;
-        return { auth: { apiKey: "fixture-only", baseUrl: origin + "/native/v1" } };
-      },
-    } },
+  runtime.registerProvider(providerId, {
+    apiKey: "fixture-only",
+    baseUrl: origin + "/wrong",
     models: [{
-      type: "classifier", provider: providerId, id: modelId, name: modelId,
-      api: "typesafe-system-one", baseUrl: origin + "/wrong", input: ["text"],
+      type: "classifier", id: modelId, name: modelId,
+      api: "typesafe-system-one", input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32_768,
     }],
     classifiers: { "typesafe-system-one": { classify: classifySystemOne } },
   });
-  runtime.registerNativeProvider(provider);
+  const getAuth = runtime.getAuth.bind(runtime);
+  runtime.getAuth = async (model, options) => {
+    const resolution = await getAuth(model, options);
+    if (authority.armed && authority.revokeOnAuth) authority.current = false;
+    return resolution && { ...resolution, auth: { ...resolution.auth, baseUrl: origin + "/native/v1" } };
+  };
   await runtime.setRuntimeApiKey(providerId, "fixture-only");
   await runtime.refresh({ allowNetwork: false });
   return runtime;
@@ -84,6 +82,8 @@ function observeRegistry(runtime, authority) {
   return {
     calls, pending,
     registry: {
+      getRegisteredNativeProvider: runtime.getRegisteredNativeProvider.bind(runtime),
+      getRegisteredProviderConfig: runtime.getRegisteredProviderConfig.bind(runtime),
       getModelOfType: runtime.getModelOfType.bind(runtime),
       getAvailableOfType: runtime.getAvailableOfType.bind(runtime),
       classify(model, context, options) {
