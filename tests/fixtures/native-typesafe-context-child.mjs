@@ -18,6 +18,7 @@ const nativeSystemOne = process.env.BIFROST_NATIVE_SYSTEM_ONE === "1";
 const backend = nativeSystemOne ? "pi-native" : "typesafe";
 const nativeModel = "fixture-system/fixture-jev";
 const unsupportedRequests = [];
+let authGate;
 const receiverOrigin = process.env.BIFROST_NATIVE_RECEIVER_ORIGIN;
 const nativeBaseUrl = receiverOrigin ? receiverOrigin + "/native/v1" : "https://fixture.invalid/native/v1";
 const endpoint = nativeSystemOne
@@ -112,6 +113,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       await verifyDifferentHistory(harness, requests, generation, cachePath, seed);
       await verifyFallbackAndPhysical(harness, { requests, generation, cachePath, seed, fallbackInputs });
       await verifyAgentDiagnostic(harness, requests, cachePath);
+      await verifyNativeLifecycle(harness, requests, cachePath);
       await verifyUnsupportedDiagnostic(harness, requests);
     }
     if (privacyScenario) await verifyPersistedOmission(harness, requests, generation, secondLeaf);
@@ -391,6 +393,99 @@ async function verifyAgentDiagnostic(harness, requests, cachePath) {
   console.log("D04 agent diagnostic receipt " + JSON.stringify({ evidence: diagnostic.evidence, sends: requests.length - before }));
 }
 
+function holdNativeAuth(prompt) {
+  assert.equal(authGate, undefined);
+  const gate = {
+    prompt, entered: Promise.withResolvers(), release: Promise.withResolvers(),
+    settled: Promise.withResolvers(), armed: false, enteredAuth: false,
+  };
+  authGate = gate;
+  return gate;
+}
+
+async function atPendingAuth(session, prompt, action) {
+  const gate = holdNativeAuth(prompt);
+  const pending = session.prompt(prompt);
+  // Attach the rejection handler before waiting for auth admission.
+  const settled = Promise.allSettled([pending]);
+  try {
+    await Promise.race([
+      gate.entered.promise,
+      settled.then(() => { throw new Error("prompt ended before request-time native auth"); }),
+    ]);
+    await action(settled);
+  } finally {
+    gate.release.resolve();
+    await settled;
+    if (gate.armed) await gate.settled.promise;
+    authGate = undefined;
+  }
+  assert.equal(gate.enteredAuth, true);
+  assert.equal(gate.armed, true);
+}
+
+async function verifyNativeLifecycle(harness, requests, cachePath) {
+  const session = harness.session;
+  const configPath = join(harness.paths.agentDir, "bifrost.json");
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  const bytes = readFileSync(cachePath, "utf8");
+  const dispatches = [];
+  const faux = harness.providers.get("faux");
+  faux.setResponses(["lifecycle witness", "recovered configuration", "recovered branch"].map(answer =>
+    (_context, _options, _state, model) => {
+      dispatches.push(model.id);
+      return fauxAssistantMessage(fauxText(answer));
+    }));
+  const before = requests.length;
+  await session.prompt("establish native lifecycle witness");
+  const leaf = session.sessionManager.getLeafId();
+  await atPendingAuth(session, "revoke native auth by reload", async settled => {
+    writeFileSync(configPath, JSON.stringify({
+      ...config, classifier: { ...config.classifier, context: { enabled: false } },
+    }));
+    await captureCommand(session, "/bifrost reload");
+    await settled;
+  });
+  assert.equal(requests.length, before + 1, "reload during auth must prevent native HTTP send");
+  assert.equal(dispatches.length, 1, "revoked route must not dispatch or fall back");
+  const afterReload = await inspectContext(session);
+  assert.equal(afterReload.find(record => record.source === "classifier_context").facts.availability, "off");
+  const reloadLast = afterReload.find(record => record.source === "classifier_context_last").facts;
+  assert.equal(reloadLast.freshness, "previous_configuration");
+  assert.equal(reloadLast.delegatedSends, 0);
+  assert.equal(reloadLast.outcome, "aborted");
+  writeFileSync(configPath, JSON.stringify(config));
+  await captureCommand(session, "/bifrost reload");
+  await session.prompt("recover after native reload");
+  assert.deepEqual(requestState(requests.at(-1)), { prompt: "recover after native reload" });
+  assert.equal(dispatches.length, 2);
+
+  await atPendingAuth(session, "cancel native auth before branch", async settled => {
+    // Pi owns navigation admission: it does not allow an active run to change branches.
+    await assert.rejects(session.navigateTree(leaf, { summarize: false }), /Wait for the current response to finish/);
+    await session.abort();
+    await settled;
+    await navigate(session, leaf);
+  });
+  assert.equal(requests.length, before + 2, "aborted auth must not send after tree navigation");
+  assert.equal(dispatches.length, 2, "aborted branch route must not dispatch");
+  const afterBranch = await inspectContext(session);
+  const branchLast = afterBranch.find(record => record.source === "classifier_context_last").facts;
+  assert.equal(branchLast.freshness, "branch_changed");
+  assert.equal(branchLast.delegatedSends, 0);
+  assert.equal(branchLast.outcome, "aborted");
+  assert.equal(afterBranch.find(record => record.source === "classifier_context").facts.witness, "missing");
+  await session.prompt("recover on selected branch");
+  assert.deepEqual(requestState(requests.at(-1)), { prompt: "recover on selected branch" });
+  assert.equal(requests.length, before + 3);
+  assert.deepEqual(dispatches, ["capable", "capable", "capable"]);
+  assert.equal(readFileSync(cachePath, "utf8"), bytes, "revocation and recovery must not change prompt cache");
+  console.log("D04 native lifecycle receipt " + JSON.stringify({
+    reload: reloadLast, branch: branchLast, sends: requests.length - before, dispatches,
+    navigationBlockedWhileActive: true,
+  }));
+}
+
 async function verifyUnsupportedDiagnostic(harness, requests) {
   const session = harness.session;
   const configPath = join(harness.paths.agentDir, "bifrost.json");
@@ -502,12 +597,15 @@ async function configureNativeSystemOne(runtime) {
     auth: {
       apiKey: {
         name: "fixture",
-        resolve: async () => ({
-          auth: {
-            apiKey: "fixture-only",
-            baseUrl: nativeBaseUrl,
-          },
-        }),
+        resolve: async () => {
+          const gate = authGate;
+          if (gate?.armed && !gate.enteredAuth) {
+            gate.enteredAuth = true;
+            gate.entered.resolve();
+            await gate.release.promise;
+          }
+          return { auth: { apiKey: "fixture-only", baseUrl: nativeBaseUrl } };
+        },
       },
     },
     models: [{
@@ -532,4 +630,18 @@ async function configureNativeSystemOne(runtime) {
   });
   runtime.registerNativeProvider(provider);
   await runtime.setRuntimeApiKey("fixture-system", "fixture-only");
+  if (receiverOrigin) {
+    const original = runtime.classify.bind(runtime);
+    runtime.classify = async (model, context, options) => {
+      const gate = authGate;
+      if (gate?.prompt !== context.state?.prompt) return original(model, context, options);
+      gate.armed = true;
+      try {
+        assert.ok(context.state.previous_exchange, "held native auth must carry a settled witness");
+        return await original(model, context, options);
+      } finally {
+        gate.settled.resolve();
+      }
+    };
+  }
 }
