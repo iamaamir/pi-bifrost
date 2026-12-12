@@ -67,8 +67,11 @@ or fixed function-length limit as Bifrost rules.
 
 The tools detect only their encoded rules. For example, check:contracts checks
 specific host environment-variable usage, not every business invariant.
-Scheduled mutation measurement is not a release gate; required focused fault
-controls remain governed by the coverage contract. Existing CI qualification
+[Scheduled mutation measurement](mutation-testing.md) is not a release gate;
+required focused fault controls remain governed by the coverage contract.
+Tool-specific configuration, scope and migration belong to the developer
+tooling guide and accepted ADRs, updated with verified implementation.
+Do not describe a proposed rule as active enforcement. Existing CI qualification
 and revision-bound evidence remain unchanged.
 
 For an affected critical boundary, use the existing task or PR evidence to
@@ -92,6 +95,41 @@ ownership argument and how the affected behavior is verified.
 Prefer cohesive code over fragmented code, not inlining at all costs. Prefer
 explicit data flow over shared mutable state, not immutability at all costs.
 Never remove validation or lifecycle checks merely to shorten code.
+
+## Reason about critical contracts
+
+Use the following techniques when the affected behavior warrants them. Record
+the result in existing delivery evidence; do not create a separate review or
+modeling gate.
+
+- For critical algorithms, name the precondition, invariant, postcondition
+  and failure effect. Explain why each transition preserves the invariant,
+  including boundary cases and termination. Tests challenge the argument;
+  test counts alone cannot establish it.
+- For asynchronous lifecycles, separate safety (what must never occur) from
+  conditional progress (what must occur if the stated assumptions hold).
+  Consider relevant event orders, cancellation, stale feedback and duplicate
+  or late completion. State which owner observes errors and settlement.
+  Returning, awaiting or tracking a promise can transfer ownership; discarding
+  it does not. A timeout or a rejection handler alone does not prove cleanup.
+- For module design, name the decision that the interface hides and compare
+  which callers change if that decision changes. Prefer a contract that
+  reduces knowledge at the caller, not a wrapper that merely moves code.
+  See the proposed [module design guide](module-design-guide.md).
+- For genuinely interchangeable implementations, define the common
+  consumer-visible contract and separate backend-specific capabilities.
+  Compare each implementation against the common contract, not merely
+  against each other. Preserve error, cancellation and effect authority.
+- For critical interactions across owners, trace each control action, its
+  authorization, the feedback that permits it and the effect of missing,
+  stale, early, late or duplicate feedback. Keep a small event table or
+  bounded model only if it clarifies a material uncertainty. Check potential
+  failure amplification and recovery costs before adding retries or queues.
+
+Keep reasoning and verification proportional to the risk. An abstract model
+can expose counterexamples, but does not prove equivalence to production code.
+Prefer existing tests and fault controls. Name the evidence that would
+disprove the claim, and disclose assumptions and cases not exercised.
 
 ## Source audit and examples
 
@@ -556,6 +594,81 @@ repeated authority check. Do not duplicate live authority policy in consumers.
 
 Verify: changed branch, aborted settlement, generation mismatch, valid
 settlement and rejection of stale evidence through the actual host boundary.
+
+### E16. Separate safety from conditional progress
+
+Source: [classifier-context.ts at the research baseline](https://github.com/iamaamir/pi-bifrost/blob/730ec47961d0effa8a6a211fc43d8326e39512fd/modules/pi/classifier-context.ts);
+see also E12 and E15.
+
+Avoid (illustrative): assume a witness will eventually become valid merely
+because it was recorded. That does not establish host event delivery.
+
+Prefer: an unsettled or revoked witness cannot authorize context. A fresh
+witness can become eligible after valid settlement if the host delivers the
+required events and lineage, generation, enablement and recipient policy
+still permit it. Keep the real eligibility guards. Separate a bounded wait
+from a guarantee of completion.
+
+Verify: valid settlement, cancellation, replacement and generation changes
+in relevant orders. The [R02 experiment](https://github.com/iamaamir/pi-bifrost/issues/560#issuecomment-7634945595)
+explored 1,520 abstract states to depth seven with no safety violations;
+three deliberately faulty models admitted counterexamples. This is bounded
+model evidence, not a proof of the actual host lifecycle or eventual progress.
+
+### E17. Compare observable contracts, not signatures
+
+Source: [TypeSafe decoder at the research baseline](https://github.com/iamaamir/pi-bifrost/blob/730ec47961d0effa8a6a211fc43d8326e39512fd/typesafe-classifier.ts#L71-L119)
+and [Pi-native decoder](https://github.com/iamaamir/pi-bifrost/blob/730ec47961d0effa8a6a211fc43d8326e39512fd/classifier-pi-native.ts#L133-L160).
+
+Avoid (illustrative): assume two classifiers are interchangeable because
+both return a classification judgment.
+
+Prefer: under the same explicit threshold and configured tiers, each
+decoder must reject invalid choices, non-finite values and invalid
+probabilities, and preserve provenance. Do not erase differences in wire
+validation, host stop reason, credentials, defaults or context capability.
+
+Verify: shared positive and negative judgment cases against both actual
+boundaries, plus backend-specific behavior. The [R03 experiment](https://github.com/iamaamir/pi-bifrost/issues/560#issuecomment-7635028989)
+compared extracted decoder bodies over 21,600 paired cases with no oracle
+mismatch. Removing the native sum check from an extracted body caused 624
+mismatches. It did not exercise complete transports or establish cancellation,
+error, retry or disclosure equivalence.
+
+### E18. Preserve safe interactions across owners
+
+Source: [ADR 0030](adr/0030-native-auto-failover.md) and
+[ADR 0023](adr/0023-bounded-allowance-recovery.md);
+[retry selection at the research baseline](https://github.com/iamaamir/pi-bifrost/blob/730ec47961d0effa8a6a211fc43d8326e39512fd/index.ts#L3545-L3580).
+
+Avoid (illustrative): treat successful alternate selection as authorization
+to dispatch even if the original attempt has not settled or the user has
+changed authority.
+
+Prefer: Pi owns the native retry opportunity; Bifrost must prove the
+original lineage, settlement, current authority and eligibility at the
+existing admission and dispatch boundaries. Missing feedback cannot grant
+authority. Do not stack terminal allowance recovery after native substitution.
+These are existing constraints, not a new retry policy.
+
+Verify: stale or duplicate settlement, revoked authority and rejected
+admission through the real affected path. The [R04 experiment](https://github.com/iamaamir/pi-bifrost/issues/560#issuecomment-7635053044)
+explored 264 abstract states to depth nine with no unsafe transitions;
+six intentionally faulty model variants produced unsafe transitions.
+The model omits actual persistence, lease lifecycle, multiple retries and
+host execution. It is not native verification or a defect report.
+
+### Research provenance and limits
+
+[R01](https://github.com/iamaamir/pi-bifrost/issues/560#issuecomment-7634899135)
+compared correctness, information hiding, behavioral substitution, lifecycle
+reasoning, system interaction safety and evidence discipline with existing
+Bifrost contracts. R02–R04 tested bounded or extracted abstractions of
+selected source at the same baseline as the initial audit. The experiments
+were reported on #560; they were not rerun for this guide. The recommendations
+are adapted to existing ownership and verification, not claims of complete
+formal verification or full literature coverage. No new tool, runtime
+contract, review stage or approval is implied.
 
 ## Audit observations and limits
 
