@@ -537,7 +537,7 @@ function transportReceiver(wirePath) {
       response.writeHead(307, { Location: "/sink" }).end();
       return;
     }
-    if (prompt === "exhausted" || prompt === "retry-revoked" || (prompt === "retry-success" && count === 1)) {
+    if (["exhausted", "retry-revoked"].includes(prompt) || (prompt === "retry-success" && count === 1)) {
       response.writeHead(503).end(JSON.stringify({ error: { message: "Service unavailable" } }));
       return;
     }
