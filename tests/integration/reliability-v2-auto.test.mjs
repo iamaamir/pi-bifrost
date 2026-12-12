@@ -838,7 +838,7 @@ async function assertDimoutProviderDispatch({ server, model, stateVersion, enabl
       .map((record) => String(record.message ?? ""))
       .join("\n");
     if (applied) {
-      assert.match(notices, /Dimout: selection pool limited to 1 eligible alternative/);
+      assert.match(notices, /Dimout: usage pressure; selected alternative/);
     } else {
       assert.doesNotMatch(notices, /Dimout:/);
     }

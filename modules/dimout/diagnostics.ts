@@ -5,6 +5,7 @@ import { assessDimoutRule } from "./projection.ts";
 import { allowanceScopeReason } from "../economics/allowance-diagnostics.ts";
 
 type Rule = DimoutPolicy["tiers"][string];
+const MAX_DIAGNOSTIC_WINDOWS = 16;
 
 /** Shared observed facts; this does not grant routing authority. */
 function inspectDimoutRule(policy: ReservePolicy, snapshot: EconomicSnapshot, tier: string, rule: Rule, now: number, diagnostics: readonly EconomicDiagnostic[]) {
@@ -12,15 +13,17 @@ function inspectDimoutRule(policy: ReservePolicy, snapshot: EconomicSnapshot, ti
   const acquisitionReason = allowanceScopeReason(diagnostics, rule.scopeRef);
   return { tier, scopeRef: rule.scopeRef, state: fact.state, reason: fact.reason,
     ...(acquisitionReason ? { acquisitionReason } : {}), windowIds: fact.windowIds,
-    triggeringWindowIds: fact.pressured.map(({ fact }) => fact.window.id), validUntil: fact.validUntil };
+    triggeringWindowIds: fact.pressured.map(({ fact }) => fact.window.id), windowFacts: fact.windowFacts, validUntil: fact.validUntil };
 }
 
-/** Legacy inspection keeps its existing wire shape and collection contract. */
+/** Inspection adds bounded, safe window facts without granting routing authority. */
 export function inspectDimoutFields(dimout: DimoutPolicy | undefined, policy: ReservePolicy | undefined, snapshot: EconomicSnapshot | undefined, now: number, diagnostics: readonly EconomicDiagnostic[]) {
   if (!dimout) return {};
   const rules = dimout.enabled && policy && snapshot ? Object.entries(dimout.tiers).map(([tier, rule]) => {
-    const { validUntil: _deadline, ...fields } = inspectDimoutRule(policy, snapshot, tier, rule, now, diagnostics);
-    return fields;
+    const { validUntil: _deadline, windowFacts, ...fields } = inspectDimoutRule(policy, snapshot, tier, rule, now, diagnostics);
+    return { ...fields, threshold: rule.remainingRatioAtOrBelow,
+      windowFacts: windowFacts.slice(0, MAX_DIAGNOSTIC_WINDOWS),
+      ...(windowFacts.length > MAX_DIAGNOSTIC_WINDOWS ? { omittedWindowFacts: windowFacts.length - MAX_DIAGNOSTIC_WINDOWS } : {}) };
   }) : undefined;
   return { dimout: { enabled: dimout.enabled, tierCount: Object.keys(dimout.tiers).length, mode: dimout.mode, modeSource: dimout.modeSource, ...(rules ? { rules } : {}) } };
 }
@@ -70,11 +73,24 @@ export function economicsSectionEvidence(
 }
 
 /** Exact-tier evidence; reject oversized inputs without changing assessment. */
-export function dimoutEvidence(dimout: DimoutPolicy, policy: ReservePolicy, snapshot: EconomicSnapshot, tier: string, rule: Rule, now: number, diagnostics: readonly EconomicDiagnostic[]): Evidence {
-  if (!admittedEconomics(policy, snapshot, diagnostics, rule.scopeRef)) return unavailable("economics", "input_limit");
+export function dimoutEvidence(dimout: DimoutPolicy, policy: ReservePolicy, snapshot: EconomicSnapshot, tier: string, rule: Rule, now: number, diagnostics: readonly EconomicDiagnostic[]): Evidence[] {
+  if (!admittedEconomics(policy, snapshot, diagnostics, rule.scopeRef)) return [unavailable("economics", "input_limit")];
   const fact = inspectDimoutRule(policy, snapshot, tier, rule, now, diagnostics);
   const acquisition = fact.acquisitionReason;
-  return { source: "economics", status: fact.state === "pressure" || fact.state === "healthy" ? "available" : "partial",
+  const summary: Evidence = { source: "economics", status: fact.state === "pressure" || fact.state === "healthy" ? "available" : "partial",
     reason: fact.reason, facts: { state: fact.state, mode: dimout.mode, revision: snapshot.revision, validUntil: fact.validUntil,
       ...(acquisition && identifier(acquisition) ? { acquisition } : {}) } };
+  const windows = fact.windowFacts.slice(0, MAX_DIAGNOSTIC_WINDOWS).map((window): Evidence => ({
+    source: "economics_window",
+    status: "available",
+    reason: window.remainingRatio <= rule.remainingRatioAtOrBelow ? "pressure_reached" : "above_threshold",
+    sourceObservedAt: window.observedAt,
+    facts: { tier, window: window.windowId, remainingRatio: window.remainingRatio,
+      threshold: rule.remainingRatioAtOrBelow, validUntil: window.validUntil,
+      ...(window.resetsAt === undefined ? {} : { resetsAt: window.resetsAt }) },
+  }));
+  const omitted = fact.windowFacts.length - windows.length;
+  if (omitted === 0) return [summary, ...windows];
+  return [summary, ...windows, { source: "economics_windows", status: "truncated",
+    reason: "window_limit", facts: { omitted } }];
 }

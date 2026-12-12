@@ -449,7 +449,9 @@ export interface EconomicInspectEvidence {
   readonly mode: "off" | "observe" | "policy" | "invalid";
   readonly dimout?: { readonly enabled: boolean; readonly tierCount: number; readonly mode: "observe" | "policy"; readonly modeSource: "inherited" | "explicit"; readonly rules?: readonly {
     readonly tier: string; readonly scopeRef?: string; readonly state: "pressure" | "healthy" | "incomplete" | "inactive"; readonly reason: string; readonly acquisitionReason?: string;
-    readonly windowIds: readonly string[]; readonly triggeringWindowIds: readonly string[];
+    readonly threshold: number; readonly windowIds: readonly string[]; readonly triggeringWindowIds: readonly string[];
+    readonly windowFacts: readonly { readonly windowId: string; readonly remainingRatio: number; readonly observedAt: number; readonly validUntil: number; readonly resetsAt?: number }[];
+    readonly omittedWindowFacts?: number;
   }[] };
   readonly sources: readonly {
     readonly source: string;

@@ -32,9 +32,39 @@ export function escapeDimoutId(value: string, max = 256): string {
   return bounded.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
 }
 
-export function dimoutRuleLine(rule: { tier: string; state: string; reason: string; acquisitionReason?: string }): string {
+type DimoutRuleLineInput = {
+  tier: string;
+  state: string;
+  reason: string;
+  acquisitionReason?: string;
+  threshold?: number;
+  windowFacts?: readonly { windowId: string; remainingRatio: number }[];
+  omittedWindowFacts?: number;
+};
+
+function ruleDetail(rule: DimoutRuleLineInput): string {
   const cause = rule.reason === "missing_fact" ? rule.acquisitionReason ?? rule.reason : rule.reason;
-  const detail = rule.state === "pressure" ? "Allowance pressure." : rule.state === "healthy" ? "Above threshold." : dimoutReasonText(cause);
-  const extra = rule.acquisitionReason && cause !== rule.acquisitionReason ? ` Acquisition: ${dimoutReasonText(rule.acquisitionReason)}` : "";
-  return `${escapeDimoutId(rule.tier)} · ${rule.state}: ${detail}${extra}`;
+  let detail = dimoutReasonText(cause);
+  if (rule.state === "pressure") detail = "Allowance pressure.";
+  else if (rule.state === "healthy") detail = "Above threshold.";
+
+  const acquisition = rule.acquisitionReason && cause !== rule.acquisitionReason
+    ? ` Acquisition: ${dimoutReasonText(rule.acquisitionReason)}`
+    : "";
+  return `${detail}${acquisition}`;
+}
+
+function percent(ratio: number): string {
+  return `${Math.round(ratio * 10_000) / 100}%`;
+}
+
+export function dimoutRuleLine(rule: DimoutRuleLineInput): string {
+  const threshold = rule.threshold === undefined ? "" : ` Threshold: ${percent(rule.threshold)}.`;
+  const readings = (rule.windowFacts ?? []).map(({ windowId, remainingRatio }) =>
+    `${escapeDimoutId(windowId, 64)}=${percent(remainingRatio)}`).join(", ");
+  const windows = readings ? ` Windows: ${readings}.` : "";
+  const omitted = rule.omittedWindowFacts
+    ? ` ${rule.omittedWindowFacts} more window(s) omitted.`
+    : "";
+  return `${escapeDimoutId(rule.tier)} · ${rule.state}: ${ruleDetail(rule)}${threshold}${windows}${omitted}`;
 }

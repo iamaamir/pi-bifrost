@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { EconomicDiagnostic, EconomicSnapshot, ReservePolicy } from "../modules/economics/contracts.ts";
 import type { DimoutPolicy } from "../modules/dimout/configuration.ts";
+import { emptyEconomicSnapshot, publishEconomicEvidence } from "../modules/economics/publication.ts";
 import { emptyReliabilityState } from "../reliability.ts";
 import { affinityEvidence } from "../affinity.ts";
 import { createDiagnosticsTool } from "../modules/pi/tools/diagnostics-tool.ts";
@@ -68,6 +69,32 @@ test("economics reuses allowance diagnostics supplied by the economics owner", a
   assert.equal(report.evidence[0]?.facts?.acquisition, "allowance.observer_fault");
   assert.equal(reads, 1);
   assert.doesNotMatch(content.text, /private diagnostic prose/u);
+});
+
+test("economics diagnostics return allowance window IDs and remaining ratios", async () => {
+  const now = Date.now();
+  const economicPolicy: ReservePolicy = { ...policy, sources: [{ id: "usage", scopeRef: "quota", authority: "declared" }] };
+  const published = publishEconomicEvidence(emptyEconomicSnapshot(), economicPolicy, {
+    sourceId: "usage", scopeRef: "quota", billing: "unknown", observedAt: now - 1_000, expiresAt: now + 5_000,
+    revision: 1, windows: [{ id: "5h", period: { id: "period-1", sequence: 1 }, unit: "ratio", remaining: 0.22, resetsAt: now + 10_000 }],
+  });
+  assert.equal(published.accepted, true);
+  const economicDimout: DimoutPolicy = { ...dimout, tiers: { general: { ...dimout.tiers.general!, remainingRatioAtOrBelow: 0.2 } } };
+  const state = {
+    enabled: true, pinned: false, config: {}, economicPolicyValid: true,
+    economicPolicy, economicSnapshot: published.snapshot, dimoutPolicy: economicDimout,
+    economicDiagnostics: [],
+  } as unknown as DiagnosticState;
+  const tool = createDiagnosticsTool(state, peeks);
+  const result = await tool.execute("diagnostic", { subject: "economics", tier: "general" }, undefined, undefined, {} as never);
+  const content = result.content[0] as { readonly type: "text"; readonly text: string };
+  const report = JSON.parse(content.text) as { evidence: { source: string; reason?: string; facts?: Record<string, unknown> }[] };
+  const window = report.evidence.find((item) => item.source === "economics_window");
+
+  assert.equal(window?.facts?.window, "5h");
+  assert.equal(window?.facts?.remainingRatio, 0.22);
+  assert.equal(window?.facts?.threshold, 0.2);
+  assert.equal(window?.reason, "above_threshold");
 });
 
 test("evidence collected across a loaded-generation change is discarded", async () => {

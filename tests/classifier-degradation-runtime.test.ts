@@ -12,7 +12,7 @@ import { BIFROST_AUTO_ID, BIFROST_AUTO_PROVIDER } from "../virtual-model.ts";
 import { makeModel } from "./helpers.ts";
 
 describe("direct classifier degradation at the registered Auto route", () => {
-  it("warns on a TypeSafe timeout, deduplicates its open circuit, and reports recovery without logging prompt text", async () => {
+  it("warns on TypeSafe degradation and keeps debug request content separate from operational traces", async () => {
     const previousCwd = process.cwd();
     const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
     const previousApiKey = process.env[TYPE_SAFE_API_KEY_ENV];
@@ -168,9 +168,13 @@ describe("direct classifier degradation at the registered Auto route", () => {
         fallbackModel: "fixture/prompt",
         circuitOpenUntil: openUntil,
       });
-      const serialized = JSON.stringify(events);
-      assert.equal(serialized.includes("SECRET_PROMPT_SENTINEL"), false);
-      assert.equal(serialized.includes("test-only-key"), false);
+      const requestContent = events.filter((event) => event.module === "classifier" && event.event === "request_content");
+      assert.ok(requestContent.length > 0);
+      assert.ok(requestContent.some((event) => JSON.stringify(event).includes("SECRET_PROMPT_SENTINEL")));
+      const operationalEvents = events.filter((event) => event.event !== "request_content");
+      const serializedOperationalEvents = JSON.stringify(operationalEvents);
+      assert.equal(serializedOperationalEvents.includes("SECRET_PROMPT_SENTINEL"), false);
+      assert.equal(serializedOperationalEvents.includes("test-only-key"), false);
     } finally {
       await flushDebug();
       globalThis.fetch = previousFetch;

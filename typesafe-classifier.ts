@@ -308,6 +308,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       const history = context?.capture();
       historyIncluded = history !== undefined;
       body = JSON.stringify(buildTypeSafeRequest(input, history));
+      bifrostDebug("classifier", "request_content", { request: JSON.parse(body) });
     } catch {
       // A host authority/capture failure is not a provider miss.
       return finish("aborted");

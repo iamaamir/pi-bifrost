@@ -177,7 +177,9 @@ Direct-classifier metrics are content-free and local. With global debug enabled,
 }
 ```
 
-Detailed traces contain bounded operational metadata. Raw prompts, request/response bodies, provider payloads, credentials, authorization headers, and external error text stay out of the log.
+Detailed TypeSafe traces contain bounded operational metadata. They do not include HTTP headers, credentials, response bodies, provider payloads, or external error text.
+
+When global debug is enabled, Bifrost also records the prepared TypeSafe request body as `module: "classifier", event: "request_content"`. This record is written even when `classifier.typesafe.debug` is off. It includes the current prompt, tier criteria, and `previous_exchange` when history was captured. This creates a local copy of classifier input. Treat `.pi/bifrost-debug.jsonl` and its rotated file as sensitive. Turn off global `debug.enabled` to stop recording future request bodies. Existing log files remain until deleted or replaced by rotation. Debug logging rotates at 10 MiB and keeps one previous file.
 
 Bifrost's separate classification cache may store normalized prompt words and selected tiers. Treat those terms as sensitive. Set `cache.enabled` to `false` to stop cache use. Saved entries remain until `/bifrost cache clear`; see [the local cache](reliability-and-cache.md#local-classification-cache). The selected generation provider receives the prompt.
 

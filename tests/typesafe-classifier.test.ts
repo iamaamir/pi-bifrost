@@ -343,11 +343,78 @@ describe("TypeSafe classifier", () => {
       });
       await classifier({ prompt: "prompt-sentinel", tiers: ["general"], criteria: { general: "criteria-sentinel" } });
       await flushDebug();
-      const trace = readFileSync(path, "utf8");
-      assert.doesNotMatch(trace, /prompt-sentinel|criteria-sentinel|api-key-sentinel|transport-error-sentinel/);
-      assert.match(trace, /"event":"transport_error"/);
-      assert.match(trace, /"category":"network"/);
+      const rows = readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      const trace = rows.filter((row) => row.module === "typesafe");
+      assert.doesNotMatch(JSON.stringify(trace), /prompt-sentinel|criteria-sentinel|api-key-sentinel|transport-error-sentinel/);
+      assert.ok(trace.some((row) => row.event === "transport_error"));
+      assert.ok(trace.some((row) => row.category === "network"));
     } finally {
+      setupDebug({ enabled: false }, cwd);
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("records the prepared TypeSafe request only while global debug is enabled", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "bifrost-typesafe-request-content-"));
+    const path = join(cwd, "trace.jsonl");
+    let sentBody = "";
+    const classifier = createTypeSafeClassifier({
+      apiKey: "api-key-sentinel",
+      debug: false,
+      maxAttempts: 1,
+      fetchImpl: async (_url, init) => {
+        sentBody = String(init?.body);
+        return new Response(JSON.stringify(payload()), { status: 200 });
+      },
+    });
+    const context = {
+      isCurrent: () => true,
+      capture: () => ({ user: "history-user-sentinel", assistant: "history-assistant-sentinel" }),
+    };
+    try {
+      setupDebug({ enabled: true, path }, cwd);
+      await classifier({ prompt: "prompt-sentinel", tiers: ["general"], criteria: { general: "criteria-sentinel" } }, undefined, undefined, context);
+      await flushDebug();
+      const entries = readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      const requestContent = entries.find((entry) => entry.module === "classifier" && entry.event === "request_content");
+      assert.deepEqual(requestContent?.request, JSON.parse(sentBody));
+      assert.equal(requestContent?.request.state.prompt, "prompt-sentinel");
+      assert.deepEqual(requestContent?.request.state.previous_exchange, context.capture());
+      assert.equal(requestContent?.request.questions.tier.criteria.general, "criteria-sentinel");
+
+      setupDebug({ enabled: false }, cwd);
+      await classifier({ prompt: "not-logged-sentinel", tiers: ["general"], criteria: { general: "criteria-sentinel" } });
+      await flushDebug();
+      assert.doesNotMatch(readFileSync(path, "utf8"), /not-logged-sentinel/);
+    } finally {
+      setupDebug({ enabled: false }, cwd);
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps detailed TypeSafe failure traces free of request and credential content", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "bifrost-typesafe-debug-"));
+    const path = join(cwd, "trace.jsonl");
+    try {
+      setupDebug({ enabled: true, path }, cwd);
+      const classifier = createTypeSafeClassifier({
+        apiKey: "api-key-sentinel",
+        debug: true,
+        maxAttempts: 1,
+        fetchImpl: async () => { throw new Error("transport-error-sentinel"); },
+      });
+      await classifier({ prompt: "prompt-sentinel", tiers: ["general"], criteria: { general: "criteria-sentinel" } });
+      await flushDebug();
+      const entries = readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      const detailedTrace = JSON.stringify(entries.filter((entry) => entry.module === "typesafe"));
+      const requestContent = entries.find((entry) => entry.module === "classifier" && entry.event === "request_content");
+      assert.doesNotMatch(detailedTrace, /prompt-sentinel|criteria-sentinel|api-key-sentinel|transport-error-sentinel/);
+      assert.equal(requestContent?.request.state, "prompt-sentinel");
+      assert.doesNotMatch(JSON.stringify(requestContent), /api-key-sentinel|transport-error-sentinel/);
+      assert.match(detailedTrace, /"event":"transport_error"/);
+      assert.match(detailedTrace, /"category":"network"/);
+    } finally {
+      setupDebug({ enabled: false }, cwd);
       rmSync(cwd, { recursive: true, force: true });
     }
   });
@@ -375,7 +442,8 @@ describe("TypeSafe classifier", () => {
 
       assert.equal(judgment?.tier, "frontier");
       const traceText = readFileSync(path, "utf8");
-      const trace = traceText.trim().split("\n").map((line) => JSON.parse(line));
+      const allEntries = traceText.trim().split("\n").map((line) => JSON.parse(line));
+      const trace = allEntries.filter((entry) => entry.module === "typesafe");
       const events = trace.map((entry) => entry.event);
       assert.deepEqual(events, ["start", "attempt", "request", "response", "decoded", "success", "finish"]);
       assert.equal(new Set(trace.map((entry) => entry.trace_id)).size, 1);
@@ -388,8 +456,9 @@ describe("TypeSafe classifier", () => {
         confidence: 0.92,
       });
       assert.equal(trace.find((entry) => entry.event === "decoded")?.valid, true);
-      assert.doesNotMatch(traceText, /prompt-sentinel|criteria-sentinel|api-key-sentinel|response-sentinel/);
+      assert.doesNotMatch(JSON.stringify(trace), /prompt-sentinel|criteria-sentinel|api-key-sentinel|response-sentinel/);
     } finally {
+      setupDebug({ enabled: false }, cwd);
       rmSync(cwd, { recursive: true, force: true });
     }
   });

@@ -66,6 +66,13 @@ export interface DimoutFactAssessment {
   readonly pressured: readonly PressureFact[];
   readonly available: number;
   readonly windowIds: readonly string[];
+  readonly windowFacts: readonly {
+    readonly windowId: string;
+    readonly remainingRatio: number;
+    readonly observedAt: number;
+    readonly validUntil: number;
+    readonly resetsAt?: number;
+  }[];
   readonly validUntil: number;
 }
 
@@ -90,8 +97,15 @@ function assessWindows(input: Pick<PressureInput, "policy" | "snapshot" | "now">
   const validUntil = Math.min(8.64e15, ...facts.map((result) => result.validUntil));
   const incomplete = reasons.length > 0 || (rule.windowId === undefined && !known);
   const state = assessmentState(pressured.length, available, incomplete);
+  const windowFacts = facts.map(({ fact, ratio, validUntil }) => ({
+    windowId: fact.window.id,
+    remainingRatio: ratio,
+    observedAt: effectiveWindowStamp(fact.signal, fact.window).observedAt,
+    validUntil,
+    ...(fact.window.resetsAt === undefined ? {} : { resetsAt: fact.window.resetsAt }),
+  }));
   return { state, reason: pressured.length ? "pressure_reached" : reasons[0] ?? (state === "healthy" ? "above_threshold" : "missing_fact"),
-    pressured, available, windowIds, validUntil: available ? validUntil : input.now };
+    pressured, available, windowIds, windowFacts, validUntil: available ? validUntil : input.now };
 }
 
 function assessedWindowFacts(input: Pick<PressureInput, "policy" | "snapshot" | "now">, rule: Rule, scope: EconomicScope | undefined, windowIds: readonly string[]) {
