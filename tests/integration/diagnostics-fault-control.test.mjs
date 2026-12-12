@@ -81,6 +81,28 @@ describe("diagnostic fault-control matrix", { concurrency: 1, timeout: 180_000 }
     console.error("D04 diagnostic session identity fault proof", JSON.stringify(result));
   });
 
+  it("invalid classifier configuration availability guard is detected", async () => {
+    const result = await prove({
+      testFile: "tests/diagnostic-tool.test.ts",
+      targetFile: "modules/pi/classifier-context.ts",
+      testName: "context evidence rejects invalid classifier configuration",
+      expectedRed: "invalid classifier configuration must make context inactive",
+      mutation: source => mutateOnce(source, 'if (hasClassifierConfigErrors(state.config, backend, true))', 'if (false)'),
+    });
+    console.error("D04 config availability fault proof", JSON.stringify(result));
+  });
+
+  it("missing direct credentials availability guard is detected", async () => {
+    const result = await prove({
+      testFile: "tests/diagnostic-tool.test.ts",
+      targetFile: "modules/pi/classifier-context.ts",
+      testName: "context evidence rejects missing direct credentials and recovers",
+      expectedRed: "missing TypeSafe credentials must make context inactive",
+      mutation: source => mutateOnce(source, 'if (backend === CLASSIFIER_BACKEND_IDS.typesafe && !deps.typeSafeCredentialAvailable())', 'if (false)'),
+    });
+    console.error("D04 credential availability fault proof", JSON.stringify(result));
+  });
+
   it("missing serialized bounds are detected", async () => {
     const result = await prove({
       testFile: "modules/diagnostics/tests/report.test.ts",

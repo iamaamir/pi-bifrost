@@ -264,6 +264,7 @@ async function verifyDirectContextInspection(session, requests) {
     assert.equal(last.delegatedHistory, "included");
     assert.match(status, /Context availability\s+eligible/);
     assert.match(status, /Last transport\s+included · success/);
+    await verifyMissingDirectCredential(session, requests);
   } else {
     assert.equal(current.availability, "off");
     assert.equal(last.historyReason, "opt_in_off");
@@ -274,6 +275,26 @@ async function verifyDirectContextInspection(session, requests) {
   }
   assert.equal(requests.length, before);
   assert.doesNotMatch(status, /first assistant canary|prior native user canary|fixture-only/);
+}
+
+async function verifyMissingDirectCredential(session, requests) {
+  const before = requests.length;
+  const key = process.env.TYPESAFE_API_KEY;
+  delete process.env.TYPESAFE_API_KEY;
+  try {
+    const records = await inspectContext(session);
+    const current = records.find(record => record.source === "classifier_context");
+    assert.equal(current.facts.availability, "inactive", "inspect must report missing direct credentials");
+    assert.equal(current.reason, "typesafe_credential_missing");
+    const status = await captureCommand(session, "/bifrost classifier status");
+    assert.match(status, /History\s+Configured on; inactive \(typesafe_credential_missing\)/);
+    assert.match(status, /Context availability\s+inactive · typesafe_credential_missing/);
+  } finally {
+    process.env.TYPESAFE_API_KEY = key;
+  }
+  const restored = await inspectContext(session);
+  assert.equal(restored.find(record => record.source === "classifier_context").facts.availability, "eligible");
+  assert.equal(requests.length, before, "availability reads must not send a classifier request");
 }
 
 async function verifyUnknownRecipient(session, requests) {

@@ -7,6 +7,8 @@ import { emptyReliabilityState } from "../reliability.ts";
 import { affinityEvidence } from "../affinity.ts";
 import { createDiagnosticsTool } from "../modules/pi/tools/diagnostics-tool.ts";
 import { createPiClassifierContext } from "../modules/pi/classifier-context.ts";
+import { classifierHistoryNotice } from "../modules/pi/commands/classifier.ts";
+import type { BifrostConfig } from "../config.ts";
 
 type DiagnosticState = Parameters<typeof createDiagnosticsTool>[0];
 type DiagnosticPeeks = Parameters<typeof createDiagnosticsTool>[1];
@@ -224,18 +226,19 @@ test("classifier diagnostics project owner evidence without changing routing", a
 });
 
 
-function contextEvidenceFixture() {
+function contextEvidenceFixture(config: BifrostConfig = {}, typeSafeCredentialAvailable = () => true) {
   let sessionId = "fixture-session";
   let configGeneration = 1;
   let classifierGeneration = 1;
   const manager = { getSessionId: () => sessionId };
   type Context = Parameters<ReturnType<typeof createPiClassifierContext>["forRoute"]>[0];
   type Request = Parameters<ReturnType<typeof createPiClassifierContext>["forRoute"]>[1];
-  const ctx = { sessionManager: manager } as unknown as Context;
+  const ctx = { sessionManager: manager, model: { provider: "bifrost", id: "auto", api: "pi-virtual" } } as unknown as Context;
   const owner = createPiClassifierContext({
-    getState: () => ({ config: {}, enabled: true, pinned: false, configGeneration }),
+    getState: () => ({ config, enabled: true, pinned: false, configGeneration }),
     getEpochs: () => ({ branchEpoch: 0, manualGeneration: 0 }),
     classifierEnabled: () => true,
+    typeSafeCredentialAvailable,
     classifierGeneration: () => classifierGeneration,
     lastProof: () => undefined,
     trace: () => {},
@@ -285,4 +288,37 @@ test("context evidence labels prior generations and branch invalidation without 
   assert.equal(fixture.last()?.facts?.classification, undefined);
   fixture.owner.invalidate(fixture.manager, "session_start");
   assert.equal(fixture.last()?.status, "unknown");
+});
+
+async function assertContextAvailability(config: BifrostConfig, credential: () => boolean, reason: string, assertion: string) {
+  const fixture = contextEvidenceFixture(config, credential);
+  const evidence = () => fixture.owner.evidence(fixture.ctx);
+  const current = evidence().find(entry => entry.source === "classifier_context");
+  assert.equal(current?.facts?.availability, "inactive", assertion);
+  assert.equal(current?.reason, reason);
+  const state = {
+    config, configGeneration: 1,
+    getClassifierContextEvidence: evidence,
+    effectiveClassifierBackend: () => ({ backend: config.classifier?.backend, auto: false, reason: "explicit config" }),
+  };
+  const notice = classifierHistoryNotice(state as unknown as Parameters<typeof classifierHistoryNotice>[0], fixture.ctx);
+  assert.ok(notice.includes("inactive (" + reason + ")"));
+  const result = await createDiagnosticsTool(state as unknown as DiagnosticState, peeks)
+    .execute("diagnostic", { subject: "classifier" }, undefined, undefined, fixture.ctx);
+  const report = JSON.parse((result.content[0] as { text: string }).text);
+  assert.deepEqual(report.evidence.find((entry: { source: string }) => entry.source === "classifier_context"), current);
+}
+
+test("context evidence rejects invalid classifier configuration", async () => {
+  for (const backend of ["typesafe", "pi-native"] as const) {
+    await assertContextAvailability({ classifier: { backend, context: { enabled: true }, minConfidence: 2 } },
+      () => true, "classifier_config_invalid", "invalid classifier configuration must make context inactive");
+  }
+});
+
+test("context evidence rejects missing direct credentials and recovers", async () => {
+  const config: BifrostConfig = { classifier: { backend: "typesafe", context: { enabled: true } } };
+  await assertContextAvailability(config, () => false, "typesafe_credential_missing", "missing TypeSafe credentials must make context inactive");
+  const fixture = contextEvidenceFixture(config);
+  assert.equal(fixture.owner.evidence(fixture.ctx)[0]?.facts?.availability, "eligible");
 });
