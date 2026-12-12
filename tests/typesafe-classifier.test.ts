@@ -266,6 +266,24 @@ describe("TypeSafe classifier", () => {
     assert.equal(observations[0]?.requestId, "req-1");
   });
 
+  it("denies strict context admission before any send when capture is missing", async () => {
+    const observations: TypeSafeObservation[] = [];
+    let fetches = 0;
+    const classifier = createTypeSafeClassifier({
+      apiKey: "key",
+      observe: (observation) => observations.push(observation),
+      fetchImpl: async () => { fetches++; return new Response(JSON.stringify(payload()), { status: 200 }); },
+    });
+    const result = await classifier({
+      prompt: "x", tiers: ["quick", "general", "frontier"], criteria,
+      purpose: "diagnostic-context", requestId: "req-deny",
+    });
+    assert.equal(result, undefined);
+    assert.equal(fetches, 0);
+    assert.equal(observations[0]?.outcome, "context_denied");
+    assert.equal(observations[0]?.delegatedSends, 0);
+  });
+
   it("rejects malformed judgment", () => {
     assert.equal(decodeTypeSafeJudgment({ ...payload(), answers: { tier: { type: "choice", choice: "nope", confidence: 1, probabilities: {} } } }, ["quick", "general", "frontier"]), undefined);
   });

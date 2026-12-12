@@ -402,6 +402,21 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         trace("provider_circuit_open", { provider: resolved.model.provider });
         return finish("circuit_open");
       }
+      if (request.purpose === "diagnostic-context") {
+        // Strict admission runs before claiming a trial; ordinary calls keep claim-before-capture ordering.
+        contextQualified = qualifyContext(resolved.model);
+        if (!contextQualified) {
+          trace("context_denied");
+          return finish("context_denied");
+        }
+        stage = "capture";
+        const probe = captureHistory(directContext);
+        if (isCancelled()) return finish("aborted");
+        if (!probe) {
+          trace("context_denied");
+          return finish("context_denied");
+        }
+      }
       key = `classifier/${CLASSIFIER_BACKEND_IDS.piNative}/${resolved.id}`;
       if (options.reliability) {
         const claim = options.reliability.tryClaimTrial(key);
