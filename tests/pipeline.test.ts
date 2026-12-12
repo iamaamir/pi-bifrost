@@ -330,6 +330,24 @@ describe("classification-pipeline", () => {
       assert.equal(promptCalled, false);
     });
 
+    it("stops a contextual direct cancellation before prompt or local fallback", async () => {
+      let promptCalls = 0;
+      const pipeline = createPipeline({
+        ...deps(),
+        classifyDirect: async () => ({
+          kind: "direct-classifier-attempt" as const,
+          observation: { backend: "pi-native" as const, outcome: "aborted" as const },
+        }),
+        classifierModels: [makeClassifierModel("a", "m1")],
+        classifyWithLLM: async () => { promptCalls++; return "frontier"; },
+        regexRules: [{ pattern: "hello", model: "frontier" }],
+        defaultTier: "economical",
+      });
+      const result = await pipeline.classify("hello", undefined, { directContext: {}, cacheEligible: false });
+      assert.deepEqual(result, { kind: "unclassified", classificationOutcome: "aborted" });
+      assert.equal(promptCalls, 0);
+    });
+
     it("falls from TypeSafe to prompt, then regex/default", async () => {
       const calls: string[] = [];
       const p = createPipeline(deps({
