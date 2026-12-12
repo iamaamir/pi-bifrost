@@ -253,7 +253,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
     const traceId = `ts-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const trace = (event: string, meta: Record<string, unknown> = {}) => {
       if (options.debug) bifrostDebug(CLASSIFIER_BACKEND_IDS.typesafe, event, {
-        trace_id: traceId, model: TYPESAFE_MODEL, parent_request_id: input.requestId ?? null, ...meta,
+        trace_id: traceId, model: TYPESAFE_MODEL, ...(input.requestId ? { parent_request_id: input.requestId } : {}), ...meta,
       });
     };
     trace("start", { tiers: input.tiers, prompt_length: input.prompt.length, timeout_ms: timeoutMs, max_attempts: maxAttempts });
