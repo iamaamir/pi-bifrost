@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { isEscapeKey, showBifrostResult, wrapResultLines } from "../result-viewer.ts";
+import { uiResult } from "../modules/pi/commands/host-ops.ts";
 
 describe("result viewer", () => {
   it("wraps long lines without dropping text", () => {
@@ -99,6 +100,24 @@ describe("result viewer", () => {
     await showBifrostResult(ctx as never, "Inspection", ["secret-free fact"], () => false);
     assert(viewer);
     assert.deepEqual(viewer.render(40), []);
+  });
+
+  it("suppresses headless output when authority is revoked during the viewer await", async () => {
+    const errors: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+    try {
+      const ctx = { hasUI: false, mode: "print", ui: {} } as never;
+      let current = true;
+      const pending = uiResult(ctx, "Inspection", ["fact"], () => current);
+      current = false;
+      await pending;
+      assert.deepEqual(errors, []);
+      await uiResult(ctx, "Inspection", ["fact"], () => true);
+      assert(errors.some((line: string) => line.includes("fact")));
+    } finally {
+      console.error = original;
+    }
   });
 
   it("recognizes terminal escape encodings", () => {

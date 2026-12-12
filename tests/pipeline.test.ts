@@ -327,6 +327,35 @@ describe("classification-pipeline", () => {
       assert.equal(r.classifierAttempt?.delegatedSends, 0);
     });
 
+    it("bypasses cache lookup entirely for diagnostic context and leaves entries untouched", async () => {
+      let cacheCalls = 0;
+      const entries = ["preloaded-frontier"];
+      const p = createPipeline(deps({
+        cacheLookup: () => { cacheCalls++; entries.push("touched"); return "frontier"; },
+        classifyDirect: async () => ({ tier: "economical", backend: "typesafe", model: "jev-1.13.0", confidence: 0.9 }),
+      }) as PipelineDeps<{ id: string }, Ctx>);
+      const before = [...entries];
+      const r = await p.classify("hello", undefined, opts);
+      assert.equal(cacheCalls, 0);
+      assert.deepEqual(entries, before);
+      assert.equal(r.kind, "classified");
+      if (r.kind === "classified") assert.equal(r.source, "classifier");
+    });
+
+    it("reports authority revocation with the observed prior send count and no fallback", async () => {
+      let promptCalls = 0;
+      const p = createPipeline(deps({
+        classifyDirect: async () => ({ kind: "direct-classifier-attempt" as const, observation: { backend: "pi-native" as const, outcome: "aborted" as const, delegatedSends: 1 } }),
+        classifierModels: [makeClassifierModel("a", "one")],
+        classifyWithLLM: async () => { promptCalls++; return "frontier"; },
+        defaultTier: "frontier",
+      }) as PipelineDeps<{ id: string }, Ctx>);
+      const r = await p.classify("hello", undefined, opts);
+      assert.equal(promptCalls, 0);
+      assert.deepEqual(r.diagnosticTermination, { reason: "authority_revoked", sends: 1 });
+      assert.equal(r.classifierAttempt?.delegatedSends, 1);
+    });
+
     it("preserves ordinary prompt fallback after an authorized direct failure", async () => {
       let promptCalls = 0;
       const p = createPipeline(deps({

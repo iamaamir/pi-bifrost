@@ -30,15 +30,23 @@ function formatProbability(value: number): string {
   return String(Number(value.toFixed(4)));
 }
 
+function attemptBelongsToRequest(attempt: ClassifierTestReportInput["result"]["classifierAttempt"], requestId: string | undefined): boolean {
+  if (!attempt?.requestId) return true;
+  if (!requestId) return true;
+  return attempt.requestId === requestId;
+}
+
 function probabilitiesOf(input: ClassifierTestReportInput, backend: string): string {
   const judgment = judgmentOf(input);
   const accepted = judgment?.backend === backend ? judgment.probabilities : undefined;
   const attempt = input.result.classifierAttempt;
-  const rejected = attempt?.backend === backend ? attempt.rejectedProbabilities : undefined;
+  // A foreign attempt's vector must never print as this request's facts.
+  const rejected = attemptBelongsToRequest(attempt, input.requestId) && attempt?.backend === backend ? attempt.rejectedProbabilities : undefined;
   const vector = accepted ?? rejected;
   if (!vector) return "unknown";
   const tiers = input.tiers ?? Object.keys(vector);
-  const parts = tiers.filter((tier) => typeof vector[tier] === "number").map((tier) => `${tier}=${formatProbability(vector[tier])}`);
+  if (tiers.some((tier) => typeof vector[tier] !== "number")) return "unknown";
+  const parts = tiers.map((tier) => `${tier}=${formatProbability(vector[tier])}`);
   return parts.length ? parts.join(" ") : "unknown";
 }
 
@@ -105,11 +113,19 @@ function modelOf(input: ClassifierTestReportInput, backend: string): string | un
   return configured;
 }
 
+function thresholdLabel(input: ClassifierTestReportInput, backend: string): string {
+  if (backend === CLASSIFIER_BACKEND_IDS.prompt) return "unknown";
+  return String(input.classifier?.minConfidence ?? 0.8);
+}
+
 function conditionalLines(backend: string, input: ClassifierTestReportInput): string[] {
   const { credential, before, after } = input;
   const lines: string[] = [];
   if (backend === CLASSIFIER_BACKEND_IDS.typesafe) {
     lines.push(`credential: ${input.result.classifierAttempt?.credentialSource ?? credential ?? "missing"}`);
+  }
+  if (backend === CLASSIFIER_BACKEND_IDS.piNative && input.result.classifierAttempt?.credentialSource) {
+    lines.push(`credential: ${input.result.classifierAttempt.credentialSource} (Pi-owned)`);
   }
   if (backend !== CLASSIFIER_BACKEND_IDS.prompt && after.total > before.total) {
     lines.push(`outcome: ${increasedMetric(after.outcomes, before.outcomes) ?? "recorded"}`);
@@ -174,7 +190,7 @@ export function buildClassifierTestReport(input: ClassifierTestReportInput): str
     `model: ${modelOf(input, backend) ?? "none"}`,
     `backend result: ${observedTierOf(input, backend) ?? "none"}`,
     `confidence: ${observedConfidenceOf(input, backend)}`,
-    `threshold: ${input.classifier?.minConfidence ?? 0.8}`,
+    `threshold: ${thresholdLabel(input, backend)}`,
     `probabilities: ${probabilitiesOf(input, backend)}`,
     `accepted: ${accepted ? "yes" : "no"}`,
     `reason: ${reasonOf(input, backend, accepted)}`,

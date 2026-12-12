@@ -335,7 +335,8 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
             // Pi owns native authentication; Bifrost has no correlated acquisition fact.
             credentialSource: "unknown" as const,
             credentialAcquisition: "pi" as const,
-            delegatedSends,
+            // Only a guarded (contextual) call can attest its send count; omit otherwise.
+            ...(sentHistory !== "not_observed" ? { delegatedSends } : {}),
             historyObservation: sentHistory,
             ...(outcome === "low_confidence" && judgment ? { rejectedProbabilities: judgment.probabilities } : {}),
           } : {}),
@@ -442,7 +443,13 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         trialClaimed = false;
       };
 
-      contextQualified = qualifyContext(resolved.model);
+      // Strict diagnostic calls reuse their admission qualification; a later
+      // flip is handled as revocation by the per-attempt requalification below.
+      const qualifiedForCall = (): boolean => {
+        if (request.purpose !== "diagnostic-context") contextQualified = qualifyContext(resolved.model);
+        return contextQualified === true;
+      };
+      contextQualified = qualifiedForCall();
       const contextual = contextQualified ? directContext : undefined;
       if (!contextual) guard = "not_used";
       stage = "capture";

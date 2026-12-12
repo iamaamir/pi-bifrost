@@ -597,6 +597,51 @@ describe("classifier test modes", () => {
     assert.equal(directContext.capture().user, "Synthetic prior request for classifier transport verification.");
   });
 
+  it("denies context mode without calling the classifier when diagnostic authority is not admitted", async () => {
+    const { ctx } = makeCtx([makeModel("fixture", "classifier")]);
+    const state = modeState();
+    state.getClassifierDiagnosticAuthority = () => ({ admitted: false, isCurrent: () => true });
+    let calls = 0;
+    state.classifyForSession = async () => { calls++; return { kind: "fallback" as const, tier: "general" }; };
+
+    const denied = (await captureCommandText(async () => {
+      await createCommandRouter(state as never)("classifier test context", printModeCtx(ctx));
+    })).join("\n");
+    assert.equal(calls, 0);
+    assert.match(denied, /reason: context_denied/u);
+    assert.match(denied, /cache: bypassed \(diagnostic\)/u);
+
+    const prompted = (await captureCommandText(async () => {
+      await createCommandRouter(state as never)("classifier test", printModeCtx(ctx));
+    })).join("\n");
+    assert.equal(calls, 1);
+    assert.match(prompted, /mode: synthetic prompt only/u);
+  });
+
+  it("surfaces the rejected vector even when no metric was recorded", async () => {
+    const { ctx } = makeCtx([makeModel("fixture", "classifier")]);
+    const state = modeState();
+    state.config.models = { quick: {}, general: {}, frontier: {} };
+    state.classifyForSession = async (_ctx: unknown, _prompt: string, _signal: AbortSignal | undefined, options: { requestId?: string }) => ({
+      kind: "fallback" as const,
+      tier: "general",
+      classifierAttempt: {
+        backend: "typesafe" as const, outcome: "low_confidence" as const, fallbackKind: "default" as const,
+        model: "jev-1.13.0", confidence: 0.34,
+        rejectedProbabilities: { quick: 0.34, general: 0.33, frontier: 0.33 },
+        requestId: options.requestId, delegatedSends: 1, historyObservation: "prompt-only" as const,
+        credentialSource: "supplied" as const, credentialAcquisition: "bifrost" as const,
+      },
+    });
+
+    const lines = (await captureCommandText(async () => {
+      await createCommandRouter(state as never)("classifier test", printModeCtx(ctx));
+    })).join("\n");
+    assert.match(lines, /probabilities: quick=0\.34 general=0\.33 frontier=0\.33/u);
+    assert.match(lines, /metric delta: \+0 observation/u);
+    assert.match(lines, /delegated sends: 1/u);
+  });
+
   it("reports the exact rejected vector, threshold and diagnostic detail from request-bound facts", () => {
     const metrics = {
       version: 1 as const, model: "jev-1.13.0", total: 0, outcomes: {}, tiers: {}, confidenceBands: {}, latencyBuckets: {}, totalLatencyMs: 0, totalAttempts: 0,
@@ -627,6 +672,25 @@ describe("classifier test modes", () => {
     assert(lines.includes("delegated sends: 1"));
     assert(lines.includes("cache: bypassed (diagnostic)"));
     assert(lines.includes("credential: supplied"));
+
+    const foreign = buildClassifierTestReport({
+      classifier: { backend: "typesafe", minConfidence: 0.8 },
+      effectiveBackend: { backend: "typesafe", reason: "configured", auto: false },
+      mode: "context",
+      requestId: "req-9",
+      tiers: ["quick", "general", "frontier"],
+      result: {
+        kind: "fallback", tier: "general",
+        classifierAttempt: {
+          backend: "typesafe", outcome: "low_confidence", fallbackKind: "default",
+          model: "jev-1.13.0", confidence: 0.34,
+          rejectedProbabilities: { quick: 0.34, general: 0.33, frontier: 0.33 },
+          requestId: "someone-else",
+        },
+      },
+      before: metrics, after: metrics,
+    });
+    assert(foreign.includes("probabilities: unknown"));
   });
 });
 
