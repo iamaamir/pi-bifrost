@@ -53,7 +53,12 @@ export interface ClassifierMetricsIo {
 }
 
 const DEFAULT_IO: ClassifierMetricsIo = {
-  load: (path) => readJsonFile<ClassifierMetricsState>(path),
+  // readJsonFile returns unvalidated JSON; normalizeState is the owning
+  // boundary check (idempotent, and Store re-normalizes on load).
+  load: (path) => {
+    const value = readJsonFile(path);
+    return value === undefined ? undefined : normalizeState(value);
+  },
   save: writeJsonFile,
 };
 
