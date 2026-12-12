@@ -4,7 +4,7 @@ import { debug, debugMeasure } from "./debug.ts";
 import { CLASSIFIER_BACKEND_IDS, type ClassificationJudgment, type ClassifierOutput, type ClassifierBackend } from "./classifier-backends.ts";
 import type { BillingPreferenceProjection } from "./economic-preferences.ts";
 import type { AffinityRouteObservation } from "./modules/affinity/retention.ts";
-import type { TypeSafeOutcome } from "./classifier-metrics.ts";
+import type { ClassifierCredentialSource, TypeSafeOutcome } from "./classifier-metrics.ts";
 import { performance } from "node:perf_hooks";
 
 // ── ADT result type ────────────────────────────────────────────
@@ -21,6 +21,14 @@ export interface DirectClassifierObservation {
   readonly model?: string;
   readonly confidence?: number;
   readonly circuitOpenUntil?: number;
+  /** Diagnostic-only projection; absent on ordinary routing calls. */
+  readonly requestId?: string;
+  readonly traceId?: string;
+  readonly credentialSource?: ClassifierCredentialSource;
+  readonly credentialAcquisition?: "bifrost" | "pi";
+  readonly rejectedProbabilities?: Readonly<Record<string, number>>;
+  readonly delegatedSends?: number;
+  readonly historyObservation?: "not_observed" | "prompt-only" | "included";
 }
 
 export interface DirectClassifierAttempt {
@@ -38,7 +46,7 @@ export type DirectClassifierOutput = ClassificationJudgment | DirectClassifierAt
 
 const DIRECT_CLASSIFIER_OUTCOMES = new Set<TypeSafeOutcome>([
   "success", "missing_key", "missing_catalog", "unsupported", "circuit_open", "aborted", "timeout",
-  "network", "auth", "rate_limited", "http", "invalid_response", "low_confidence",
+  "network", "auth", "rate_limited", "http", "invalid_response", "low_confidence", "context_denied",
 ]);
 
 function safeModelId(value: unknown): string | undefined {
@@ -47,7 +55,7 @@ function safeModelId(value: unknown): string | undefined {
     : undefined;
 }
 
-function safeDirectObservation(value: DirectClassifierObservation | undefined): DirectClassifierObservation | undefined {
+function safeDirectObservation(value: DirectClassifierObservation | undefined, diagnostic = false): DirectClassifierObservation | undefined {
   if (!value || (value.backend !== "typesafe" && value.backend !== "pi-native") || !DIRECT_CLASSIFIER_OUTCOMES.has(value.outcome)) return undefined;
   const model = safeModelId(value.model);
   const tier = safeModelId(value.tier);
@@ -63,6 +71,15 @@ function safeDirectObservation(value: DirectClassifierObservation | undefined): 
     ...(model ? { model } : {}),
     ...(confidence !== undefined ? { confidence } : {}),
     ...(circuitOpenUntil ? { circuitOpenUntil } : {}),
+    ...(diagnostic ? {
+      ...(safeModelId(value.requestId) ? { requestId: value.requestId } : {}),
+      ...(safeModelId(value.traceId) ? { traceId: value.traceId } : {}),
+      ...(value.credentialSource ? { credentialSource: value.credentialSource } : {}),
+      ...(value.credentialAcquisition ? { credentialAcquisition: value.credentialAcquisition } : {}),
+      ...(value.rejectedProbabilities ? { rejectedProbabilities: value.rejectedProbabilities } : {}),
+      ...(typeof value.delegatedSends === "number" && Number.isSafeInteger(value.delegatedSends) && value.delegatedSends >= 0 ? { delegatedSends: value.delegatedSends } : {}),
+      ...(value.historyObservation ? { historyObservation: value.historyObservation } : {}),
+    } : {}),
   };
 }
 
@@ -375,7 +392,13 @@ export interface PipelineDeps<MClassifier extends { readonly id: string } = { re
   /** Query cache. Returns tier or undefined. */
   readonly cacheLookup: (text: string) => string | undefined;
   /** Optional direct backend (typesafe or pi-native) attempted before the prompt classifier. */
-  readonly classifyDirect?: (text: string, tiers: readonly string[], signal?: AbortSignal, context?: DirectContext) => Promise<DirectClassifierOutput>;
+  readonly classifyDirect?: (
+    text: string,
+    tiers: readonly string[],
+    signal?: AbortSignal,
+    context?: DirectContext,
+    diagnostic?: { readonly purpose: "diagnostic-prompt" | "diagnostic-context"; readonly requestId: string },
+  ) => Promise<DirectClassifierOutput>;
   /** Classifier targets in priority order. Empty array = skip LLM. */
   readonly classifierModels: readonly ClassifierModelRef<MClassifier>[];
   /** Invoke the LLM classifier for a single model. Returns tier or undefined. */
@@ -582,7 +605,10 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
         endDirect(meta);
       };
       try {
-        const attempt = await invokeExternal((attemptSignal) => classifyDirect(text, tiers, attemptSignal, options?.directContext));
+        const diagnostic = options?.purpose === "diagnostic-prompt" || options?.purpose === "diagnostic-context"
+          ? { purpose: options.purpose, requestId: options.requestId }
+          : undefined;
+        const attempt = await invokeExternal((attemptSignal) => classifyDirect(text, tiers, attemptSignal, options?.directContext, diagnostic));
         if (attempt.status !== "completed") finishDirect({ outcome: attempt.status });
         if (attempt.status === "aborted") return stop("aborted");
         if (attempt.status === "deadline") markOutcome("deadline");
@@ -591,7 +617,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
           ? directOutput
           : undefined;
         const judgment = directAttempt?.judgment ?? (directOutput && !directAttempt ? directOutput as ClassificationJudgment : undefined);
-        directObservation = safeDirectObservation(directAttempt?.observation);
+        directObservation = safeDirectObservation(directAttempt?.observation, diagnostic !== undefined);
         const tier = judgment?.tier;
         if (attempt.status === "completed") {
           finishDirect({ tier, backend: judgment?.backend, confidence: judgment?.confidence });
