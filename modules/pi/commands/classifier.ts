@@ -190,14 +190,14 @@ function classifierActivityFact(state: BifrostState, backend: ClassifierBackend)
   return { activity };
 }
 
-function directTypeSafeCredentialMissing(state: BifrostState): boolean {
-  return state.config.classifier?.backend === CLASSIFIER_BACKEND_IDS.typesafe && resolveTypeSafeApiKey().source === "missing";
+function historyActive(state: BifrostState, ctx: ExtensionContext, runtime: ClassifierEnablement, errors: readonly string[]): boolean {
+  if (errors.length > 0 || !classifierHistoryEligible(state, ctx, runtime.enabled)) return false;
+  return state.config.classifier?.backend !== CLASSIFIER_BACKEND_IDS.typesafe || resolveTypeSafeApiKey().source !== "missing";
 }
 
 function historyScope(state: BifrostState, ctx: ExtensionContext, runtime: ClassifierEnablement, errors: readonly string[]): string {
   if (state.config.classifier?.context?.enabled !== true) return "Off (prompt only)";
-  if (!classifierHistoryEligible(state, ctx, runtime.enabled) || errors.length > 0
-      || directTypeSafeCredentialMissing(state)) return "Configured on; inactive";
+  if (!historyActive(state, ctx, runtime, errors)) return "Configured on; inactive";
   if (state.config.classifier?.backend === CLASSIFIER_BACKEND_IDS.piNative) {
     return "On for supported native APIs (up to one settled exchange on Auto user turns)";
   }

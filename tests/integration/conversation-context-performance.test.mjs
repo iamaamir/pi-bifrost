@@ -67,22 +67,24 @@ function retainPerformance(measurements) {
 
 async function measureContextPairs(execute, scratch, backend) {
   const pairs = [];
+  const nativeFlag = String(Number(backend === "pi-native"));
   // Six independent matched blocks of five measured turns after one warmup.
   for (let block = 0; block < 6; block++) {
     const order = block % 2 === 0 ? [false, true] : [true, false];
     const runs = {};
     for (const enabled of order) {
+      const condition = enabled ? "on" : "off";
       const stdout = await execute(["--test", "--experimental-strip-types", "tests/fixtures/native-typesafe-context-child.mjs"], {
-        BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, `context-${backend}-${block}-${enabled ? "on" : "off"}`),
-        BIFROST_CONTEXT_TIMING: "1", BIFROST_CONTEXT_ENABLED: enabled ? "1" : "0",
-        BIFROST_NATIVE_SYSTEM_ONE: backend === "pi-native" ? "1" : "0",
+        BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, `context-${backend}-${block}-${condition}`),
+        BIFROST_CONTEXT_TIMING: "1", BIFROST_CONTEXT_ENABLED: String(Number(enabled)),
+        BIFROST_NATIVE_SYSTEM_ONE: nativeFlag,
       });
       const native = receipt(stdout, "D03_NATIVE_TIMING ");
       assert.equal(native.samplesMs.length, 5);
       assert.equal(native.enabled, enabled);
-      assert.equal(native.classifierCalls, enabled ? 6 : 0);
+      assert.equal(native.classifierCalls, 6 * Number(enabled));
       assert.equal(native.generationCalls, 6);
-      runs[enabled ? "on" : "off"] = native;
+      runs[condition] = native;
     }
     const pair = { backend, block, order, ...runs, deltasMs: runs.on.samplesMs.map((value, index) => value - runs.off.samplesMs[index]) };
     pairs.push(pair);
