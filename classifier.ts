@@ -137,6 +137,93 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
 }
 
+async function classifyRegistry(
+  ctx: ExtensionContext, classifierModel: RegistryClassifier, categories: readonly string[],
+  prompt: { systemPrompt: string; userPrompt: string; maxTokens: number; temperature: number },
+  options: ClassifierOptions, signal?: AbortSignal, onProviderLimitResponse?: () => void,
+): Promise<string | undefined> {
+  const { systemPrompt, userPrompt, maxTokens, temperature } = prompt;
+  let providerLimitStatus: number | undefined;
+  const activeSignal = signal ?? ctx.signal;
+  const stream = ctx.modelRegistry.streamSimple(
+    classifierModel.model,
+    {
+      systemPrompt,
+      messages: [{ role: "user", content: userPrompt, timestamp: Date.now() }],
+    },
+    {
+      maxTokens,
+      temperature,
+      ...(activeSignal === undefined ? {} : { signal: activeSignal }),
+      cacheRetention: "none",
+      onResponse: async (response) => {
+        if (response.status === 402 || response.status === 403 || response.status === 429) {
+          providerLimitStatus = response.status;
+        } else {
+          providerLimitStatus = undefined;
+        }
+      },
+    },
+  );
+  let response: Awaited<ReturnType<typeof stream.result>> | undefined;
+  try {
+    response = await stream.result();
+  } catch (error) {
+    if (providerLimitStatus === undefined) throw error;
+  }
+  if (classifierAborted(signal) || classifierAborted(ctx.signal)) return undefined;
+  if (providerLimitStatus !== undefined && (!response || response.stopReason === "error")) {
+    const errorText = response?.errorMessage?.slice(0, 1_024);
+    const qualified = errorText !== undefined && compatibleTerminalLimit(classifierModel.model, providerLimitStatus, errorText);
+    if (qualified) {
+      try {
+        await options.onProviderHttpResponse?.(classifierModel.model, providerLimitStatus, undefined, errorText);
+      } catch { /* Provider observation cannot change classification behavior. */ }
+    }
+    // Preserve existing fallback suppression on 402/429; uncertainty about
+    // a pause is not authorization to create another provider request.
+    if (qualified || providerLimitStatus !== 403) {
+      onProviderLimitResponse?.();
+      return undefined;
+    }
+  }
+  if (!response) return undefined;
+  const content = response.content
+    .filter((c: { type: string; text?: string }): c is { type: "text"; text: string } => c.type === "text")
+    .map((c: { text: string }) => c.text)
+    .join("\n")
+    .trim();
+
+  if (!content) {
+    if (classifierAborted(signal) || classifierAborted(ctx.signal)) return undefined;
+    const fallbackText = await promptWithMinimalSession(
+      classifierModel.model,
+      userPrompt,
+      { cwd: ctx.cwd, systemPrompt, ...(activeSignal === undefined ? {} : { signal: activeSignal }) },
+    );
+    if (fallbackText === undefined || fallbackText.trim() === "") {
+      debug("classifier", "registry.empty_response", { model: classifierId(classifierModel) });
+      return undefined;
+    }
+    const fallbackResult = extractCategory(fallbackText, categories);
+    debug("classifier", "registry.session_done", {
+      model: classifierId(classifierModel),
+      outputChars: fallbackText.length,
+      tier: fallbackResult,
+    });
+    return fallbackResult;
+  }
+
+  const result = extractCategory(content, categories);
+  debug("classifier", "registry.done", {
+    model: classifierId(classifierModel),
+    outputChars: content.length,
+    tier: result,
+  });
+  return result;
+
+}
+
 async function classifyWithDirectHttp(
   ctx: ExtensionContext,
   classifierModel: ClassifierModel,
@@ -150,86 +237,9 @@ async function classifyWithDirectHttp(
   const maxTokens = options.maxTokens ?? 20;
   const temperature = options.temperature ?? 0;
   const userPrompt = classificationPrompt(categories, prompt);
-  let providerLimitStatus: number | undefined;
 
   if (classifierModel.kind === "registry") {
-    const activeSignal = signal ?? ctx.signal;
-    const stream = ctx.modelRegistry.streamSimple(
-      classifierModel.model,
-      {
-        systemPrompt,
-        messages: [{ role: "user", content: userPrompt, timestamp: Date.now() }],
-      },
-      {
-        maxTokens,
-        temperature,
-        ...(activeSignal === undefined ? {} : { signal: activeSignal }),
-        cacheRetention: "none",
-        onResponse: async (response) => {
-          if (response.status === 402 || response.status === 403 || response.status === 429) {
-            providerLimitStatus = response.status;
-          } else {
-            providerLimitStatus = undefined;
-          }
-        },
-      },
-    );
-    let response: Awaited<ReturnType<typeof stream.result>> | undefined;
-    try {
-      response = await stream.result();
-    } catch (error) {
-      if (providerLimitStatus === undefined) throw error;
-    }
-    if (classifierAborted(signal) || classifierAborted(ctx.signal)) return undefined;
-    if (providerLimitStatus !== undefined && (!response || response.stopReason === "error")) {
-      const errorText = response?.errorMessage?.slice(0, 1_024);
-      const qualified = errorText !== undefined && compatibleTerminalLimit(classifierModel.model, providerLimitStatus, errorText);
-      if (qualified) {
-        try {
-          await options.onProviderHttpResponse?.(classifierModel.model, providerLimitStatus, undefined, errorText);
-        } catch { /* Provider observation cannot change classification behavior. */ }
-      }
-      // Preserve existing fallback suppression on 402/429; uncertainty about
-      // a pause is not authorization to create another provider request.
-      if (qualified || providerLimitStatus !== 403) {
-        onProviderLimitResponse?.();
-        return undefined;
-      }
-    }
-    if (!response) return undefined;
-    const content = response.content
-      .filter((c: { type: string; text?: string }): c is { type: "text"; text: string } => c.type === "text")
-      .map((c: { text: string }) => c.text)
-      .join("\n")
-      .trim();
-
-    if (!content) {
-      if (classifierAborted(signal) || classifierAborted(ctx.signal)) return undefined;
-      const fallbackText = await promptWithMinimalSession(
-        classifierModel.model,
-        userPrompt,
-        { cwd: ctx.cwd, systemPrompt, ...(activeSignal === undefined ? {} : { signal: activeSignal }) },
-      );
-      if (fallbackText === undefined || fallbackText.trim() === "") {
-        debug("classifier", "registry.empty_response", { model: classifierId(classifierModel) });
-        return undefined;
-      }
-      const fallbackResult = extractCategory(fallbackText, categories);
-      debug("classifier", "registry.session_done", {
-        model: classifierId(classifierModel),
-        outputChars: fallbackText.length,
-        tier: fallbackResult,
-      });
-      return fallbackResult;
-    }
-
-    const result = extractCategory(content, categories);
-    debug("classifier", "registry.done", {
-      model: classifierId(classifierModel),
-      outputChars: content.length,
-      tier: result,
-    });
-    return result;
+    return classifyRegistry(ctx, classifierModel, categories, { systemPrompt, userPrompt, maxTokens, temperature }, options, signal, onProviderLimitResponse);
   }
 
   if (!isOpenAiCompatibleEndpoint(classifierModel)) {
