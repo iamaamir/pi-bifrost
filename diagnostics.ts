@@ -294,18 +294,18 @@ function structuralDiagnostics(config: BifrostConfig): BifrostDiagnostic[] {
 
 function classifierDiagnosticStatus(input: ValidateDiagnosticsInput, classifierEnabled: boolean, classifierErrors: readonly string[]): ClassifierDiagnosticStatus {
   return {
-  enabled: classifierEnabled,
-  configuredEnabled: input.config.classifier?.enabled !== false,
-  source: input.classifierEnablementSource ?? (input.classifierConflict ? "legacy-conflict" : input.classifierEnabled === undefined ? "diagnostic" : "configuration"),
-  ...(input.effectiveClassifierBackend ? { backend: input.effectiveClassifierBackend } : {}),
-  readiness: classifierReadiness(
-    { enabled: classifierEnabled, ...(input.classifierRuntimeStateIssue === undefined ? {} : { runtimeStateIssue: input.classifierRuntimeStateIssue }) },
-    classifierErrors,
-  ),
-  errors: classifierErrors,
-  ...(input.classifierConflict ? { legacyConflict: input.classifierConflict } : {}),
-  ...(input.classifierRuntimeStateIssue ? { runtimeStateIssue: input.classifierRuntimeStateIssue } : {}),
-};
+    enabled: classifierEnabled,
+    configuredEnabled: input.config.classifier?.enabled !== false,
+    source: input.classifierEnablementSource ?? (input.classifierConflict ? "legacy-conflict" : input.classifierEnabled === undefined ? "diagnostic" : "configuration"),
+    ...(input.effectiveClassifierBackend ? { backend: input.effectiveClassifierBackend } : {}),
+    readiness: classifierReadiness(
+      { enabled: classifierEnabled, ...(input.classifierRuntimeStateIssue === undefined ? {} : { runtimeStateIssue: input.classifierRuntimeStateIssue }) },
+      classifierErrors,
+    ),
+    errors: classifierErrors,
+    ...(input.classifierConflict ? { legacyConflict: input.classifierConflict } : {}),
+    ...(input.classifierRuntimeStateIssue ? { runtimeStateIssue: input.classifierRuntimeStateIssue } : {}),
+  };
 }
 
 /** Validate only the active merged snapshot and synchronous registry reads. */

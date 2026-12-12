@@ -66,7 +66,7 @@ function validWindowId(value: unknown): value is string | undefined {
 }
 
 function hasScope(scopes: unknown, scopeRef: string): boolean {
-  return scopes !== null && scopes !== undefined && Object.hasOwn(Object(scopes), scopeRef);
+  return scopes !== null && typeof scopes === "object" && Object.hasOwn(scopes, scopeRef);
 }
 
 function normalizeRule(raw: unknown, scopes: EconomicEvidencePolicy["scopes"]): NormalizedRule | undefined {
