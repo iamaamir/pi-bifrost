@@ -1,6 +1,11 @@
 name: Foundation diagnostics
 
 on:
+  push:
+    # The Wave 1 admission candidate branch, so the integrated candidate gets
+    # exact-revision hosted evidence without moving the integration ref.
+    branches:
+      - quality/562-wave1-admission
   pull_request:
     types: [opened, synchronize, reopened]
 
@@ -9,24 +14,29 @@ permissions:
 
 jobs:
   diagnostics:
-    # Run on the integration PR and the assigned child PRs and Boolean enforcement PR only.
-    # This is a candidate diagnostic job, not a protected verdict.
+    # Run on the integration PR and the assigned child PRs and Boolean enforcement PR only,
+    # plus the admission candidate branch above. This is a candidate diagnostic job, not a
+    # protected verdict, and it must not be promoted unchanged to a protected workflow.
     if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      (github.head_ref == 'quality/562-strict-foundation-a' ||
-       (github.base_ref == 'quality/562-strict-foundation-a' &&
-        (github.head_ref == 'quality/562-r1' ||
-         github.head_ref == 'quality/562-r2' ||
-         github.head_ref == 'quality/562-r3' ||
-         github.head_ref == 'quality/562-r4' ||
-         github.head_ref == 'quality/562-boolean-enforcement')))
+      github.repository == 'iamaamir/pi-bifrost' &&
+      ((github.event_name == 'push' &&
+        github.ref == 'refs/heads/quality/562-wave1-admission') ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (github.head_ref == 'quality/562-strict-foundation-a' ||
+         (github.base_ref == 'quality/562-strict-foundation-a' &&
+          (github.head_ref == 'quality/562-r1' ||
+           github.head_ref == 'quality/562-r2' ||
+           github.head_ref == 'quality/562-r3' ||
+           github.head_ref == 'quality/562-r4' ||
+           github.head_ref == 'quality/562-boolean-enforcement')))))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Check out the exact candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Install Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -35,6 +45,31 @@ jobs:
           cache: npm
       - name: Install from committed lockfile
         run: npm ci
+      - name: Shipped production surface (zero compiler errors enforced; warnings reported)
+        # Diagnostic scope for the Wave 1 surface: root sources, modules and ui, excluding
+        # test, script and example trees. Production lint errors are enforced; the single
+        # known warning is reported verbatim because it is allocated to Wave 2, not waived.
+        run: |
+          set -uo pipefail
+          result=0
+          node -e 'const fs = require("node:fs"); fs.writeFileSync(".tsconfig-prod-diagnostics.json", JSON.stringify({ extends: "./tsconfig.json", include: ["*.ts", "modules/**/*.ts", "ui/**/*.ts"], exclude: ["node_modules", "modules/**/tests/**", "tests/**", "scripts/**", "examples/**"] }, null, 2));'
+          mapfile -t production_files < <(git ls-files -z '*.ts' ':(exclude)tests/**' ':(exclude)scripts/**' ':(exclude)examples/**' ':(exclude)modules/**/tests/**' | tr '\0' '\n')
+          echo "FOUNDATION_PRODUCTION_FILES: ${#production_files[@]}"
+          echo FOUNDATION_PRODUCTION_COMPILER_BEGIN
+          npx tsc -p .tsconfig-prod-diagnostics.json --noEmit --pretty false || result=1
+          echo FOUNDATION_PRODUCTION_COMPILER_END
+          echo FOUNDATION_PRODUCTION_LINT_BEGIN
+          lint_output="$(npx oxlint --deny-warnings "${production_files[@]}" 2>&1 || true)"
+          printf '%s\n' "$lint_output"
+          lint_summary="$(printf '%s\n' "$lint_output" | grep -E '^Found ' | tail -n 1)"
+          echo "FOUNDATION_PRODUCTION_LINT_SUMMARY: ${lint_summary:-none}"
+          if ! printf '%s\n' "${lint_summary:-}" | grep -Eq ' and 0 errors\.$'; then
+            echo "FOUNDATION_PRODUCTION_LINT: error findings present in the shipped surface"
+            result=1
+          fi
+          echo FOUNDATION_PRODUCTION_LINT_END
+          rm -f .tsconfig-prod-diagnostics.json
+          exit "$result"
       - name: Compiler, typed lint and structural diagnostics
         run: |
           set -uo pipefail
