@@ -26,72 +26,48 @@ For terminal UI work, read the [terminal design system](docs/ui-design-system.md
 
 ## Engineering principles
 
-Adopt Bifrost's TypeScript adaptation of TigerStyle: safety first, predictable
-performance second, developer experience third. Use Carmack-inspired local
-reasoning and simplicity to achieve these goals. Optimize for the lifetime cost
-of understanding, verifying, debugging and changing code. Prefer the simplest sufficient resulting system,
-not the smallest diff. Follow the relevant examples in
-[engineering guidance](docs/engineering-guide.md) for non-trivial implementation
-and review. Examples guide judgment; they are not automatic transformations.
+Use Bifrost's TypeScript adaptation of TigerStyle: safety first, predictable
+performance second, developer experience third. Apply Carmack-inspired
+simplicity and local reasoning. Prefer the simplest sufficient system, not the
+smallest diff. Read [engineering guidance](docs/engineering-guide.md).
 
-- **Correctness:** Safety-critical contracts MUST define and enforce their
-  invariants at the appropriate ownership and trust boundaries. The responsible
-  owner chooses suitable types, runtime validation, assertions, guards and
-  behavioral tests. Tests alone cannot contain unsafe runtime effects. Verify
-  legitimate behavior and rejection or safe containment of violations. For
-  critical algorithms, explain why the invariant holds, not only which tests pass.
 - **Local reasoning:** Make inputs, outputs, dependencies and effects explicit.
-  Keep related decisions together. Prefer direct control flow and exhaustive
-  handling of known states. Avoid hidden dependencies and temporal coupling.
-- **State:** Keep one authoritative owner of each fact and policy. Prefer derived
-  values and pure computations when clearer. Keep necessary mutation local and
-  bounded. Preserve explicit lifecycle transitions and ownership.
-- **Abstraction:** Find existing owners and callers. Prefer reuse, removal or
-  no change before adding mechanisms. Extract only to reduce meaningful
-  complexity, protect a contract, establish ownership or isolate a real boundary.
-  Hide decisions likely to change; compare the knowledge required by callers.
-  Limited code duplication is preferable to coupling unrelated policies.
-  Do not duplicate authoritative policy or safety invariants.
-- **Native mechanisms:** Prefer suitable language, host and existing mechanisms.
-  Validate assumptions against running code. Use clearly marked throwaway
-  prototypes for unresolved assumptions, not production shortcuts.
-- **Performance and bounds:** Understand workloads, algorithms, allocation, I/O
-  and resource lifetime. Avoid unnecessary work. Measure before optimizing.
-  Bound critical work, retries and retained resources. Preserve cancellation,
-  cleanup and effect authority.
-- **Clarity:** Use self-documenting names and structure. Explain non-obvious
-  intent, invariants and trade-offs in comments; keep public-contract JSDoc.
-  Remove stale, redundant or narrating comments and commented-out code.
+  Keep related decisions together. Prefer direct control flow and exhaustive states.
+- **State:** Assign one owner to each fact and policy. Derive values when clearer.
+  Keep mutation local and bounded.
+- **Abstraction:** Prefer reuse, removal or no change. Hide volatile decisions.
+  Add abstractions only for concrete benefits. Prefer limited duplication to
+  unrelated coupling; never duplicate authoritative policy.
+- **Native mechanisms:** Prefer existing language and host capabilities.
+  Verify assumptions. Mark exploratory prototypes as such.
+- **Performance:** Understand workload, I/O, allocation and lifetime costs.
+  Avoid unnecessary work. Measure material performance claims.
+- **Clarity:** Use clear names and structure. Explain intent, invariants and
+  trade-offs, not syntax. Preserve public-contract JSDoc. Remove stale comments.
 
 ### Mandatory engineering contracts
 
 For new or affected behavior:
 
-- Enforce critical preconditions, state transitions and postconditions at their
-  responsible boundaries. Reject invalid external input; contain unexpected
-  invariant failures before unsafe effects. Never use assertions as input
-  validation or tests as the only safety mechanism.
-- Bound input-driven work, retries, concurrency, allocation and retention at
-  the actual resource owner. Identify termination or progress conditions.
-  Long-lived subscriptions and loops need a defined lifecycle and cleanup.
-- Revalidate revocable authority after asynchronous suspension and before
-  affected effects. Bound waits; do not confuse timeout with settlement.
-  Preserve host ownership and prevent late or duplicate completion. State
-  forbidden outcomes separately from progress and its assumptions. Keep
-  asynchronous result, failure and cleanup ownership explicit.
-- Validate numeric ranges and units at relevant boundaries; use safe integer
-  checks for integral values and explicit limits for arithmetic and conversion.
-  Reject non-finite or unsafe values before they influence policy or effects.
-- Handle expected failures explicitly. Keep unexpected defects distinguishable
-  from ordinary rejection; fail safely within Bifrost's authority. Do not hide
-  defects behind fallback or terminate Pi merely to satisfy an assertion rule.
-- Verify positive and negative boundary cases, including applicable fault
-  controls. Use the existing review and verification process; evidence must
-  cover the actual affected boundary.
+- Enforce critical preconditions, invariants and postconditions at their owners.
+  Validate external input. Contain internal violations before unsafe effects.
+  Assertions and tests do not replace input validation. Explain why critical
+  invariants hold.
+- Bound input-driven work, retries, concurrency, allocation and retention.
+  Define progress, termination and cleanup at each resource owner.
+- Recheck revocable authority after suspension and before effects. Bound waits.
+  A timeout does not prove settlement. Preserve host authority, result/error
+  ownership and cleanup. Prevent late or duplicate completion. State forbidden
+  outcomes separately from progress and its assumptions.
+- Validate units, finite values, ranges, safe integers where integral, and
+  arithmetic or conversion bounds before policy or effects.
+- Distinguish expected failures from defects. Preserve useful failure context.
+  Do not hide defects behind fallback or terminate Pi just to enforce assertions.
+- Verify accepted and rejected behavior at the actual boundary, including
+  applicable fault controls. Follow existing verification and review contracts.
 
-Engineering preferences never override safety, accepted contracts or mandatory
-verification. Justify material added complexity with a concrete requirement.
-Do not make unrelated refactors to comply with an example.
+Safety and accepted contracts take precedence over style. Justify added complexity.
+Do not refactor unrelated code to satisfy an example.
 
 ## Product boundary
 

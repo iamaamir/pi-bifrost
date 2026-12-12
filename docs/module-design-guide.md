@@ -26,11 +26,9 @@ Adoption is incremental. Ordinary maintenance does not require converting all le
 
 ### Information hiding and change locality
 
-Identify the design decision that the capability hides from its consumers.
-Compare which callers must change when the representation, algorithm or
-dependency changes. A narrow interface is useful only if it reduces the
-knowledge and obligations of callers; a forwarding wrapper alone does not
-establish this property. See [engineering guidance](engineering-guide.md).
+Name the decision hidden from consumers. Compare which callers change when
+the representation, algorithm or dependency changes. A forwarding wrapper
+does not establish a useful boundary. See [engineering guidance](engineering-guide.md).
 
 ## Architectural guarantees
 
@@ -121,15 +119,11 @@ Use runtime validation at untrusted boundaries. Do not silently convert missing 
 
 A replacement MUST preserve observable guarantees, not merely compatible signatures. Behavior-oriented tests should survive changes to internal algorithms. A different language or WebAssembly implementation is a possible future technique, not a requirement. Use an alternative prototype only when it resolves material uncertainty; do not build a second production implementation or dynamic registry to demonstrate ordinary substitutability.
 
-For implementations that claim a common capability, identify the shared
-consumer-visible preconditions, results, failures, cancellation, resource
-bounds and effect authority. Keep legitimate implementation-specific
-capabilities explicit. Verify each implementation against the common
-contract at its actual boundary and exercise a relevant rejected case.
-Do not invent a second implementation or a shared test abstraction solely
-to demonstrate substitutability. For critical cross-owner interactions,
-identify whose feedback authorizes each transition and how stale, missing
-or duplicate feedback is rejected under the existing authority contract.
+For interchangeable implementations, define common observable guarantees,
+including failures, cancellation, bounds and authority. Keep distinct
+capabilities explicit. Verify each actual boundary, including a rejected case.
+Do not invent an implementation or test abstraction solely for this proof.
+Trace authorization and stale, missing or duplicate feedback across owners.
 
 ### Imports and encapsulation
 
