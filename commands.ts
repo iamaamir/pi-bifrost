@@ -219,6 +219,10 @@ function requireReceiptDigest(digest: string | null): string {
   return digest;
 }
 
+function classifierModelConfigured(model: unknown): boolean {
+  return (typeof model === "string" && model.length > 0) || Array.isArray(model);
+}
+
 function parseConfigRecord(text: string): Record<string, unknown> {
   const value: unknown = JSON.parse(text);
   if (!isRecord(value)) throw new Error("invalid config root");
@@ -374,8 +378,9 @@ function formatCandidateLines(
       // "open circuit until unknown" for them was a lie in the old code.
       if (skippedCandidate.reason === "sign_in_unavailable" || skippedCandidate.reason === "request_attempted")
         return `xx ${key} (${reasonLabel(skippedCandidate.reason)})`;
-      const until = (skippedCandidate.openUntil ?? 0) !== 0
-        ? new Date(skippedCandidate.openUntil).toISOString()
+      const openUntil = skippedCandidate.openUntil;
+      const until = openUntil !== undefined && openUntil !== 0
+        ? new Date(openUntil).toISOString()
         : "unknown";
       return `xx ${key} (open circuit until ${until})`;
     }
@@ -410,6 +415,35 @@ export type BifrostTierDisplay = {
 };
 
 type ResolvedTierDisplay = BifrostTierDisplay & { resolution: RoutedModelResolution };
+
+function tierResolutionConfig(config: BifrostConfig) {
+  const { tierPolicies, models, categoryStrategies, ...rest } = config;
+  return {
+    ...rest,
+    ...(tierPolicies !== undefined ? { tierPolicies } : {}),
+    ...(models !== undefined ? { models } : {}),
+    ...(categoryStrategies !== undefined ? { categoryStrategies } : {}),
+  };
+}
+
+function commandEconomicContext(state: BifrostState, dimoutIntent: DimoutIntent | undefined) {
+  if (!state.config.economics || state.economicPolicyValid !== true || !state.economicPolicy || !state.economicSnapshot) return undefined;
+  return {
+    policy: state.economicPolicy,
+    snapshot: state.economicSnapshot,
+    ...(state.dimoutPolicy !== undefined ? { dimout: state.dimoutPolicy } : {}),
+    ...(dimoutIntent !== undefined ? { dimoutIntent } : {}),
+  };
+}
+
+function displaySelectionFacts(selected: string | undefined, selectedTier: string | undefined, fallbackReason: string | undefined, defaultTier: string | undefined) {
+  return {
+    ...(selected !== undefined ? { selected } : {}),
+    ...(selectedTier !== undefined ? { selectedTier } : {}),
+    ...(fallbackReason !== undefined ? { fallbackReason } : {}),
+    ...(defaultTier !== undefined ? { defaultTier } : {}),
+  };
+}
 
 
 
@@ -459,16 +493,11 @@ export function resolveTierDisplay(
   const { options, resolution: resolved } = resolveConfiguredTier(
     ctx,
     tier,
-    state.config,
+    tierResolutionConfig(state.config),
     reliabilityState,
     state.config.reliability,
     undefined,
-    state.config.economics &&
-      state.economicPolicyValid === true &&
-      state.economicPolicy &&
-      state.economicSnapshot
-      ? { policy: state.economicPolicy, snapshot: state.economicSnapshot, ...(state.dimoutPolicy !== undefined ? { dimout: state.dimoutPolicy } : {}), ...(dimoutIntent !== undefined ? { dimoutIntent } : {}) }
-      : undefined,
+    commandEconomicContext(state, dimoutIntent),
     undefined,
     affinity,
     excludedBySignIn,
@@ -494,13 +523,10 @@ export function resolveTierDisplay(
 
   return {
     strategy,
-    selected: selectedKey,
-    selectedTier: resolved.selectedTier,
-    fallbackReason: resolved.fallbackReason,
+    ...displaySelectionFacts(selectedKey, resolved.selectedTier, resolved.fallbackReason, defaultTier),
     requestedCandidateLines,
     fallbackCandidateLines,
     ...(signInNote ? { signInNote } : {}),
-    defaultTier,
     ...(explicitBoundary
       ? {
           explicitBoundary: true as const,
@@ -527,6 +553,12 @@ const PROPOSAL_STRATEGIES: Record<string, RoutingStrategy> = {
   frontier: "first",
   economical: "cheapest",
 };
+
+function initCategoryStrategies(models: Record<string, string[]>, proposed: Record<string, RoutingStrategy>, source: unknown, defaults: unknown): Record<string, unknown> {
+  const sourceStrategies = isRecord(source) ? source : {};
+  const defaultStrategies = isRecord(defaults) ? defaults : {};
+  return Object.fromEntries(Object.keys(models).map((tier) => [tier, sourceStrategies[tier] ?? defaultStrategies[tier] ?? proposed[tier] ?? "first"]));
+}
 
 export function buildInitProposal(
   models: Record<string, string[]>,
@@ -940,7 +972,7 @@ function classifyInitCommitFailure(failure: InitCommitFailureContext): {
       };
     }
     return {
-      message: describeReceiptOnlyAbsentJournalFailure(failure, config, ownership as InstalledFileState),
+      message: describeReceiptOnlyAbsentJournalFailure(failure, config, ownership === "not_inspected" ? "unknown" : ownership),
       diagnosis: { journal, config, ownership },
     };
   }
@@ -1818,19 +1850,7 @@ async function handleInitInner(
   }
   proposal["enabled"] = sourceConfig["enabled"] ?? publicDefaults["enabled"] ?? true;
   proposal["strategy"] = sourceConfig["strategy"] ?? publicDefaults["strategy"] ?? "first";
-  const proposedStrategies = proposal.categoryStrategies;
-  const sourceStrategies = isRecord(sourceConfig["categoryStrategies"]) ? sourceConfig["categoryStrategies"] : {};
-  const defaultStrategies = isRecord(publicDefaults["categoryStrategies"]) ? publicDefaults["categoryStrategies"] : {};
-  const categoryStrategies = Object.fromEntries(
-    Object.keys(models).map((tier) => [
-      tier,
-      sourceStrategies[tier] ??
-        defaultStrategies[tier] ??
-        proposedStrategies[tier] ??
-        "first",
-    ]),
-  );
-  Object.assign(proposal, { categoryStrategies });
+  Object.assign(proposal, { categoryStrategies: initCategoryStrategies(models, proposal.categoryStrategies, sourceConfig["categoryStrategies"], publicDefaults["categoryStrategies"]) });
   if (sourceConfig["rules"] !== undefined) proposal["rules"] = sourceConfig["rules"];
   else delete proposal["rules"];
   const defaultTier = sourceConfig["default"] ?? publicDefaults["default"];
@@ -2364,7 +2384,7 @@ export function nextClassifierConfig(
     next["piNative"] = piNative;
   }
   next["criteria"] ??= DEFAULT_CLASSIFIER_CRITERIA;
-  next["fallback"] ??= next["model"] ? "prompt" : "regex";
+  next["fallback"] ??= classifierModelConfigured(next["model"]) ? "prompt" : "regex";
   return next;
 }
 
@@ -2591,7 +2611,7 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
     );
   }
   const selected = await ctx.ui.select("Classifier backend", backendOptions);
-  if (!hasText(selected)) return;
+  if (!selected) return;
   const backend = selected.startsWith(CLASSIFIER_BACKEND_IDS.typesafe)
     ? CLASSIFIER_BACKEND_IDS.typesafe
     : selected.startsWith(CLASSIFIER_BACKEND_IDS.piNative)
@@ -2953,7 +2973,7 @@ export function createCommandRouter(
         `Bifrost · ${mode} · model ${modelKey(ctx.model)}${openCircuitCount(state) > 0 ? ` · circuits ${openCircuitCount(state)} open` : ""}`,
         dashboardCommands(state),
       );
-      if (!hasText(selected)) return;
+      if (!selected) return;
 
       if (hasText(selected.argumentHint)) {
         ctx.ui.setEditorText(`/bifrost ${selected.value} `);
@@ -2981,7 +3001,7 @@ export function createCommandRouter(
     }
 
     const selected = await pickBifrostCommand(ctx);
-    if (!hasText(selected)) return;
+    if (!selected) return;
 
     if (hasText(selected.argumentHint)) {
       ctx.ui.setEditorText(`/bifrost ${selected.value} `);
