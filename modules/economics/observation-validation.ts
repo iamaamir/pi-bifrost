@@ -44,7 +44,7 @@ function validateWindowIdentity(window: Fields, detail: DiagnosticDetail): Econo
   const diagnostics: EconomicDiagnostic[] = [];
   if (!boundedId(window["id"])) diagnostics.push(observationDiagnostic("observation.invalid_window_id", detail));
   const period = objectFields(window["period"]);
-  if (!boundedId(period?.["id"]) || !safeRevision(period?.["sequence"])) {
+  if (!boundedId(period?.["id"]) || !safeRevision(period["sequence"])) {
     diagnostics.push(observationDiagnostic("observation.invalid_period", detail));
   }
   if (!["requests", "tokens", "credits", "ratio", "currency"].some((unit) => unit === window["unit"])) {

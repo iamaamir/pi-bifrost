@@ -342,6 +342,10 @@ function authStatus(registry: DiagnosticRegistry, provider: string): AuthObserva
   }
 }
 
+function circuitOpenUntil(value: number | undefined): { openUntil?: number } {
+  return value !== undefined && value !== 0 ? { openUntil: value } : {};
+}
+
 function circuitStatus(
   reliabilityState: ReliabilityState,
   reliabilityConfig: ReliabilityConfig | undefined,
@@ -351,9 +355,9 @@ function circuitStatus(
   if (reliabilityConfig?.enabled === false) return { status: "disabled" };
   try {
     const state = getCircuitState(reliabilityState, key, now, reliabilityConfig);
-    if (state.open) return { status: "open", ...(state.openUntil !== undefined && state.openUntil !== 0 ? { openUntil: state.openUntil } : {}) };
+    if (state.open) return { status: "open", ...circuitOpenUntil(state.openUntil) };
     if (state.trialActive) return { status: "trial_active" };
-    if (state.halfOpen) return { status: "half_open", ...(state.openUntil !== undefined && state.openUntil !== 0 ? { openUntil: state.openUntil } : {}) };
+    if (state.halfOpen) return { status: "half_open", ...circuitOpenUntil(state.openUntil) };
     return { status: "closed" };
   } catch {
     return { status: "unknown" };

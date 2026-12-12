@@ -487,7 +487,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
     };
     const invokeExternal = async <T>(
       operation: (attemptSignal?: AbortSignal) => Promise<T>,
-    ): Promise<{ readonly status: "completed"; readonly value: T } | { readonly status: ClassificationOutcome }> => {
+    ): Promise<{ readonly status: "completed"; readonly value: T } | { readonly status: "deadline" } | { readonly status: "aborted" }> => {
       if (classifierAborted(signal)) return { status: "aborted" };
       if (deadlineAt !== undefined && performance.now() >= deadlineAt) {
         markOutcome("deadline");
@@ -495,7 +495,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
       }
       const attemptSignal = ensureSignal();
       if (classifierAborted(attemptSignal)) return { status: classifierAborted(signal) ? "aborted" : "deadline" };
-      type Attempt = { readonly status: "completed"; readonly value: T } | { readonly status: ClassificationOutcome };
+      type Attempt = { readonly status: "completed"; readonly value: T } | { readonly status: "deadline" } | { readonly status: "aborted" };
       const result = Promise.resolve().then(async (): Promise<Attempt> => {
         if (classifierAborted(attemptSignal) || classifierAborted(signal)) {
           return { status: classifierAborted(signal) ? "aborted" : "deadline" };

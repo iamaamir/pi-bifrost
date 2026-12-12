@@ -170,6 +170,10 @@ function projectEligibleBilling(
   });
 }
 
+function validPreferredClass(value: unknown): boolean {
+  return value === undefined || value === "subscription" || value === "metered" || value === "free";
+}
+
 function validProjectionInput(value: unknown): boolean {
   const input = objectFields(value);
   if (!input || !Array.isArray(input["candidates"])) return false;
@@ -177,7 +181,7 @@ function validProjectionInput(value: unknown): boolean {
   const preferred = input["preferredClass"];
   return Boolean(input["snapshot"]) && Boolean(input["policy"]) && typeof now === "number"
     && Number.isSafeInteger(now) && now >= 0 && now <= MAX_EPOCH
-    && (preferred === undefined || preferred === "subscription" || preferred === "metered" || preferred === "free");
+    && validPreferredClass(preferred);
 }
 
 function eligibleKeys(input: BillingPreferenceInput): readonly string[] | undefined {

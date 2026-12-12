@@ -9,7 +9,7 @@ export type DiagnosticDetail = Partial<Record<"sourceId" | "scopeRef" | "windowI
 
 /** Read untrusted object properties without treating them as validated facts. */
 export function objectFields(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" ? value : undefined;
+  return scopeRecord(value) ? value : undefined;
 }
 
 export function arrayItems(value: unknown): readonly unknown[] {
