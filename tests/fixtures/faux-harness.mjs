@@ -362,7 +362,7 @@ function resolveModel(runtime, key) {
  * configureRuntime registers additional test providers before catalog refresh.
  * Returns per-provider faux handles plus the recorded dispatch invocations.
  */
-export async function startFauxHarness({ scratch, bifrost, providers, startModel, selectModel, wipeEnv = false, preserveEnv = [], uncredentialedProviders = [], extensionFactories = [], configureRuntime }) {
+export async function startFauxHarness({ scratch, bifrost, providers, startModel, selectModel, wipeEnv = false, preserveEnv = [], uncredentialedProviders = [], extensionFactories = [], configureRuntime, noTools = "all" }) {
   assertCredentialsAbsent("faux");
   const previous = { cwd: process.cwd(), env: { ...process.env } };
   if (wipeEnv) {
@@ -436,7 +436,7 @@ export async function startFauxHarness({ scratch, bifrost, providers, startModel
     const model = typeof startModel === "function" ? startModel(runtime) : resolveModel(runtime, startModel);
     assert.ok(model, "the session start model must exist on the runtime");
     ({ session } = await createAgentSession({
-      cwd: paths.cwd, agentDir: paths.agentDir, modelRuntime: runtime, model, noTools: "all", resourceLoader,
+      cwd: paths.cwd, agentDir: paths.agentDir, modelRuntime: runtime, model, noTools, resourceLoader,
     }));
     await session.bindExtensions({ mode: "print" });
     if (selectModel !== undefined) {

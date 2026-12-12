@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
-import { createProvider, fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
+import { createProvider, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { assertCredentialsAbsent, startFauxHarness } from "./faux-harness.mjs";
 import { classifierCacheKey } from "../../classifier-semantics.ts";
 import { normalize } from "../../cache.ts";
@@ -62,6 +62,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       providers: fixtureProviders(),
       extensionFactories: privacyScenario ? [omitFromGeneration] : [],
       startModel: "faux/fast",
+      noTools: receiverOrigin ? "builtin" : "all",
       configureRuntime: nativeSystemOne ? configureNativeSystemOne : undefined,
     });
     process.env.TYPESAFE_API_KEY = "fixture-only";
@@ -107,6 +108,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     if (receiverOrigin) {
       await verifyDifferentHistory(harness, requests, generation, cachePath, seed);
       await verifyFallbackAndPhysical(harness, { requests, generation, cachePath, seed, fallbackInputs });
+      await verifyAgentDiagnostic(harness, requests, cachePath);
     }
     if (privacyScenario) await verifyPersistedOmission(harness, requests, generation, secondLeaf);
     assert.equal(readFileSync(violations, "utf8"), "");
@@ -292,6 +294,41 @@ async function verifyFallbackAndPhysical(harness, { requests, generation, cacheP
   assert.equal(requests.length, 9, "physical persisted cache hit must not classify");
   assert.equal(generation[9].model, "capable");
   console.log("D04 host receipt " + JSON.stringify({ contextualSends: 8, physicalSends: 1, physicalCacheHit: true, fallbackCalls: 1, dispatches: generation.map(item => item.model) }));
+}
+
+async function verifyAgentDiagnostic(harness, requests, cachePath) {
+  const session = harness.session;
+  await session.setModel(harness.getModel("bifrost/auto"));
+  assert.ok(session.getAllTools().some(tool => tool.name === "bifrost_diagnostics"));
+  session.setActiveToolsByName(["bifrost_diagnostics"]);
+  assert.ok(session.getActiveToolNames().includes("bifrost_diagnostics"));
+  const before = requests.length;
+  const bytes = readFileSync(cachePath, "utf8");
+  let diagnostic;
+  harness.providers.get("faux").setResponses([
+    () => fauxAssistantMessage(fauxText("diagnostic synthetic witness")),
+    () => fauxAssistantMessage([fauxToolCall("bifrost_diagnostics", { subject: "classifier" })], { stopReason: "toolUse" }),
+    context => {
+      const result = context.messages.findLast(message => message.role === "toolResult" && message.toolName === "bifrost_diagnostics");
+      assert.ok(result, "native agent must consume the registered diagnostic tool result");
+      assert.equal(result.isError, false);
+      diagnostic = JSON.parse(result.content.find(part => part.type === "text").text);
+      return fauxAssistantMessage(fauxText("diagnostic verified"));
+    },
+  ]);
+  await session.prompt("establish diagnostic witness");
+  await session.prompt("check context with the agent tool");
+  assert.equal(session.getLastAssistantText(), "diagnostic verified");
+  assert.ok(diagnostic);
+  const last = diagnostic.evidence.find(record => record.source === "classifier_context_last").facts;
+  assert.equal(last.nativeApi, "typesafe-system-one");
+  assert.equal(last.delegatedHistory, "included");
+  assert.equal(last.guard, "delegated");
+  assert.equal(last.outcome, "success");
+  assert.equal(requests.length, before + 2, "agent diagnostics must not send an extra classifier request");
+  assert.equal(readFileSync(cachePath, "utf8"), bytes, "agent diagnostics must not write prompt cache");
+  assert.doesNotMatch(JSON.stringify(diagnostic), /diagnostic synthetic witness|establish diagnostic witness|check context with the agent tool|fixture-only/);
+  console.log("D04 agent diagnostic receipt " + JSON.stringify({ evidence: diagnostic.evidence, sends: requests.length - before }));
 }
 
 function omitFromGeneration(pi) {

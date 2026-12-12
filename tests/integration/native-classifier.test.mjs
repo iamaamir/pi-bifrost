@@ -489,7 +489,7 @@ it("qualifies the native System One contextual request through the host registry
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /D03 branch receipt/);
     assert.equal(readFileSync(violations, "utf8"), "");
-    assert.equal(received.length, 9, "native receiver must observe nine actual HTTP sends");
+    assert.equal(received.length, 11, "native receiver must observe nine host journey sends and two agent diagnostic turns");
     for (const entry of received) {
       assert.equal(entry.path, "/native/v1/systemone", "request-time Pi auth must select the endpoint");
       assert.equal(entry.authorization, "Bearer fixture-only");
@@ -506,7 +506,12 @@ it("qualifies the native System One contextual request through the host registry
     const hostLine = result.stdout.split("\n").find(line => line.includes("D04 host receipt "));
     assert.ok(hostLine, "missing native host journey receipt");
     const host = JSON.parse(hostLine.slice(hostLine.indexOf("D04 host receipt ") + "D04 host receipt ".length));
-    retainTransportReceipts([{ host, sends: received.length, paths: received.map(entry => entry.path) }], "d04-native-host");
+    const agentPrefix = "D04 agent diagnostic receipt ";
+    const agentLine = result.stdout.split("\n").find(line => line.includes(agentPrefix));
+    assert.ok(agentLine, "missing native agent diagnostic receipt");
+    const agent = JSON.parse(agentLine.slice(agentLine.indexOf(agentPrefix) + agentPrefix.length));
+    assert.equal(agent.sends, 2);
+    retainTransportReceipts([{ host, agent, sends: received.length, paths: received.map(entry => entry.path) }], "d04-native-host");
     console.log(result.stdout);
   } finally {
     server.closeAllConnections();
