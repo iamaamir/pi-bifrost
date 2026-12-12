@@ -221,7 +221,12 @@ async function reportClassified(
     dimoutIntent,
   );
   if (flags.trace) {
-    const options = buildTierResolutionOptions(classification.tier, state.config);
+    const { models, categoryStrategies, ...rest } = state.config;
+    const options = buildTierResolutionOptions(classification.tier, {
+      ...rest,
+      ...(models !== undefined ? { models } : {}),
+      ...(categoryStrategies !== undefined ? { categoryStrategies } : {}),
+    });
     const summary = buildRouteDecisionSummary(classification, { resolution: display.resolution, options });
     await emitTraceOnly(ctx, summary, flags.json, classifierReady);
     return;
