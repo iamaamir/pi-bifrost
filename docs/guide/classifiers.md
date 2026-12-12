@@ -182,14 +182,14 @@ Detailed TypeSafe traces contain bounded operational metadata. They do not inclu
 When global debug is enabled, Bifrost also records the prepared TypeSafe request body as `module: "classifier", event: "request_content"`. This record is written even when `classifier.typesafe.debug` is off. It includes the current prompt, tier criteria, and `previous_exchange` when history was captured. This creates a local copy of classifier input. Treat `.pi/bifrost-debug.jsonl` and its rotated file as sensitive. Turn off global `debug.enabled` to stop recording future request bodies. Existing log files remain until deleted or replaced by rotation. Debug logging rotates at 10 MiB and keeps one previous file.
 
 For Pi-native TypeSafe System One, the same event records the prepared
-registry input (`stage: "registry_input"`), selected model, API and trace ID.
-It is not a copy of Pi's final HTTP body and does not prove a send.
+registry input (`stage: "registry_input"`), selected model, API, and trace ID.
+This record differs from Pi's final HTTP body and doesn't prove a send.
 The input can contain the prior exchange even when request-time auth
-or cancellation prevents delegation. Other native APIs do not get a
+or cancellation prevents delegation. Other native APIs don't get a
 request-content record. Native operational traces include actual guarded
-HTTP response status, retry delay, final lifecycle stage, guard state and
+HTTP response status, retry delay, final lifecycle stage, guard state, and
 delegated-send count. An unguarded call has no observed HTTP status.
-No auth headers, endpoint overrides or raw response bodies are logged.
+Bifrost omits auth headers, endpoint overrides, and raw response bodies.
 
 Bifrost's separate classification cache may store normalized prompt words and selected tiers. Treat those terms as sensitive. Set `cache.enabled` to `false` to stop cache use. Saved entries remain until `/bifrost cache clear`; see [the local cache](reliability-and-cache.md#local-classification-cache). The selected generation provider receives the prompt.
 
@@ -207,49 +207,50 @@ Add these settings to `~/.pi/agent/bifrost.json` (merge with your existing globa
 }
 ```
 
-History is off by default. Only the global configuration can enable history. The setting applies to the effective supported backend after configuration merge. A workspace can select another supported backend or disable history; it cannot enable history on its own. Set `classifier.context.enabled` to `false` and run `/bifrost reload` to stop sending history. The first eligible turn after enable or reload can use the prompt alone until a new exchange settles. If activation fails, history stays off until you repair the configuration and reload. Use `/bifrost classifier status` to inspect the active scope.
+History is off by default. Only the global configuration can enable history. The setting applies to the supported classifier implementation selected by the merged configuration. A workspace can select another supported implementation or turn off history. Only the global configuration can turn on history. Set `classifier.context.enabled` to `false` and run `/bifrost reload` to stop sending history. The first eligible turn after enable or reload can use the prompt alone until a new exchange settles. If activation fails, history stays off until you repair the configuration and reload. Use `/bifrost classifier status` to inspect the active scope.
 
-For a new Auto user turn, Bifrost may send one previous settled user/assistant exchange. The direct TypeSafe backend uses `https://api.typesafe.ai/v1/systemone` (`jev-1.13.0`). With `classifier.backend` set to `pi-native`, the native TypeSafe System One API uses the model and endpoint that Pi selects. Other native classifier APIs receive only the current prompt.
+For a new Auto user turn, Bifrost may send one previous settled user/assistant exchange. The direct TypeSafe classifier uses `https://api.typesafe.ai/v1/systemone` (`jev-1.13.0`). With `classifier.backend` set to `pi-native`, the native TypeSafe System One API uses the model and endpoint that Pi selects. Other native classifier APIs receive only the current prompt.
 
-Bifrost uses Pi's routing-time messages, before later generation-context transformations. A later transform has no effect on a classifier request already sent. Bifrost omits tool arguments/results and reasoning, bounds history, and removes some recognizable credentials and fenced code. Sensitive ordinary text can still remain. Eligible Auto context decisions bypass the prompt cache, even when history is missing or classification falls back. Physical routing and preview retain their existing prompt-only cache behavior. The classifier debug request trace reports if Bifrost sent history. The global debug log also records why history was omitted, witness changes, and cache policy. Use `request_correlation_id` to match classification and dispatch events for one Auto request. These operational records contain no conversation text; the separate debug request-content event described above can contain it. Physical routing, preview, unsupported classifier APIs, and child agents never send history.
+Bifrost uses Pi's routing-time messages, before later generation-context transformations. A later transform has no effect on a classifier request already sent. Bifrost omits tool arguments/results and reasoning, bounds history, and removes some recognizable credentials and fenced code. Sensitive ordinary text can still remain. Eligible Auto context decisions bypass the prompt cache, even when history is missing or classification falls back. Physical routing and preview retain their existing prompt-only cache behavior. The classifier debug request trace reports if Bifrost sent history. The global debug log also records why history was omitted, witness changes, and cache policy. Use `request_correlation_id` to match classification and dispatch events for one Auto request. These operational records contain no conversation text; the separate `request_content` debug event can contain it. Physical routing, preview, unsupported classifier APIs, and child agents never send history.
 
 
 ### Verify native context in a running session
 
 Use `/bifrost classifier status` to check history availability, the previous
-exchange and the last context decision. For a fixed native
+exchange, and the last context decision. For a fixed native
 model, eligibility is based on the last observed API in the current classifier
-and configuration generation. It is not a guarantee that the next request
-will use that API. A floating or unobserved recipient remains unknown. The classifier
-test checks connectivity with a synthetic prompt; it does not send history.
+and configuration generation. This observation doesn't guarantee that the
+next request uses that API. A floating or unobserved recipient remains unknown. The classifier
+test checks connectivity with a synthetic prompt; it doesn't send history.
 For a context check, select Auto, complete one normal user turn, submit a
-follow-up, then run `/bifrost inspect --json` or ask the agent to call
-`bifrost_diagnostics` with `{"subject":"classifier"}`. These reads do not
+follow-up, then run `/bifrost inspect --json` or ask Pi to call
+`bifrost_diagnostics` with `{"subject":"classifier"}`. These reads don't
 make classifier requests.
 
 The `classifier_context` record reports current scope and settlement witness.
-A settled witness is not proof that the next request will include history.
+A settled witness doesn't prove that the next request includes history.
 The `classifier_context_last` record describes the latest observed Auto
 decision, not a new classification. It distinguishes capture/omission from
 native fetch delegation, reports the observed native API and lifecycle stage,
 and includes the outcome and number of guarded fetch delegations. A blocked
-guard has not delegated that attempt; a delegated fetch is not proof that
-the remote provider received the request. Unknown fields are not evidence
+guard hasn't delegated that attempt; a delegated fetch doesn't prove that
+the remote provider received the request. Unknown fields aren't evidence
 of success. A previous configuration generation is historical only.
-A last observation is current only for the same session, configuration and
-classifier generation without intervening invalidation. Branch changes and
+A last observation is current only for the same session, configuration,
+and classifier generation without intervening invalidation. Branch changes and
 manual controls mark previous observations as historical; session replacement
-clears them. An unknown session identity cannot establish diagnostic authority.
+clears them. An unknown session identity can't establish diagnostic authority.
 Pi-native history uses Pi's built-in System One dispatch path. Bifrost
 checks Pi's registry for native provider replacements and extension
-classifier maps. If either is present, or the registry cannot establish
+classifier maps. If either is present, or the registry can't establish
 the built-in path, only the current prompt is supplied. A model alias on
-the built-in provider does not change the adapter. Pi rejects a model API
-that its built-in implementation does not support before transport.
-Bifrost does not change Pi's model, alias, authentication or endpoint.
+the built-in provider doesn't change the adapter. Pi rejects a model API
+that its built-in implementation doesn't support before transport.
+Bifrost doesn't change Pi's model, alias, authentication, or endpoint.
 Native guard counts apply only to contextual calls that use the guard; an
-unobserved send is not proof of zero network traffic. The last decision
-records only the most recent Auto observation, not physical or test commands.
+unobserved send doesn't prove zero network traffic. The last decision
+records only the most recent Auto observation. Physical routing and test
+commands are outside this record.
 These diagnostic evidence records retain no conversation text, payload,
-credentials or raw error. The separate global debug request-content record
-can retain classifier input as described above.
+credentials, or raw error. The separate global debug request-content record
+can retain classifier input.
