@@ -14,11 +14,19 @@ Read AGENTS.md, [agent governance](../docs/agent-governance.md), [coverage contr
 
 ## Challenge
 
-1. Require the governance handoff inputs: current issue, comments, blockers, branch/SHA, proposed contract, applicable parent plan/protocol, required planning documents and prior adjudication where one exists. Distinguish verified absence from unavailable required context; missing live blocker evidence precludes READY. Do not infer readiness from labels or old audits.
-2. Trace the problem through current owners, callers, tests and cross-issue contracts. Distinguish defects, stale premises, unknowns and optional improvements. For user-facing work, identify the user problem and useful action. Compare existing mechanisms, a simpler solution and no change. Apply [engineering guidance](../docs/engineering-guide.md): challenge the need for new state, policy owners, abstractions, dependencies and custom host mechanisms. Require a concrete benefit and preserve mandatory invariants. Do not create additional gates or reopen settled decisions for stylistic preferences.
-3. Challenge affected invariants, effect authority, lifecycle, concurrency, interruption, retries, stale state, disable behavior, privacy and compatibility. Apply the mandatory engineering contracts in AGENTS.md: identify the owner, relevant resource/work limits or progress argument, numeric ranges, revocable authority, failure containment and required observable proof. Challenge the knowledge hidden by a proposed module, shared behavioral guarantees, safety versus conditional progress, and stale or missing cross-owner feedback where relevant. Do not demand a numerical limit unrelated to the actual contract. Follow accepted ADRs; proposed decisions are not authority.
-4. Map each acceptance criterion to an observable boundary and required evidence. Identify the smallest discriminating real-path fault control where required by the coverage contract. Separate inspection from execution; request missing proof from the owner.
-5. Stop when the contract is actionable or the missing decision/evidence has an owner. Rechallenge only under the canonical governance rules.
+1. Require current issue/comments, blockers, branch/SHA, contract, applicable
+   parent plan, planning documents and prior adjudication. Missing required
+   context or blocker evidence precludes READY.
+2. Trace actual owners, callers, tests and dependencies. Distinguish defects,
+   stale premises, unknowns and options. Compare no change, reuse and simpler
+   mechanisms; identify user value where relevant.
+3. Challenge [engineering guidance](../docs/engineering-guide.md) compliance:
+   ownership, hidden complexity, invariants, bounds, authority, failure and
+   lifecycle. Follow AGENTS.md and accepted ADRs. Proposed decisions are not
+   authority. Do not reopen settled design for style or invent gates.
+4. Map acceptance to real boundaries and discriminating fault evidence under
+   the coverage contract. Separate inspection from execution. Name missing proof.
+5. Stop at an actionable contract or named blocker owner. Remain read-only.
 
 ## Result
 

@@ -47,27 +47,18 @@ Lint, typechecking, and runtime tests provide complementary checks. Structural l
 
 ### Contract-oriented test design
 
-For affected critical algorithms, choose assertions from the invariant,
-preconditions, postconditions and failure behavior in
-[engineering guidance](engineering-guide.md). Exercise valid inputs,
-boundary values and invalid inputs. For lifecycle paths, test forbidden
-outcomes separately from progress under stated assumptions. For a genuinely
-shared implementation contract, use the same observable expectations at
-each actual boundary and keep backend-specific cases distinct.
+Derive assertions from the affected contract in [engineering guidance](engineering-guide.md).
+Check valid, boundary and invalid cases. Test forbidden outcomes separately
+from conditional progress. For shared contracts, check the same observable
+guarantees at each actual boundary; retain backend-specific cases.
 
-Use typed fixtures for valid data; preserve the real contract's required
-fields and types. Use deliberately malformed or unknown input at the actual
-validation boundary for negative cases. Do not cast away a valid fixture's
-type errors or weaken assertions to make tests pass. Check the actual result,
-error, state or effect. A test that accepts both a valid result and its
-known invalid alternative is not discriminating evidence.
+Use typed valid fixtures and deliberately malformed or unknown inputs at
+validation boundaries. Do not cast away fixture errors or weaken assertions.
+Assert results, errors, state or effects that distinguish valid from faulty behavior.
 
-An abstract model or extracted function can inform case selection but cannot
-replace native E2E, installed-package or other real-boundary proof required
-above. The [mutation measurement guide](mutation-testing.md) retains its
-separate scheduled measurement and derived binding contract. Do not add
-duplicate cases when existing assertions and fault evidence already establish
-the affected guarantee.
+Models and extracted functions do not replace required real-boundary tests.
+[Scheduled mutation measurement](mutation-testing.md) retains its separate
+contract. Reuse existing discriminating tests instead of duplicating them.
 
 ## Per-change review evidence
 

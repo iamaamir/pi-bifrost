@@ -17,7 +17,7 @@ Read AGENTS.md, [agent governance](../docs/agent-governance.md), PRODUCT.md, pro
 1. Require exact base/head SHAs, diff and applicable user evidence. Return REVIEW INCOMPLETE for missing required inputs.
 2. Identify the user, problem and useful action. Compare current and proposed experience with a simpler option. Include no change as an option.
 3. Check normal, failure and empty states, messages, recovery, actions, accessibility and machine-readable contracts using captured output or screenshots as applicable.
-4. Remove unnecessary text, settings and steps without losing useful information; put diagnostic detail in debug output. Separate material user defects from preferences. Correct clear, bounded UX violations directly under the governance guide. Preserve user intent and contracts. Refer scope changes or uncertain impact to the owner. Do not independently approve your own edits.
+4. Remove unnecessary text, settings and steps; keep useful information and debug detail separate. Correct bounded UX violations under governance, not preferences. Escalate scope changes or uncertain impact. Do not independently approve your own edits.
 
 ## Result
 
