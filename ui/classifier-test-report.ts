@@ -117,46 +117,69 @@ function conditionalLines(backend: string, input: ClassifierTestReportInput): st
   return lines;
 }
 
+function reasonOf(input: ClassifierTestReportInput, backend: string, accepted: boolean): string {
+  const { result } = input;
+  if (accepted) return "accepted";
+  if (result.diagnosticTermination) return result.diagnosticTermination.reason;
+  const attempt = result.classifierAttempt;
+  if (attempt?.backend === backend) return attempt.outcome;
+  return result.classificationOutcome ?? "unknown";
+}
+
+function modeLabel(mode: "prompt" | "context"): string {
+  return mode === "context" ? "synthetic context" : "synthetic prompt only";
+}
+
+function finalLines(input: ClassifierTestReportInput, judgment: ReturnType<typeof judgmentOf>): string[] {
+  const { result } = input;
+  return [
+    `final result: ${result.kind === "unclassified" ? "unclassified" : result.tier}`,
+    `final source: ${result.kind === "classified" ? result.source : result.kind}`,
+    `final backend: ${judgment?.backend ?? "none"}`,
+    `final model: ${judgment?.model ?? "none"}`,
+  ];
+}
+
+function elapsedLabel(elapsedMs: number | undefined): string {
+  return elapsedMs === undefined ? "unknown" : `${Math.round(elapsedMs)} ms`;
+}
+
+function diagnosticLines(input: ClassifierTestReportInput): string[] {
+  if (!input.mode) return [];
+  const attempt = input.result.classifierAttempt;
+  const sends = attempt?.delegatedSends ?? input.result.diagnosticTermination?.sends;
+  const correlation = attempt?.requestId ?? attempt?.traceId ?? input.requestId;
+  const elapsed = elapsedLabel(input.elapsedMs);
+  const lines = [
+    `mode: ${modeLabel(input.mode)}`,
+    `input: ${input.mode === "context" ? "fixed synthetic exchange" : "synthetic prompt only"}`,
+    `history: ${attempt?.historyObservation ?? "unknown (not observed)"}`,
+    `delegated sends: ${sends ?? "unknown"}`,
+    `elapsed: ${elapsed}`,
+    `correlation: ${correlation ?? "unknown"}`,
+    "cache: bypassed (diagnostic)",
+  ];
+  if (input.result.diagnosticTermination) lines.push(`diagnostic: ${input.result.diagnosticTermination.reason}`);
+  return lines;
+}
+
 export function buildClassifierTestReport(input: ClassifierTestReportInput): string[] {
   const { result, before, after } = input;
   const backend = backendOf(input);
   const judgment = judgmentOf(input);
   const accepted = result.kind === "classified" && judgment?.backend === backend;
-  const attempt = result.classifierAttempt;
-  const threshold = input.classifier?.minConfidence ?? 0.8;
-  const reason = accepted
-    ? "accepted"
-    : result.diagnosticTermination
-      ? result.diagnosticTermination.reason
-      : attempt && attempt.backend === backend
-        ? attempt.outcome
-        : result.classificationOutcome ?? "unknown";
-  const sends = attempt?.delegatedSends ?? result.diagnosticTermination?.sends;
-  const correlation = attempt?.requestId ?? attempt?.traceId ?? input.requestId;
   return [
     "--- classifier test ---",
-    ...(input.mode ? [`mode: ${input.mode === "context" ? "synthetic context" : "synthetic prompt only"}`] : []),
     `backend: ${backendLabelOf(input, backend)}`,
     `model: ${modelOf(input, backend) ?? "none"}`,
     `backend result: ${observedTierOf(input, backend) ?? "none"}`,
     `confidence: ${observedConfidenceOf(input, backend)}`,
-    `threshold: ${threshold}`,
+    `threshold: ${input.classifier?.minConfidence ?? 0.8}`,
     `probabilities: ${probabilitiesOf(input, backend)}`,
     `accepted: ${accepted ? "yes" : "no"}`,
-    `reason: ${reason}`,
-    `final result: ${result.kind === "unclassified" ? "unclassified" : result.tier}`,
-    `final source: ${result.kind === "classified" ? result.source : result.kind}`,
-    `final backend: ${judgment?.backend ?? "none"}`,
-    `final model: ${judgment?.model ?? "none"}`,
-    ...(input.mode ? [
-      `input: ${input.mode === "context" ? "fixed synthetic exchange" : "synthetic prompt only"}`,
-      `history: ${attempt?.historyObservation ?? "unknown (not observed)"}`,
-      `delegated sends: ${sends ?? "unknown"}`,
-      `elapsed: ${input.elapsedMs !== undefined ? `${Math.round(input.elapsedMs)} ms` : "unknown"}`,
-      `correlation: ${correlation ?? "unknown"}`,
-      "cache: bypassed (diagnostic)",
-      ...(result.diagnosticTermination ? [`diagnostic: ${result.diagnosticTermination.reason}`] : []),
-    ] : []),
+    `reason: ${reasonOf(input, backend, accepted)}`,
+    ...finalLines(input, judgment),
+    ...diagnosticLines(input),
     `metric delta: +${Math.max(0, after.total - before.total)} observation(s)`,
     `classifier fallback: ${result.classifierAttempt?.fallbackKind ?? "none"}`,
     ...conditionalLines(backend, input),

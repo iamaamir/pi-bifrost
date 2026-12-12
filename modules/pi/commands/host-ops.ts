@@ -83,16 +83,19 @@ export function uiSummary(ctx: ExtensionContext, content: SummaryPanelContent) {
   }
 }
 
+function currentOrTrue(isCurrent?: () => boolean): boolean {
+  return !isCurrent || isCurrent();
+}
+
 export async function uiResult(
   ctx: ExtensionContext,
   title: string,
   lines: string[],
   isCurrent?: () => boolean,
 ): Promise<void> {
-  if (isCurrent && !isCurrent()) return;
   if (await showBifrostResult(ctx, title, lines, isCurrent)) return;
   // The viewer await is a suspension before first headless output; recheck at the effect.
-  if (isCurrent && !isCurrent()) return;
+  if (!currentOrTrue(isCurrent)) return;
   for (const line of lines) console.error(`[bifrost] ${line}`);
 }
 

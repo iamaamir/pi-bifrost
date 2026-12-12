@@ -99,12 +99,16 @@ class ResultViewer {
     this.requestRender();
   }
 
+  private firstRenderAllowed(): boolean {
+    if (this.presented) return true;
+    if (this.isCurrent && !this.isCurrent()) return false;
+    this.presented = true;
+    return true;
+  }
+
   render(width: number): string[] {
-    if (!this.presented) {
-      // First report-bearing render is the publication effect.
-      if (this.isCurrent && !this.isCurrent()) return [];
-      this.presented = true;
-    }
+    // First report-bearing render is the publication effect.
+    if (!this.firstRenderAllowed()) return [];
     const { height, framed, header, contentWidth, visibleLines } = resultLayout(width, this.terminalRows());
     this.visibleLines = visibleLines;
     if (contentWidth === 1) return Array.from("Resize wider", (character) => this.theme.fg("dim", character)).slice(0, height);

@@ -398,25 +398,31 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
       const available = await providerAvailable();
       if (isCancelled()) return finish("aborted");
       if (deadlineExpired()) return finish("timeout");
-      if (!available) {
-        trace("provider_circuit_open", { provider: resolved.model.provider });
-        return finish("circuit_open");
-      }
-      if (request.purpose === "diagnostic-context") {
-        // Strict admission runs before claiming a trial; ordinary calls keep claim-before-capture ordering.
-        contextQualified = qualifyContext(resolved.model);
-        if (!contextQualified) {
-          trace("context_denied");
-          return finish("context_denied");
+      // Admission (provider availability, plus strict diagnostic admission
+      // before claiming) is one nested decision; the parent flow stays linear.
+      const admissionOutcome = (): TypeSafeOutcome | undefined => {
+        if (!available) {
+          trace("provider_circuit_open", { provider: resolved.model.provider });
+          return "circuit_open";
         }
-        stage = "capture";
-        const probe = captureHistory(directContext);
-        if (isCancelled()) return finish("aborted");
-        if (!probe) {
-          trace("context_denied");
-          return finish("context_denied");
+        if (request.purpose === "diagnostic-context") {
+          contextQualified = qualifyContext(resolved.model);
+          if (!contextQualified) {
+            trace("context_denied");
+            return "context_denied";
+          }
+          stage = "capture";
+          const probe = captureHistory(directContext);
+          if (isCancelled()) return "aborted";
+          if (!probe) {
+            trace("context_denied");
+            return "context_denied";
+          }
         }
-      }
+        return undefined;
+      };
+      const admission = admissionOutcome();
+      if (admission) return finish(admission);
       key = `classifier/${CLASSIFIER_BACKEND_IDS.piNative}/${resolved.id}`;
       if (options.reliability) {
         const claim = options.reliability.tryClaimTrial(key);
