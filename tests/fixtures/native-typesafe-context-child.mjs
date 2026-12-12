@@ -103,6 +103,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     assert.equal(readFileSync(cachePath, "utf8"), seed, "context-enabled decisions must not change the prompt cache");
     assertWireRequests(requests, prompts);
     if (receiverOrigin) await verifyContextInspection(harness.session, requests, cachePath);
+    if (!nativeSystemOne) await verifyDirectContextInspection(harness.session, requests);
     assert.match(generation[1].messages, /prior native user canary/);
     assertGenerationHistory(generation[1].messages);
     assert.match(generation[1].messages, /continue native request/);
@@ -249,6 +250,21 @@ async function inspectContext(session) {
   return JSON.parse(line.slice("[bifrost-json] ".length)).classifierContext;
 }
 
+async function verifyDirectContextInspection(session, requests) {
+  const before = requests.length;
+  const records = await inspectContext(session);
+  const current = records.find(record => record.source === "classifier_context").facts;
+  const last = records.find(record => record.source === "classifier_context_last").facts;
+  assert.equal(current.availability, "eligible");
+  assert.equal(last.historyReason, "bounded_exchange");
+  assert.equal(last.delegatedHistory, "included");
+  const status = await captureCommand(session, "/bifrost classifier status");
+  assert.match(status, /Context availability\s+eligible/);
+  assert.match(status, /Last transport\s+included · success/);
+  assert.equal(requests.length, before);
+  assert.doesNotMatch(status, /first assistant canary|prior native user canary|fixture-only/);
+}
+
 async function verifyUnknownRecipient(session, requests) {
   const before = requests.length;
   const records = await inspectContext(session);
@@ -306,6 +322,11 @@ async function verifyFallbackAndPhysical(harness, { requests, generation, cacheP
   assert.doesNotMatch(fallbackInputs[0], /different history response|original response/, "prompt fallback must never receive prior exchange");
   assert.equal(generation[7].model, "capable");
   assert.equal(readFileSync(cachePath, "utf8"), seed, "contextual fallback must not write the prompt cache");
+  const records = await inspectContext(session);
+  const last = records.find(record => record.source === "classifier_context_last").facts;
+  assert.equal(last.classificationBackend, "prompt");
+  const status = await captureCommand(session, "/bifrost classifier status");
+  assert.match(status, /Last classification\s+classifier · prompt/);
 
   await session.setModel(harness.getModel("faux/fast"));
   await session.prompt("/bifrost unpin");
