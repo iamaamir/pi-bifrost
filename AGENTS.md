@@ -26,48 +26,26 @@ For terminal UI work, read the [terminal design system](docs/ui-design-system.md
 
 ## Engineering principles
 
-Use Bifrost's TypeScript adaptation of TigerStyle: safety first, predictable
-performance second, developer experience third. Apply Carmack-inspired
-simplicity and local reasoning. Prefer the simplest sufficient system, not the
-smallest diff. Read [engineering guidance](docs/engineering-guide.md).
-
-- **Local reasoning:** Make inputs, outputs, dependencies and effects explicit.
-  Keep related decisions together. Prefer direct control flow and exhaustive states.
-- **State:** Assign one owner to each fact and policy. Derive values when clearer.
-  Keep mutation local and bounded.
-- **Abstraction:** Prefer reuse, removal or no change. Hide volatile decisions.
-  Add abstractions only for concrete benefits. Prefer limited duplication to
-  unrelated coupling; never duplicate authoritative policy.
-- **Native mechanisms:** Prefer existing language and host capabilities.
-  Verify assumptions. Mark exploratory prototypes as such.
-- **Performance:** Understand workload, I/O, allocation and lifetime costs.
-  Avoid unnecessary work. Measure material performance claims.
-- **Clarity:** Use clear names and structure. Explain intent, invariants and
-  trade-offs, not syntax. Preserve public-contract JSDoc. Remove stale comments.
+Safety, predictable performance, then developer experience.
+Follow [engineering guidance](docs/engineering-guide.md).
+Prefer local reasoning, explicit ownership and the simplest sufficient design.
 
 ### Mandatory engineering contracts
 
-For new or affected behavior:
-
-- Enforce critical preconditions, invariants and postconditions at their owners.
-  Validate external input. Contain internal violations before unsafe effects.
-  Assertions and tests do not replace input validation. Explain why critical
-  invariants hold.
+- Define and enforce critical preconditions, invariants and postconditions.
+  Validate external input at trust boundaries; contain internal violations
+  before unsafe effects. Explain why critical invariants hold.
 - Bound input-driven work, retries, concurrency, allocation and retention.
   Define progress, termination and cleanup at each resource owner.
-- Recheck revocable authority after suspension and before effects. Bound waits.
-  A timeout does not prove settlement. Preserve host authority, result/error
-  ownership and cleanup. Prevent late or duplicate completion. State forbidden
-  outcomes separately from progress and its assumptions.
-- Validate units, finite values, ranges, safe integers where integral, and
-  arithmetic or conversion bounds before policy or effects.
-- Distinguish expected failures from defects. Preserve useful failure context.
-  Do not hide defects behind fallback or terminate Pi just to enforce assertions.
-- Verify accepted and rejected behavior at the actual boundary, including
-  applicable fault controls. Follow existing verification and review contracts.
+- Recheck revocable authority after suspension and before effects.
+  Bound waits; timeout does not prove settlement. Prevent late or duplicate
+  completion. Preserve host authority and explicit error/cleanup ownership.
+- Validate units, ranges, finite values, integral precision and arithmetic bounds.
+- Distinguish expected failures from defects. Do not hide defects through
+  fallback or terminate the host merely to enforce an assertion.
+- Verify actual boundaries, including rejected cases and applicable fault controls.
 
-Safety and accepted contracts take precedence over style. Justify added complexity.
-Do not refactor unrelated code to satisfy an example.
+Apply these rules to affected contracts, not unrelated code.
 
 ## Product boundary
 
