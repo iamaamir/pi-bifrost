@@ -259,7 +259,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const traceId = randomUUID();
     const trace = (event: string, meta: Record<string, unknown> = {}) => {
-      if (options.debug) bifrostDebug(CLASSIFIER_BACKEND_IDS.piNative, event, { trace_id: traceId, model: options.model, parent_request_id: request.requestId ?? null, ...meta });
+      if (options.debug) bifrostDebug(CLASSIFIER_BACKEND_IDS.piNative, event, { trace_id: traceId, model: options.model, ...(request.requestId ? { parent_request_id: request.requestId } : {}), ...meta });
     };
     let stage: NativeContextObservation["stage"] = "discovery";
     let guard: NativeContextObservation["guard"] = "not_observed";
