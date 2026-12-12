@@ -25,37 +25,33 @@ The implementation owner adjudicates findings as ACCEPT / REJECT / DEFER / NEEDS
 
 ## Bounded reviewer corrections
 
-Axiom enforces engineering guidelines. Prism enforces product and UX
-guidelines. Correct a clear violation directly if all these conditions hold:
+Axiom enforces engineering guidelines; Prism enforces product and UX guidelines.
+Correct a clear violation directly when:
 
-- The correction is within the accepted scope and the reviewer's expertise.
-- It preserves behavior, responsibility, authority and user intent, except
-  for the intended correction to presentation.
-- The impact is local, understood and verifiable. Existing safety mechanisms,
-  public contracts and required checks remain intact.
+- The correction is within accepted scope and reviewer expertise.
+- Behavior, responsibility, authority and user intent remain unchanged,
+  except for the intended presentation correction.
+- Impact is local, understood and verifiable. Safety, contracts and checks remain intact.
 
-Axiom may simplify control flow, remove redundant state or improve naming
-and structure. Prism may improve wording, labels, formatting and presentation.
-Do not fix optional preferences or unrelated code. Refer material defects,
-new behavior, uncertain impact, or contract changes to the implementation
-owner. Crux remains read-only.
+Axiom may simplify control flow, state, names and structure. Prism may improve
+wording, labels and presentation. Do not fix optional preferences or unrelated code.
+Refer material defects, new behavior, uncertain impact and contract changes
+to the implementation owner. Crux remains read-only.
 
-Review the original candidate independently before editing. Coordinate file
-ownership with the implementation owner. Make one focused correction batch
-and record the finding, exact diff, reason and verification needed. Obtain
-fresh applicable evidence on the corrected revision. The implementation
-owner may accept bounded corrections after checking their diff and evidence;
-no second reviewer round is required solely for these corrections. The
-reviewer's independent verdict covers the original work, not approval of
-their own edits. Material or uncertain changes require independent review
-under the existing rules. Never merge or waive a required gate.
+Review the original candidate first. Coordinate file ownership. Group eligible
+corrections in one batch; record findings, diff, rationale and fresh evidence.
+The implementation owner may accept bounded corrections after checking their diff and evidence.
+No second reviewer round is required solely for these corrections.
+The independent verdict covers the original work, not the reviewer's own edits.
+Record owner acceptance against the corrected head separately.
+Material or uncertain changes require independent review. Never merge or waive gates.
 
 ## Rechecks and stopping
 
 [Axiom](../.agents/axiom.md) independently reviews the final candidate against the accepted contract and revision-bound evidence. Separate demonstrated defects, missing required proof and nonblocking observations. Axiom and Prism correct eligible findings directly. The implementation owner resolves all other findings.
 
 - Do not invoke reviewers for every edit, test, commit or routine correction. Default to one challenge when required and one final review. Do not reopen Crux for an in-scope Axiom correction; reopen only for new material evidence or a changed premise/contract. Escalate authority changes before affected work.
-- After a candidate or base change, compare exact old/new revisions, affected files, contracts, dependencies and evidence. Reassess affected findings and invalidate affected approval and verification evidence; obtain the required fresh checks. The independent rechecker must assess the actual prior independent verdict, exact intervening diff and base changes, and current required evidence. Target only the affected scope when prior review covers the unaffected scope and impact is demonstrably bounded. If prior review is missing or incomplete for unaffected scope, impact cannot be bounded, or a material contract changed, broaden review or hold for missing evidence. Never approve from a partial review with unresolved proof gaps. Record the resulting verdict against the actual final base/head, never present an old verdict as current. CI reruns alone do not require a new challenge; evidence still must match the revision/run contract.
+- After a candidate or base change, inspect exact revisions, intervening diff, affected contracts, dependencies, prior verdict and fresh evidence. Invalidate affected approvals and checks. Recheck only affected scope when prior review covers the rest and impact is bounded. Otherwise broaden review or hold. Never approve with unresolved proof gaps. Use the bounded correction rule for reviewer-owned edits. Record current verdict and owner acceptance at the actual base/head; never present an old verdict as current. CI reruns alone do not require a new challenge.
 - Allow at most two substantive correction rounds by default across the delivery, not per reviewer or commit. Count each substantive review-driven correction and reassessment cycle, including material challenge revisions. Group related findings into one round. Ordinary pre-review implementation/test iteration, gathering missing evidence and optional observations do not automatically consume a round; do not relabel substantive corrections as routine. At the bound record unresolved material blockers, stop and escalate to the human owner; only explicit owner adjudication may authorize further rounds. Never waive a required gate or restart roles to evade the bound.
 - Reviewers stop once their bounded responsibility is complete or a blocker has an owner. No recursive reviewer invocation. Axiom may identify a changed premise or required Prism review; the implementation owner coordinates the appropriate next action.
 
