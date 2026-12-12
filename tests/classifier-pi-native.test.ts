@@ -6,6 +6,7 @@ import { createPiNativeClassifier, decodePiNativeJudgment, type PiClassifierRegi
 import { ReliabilityStore, type ReliabilityIo } from "../reliability-store.ts";
 import { emptyReliabilityState, type ReliabilityState } from "../reliability.ts";
 import type { TypeSafeObservation } from "../classifier-metrics.ts";
+import type { NativeContextObservation } from "../typesafe-classifier.ts";
 import { setupDebug } from "../debug.ts";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -644,12 +645,19 @@ it("passes bounded history and disables native retries only on the qualified API
 });
 
 it("does not capture history for an unqualified native API", async () => {
-  const h = harness({ listed: [model()], results: [answer()] });
+  const target = { ...model(), api: "fixture-classify" } as unknown as ClassifierModel<ClassifierApi>;
+  const h = harness({ listed: [target], results: [answer()] });
+  const observations: NativeContextObservation[] = [];
   const result = await createPiNativeClassifier({ registry: h.registry })(request, undefined, undefined, {
     isCurrent: () => true, capture: () => assert.fail("unsupported API captured history"),
+    observeNative: observation => observations.push(observation),
   });
   assert.equal(result?.tier, "general");
   assert.deepEqual(h.contexts[0]?.state, { prompt: request.prompt });
+  assert.equal(observations[0]?.api, "fixture-classify");
+  assert.equal(observations[0]?.guard, "not_used");
+  assert.equal(observations[0]?.history, "not_observed");
+  assert.equal(observations[0]?.delegatedSends, 0);
 });
 
 it("cancels a native request when authority changes before its HTTP send", async (t) => {
