@@ -48,6 +48,12 @@ function safeTimestamp(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_TIMESTAMP;
 }
 
+function validatedTimestampField(record: PlainRecord, field: string): number | undefined {
+  const value: unknown = ownValue(record, field);
+  if (value !== undefined && !safeTimestamp(value)) throw new Error("Reliability v1 migration record has an invalid timestamp.");
+  return safeTimestamp(value) ? value : undefined;
+}
+
 function decodeSnapshot(snapshot: Uint8Array): unknown {
   if (!(snapshot instanceof Uint8Array) || snapshot.byteLength > MAX_V1_SNAPSHOT_BYTES) {
     throw new Error("Reliability v1 migration snapshot is invalid or too large.");
@@ -91,12 +97,8 @@ export function convertReliabilityV1Snapshot(snapshot: Uint8Array, config: Relia
       || !failures.every((time) => safeTimestamp(time))) {
       throw new Error("Reliability v1 migration record has invalid failure timestamps.");
     }
-    const openUntil = ownValue(raw, "openUntil");
-    if (openUntil !== undefined && !safeTimestamp(openUntil)) throw new Error("Reliability v1 migration record has an invalid timestamp.");
-    for (const field of ["lastFailureAt", "lastSuccessAt"] as const) {
-      const value = ownValue(raw, field);
-      if (value !== undefined && !safeTimestamp(value)) throw new Error("Reliability v1 migration record has an invalid timestamp.");
-    }
+    const openUntil = validatedTimestampField(raw, "openUntil");
+    for (const field of ["lastFailureAt", "lastSuccessAt"] as const) validatedTimestampField(raw, field);
     const trialActive = ownValue(raw, "trialActive");
     if (trialActive !== undefined && typeof trialActive !== "boolean") throw new Error("Reliability v1 migration record has an invalid trial flag.");
     const multiplier = ownValue(raw, "cooldownMultiplier");

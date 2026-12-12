@@ -133,8 +133,12 @@ function signalAborted(signal: AbortSignal | undefined | null): boolean {
   return signal?.aborted === true;
 }
 
-function hasText(value: string | undefined): boolean {
+function hasText(value: string | undefined): value is string {
   return value !== undefined && value.length > 0;
+}
+
+function isEmptyCollection(value: { readonly size: number } | undefined): boolean {
+  return value === undefined || value.size === 0;
 }
 
 function hasNumber(value: number | undefined): boolean {
@@ -1713,15 +1717,13 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       });
       if (ownsPersistence()) {
         record.configPersisted = true;
-        pendingBootstrapConfigBySession.set(session, {
-          record,
-          config: {
-            ...nextConfig,
-            models: generatedModels,
-            ...(savedConfig.categoryStrategies === undefined ? {} : { categoryStrategies: savedConfig.categoryStrategies }),
-            rules: savedConfig.rules ?? [],
-          },
-        });
+        const pendingConfig: BifrostConfig = {
+          ...nextConfig,
+          models: generatedModels,
+          rules: savedConfig.rules ?? [],
+        };
+        defineOptionalValue(pendingConfig, "categoryStrategies", savedConfig.categoryStrategies);
+        pendingBootstrapConfigBySession.set(session, { record, config: pendingConfig });
         log(ctx, `Bifrost saved the detected starter pools to project config at ${configPath}.`);
       }
     } catch {
@@ -2724,6 +2726,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
 
   function providerCooldownsEnabled(): boolean {
     return state.enabled && state.config.reliability?.enabled !== false && state.providerCooldownStore !== undefined;
+  }
+
+  function requireProviderCooldownStore(): NonNullable<BifrostState["providerCooldownStore"]> {
+    const store = state.providerCooldownStore;
+    if (store === undefined) throw new Error("Bifrost provider cooldown state is unavailable; the turn was not sent.");
+    return store;
   }
 
   function currentReceiptAllowance(ctx: ExtensionContext, receipt: AutoDispatchReceipt): ReturnType<typeof runtimeAllowanceEvidence> {
@@ -3826,7 +3834,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
                 clearAllowanceRetry(ctx.sessionManager, "explicit_rule_matched");
                 forcedTier = recoveryRuleTier;
               }
-            } else if (token && forcedTier !== undefined && forcedTier.length > 0) {
+            } else if (token && hasText(forcedTier)) {
               clearAllowanceRetry(ctx.sessionManager, "explicit_tier_override");
               terminalRouteCategory = "allowance_retry_tier_changed";
               throw new Error("Bifrost: the prepared usage-limit retry was cancelled because the requested tier changed; no model was dispatched.");
@@ -3834,10 +3842,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
               terminalRouteCategory = "allowance_retry_boundary_changed";
               throw new Error("Bifrost: the prepared usage-limit retry was cancelled because the turn changed; no model was dispatched.");
             }
-          } else if (request.reason === "user" && forcedTier !== undefined && forcedTier.length > 0) {
+          } else if (request.reason === "user" && hasText(forcedTier)) {
             clearAllowanceRetry(ctx.sessionManager, "explicit_tier_override");
           }
-          activeRouteOrigin = activeRecoveryToken ? "recovery" : forcedTier !== undefined && forcedTier.length > 0 ? "explicit_tier" : "automatic";
+          activeRouteOrigin = activeRecoveryToken ? "recovery" : hasText(forcedTier) ? "explicit_tier" : "automatic";
           if (routingPolicyInvalid(state)) {
             terminalRouteCategory = "routing_policy_invalid";
             const tier = state.config.default ?? "default";
@@ -3905,7 +3913,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             classification = { kind: "fallback", tier: activeRecoveryToken.requestedTier };
           } else if (recoveryRuleTier !== undefined) {
             classification = { kind: "classified", tier: recoveryRuleTier, source: "regex" };
-          } else if (forcedTier !== undefined && forcedTier.length > 0) {
+          } else if (hasText(forcedTier)) {
             classification = { kind: "classified", tier: forcedTier, source: "inline" };
           } else {
             const directContext = conversationContext.forRoute(ctx, request, autoBoundary, requestCorrelationId);
@@ -3921,7 +3929,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           const verifiedBootstrapConfig = bootstrapVerifiedSelectionConfig(ctx);
           const bootstrapFallbackTier = verifiedBootstrapConfig?.default ?? state.config.default;
           if (classification.kind === "unclassified" && (hasHardEconomicAdmission(state.economicPolicy) || hasHardProviderScope(state.config) || verifiedBootstrapConfig !== undefined)
-            && bootstrapFallbackTier !== undefined && bootstrapFallbackTier.length > 0) {
+            && hasText(bootstrapFallbackTier)) {
             classification = { kind: "fallback", tier: bootstrapFallbackTier, ...(classification.classifierAttempt ? { classifierAttempt: classification.classifierAttempt } : {}) };
           }
           if (signalAborted(signal)) {
@@ -3935,7 +3943,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           if (classification.kind !== "unclassified" && classification.tier.includes("/")) {
             activeRouteOrigin = "explicit_model";
           }
-          if ((forcedTier === undefined || forcedTier.length === 0) && state.config !== classificationConfig) {
+          if (!hasText(forcedTier) && state.config !== classificationConfig) {
             terminalRouteCategory = "config_changed_during_route";
             throw new Error("Bifrost: configuration changed during routing; retry the turn");
           }
@@ -4949,24 +4957,24 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     // Inline tier override: "frontier debug this" forces that tier for one prompt.
     // Pi reserves / for commands, ! for bash. Just type the tier name as first word.
     const { forcedTier, promptText } = parseInlineOverride(text, state.config.models);
-    if (forcedTier !== undefined && forcedTier.length > 0) {
+    if (hasText(forcedTier)) {
       routeBoundary = hasExplicitTierPolicy(state.config, forcedTier)
         || hasHardEconomicAdmission(state.economicPolicy) || hasHardProviderScope(state.config);
       strictBoundary = routeBoundary || providerCooldownsEnabled();
     }
-    if (forcedTier !== undefined && forcedTier.length > 0) {
+    if (hasText(forcedTier)) {
       debug("input", "inline_override", { tier: forcedTier });
     }
 
     // Inline override should strip the tier keyword from what LLM sees.
-    const defaultAction = forcedTier !== undefined && forcedTier.length > 0
+    const defaultAction = hasText(forcedTier)
       ? { action: "transform" as const, text: promptText }
       : { action: "continue" as const };
 
     // Virtual auto: Pi dispatches the physical model in route(); skip the
     // legacy input-time switch. Hand the stripped prompt + forced tier across.
     if (isBifrostAuto(ctx.model)) {
-      routeBoundary = routeBoundary || (forcedTier !== undefined && forcedTier.length > 0 && hasExplicitTierPolicy(state.config, forcedTier));
+      routeBoundary = routeBoundary || (hasText(forcedTier) && hasExplicitTierPolicy(state.config, forcedTier));
       strictBoundary = routeBoundary || providerCooldownsEnabled();
       overrideFor(ctx).prepare(forcedTier, promptText, event.streamingBehavior);
       debug("input", "virtual_auto", { forcedTier, streamingBehavior: event.streamingBehavior });
@@ -5018,9 +5026,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost routing is blocked by an invalid routing or economic policy config; fix the config and run /bifrost reload.");
       }
 
-      setBifrostStatus(ctx, forcedTier !== undefined && forcedTier.length > 0 ? `using ${forcedTier}...` : "classifying prompt...", "accent");
-      uiBusy(ctx, forcedTier !== undefined && forcedTier.length > 0 ? `Bifrost using ${forcedTier}...` : "Bifrost classifying...");
-      setBifrostWorkingMessage(ctx, forcedTier !== undefined && forcedTier.length > 0 ? `Bifrost using ${forcedTier}...` : "Bifrost classifying...");
+      setBifrostStatus(ctx, hasText(forcedTier) ? `using ${forcedTier}...` : "classifying prompt...", "accent");
+      uiBusy(ctx, hasText(forcedTier) ? `Bifrost using ${forcedTier}...` : "Bifrost classifying...");
+      setBifrostWorkingMessage(ctx, hasText(forcedTier) ? `Bifrost using ${forcedTier}...` : "Bifrost classifying...");
       const endClassify = debugMeasure("input", "classify");
       const classificationConfig = state.config;
       const cacheEligible = classifierCacheEnabled(classificationConfig, effectiveBackendOf(classificationConfig, detectionEngine).backend);
@@ -5030,7 +5038,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       const classifierGeneration = classifierSession.generation;
       const classifierWasEnabled = classifierEnablementFor(ctx).enabled;
       if (classifierWasEnabled) admissionClassifier = { session: classifierSession, generation: classifierGeneration };
-      let classification = forcedTier !== undefined && forcedTier.length > 0
+      let classification = hasText(forcedTier)
         ? { kind: "classified" as const, tier: forcedTier, source: "inline" as const }
         : await classifyForSession(ctx, promptText, ctx.signal);
       if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
@@ -5042,7 +5050,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       const verifiedBootstrapConfig = bootstrapVerifiedSelectionConfig(ctx);
       const bootstrapFallbackTier = verifiedBootstrapConfig?.default ?? state.config.default;
       if (classification.kind === "unclassified" && (hasHardEconomicAdmission(state.economicPolicy) || hasHardProviderScope(state.config) || verifiedBootstrapConfig !== undefined)
-        && bootstrapFallbackTier !== undefined && bootstrapFallbackTier.length > 0) {
+        && hasText(bootstrapFallbackTier)) {
         classification = { kind: "fallback", tier: bootstrapFallbackTier, ...(classification.classifierAttempt ? { classifierAttempt: classification.classifierAttempt } : {}) };
       }
 
@@ -5050,7 +5058,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       if (routingPolicyInvalid(state)) {
         return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost routing is blocked by an invalid routing or economic policy config; fix the config and run /bifrost reload.");
       }
-      if ((forcedTier === undefined || forcedTier.length === 0) && state.config !== classificationConfig) {
+      if (!hasText(forcedTier) && state.config !== classificationConfig) {
         routeBoundary = routeBoundary || hasExplicitTierPolicies(state.config) || hasHardProviderScope(state.config);
         strictBoundary = routeBoundary || providerCooldownsEnabled();
         return routeBoundary
@@ -5109,7 +5117,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       const routeStart = performance.now();
       const physicalAffinityMode = resolvePiAffinityMode(state.config.affinity?.mode, "physical");
       const physicalAffinity: AffinityRoutingContext = {
-        intrinsicOrigin: forcedTier !== undefined && forcedTier.length > 0 ? "explicit_tier" : "automatic",
+        intrinsicOrigin: hasText(forcedTier) ? "explicit_tier" : "automatic",
         effectiveMode: physicalAffinityMode.mode,
         modeSource: physicalAffinityMode.source,
       };
@@ -5190,9 +5198,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         debug("input", "no_model", { tier, fallbackReason: resolved.fallbackReason, skipped: resolved.skipped, cacheHit: source === "cache" });
         if (providerCooldownsEnabled() && ctx.model) {
           try {
-            const cooldownStore = state.providerCooldownStore;
-            if (cooldownStore === undefined) throw new Error("Bifrost provider cooldown state is unavailable; the turn was not sent.");
-            const paused = cooldownStore.read(ctx.model.provider,
+            const paused = requireProviderCooldownStore().read(ctx.model.provider,
               state.config.reliability?.cooldownOnAllowanceExhausted !== false
               && state.config.reliability?.allowanceCooldownScope !== "model");
             if (paused.openUntil !== undefined || paused.trialActive) {
@@ -5342,7 +5348,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             pending?.delete(key);
           }
           await claimedProviderTrial.ownerStore.releaseTrial(claimedProviderTrial);
-          if (pending === undefined || pending.size === 0) {
+          if (isEmptyCollection(pending)) {
             providerClaimsBySession.delete(ctx.sessionManager);
             const reference = providerTrialSessionRefBySession.get(ctx.sessionManager);
             if (reference) providerTrialSessionRefs.delete(reference);
@@ -5397,7 +5403,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           && modelChange.parentId === admissionBranchHeadId
           && modelChange.provider === activeModel.provider
           && modelChange.modelId === activeModel.id
-          && (selfSetModelChange.thinkingEntryId === undefined || selfSetModelChange.thinkingEntryId.length === 0 || (
+          && (!hasText(selfSetModelChange.thinkingEntryId) || (
             thinkingChange?.type === "thinking_level_change"
             && thinkingChange.id === selfSetModelChange.thinkingEntryId
             && thinkingChange.parentId === selfSetModelChange.entryId

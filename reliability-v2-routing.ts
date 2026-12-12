@@ -25,6 +25,16 @@ function isLiveLease(scope: ReliabilityV2Scope, now: number): boolean {
   return lease !== undefined && lease.expiresAt > now && lease.generation === scope.generation;
 }
 
+function routedModelKey(scopeKey: string): string {
+  const match = /^model:(\d+):(.+)$/.exec(scopeKey);
+  const lengthPart = match?.[1];
+  const model = match?.[2];
+  if (model === undefined || model.length === 0 || lengthPart === undefined || Number(lengthPart) !== model.length) {
+    throw new Error("Invalid reliability v2 model scope key.");
+  }
+  return model;
+}
+
 /** Project validated v2 state to a frozen, model-only v1 circuit view for advisory routing. */
 export function projectReliabilityV2ForRouting(
   stateValue: unknown,
@@ -39,10 +49,7 @@ export function projectReliabilityV2ForRouting(
   const models: ReliabilityState["models"] = {};
   Object.setPrototypeOf(models, null);
   for (const [scopeKey, scope] of Object.entries(state.scopes)) {
-    const match = /^model:(\d+):(.+)$/.exec(scopeKey);
-    const lengthPart = match?.[1];
-    const model = match?.[2];
-    if (model === undefined || model.length === 0 || lengthPart === undefined || Number(lengthPart) !== model.length) throw new Error("Invalid reliability v2 model scope key.");
+    const model = routedModelKey(scopeKey);
     models[model] = {
       failures: [...scope.failures],
       ...(scope.openUntil === undefined ? {} : { openUntil: scope.openUntil }),

@@ -1170,6 +1170,52 @@ function settledClone(
   return next;
 }
 
+function hasStaleSuccessLease(receipt: ReliabilityV2DispatchReceipt, state: ReliabilityV2State, now: number): boolean {
+  for (const scopeReceipt of receipt.scopes) {
+    if (scopeReceipt.leaseId === undefined) continue;
+    const expiresAt = scopeReceipt.expiresAt;
+    const maxExpiresAt = scopeReceipt.maxExpiresAt;
+    if (expiresAt === undefined || maxExpiresAt === undefined) return true;
+    const reference: ReliabilityV2LeaseReference = {
+      scopeKey: scopeReceipt.scopeKey,
+      generation: scopeReceipt.generation,
+      leaseId: scopeReceipt.leaseId,
+      expiresAt,
+      maxExpiresAt,
+    };
+    if (!liveOwnedLease(state.scopes[scopeReceipt.scopeKey], reference, receipt, now)) return true;
+  }
+  return false;
+}
+
+function resetSuccessScopes(next: ReliabilityV2State, receipt: ReliabilityV2DispatchReceipt): boolean {
+  for (const scopeReceipt of receipt.scopes) {
+    if (scopeReceipt.leaseId === undefined) continue;
+    const previous = next.scopes[scopeReceipt.scopeKey];
+    if (previous === undefined) continue;
+    const generation = increment(previous.generation);
+    if (generation === undefined) return false;
+    next.scopes[scopeReceipt.scopeKey] = { generation, failures: [] };
+  }
+  return true;
+}
+
+function clearCancelledScopes(next: ReliabilityV2State, receipt: ReliabilityV2DispatchReceipt): void {
+  for (const scopeReceipt of receipt.scopes) {
+    if (scopeReceipt.leaseId === undefined) continue;
+    const scoped = next.scopes[scopeReceipt.scopeKey];
+    if (scoped === undefined) continue;
+    const { lease: _lease, ...withoutLease } = scoped;
+    next.scopes[scopeReceipt.scopeKey] = withoutLease;
+  }
+}
+
+function requireSettlementRecord(settlement: ReliabilityV2Settlement): DataRecord {
+  const record = plainRecord(settlement);
+  if (record === undefined) throw new Error("Invalid reliability v2 settlement");
+  return record;
+}
+
 /** Settles only scopes in the immutable admission receipt; callers cannot supply scope keys. */
 export function settleReliabilityV2Dispatch(
   stateValue: unknown,
@@ -1191,8 +1237,7 @@ export function settleReliabilityV2Dispatch(
   if (!receipt) return noChange("stale", "admission_receipt_missing_or_owner_mismatch", checked.state);
   if (checked.now > receipt.proofUntil) return noChange("expired", "dispatch_proof_horizon_expired", checked.state);
   if (checked.now < receipt.admittedAt) return noChange("stale", "clock_before_admission", checked.state);
-  const settlementRecord = plainRecord(settlement);
-  if (!settlementRecord) return noChange("invalid", "invalid_settlement_identity_or_kind", checked.state);
+  const settlementRecord = requireSettlementRecord(settlement);
   const suppliedObservation = ownValue(settlementRecord, "observation");
   const observation = observationSummaryForReceipt(suppliedObservation, receipt, checked.now);
   if (suppliedObservation !== undefined && (!observation || settlement.kind !== "failure")) {
@@ -1229,28 +1274,7 @@ export function settleReliabilityV2Dispatch(
     }
   }
 
-  let staleSuccess = false;
-  if (settlement.kind === "success") {
-    for (const scopeReceipt of receipt.scopes) {
-      if (scopeReceipt.leaseId === undefined) continue;
-      const expiresAt = scopeReceipt.expiresAt;
-      const maxExpiresAt = scopeReceipt.maxExpiresAt;
-      if (expiresAt === undefined || maxExpiresAt === undefined) {
-        staleSuccess = true;
-        continue;
-      }
-      const reference: ReliabilityV2LeaseReference = {
-        scopeKey: scopeReceipt.scopeKey,
-        generation: scopeReceipt.generation,
-        leaseId: scopeReceipt.leaseId,
-        expiresAt,
-        maxExpiresAt,
-      };
-      if (!liveOwnedLease(checked.state.scopes[scopeReceipt.scopeKey], reference, receipt, checked.now)) {
-        staleSuccess = true;
-      }
-    }
-  }
+  const staleSuccess = settlement.kind === "success" && hasStaleSuccessLease(receipt, checked.state, checked.now);
 
   const next = settledClone(checked, receipt, settlement, observation);
   if (!next) return noChange("capacity", "outcome_dedup_capacity_or_time_overflow", checked.state);
@@ -1303,22 +1327,9 @@ export function settleReliabilityV2Dispatch(
       };
     }
   } else if (settlement.kind === "success" && !staleSuccess) {
-    for (const scopeReceipt of receipt.scopes) {
-      if (scopeReceipt.leaseId === undefined) continue;
-      const previous = next.scopes[scopeReceipt.scopeKey];
-      if (previous === undefined) continue;
-      const generation = increment(previous.generation);
-      if (generation === undefined) return noChange("overflow", "scope_generation_overflow", checked.state);
-      next.scopes[scopeReceipt.scopeKey] = { generation, failures: [] };
-    }
+    if (!resetSuccessScopes(next, receipt)) return noChange("overflow", "scope_generation_overflow", checked.state);
   } else if (settlement.kind === "cancelled") {
-    for (const scopeReceipt of receipt.scopes) {
-      if (scopeReceipt.leaseId === undefined) continue;
-      const scoped = next.scopes[scopeReceipt.scopeKey];
-      if (scoped === undefined) continue;
-      const { lease: _lease, ...withoutLease } = scoped;
-      next.scopes[scopeReceipt.scopeKey] = withoutLease;
-    }
+    clearCancelledScopes(next, receipt);
   }
 
   const committed = commit(next);

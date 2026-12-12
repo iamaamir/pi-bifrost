@@ -113,6 +113,10 @@ export function runtimeStatePath(cwd: string): string {
   return resolveStoragePath(cwd, undefined, ".pi/bifrost-state.json");
 }
 
+function hasText(value: string | undefined): boolean {
+  return value !== undefined && value.length > 0;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -127,6 +131,11 @@ function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;
   return "unknown error";
+}
+
+function booleanField(record: Record<string, unknown>, key: string): boolean | undefined {
+  const value: unknown = record[key];
+  return typeof value === "boolean" ? value : undefined;
 }
 
 function validRuntimeState(value: unknown): value is Record<string, unknown> {
@@ -153,12 +162,10 @@ export function loadRuntimeState(path: string, fallback: RuntimeModeState = DEFA
   }
   if (!validRuntimeState(parsed)) return invalidRuntimeState(fallback, "invalid-shape");
   const record = parsed;
-  const legacyRaw: unknown = record["classifierEnabled"];
-  const legacyClassifierEnabled = typeof legacyRaw === "boolean" ? legacyRaw : undefined;
+  const legacyClassifierEnabled = booleanField(record, "classifierEnabled");
   const classifier = resolveClassifierEnablement(fallback.classifierEnabled, legacyClassifierEnabled);
-  const enabledRaw: unknown = record["enabled"];
   return {
-    enabled: typeof enabledRaw === "boolean" ? enabledRaw : fallback.enabled,
+    enabled: booleanField(record, "enabled") ?? fallback.enabled,
     pinned: false, // pinned is ephemeral — session-local, never inherit from file
     classifierEnabled: classifier.enabled,
     classifierSource: classifier.source,
@@ -217,7 +224,7 @@ export function authorityEvidence(enabled: boolean, pinned: boolean, auto: boole
 export function classifierEvidence(configured: boolean, effective?: ClassifierEnablement, observedBackend?: string): Evidence {
   if (!effective) return { source: "classifier", status: "unknown", reason: "session_not_observed", facts: { configured } };
   const backend = identifier(observedBackend) ? observedBackend : undefined;
-  const hasBackend = backend !== undefined && backend.length > 0;
+  const hasBackend = hasText(backend);
   return { source: "classifier", status: hasBackend ? "available" : "partial",
     ...(hasBackend ? {} : { reason: "backend_not_observed" }),
     facts: { configured, enabled: effective.enabled, enablementSource: effective.source, ...(hasBackend ? { backend } : {}) } };

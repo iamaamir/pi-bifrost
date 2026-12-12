@@ -168,23 +168,25 @@ function modelKey(model: Pick<RouterModel, "provider" | "id">): string {
   return `${model.provider}/${model.id}`;
 }
 
-function assertValidModel(model: unknown): void {
-  if (!isRecordValue(model)) throw new Error("Invalid router model snapshot.");
+function validModelFields(model: unknown): boolean {
+  if (!isRecordValue(model)) return false;
   const provider: unknown = model["provider"];
   const id: unknown = model["id"];
   const cost: unknown = model["cost"];
   const contextWindow: unknown = model["contextWindow"];
   const virtual: unknown = model["virtual"];
-  if (!isRecordValue(cost)) throw new Error("Invalid router model snapshot.");
+  if (!isRecordValue(cost)) return false;
   const costInput: unknown = cost["input"];
   const costOutput: unknown = cost["output"];
-  if (!safeId(provider) || provider.includes("/")
-    || !safeId(id) || typeof costInput !== "number" || !Number.isFinite(costInput) || costInput < 0
-    || typeof costOutput !== "number" || !Number.isFinite(costOutput) || costOutput < 0
-    || typeof contextWindow !== "number" || !Number.isSafeInteger(contextWindow) || contextWindow <= 0
-    || virtual !== undefined && typeof virtual !== "boolean") {
-    throw new Error("Invalid router model snapshot.");
-  }
+  return safeId(provider) && !provider.includes("/")
+    && safeId(id) && typeof costInput === "number" && Number.isFinite(costInput) && costInput >= 0
+    && typeof costOutput === "number" && Number.isFinite(costOutput) && costOutput >= 0
+    && typeof contextWindow === "number" && Number.isSafeInteger(contextWindow) && contextWindow > 0
+    && (virtual === undefined || typeof virtual === "boolean");
+}
+
+function assertValidModel(model: unknown): void {
+  if (!validModelFields(model)) throw new Error("Invalid router model snapshot.");
 }
 
 function internalModel(model: RouterModel): RoutingModelBase {
@@ -505,6 +507,48 @@ function checkedAffinitySnapshot(value: RouterAffinitySnapshot, now: number): Ro
   };
 }
 
+function sanitizedFailureTimes(values: unknown[], now: number): number[] | undefined {
+  const failures: number[] = [];
+  for (const time of values) {
+    if (!validEpoch(time) || time > now) return undefined;
+    failures.push(time);
+  }
+  return failures;
+}
+
+function sanitizedReliabilityRecord(raw: unknown, now: number): ReliabilityState["models"][string] | undefined {
+  if (!isPlainRecordValue(raw)) return undefined;
+  const failuresRaw: unknown = raw["failures"];
+  const openUntil: unknown = raw["openUntil"];
+  const trialActive: unknown = raw["trialActive"];
+  const cooldownMultiplier: unknown = raw["cooldownMultiplier"];
+  const lastFailureAt: unknown = raw["lastFailureAt"];
+  const lastSuccessAt: unknown = raw["lastSuccessAt"];
+  if (!Array.isArray(failuresRaw)) return undefined;
+  const failures = sanitizedFailureTimes(failuresRaw, now);
+  if (failures === undefined) return undefined;
+  const openUntilValue = validEpoch(openUntil) ? openUntil : undefined;
+  const trialActiveValue = typeof trialActive === "boolean" ? trialActive : undefined;
+  const cooldownMultiplierValue = typeof cooldownMultiplier === "number" && Number.isFinite(cooldownMultiplier) && cooldownMultiplier > 0 ? cooldownMultiplier : undefined;
+  const lastFailureAtValue = validEpoch(lastFailureAt) && lastFailureAt <= now ? lastFailureAt : undefined;
+  const lastSuccessAtValue = validEpoch(lastSuccessAt) && lastSuccessAt <= now ? lastSuccessAt : undefined;
+  if (openUntil !== undefined && openUntilValue === undefined
+    || trialActive !== undefined && trialActiveValue === undefined
+    || cooldownMultiplier !== undefined && cooldownMultiplierValue === undefined
+    || lastFailureAt !== undefined && lastFailureAtValue === undefined
+    || lastSuccessAt !== undefined && lastSuccessAtValue === undefined) {
+    return undefined;
+  }
+  return {
+    failures,
+    ...(openUntilValue !== undefined ? { openUntil: openUntilValue } : {}),
+    ...(trialActiveValue !== undefined ? { trialActive: trialActiveValue } : {}),
+    ...(cooldownMultiplierValue !== undefined ? { cooldownMultiplier: cooldownMultiplierValue } : {}),
+    ...(lastFailureAtValue !== undefined ? { lastFailureAt: lastFailureAtValue } : {}),
+    ...(lastSuccessAtValue !== undefined ? { lastSuccessAt: lastSuccessAtValue } : {}),
+  };
+}
+
 function sanitizedReliabilityState(value: unknown, now: number): ReliabilityState {
   if (value === undefined) return emptyReliabilityState();
   if (!isPlainRecordValue(value) || value["version"] !== 1) {
@@ -516,43 +560,10 @@ function sanitizedReliabilityState(value: unknown, now: number): ReliabilityStat
   }
   const models: ReliabilityState["models"] = nullRecord();
   for (const [key, raw] of Object.entries(modelsRaw)) {
-    if (!safeId(key) || !isPlainRecordValue(raw)) {
-      throw new Error("Invalid router reliability snapshot.");
-    }
-    const failuresRaw: unknown = raw["failures"];
-    const openUntil: unknown = raw["openUntil"];
-    const trialActive: unknown = raw["trialActive"];
-    const cooldownMultiplier: unknown = raw["cooldownMultiplier"];
-    const lastFailureAt: unknown = raw["lastFailureAt"];
-    const lastSuccessAt: unknown = raw["lastSuccessAt"];
-    if (!Array.isArray(failuresRaw)) {
-      throw new Error("Invalid router reliability snapshot.");
-    }
-    const failures: number[] = [];
-    for (const time of failuresRaw) {
-      if (!validEpoch(time) || time > now) throw new Error("Invalid router reliability snapshot.");
-      failures.push(time);
-    }
-    const openUntilValue = validEpoch(openUntil) ? openUntil : undefined;
-    const trialActiveValue = typeof trialActive === "boolean" ? trialActive : undefined;
-    const cooldownMultiplierValue = typeof cooldownMultiplier === "number" && Number.isFinite(cooldownMultiplier) && cooldownMultiplier > 0 ? cooldownMultiplier : undefined;
-    const lastFailureAtValue = validEpoch(lastFailureAt) && lastFailureAt <= now ? lastFailureAt : undefined;
-    const lastSuccessAtValue = validEpoch(lastSuccessAt) && lastSuccessAt <= now ? lastSuccessAt : undefined;
-    if (openUntil !== undefined && openUntilValue === undefined
-      || trialActive !== undefined && trialActiveValue === undefined
-      || cooldownMultiplier !== undefined && cooldownMultiplierValue === undefined
-      || lastFailureAt !== undefined && lastFailureAtValue === undefined
-      || lastSuccessAt !== undefined && lastSuccessAtValue === undefined) {
-      throw new Error("Invalid router reliability snapshot.");
-    }
-    models[key] = {
-      failures,
-      ...(openUntilValue !== undefined ? { openUntil: openUntilValue } : {}),
-      ...(trialActiveValue !== undefined ? { trialActive: trialActiveValue } : {}),
-      ...(cooldownMultiplierValue !== undefined ? { cooldownMultiplier: cooldownMultiplierValue } : {}),
-      ...(lastFailureAtValue !== undefined ? { lastFailureAt: lastFailureAtValue } : {}),
-      ...(lastSuccessAtValue !== undefined ? { lastSuccessAt: lastSuccessAtValue } : {}),
-    };
+    if (!safeId(key)) throw new Error("Invalid router reliability snapshot.");
+    const record = sanitizedReliabilityRecord(raw, now);
+    if (record === undefined) throw new Error("Invalid router reliability snapshot.");
+    models[key] = record;
   }
   return { version: 1, models };
 }
@@ -627,6 +638,31 @@ function captureRouterOptions(value: unknown): Readonly<RouterOptions> {
   });
 }
 
+function criterionFromRecord(value: unknown): TierCriterion {
+  if (!isPlainRecordValue(value)) {
+    throw new Error("Invalid router classifier criterion.");
+  }
+  const record = value;
+  const what: unknown = record["what"];
+  const notFor: unknown = record["notFor"];
+  const examples: unknown = record["examples"];
+  if (Object.keys(record).some((key) => !["what", "notFor", "examples"].includes(key))
+    || typeof what !== "string" || what.trim().length === 0 || what.length > 4096
+    || notFor !== undefined && (typeof notFor !== "string" || notFor.length > 4096)
+    || examples !== undefined && (!Array.isArray(examples) || examples.length > 16
+      || !examples.every((example: unknown) => typeof example === "string" && example.length <= 2048))) {
+    throw new Error("Invalid router classifier criterion.");
+  }
+  const exampleStrings: string[] = Array.isArray(examples)
+    ? examples.filter((example: unknown): example is string => typeof example === "string")
+    : [];
+  return {
+    what,
+    ...(typeof notFor === "string" ? { notFor } : {}),
+    ...(examples !== undefined ? { examples: exampleStrings } : {}),
+  };
+}
+
 function configuredCriteria(config: BifrostConfig, tiers: readonly string[]): Readonly<Record<string, TierCriterion>> {
   const configured = config.classifier?.criteria;
   if (!configured || typeof configured !== "object" || Array.isArray(configured)) return Object.freeze({});
@@ -639,28 +675,7 @@ function configuredCriteria(config: BifrostConfig, tiers: readonly string[]): Re
       criteria[tier] = value;
       continue;
     }
-    if (!isPlainRecordValue(value)) {
-      throw new Error("Invalid router classifier criterion.");
-    }
-    const record = value;
-    const what: unknown = record["what"];
-    const notFor: unknown = record["notFor"];
-    const examples: unknown = record["examples"];
-    if (Object.keys(record).some((key) => !["what", "notFor", "examples"].includes(key))
-      || typeof what !== "string" || what.trim().length === 0 || what.length > 4096
-      || notFor !== undefined && (typeof notFor !== "string" || notFor.length > 4096)
-      || examples !== undefined && (!Array.isArray(examples) || examples.length > 16
-        || !examples.every((example: unknown) => typeof example === "string" && example.length <= 2048))) {
-      throw new Error("Invalid router classifier criterion.");
-    }
-    const exampleStrings: string[] = Array.isArray(examples)
-      ? examples.filter((example: unknown): example is string => typeof example === "string")
-      : [];
-    criteria[tier] = {
-      what,
-      ...(typeof notFor === "string" ? { notFor } : {}),
-      ...(examples !== undefined ? { examples: exampleStrings } : {}),
-    };
+    criteria[tier] = criterionFromRecord(value);
   }
   return Object.freeze(criteria);
 }

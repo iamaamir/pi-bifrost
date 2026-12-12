@@ -38,6 +38,23 @@ function timestamp(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15;
 }
 
+function summaryFromRaw(raw: DataRecord, modelKey: string, observedAt: number): ReliabilityV2ObservationProjection | undefined {
+  const category: unknown = ownValue(raw, "category");
+  const categoryEvidence: unknown = ownValue(raw, "categoryEvidence");
+  const source: unknown = ownValue(raw, "source");
+  const retryAt: unknown = ownValue(raw, "retryAt");
+  if (!isFailureCategory(category) || !isCategoryEvidence(categoryEvidence) || !isFailureSource(source)
+    || (retryAt !== undefined && !timestamp(retryAt))) return undefined;
+  return Object.freeze({
+    modelKey,
+    category,
+    categoryEvidence,
+    observedAt,
+    ...(retryAt === undefined ? {} : { retryAt }),
+    source,
+  });
+}
+
 /** Returns the newest still-retained summary per model, without receipt or owner IDs. */
 export function projectReliabilityV2Observations(
   stateValue: unknown,
@@ -61,20 +78,8 @@ export function projectReliabilityV2Observations(
     if (observedAt > now) continue;
     const previous = latest.get(modelKey);
     if (previous && previous.observedAt >= observedAt) continue;
-    const category = ownValue(raw, "category");
-    const categoryEvidence = ownValue(raw, "categoryEvidence");
-    const source = ownValue(raw, "source");
-    const retryAt = ownValue(raw, "retryAt");
-    if (!isFailureCategory(category) || !isCategoryEvidence(categoryEvidence) || !isFailureSource(source)
-      || (retryAt !== undefined && !timestamp(retryAt))) return undefined;
-    const summary: ReliabilityV2ObservationProjection = Object.freeze({
-      modelKey,
-      category,
-      categoryEvidence,
-      observedAt,
-      ...(retryAt === undefined ? {} : { retryAt }),
-      source,
-    });
+    const summary = summaryFromRaw(raw, modelKey, observedAt);
+    if (!summary) return undefined;
     latest.set(modelKey, summary);
   }
   return Object.freeze([...latest.values()].sort((left, right) => left.modelKey.localeCompare(right.modelKey)));

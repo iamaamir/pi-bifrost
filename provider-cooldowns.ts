@@ -45,6 +45,14 @@ function scope(state: ReliabilityV2State, key: string): ReliabilityV2State["scop
   return state.scopes[modelScopeKey(key)];
 }
 
+function hasText(value: string | undefined): value is string {
+  return value !== undefined && value.length > 0;
+}
+
+function liveTrialActive(trial: ReliabilityV2State["scopes"][string] | undefined, now: number): boolean {
+  return trial !== undefined && trial.lease !== undefined && trial.lease.generation === trial.generation && trial.lease.expiresAt > now;
+}
+
 export function providerCooldownView(state: Readonly<ReliabilityV2State>, providerId: string, includeUsagePause: boolean, now: number): ProviderCooldownView {
   const usage = includeUsagePause ? scope(state, providerScopeModelKey("usage", providerId)) : undefined;
   const rate = scope(state, providerScopeModelKey("rate", providerId));
@@ -57,7 +65,7 @@ export function providerCooldownView(state: Readonly<ReliabilityV2State>, provid
   return {
     providerId,
     ...(activeUntil === undefined ? {} : { openUntil: activeUntil }),
-    trialActive: trial !== undefined && trial.lease !== undefined && trial.lease.generation === trial.generation && trial.lease.expiresAt > now,
+    trialActive: liveTrialActive(trial, now),
     recoveryPending,
   };
 }
@@ -91,7 +99,7 @@ export class ProviderCooldownStore {
     const providers = new Set<string>();
     for (const key of Object.keys(state.scopes)) {
       const decoded = /^model:\d+:bifrost-provider-(?:usage|rate|trial)\/([A-Za-z0-9][A-Za-z0-9._:+@-]{0,200})$/.exec(key)?.[1];
-      if (decoded !== undefined && decoded.length > 0) providers.add(decoded);
+      if (hasText(decoded)) providers.add(decoded);
     }
     return [...providers].map((providerId) => {
       const usage = scope(state, providerScopeModelKey("usage", providerId));
@@ -105,7 +113,7 @@ export class ProviderCooldownStore {
       return {
         providerId,
         ...(openUntil === undefined ? {} : { openUntil }),
-        trialActive: trial !== undefined && trial.lease !== undefined && trial.lease.generation === trial.generation && trial.lease.expiresAt > now,
+        trialActive: liveTrialActive(trial, now),
         recoveryPending,
       };
     })
@@ -266,6 +274,23 @@ export class ProviderCooldownStore {
   }
 }
 
+function projectModelCooldown(
+  projected: ReliabilityState["models"],
+  providers: ReadonlyMap<string, ProviderCooldownView>,
+  model: { provider: string; id: string },
+): void {
+  const view = providers.get(model.provider);
+  if (view === undefined) return;
+  if (view.openUntil === undefined && !view.trialActive) return;
+  const key = `${model.provider}/${model.id}`;
+  const current = projected[key] ?? { failures: [] };
+  projected[key] = {
+    ...current,
+    ...(view.openUntil === undefined ? {} : { openUntil: Math.max(current.openUntil ?? 0, view.openUntil) }),
+    trialActive: current.trialActive === true || view.trialActive,
+  };
+}
+
 /** Ephemeral route projection; the provider state remains in its shared sidecar. */
 export function projectProviderCooldownsForRouting(
   state: Readonly<ReliabilityState>,
@@ -278,18 +303,7 @@ export function projectProviderCooldownsForRouting(
   Object.setPrototypeOf(projected, null);
   Object.assign(projected, state.models);
   const providers = providerStore.readMany(models.map((model) => model.provider), includeUsagePause, now);
-  for (const model of models) {
-    const view = providers.get(model.provider);
-    if (view === undefined) continue;
-    if (view.openUntil === undefined && !view.trialActive) continue;
-    const key = `${model.provider}/${model.id}`;
-    const current = projected[key] ?? { failures: [] };
-    projected[key] = {
-      ...current,
-      ...(view.openUntil === undefined ? {} : { openUntil: Math.max(current.openUntil ?? 0, view.openUntil) }),
-      trialActive: current.trialActive === true || view.trialActive,
-    };
-  }
+  for (const model of models) projectModelCooldown(projected, providers, model);
   return { version: 1, models: projected };
 }
 

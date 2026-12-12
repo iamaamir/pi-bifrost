@@ -33,6 +33,18 @@ const PROBE_TIMEOUT_MS = 10_000;
 /** Bound provider error text retained by the probe. */
 export const MAX_PROBE_ERROR_CHARS = 200;
 
+function hasText(value: string | undefined): value is string {
+  return value !== undefined && value.length > 0;
+}
+
+function hasHttpStatus(value: number | undefined): boolean {
+  return value !== undefined && value !== 0;
+}
+
+function startsWithText(value: string | undefined, prefix: string): boolean {
+  return value !== undefined && value.startsWith(prefix);
+}
+
 function isAborted(signal: AbortSignal | undefined): boolean {
   if (signal === undefined) return false;
   return signal.aborted;
@@ -123,6 +135,27 @@ export function describeProbeReuseReason(forced: boolean): string {
   return forced ? "forced by -f" : "no reusable probe report";
 }
 
+function probeResultFromRow(
+  row: Record<string, unknown>,
+  provider: string,
+  model: string,
+  status: "ok" | "error" | "timeout",
+): ProbeResult | undefined {
+  for (const field of ["cost_input", "cost_output", "duration_ms"] as const) {
+    const fieldValue: unknown = row[field];
+    if (fieldValue !== undefined && (typeof fieldValue !== "number" || !Number.isFinite(fieldValue))) return undefined;
+  }
+  const errorValue: unknown = row["error"];
+  if (errorValue !== undefined && typeof errorValue !== "string") return undefined;
+  // Preserve the existing cache contract; missing numeric fields and optional metadata are not validated here.
+  const result: ProbeResult = { provider, model, cost_input: 0, cost_output: 0, status, duration_ms: 0 };
+  for (const [fieldKey, fieldVal] of Object.entries(row)) defineValue(result, fieldKey, fieldVal);
+  for (const field of ["cost_input", "cost_output", "duration_ms"] as const) {
+    if (!Object.hasOwn(row, field)) Reflect.deleteProperty(result, field);
+  }
+  return result;
+}
+
 /** Accept only reports that contain one actual outcome for every physical model. */
 export function validateCompleteProbeReport(
   value: unknown,
@@ -150,18 +183,8 @@ export function validateCompleteProbeReport(
     const key = JSON.stringify([provider, model]);
     if (!expected.has(key) || seen.has(key)) return undefined;
     seen.add(key);
-    for (const field of ["cost_input", "cost_output", "duration_ms"] as const) {
-      const fieldValue: unknown = row[field];
-      if (fieldValue !== undefined && (typeof fieldValue !== "number" || !Number.isFinite(fieldValue))) return undefined;
-    }
-    const errorValue: unknown = row["error"];
-    if (errorValue !== undefined && typeof errorValue !== "string") return undefined;
-    // Preserve the existing cache contract; missing numeric fields and optional metadata are not validated here.
-    const result: ProbeResult = { provider, model, cost_input: 0, cost_output: 0, status, duration_ms: 0 };
-    for (const [fieldKey, fieldVal] of Object.entries(row)) defineValue(result, fieldKey, fieldVal);
-    for (const field of ["cost_input", "cost_output", "duration_ms"] as const) {
-      if (!Object.hasOwn(row, field)) Reflect.deleteProperty(result, field);
-    }
+    const result = probeResultFromRow(row, provider, model, status);
+    if (result === undefined) return undefined;
     results.push(result);
   }
   return seen.size === expected.size ? results : undefined;
@@ -229,25 +252,25 @@ const SAFE_PARAMETER_NAMES = new Set(["temperature", "max_tokens", "max_output_t
 function failureDetails(result: ProbeResult): { reason: string; httpStatus?: number; parameter?: string } | undefined {
   if (result.status === "ok") return undefined;
   if (result.error === "model is no longer eligible") return { reason: "not_eligible" };
-  if (result.error !== undefined && result.error.startsWith("unsupported api:")) return { reason: "unsupported_api" };
+  if (startsWithText(result.error, "unsupported api:")) return { reason: "unsupported_api" };
   if (result.error === "empty response") return { reason: "empty_response" };
   if (result.status === "timeout") return { reason: "timeout" };
-  if (result.status === "skipped" && (result.error === undefined || result.error.length === 0)) return { reason: "cancelled" };
+  if (result.status === "skipped" && !hasText(result.error)) return { reason: "cancelled" };
   const error = result.error?.toLowerCase() ?? "";
   const status = /\bHTTP(?:\/\d(?:\.\d)?)?\s+(\d{3})\b/i.exec(result.error ?? "")
     ?? /\bstatus\s*[:=]\s*(\d{3})\b/i.exec(result.error ?? "");
   const httpStatus = status ? Number(status[1]) : undefined;
-  const hasHttpStatus = httpStatus !== undefined && httpStatus !== 0;
+  const hasStatus = hasHttpStatus(httpStatus);
   if (httpStatus === 401 || httpStatus === 403 || /unauthorized|forbidden|authentication failed|no api key|failed to extract accountid from token|no account id in token/.test(error)) {
-    return { reason: "authentication_or_access", ...(hasHttpStatus ? { httpStatus } : {}) };
+    return { reason: "authentication_or_access", ...(hasStatus ? { httpStatus } : {}) };
   }
-  if (/\b429\b|rate[ -]?limit/.test(error)) return { reason: "rate_limited", ...(hasHttpStatus ? { httpStatus } : {}) };
-  if (/\b402\b|quota|credit|billing|usage limit/.test(error)) return { reason: "allowance_exhausted", ...(hasHttpStatus ? { httpStatus } : {}) };
+  if (/\b429\b|rate[ -]?limit/.test(error)) return { reason: "rate_limited", ...(hasStatus ? { httpStatus } : {}) };
+  if (/\b402\b|quota|credit|billing|usage limit/.test(error)) return { reason: "allowance_exhausted", ...(hasStatus ? { httpStatus } : {}) };
   const unsupported = /(?:unsupported|unknown|unrecognized|not supported)[^\n]{0,100}?\b(temperature|max_tokens|max_output_tokens|max_completion_tokens|reasoning|service_tier)\b/i.exec(result.error ?? "")?.[1]?.toLowerCase();
-  if (unsupported !== undefined && unsupported.length > 0 && SAFE_PARAMETER_NAMES.has(unsupported)) {
-    return { reason: "unsupported_parameter", parameter: unsupported, ...(hasHttpStatus ? { httpStatus } : {}) };
+  if (hasText(unsupported) && SAFE_PARAMETER_NAMES.has(unsupported)) {
+    return { reason: "unsupported_parameter", parameter: unsupported, ...(hasStatus ? { httpStatus } : {}) };
   }
-  return { reason: hasHttpStatus ? "http_error" : "provider_error", ...(hasHttpStatus ? { httpStatus } : {}) };
+  return { reason: hasStatus ? "http_error" : "provider_error", ...(hasStatus ? { httpStatus } : {}) };
 }
 
 function reportProbeResult(runId: string, result: ProbeResult) {

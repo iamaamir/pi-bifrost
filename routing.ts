@@ -25,6 +25,10 @@ import {
 // `pi-bifrost/dist/router/routing.js` to pin the `selectModel` signature.
 export type { RoutingStrategy };
 
+function hasText(value: string | undefined): value is string {
+  return value !== undefined && value.length > 0;
+}
+
 function defineOptionalValue(target: object, key: string, value: unknown): void {
   Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
 }
@@ -428,6 +432,31 @@ export function buildTierResolutionOptions(
   };
 }
 
+function resolveDefaultRoute<M extends RoutingModelBase>(
+  ctx: RoutingHostContext<M>,
+  options: TierResolutionOptions,
+  reliabilityState: ReliabilityState | undefined,
+  reliabilityConfig: ReliabilityConfig | undefined,
+  routeNow: number,
+  economicContext: EconomicRouteContext | undefined,
+  random: (() => number) | undefined,
+  scope: CompiledRoutingScope | undefined,
+  excludedBySignIn: ((candidate: M) => boolean) | undefined,
+  excludedRequestModels: ReadonlySet<string> | undefined,
+): RoutedModelResolution<M> {
+  return resolveModelWithFallback(ctx, {
+    ...options,
+    ...(reliabilityState === undefined ? {} : { reliabilityState }),
+    ...(reliabilityConfig === undefined ? {} : { reliabilityConfig }),
+    now: routeNow,
+    ...(economicContext === undefined ? {} : { economic: economicContext }),
+    ...(random === undefined ? {} : { random }),
+    ...(scope === undefined ? {} : { scope }),
+    ...(excludedBySignIn === undefined ? {} : { excludedBySignIn }),
+    ...(excludedRequestModels === undefined ? {} : { excludedRequestModels }),
+  });
+}
+
 /** Resolve a configured tier and return the exact options used for explanation. */
 export function resolveConfiguredTier<M extends RoutingModelBase>(
   ctx: RoutingHostContext<M>,
@@ -449,17 +478,7 @@ export function resolveConfiguredTier<M extends RoutingModelBase>(
   const policy = schemaVersionAtLeast(config.schemaVersion, 2) ? config.tierPolicies?.[tier] : undefined;
   const resolution = policy && Array.isArray(policy.fallbackTiers)
     ? resolveWithExplicitTierBoundary(ctx, options, policy.fallbackTiers, config, reliabilityState, reliabilityConfig, routeNow, economicContext, random, scope, excludedBySignIn, excludedRequestModels)
-    : resolveModelWithFallback(ctx, {
-      ...options,
-      ...(reliabilityState === undefined ? {} : { reliabilityState }),
-      ...(reliabilityConfig === undefined ? {} : { reliabilityConfig }),
-      now: routeNow,
-      ...(economicContext === undefined ? {} : { economic: economicContext }),
-      ...(random === undefined ? {} : { random }),
-      ...(scope === undefined ? {} : { scope }),
-      ...(excludedBySignIn === undefined ? {} : { excludedBySignIn }),
-      ...(excludedRequestModels === undefined ? {} : { excludedRequestModels }),
-    });
+    : resolveDefaultRoute(ctx, options, reliabilityState, reliabilityConfig, routeNow, economicContext, random, scope, excludedBySignIn, excludedRequestModels);
   const affinityMode = config.affinity?.mode ?? affinity?.effectiveMode;
   if (affinityMode !== undefined && affinity !== undefined) {
     if (affinityMode === "off") {
@@ -483,7 +502,7 @@ export function resolveConfiguredTier<M extends RoutingModelBase>(
     const targetOrigin = affinity.intrinsicOrigin ?? affinity.targetOrigin ?? "automatic";
     const selectionCandidates = targetPool.selectionCandidates ?? targetPool.healthyCandidates;
     const strategyWinner = resolution.selected ? modelKey(resolution.selected) : undefined;
-    const hasStrategyWinner = strategyWinner !== undefined && strategyWinner.length > 0;
+    const hasStrategyWinner = hasText(strategyWinner);
     let observation: ReturnType<typeof observeAffinity>;
     try {
       observation = observeAffinity({

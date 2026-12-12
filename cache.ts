@@ -113,6 +113,15 @@ function parseCacheEntry(value: unknown): CacheEntry | undefined {
   };
 }
 
+function entryAt(entries: CacheEntry[], index: number | undefined): CacheEntry | undefined {
+  return index === undefined ? undefined : entries[index];
+}
+
+function usableEntryAt(entries: CacheEntry[], index: number, usable: (entry: CacheEntry) => boolean): CacheEntry | undefined {
+  const entry = entries[index];
+  return entry !== undefined && usable(entry) ? entry : undefined;
+}
+
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;
@@ -183,7 +192,7 @@ export function lookupCache(
   // normalized->index map — O(1) instead of a full string-compare scan.
   const { byNormalized } = lookupIndex(entries);
   const exactIdx = byNormalized.get(normalized);
-  const exactEntry = exactIdx === undefined ? undefined : entries[exactIdx];
+  const exactEntry = entryAt(entries, exactIdx);
   if (exactEntry !== undefined && usable(exactEntry)) return exactEntry;
   if (semanticKey !== undefined) {
     const exact = entries.find((entry) => entry.normalized === normalized && usable(entry));
@@ -208,8 +217,8 @@ export function lookupCache(
 
   let best: { entry: CacheEntry; score: number; index: number } | undefined;
   for (const [i, intersection] of counters) {
-    const entry = entries[i];
-    if (entry === undefined || !usable(entry)) continue;
+    const entry = usableEntryAt(entries, i, usable);
+    if (entry === undefined) continue;
     const entrySize = entryTokenSet(entry).size;
     if (entrySize === 0) continue;
     if (Math.min(promptSize, entrySize) / Math.max(promptSize, entrySize) < threshold) continue;

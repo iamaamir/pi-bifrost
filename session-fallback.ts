@@ -9,6 +9,10 @@ function isAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
 }
 
+function hasText(value: string | undefined): boolean {
+  return value !== undefined && value.length > 0;
+}
+
 interface PromptableSession {
   prompt(prompt: string): Promise<void>;
   abort(): Promise<void>;
@@ -28,7 +32,7 @@ export async function promptSessionIfActive(
     await session.prompt(prompt);
     if (isAborted(signal)) return undefined;
     const text = session.getLastAssistantText()?.trim();
-    return text !== undefined && text.length > 0 ? text : undefined;
+    return hasText(text) ? text : undefined;
   } catch (error) {
     if (isAborted(signal)) return undefined;
     throw error;

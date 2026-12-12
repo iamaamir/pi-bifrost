@@ -132,6 +132,12 @@ function plainRecord(value: unknown): DataRecord | undefined {
   return isPlainRecord(value) ? value : undefined;
 }
 
+function requireRecord(value: unknown): DataRecord {
+  const record = plainRecord(value);
+  if (record === undefined) throw new Error("Invalid reliability v2 record entry");
+  return record;
+}
+
 function nullRecord(): DataRecord {
   const record: DataRecord = {};
   Object.setPrototypeOf(record, null);
@@ -184,6 +190,10 @@ function errorCode(error: unknown): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function aliasesFile(existing: FileIdentity | undefined, other: FileIdentity | undefined): boolean {
+  return existing !== undefined && other !== undefined && sameIdentity(existing, other);
 }
 
 function sameIdentity(left: FileIdentity, right: FileIdentity): boolean {
@@ -423,8 +433,7 @@ function safeRequest(value: unknown, required: readonly string[], optional: read
         });
         if (!copied) return undefined;
         result[key] = copied.map((entry) => {
-          const source = plainRecord(entry);
-          if (source === undefined) throw new Error("Invalid lease reference entry");
+          const source = requireRecord(entry);
           return Object.assign(nullRecord(), {
             scopeKey: ownData(source, "scopeKey"),
             generation: ownData(source, "generation"),
@@ -440,8 +449,7 @@ function safeRequest(value: unknown, required: readonly string[], optional: read
         });
         if (!copied) return undefined;
         result[key] = copied.map((entry) => {
-          const marker = plainRecord(entry);
-          if (marker === undefined) throw new Error("Invalid legacy allowance marker entry");
+          const marker = requireRecord(entry);
           return Object.assign(nullRecord(), {
             modelKey: ownData(marker, "modelKey"),
             openUntil: ownData(marker, "openUntil"),
@@ -456,8 +464,7 @@ function safeRequest(value: unknown, required: readonly string[], optional: read
         });
         if (!copied) return undefined;
         result[key] = copied.map((entry) => {
-          const source = plainRecord(entry);
-          if (source === undefined) throw new Error("Invalid recovered scope entry");
+          const source = requireRecord(entry);
           return Object.assign(nullRecord(), {
             modelKey: ownData(source, "modelKey"), generation: ownData(source, "generation"),
           });
@@ -758,10 +765,10 @@ export class ReliabilityV2Store {
         let existingBackup: fs.Stats | undefined;
         try { existingBackup = targetStat(backupPath); }
         catch { throw new ReliabilityV2StoreError("backup_conflict", "Reliability migration backup path is unsafe or unavailable."); }
-        const aliasesSource = existingBackup !== undefined && sourceProof !== undefined && sameIdentity(existingBackup, sourceProof);
-        const aliasesSourceLock = existingBackup !== undefined && sourceOwner !== undefined && sameIdentity(existingBackup, sourceOwner);
+        const aliasesSource = aliasesFile(existingBackup, sourceProof);
+        const aliasesSourceLock = aliasesFile(existingBackup, sourceOwner);
         const currentV2Lock = targetStat(this.lockPath, "lock");
-        const aliasesV2Lock = existingBackup !== undefined && currentV2Lock !== undefined && sameIdentity(existingBackup, currentV2Lock);
+        const aliasesV2Lock = aliasesFile(existingBackup, currentV2Lock);
         if (aliasesSource || aliasesSourceLock || aliasesV2Lock) {
           throw new ReliabilityV2StoreError("invalid_migration", "Reliability migration paths must refer to separate files.");
         }
