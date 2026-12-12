@@ -282,12 +282,13 @@ function normalizeData(value: unknown, schema: DataSchema): unknown {
     return result;
   }
   const source = ownRecord(value);
-  const allowed: Readonly<Record<string, DataSchema>> = schema;
+  if (!isRecordValue(schema)) return invalidSnapshot();
+  const allowed = schema;
   for (const key of Object.keys(source)) if (!Object.hasOwn(allowed, key)) return invalidSnapshot();
   const result: Record<string, unknown> = nullRecord();
   for (const key of Object.keys(source)) {
-    const allowedSchema = allowed[key];
-    if (allowedSchema === undefined) return invalidSnapshot();
+    const allowedSchema: unknown = allowed[key];
+    if (!isDataSchema(allowedSchema)) return invalidSnapshot();
     result[key] = normalizeData(source[key], allowedSchema);
   }
   return result;
@@ -693,11 +694,15 @@ function createClassifier(
           resolve(undefined);
         }, timeoutMs);
       });
+      const selectedCriteria: Record<string, TierCriterion> = {};
+      for (const tier of tiers) {
+        const criterion = criteriaByTier[tier];
+        if (criterion !== undefined) selectedCriteria[tier] = criterion;
+      }
       const response = port.classify({
         prompt: prompt.slice(0, MAX_PROMPT_CHARS),
         tiers,
-        criteria: Object.freeze(Object.fromEntries(tiers.flatMap((tier) =>
-          Object.hasOwn(criteriaByTier, tier) ? [[tier, criteriaByTier[tier]]] : []))),
+        criteria: Object.freeze(selectedCriteria),
       }, controller.signal);
       const judgment = await Promise.race([response, timedOut, cancelled]);
       if (isAborted(callerSignal) || controller.signal.aborted || !isValidJudgment(judgment, tiers)) return undefined;

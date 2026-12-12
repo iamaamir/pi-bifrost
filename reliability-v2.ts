@@ -144,15 +144,23 @@ const MODEL_KEY = /^[A-Za-z0-9][A-Za-z0-9._:+@-]*\/[A-Za-z0-9][A-Za-z0-9._:+@/-]
 
 type DataRecord = Record<string, unknown>;
 
-function plainRecord(value: unknown): DataRecord | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
+function isPlainRecord(value: unknown): value is DataRecord {
+  if (typeof value !== "object" || value === null) return false;
   try {
-    if (Array.isArray(value)) return undefined;
-    const prototype = Object.getPrototypeOf(value);
-    return prototype === Object.prototype || prototype === null ? value as DataRecord : undefined;
+    if (Array.isArray(value)) return false;
+    const prototype: unknown = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
   } catch {
-    return undefined;
+    return false;
   }
+}
+
+function plainRecord(value: unknown): DataRecord | undefined {
+  return isPlainRecord(value) ? value : undefined;
+}
+
+function isMapValue<T extends object>(value: unknown): value is T {
+  return (typeof value === "object" && value !== null) || typeof value === "function";
 }
 
 function ownValue(record: DataRecord, key: string): unknown {
@@ -164,9 +172,11 @@ function ownValue(record: DataRecord, key: string): unknown {
   }
 }
 
-function mapValue<T>(map: Record<string, T>, key: string): T | undefined {
+function mapValue<T extends object>(map: Record<string, T>, key: string): T | undefined {
   const record = plainRecord(map);
-  return record ? ownValue(record, key) as T | undefined : undefined;
+  if (!record) return undefined;
+  const value: unknown = ownValue(record, key);
+  return isMapValue<T>(value) ? value : undefined;
 }
 
 function ownKeys(record: DataRecord): string[] | undefined {
@@ -191,13 +201,14 @@ function safeArray(value: unknown): unknown[] | undefined {
     if (Object.getPrototypeOf(value) !== Array.prototype) return undefined;
     const lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length");
     if (!lengthDescriptor || !("value" in lengthDescriptor)) return undefined;
-    const length = lengthDescriptor.value;
-    if (!safeInteger(length)) return undefined;
+    const lengthRaw: unknown = lengthDescriptor.value;
+    if (!safeInteger(lengthRaw)) return undefined;
+    const length = lengthRaw;
     const result: unknown[] = [];
     for (let index = 0; index < length; index += 1) {
       const key = String(index);
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) return undefined;
+      if (!descriptor || !("value" in descriptor) || descriptor.enumerable !== true) return undefined;
       result.push(descriptor.value);
     }
     for (const key of Reflect.ownKeys(value)) {
@@ -247,8 +258,8 @@ function validObservationSummary(value: unknown, outcomeId: string, now: number)
     source: ownValue(summary, "source"),
   };
   const retryAt = ownValue(summary, "retryAt");
-  if (retryAt !== undefined) dto.retryAt = retryAt;
-  return !!normalizeObservationFields(dto, now);
+  if (retryAt !== undefined) dto["retryAt"] = retryAt;
+  return normalizeObservationFields(dto, now) !== undefined;
 }
 
 function sameObservationSummary(
@@ -297,7 +308,9 @@ function isConfig(value: unknown): value is ReliabilityV2Config {
 }
 
 function nullMap<T>(): Record<string, T> {
-  return Object.create(null) as Record<string, T>;
+  const map: Record<string, T> = {};
+  Object.setPrototypeOf(map, null);
+  return map;
 }
 
 export function emptyReliabilityV2State(): ReliabilityV2State {
@@ -451,9 +464,13 @@ export function settleReliabilityV2ScopeTrial(
   const next = cloneState(settled.state);
   let changed = settled.state !== checked.state;
   for (const item of recoveredScopes) {
-    const record = plainRecord(item)!;
-    const key = ownValue(record, "modelKey") as string;
-    const generation = ownValue(record, "generation") as number;
+    const record = plainRecord(item);
+    if (!record) continue;
+    const keyRaw: unknown = ownValue(record, "modelKey");
+    const generationRaw: unknown = ownValue(record, "generation");
+    if (!modelKey(keyRaw) || !safeInteger(generationRaw)) continue;
+    const key = keyRaw;
+    const generation = generationRaw;
     const scopeKey = modelScopeKey(key);
     const current = next.scopes[scopeKey];
     if (!current || current.generation !== generation || current.openUntil === undefined || current.openUntil > checked.now) continue;
@@ -464,7 +481,7 @@ export function settleReliabilityV2ScopeTrial(
   }
   if (!changed) return settled;
   const committed = commit(next);
-  return committed ? { status: settled.status, state: committed, ...(settled.reason ? { reason: settled.reason } : {}) }
+  return committed ? { status: settled.status, state: committed, ...(settled.reason !== undefined && settled.reason.length > 0 ? { reason: settled.reason } : {}) }
     : noChange("overflow", "revision_overflow", checked.state);
 }
 
@@ -493,7 +510,7 @@ function validScope(value: unknown): value is ReliabilityV2Scope {
   const multiplier = ownValue(scope, "cooldownMultiplier");
   const lease = ownValue(scope, "lease");
   return safeInteger(ownValue(scope, "generation"))
-    && !!failures
+    && failures !== undefined
     && failures.length <= MAX_FAILURE_TIMESTAMPS
     && failures.every(timestamp)
     && (openUntil === undefined || timestamp(openUntil))
@@ -530,10 +547,10 @@ function validDispatchReceipt(value: unknown, key: string): value is Reliability
     && opaqueId(ownValue(receipt, "outcomeId"))
     && timestamp(ownValue(receipt, "admittedAt"))
     && timestamp(ownValue(receipt, "proofUntil"))
-    && !!scopes
+    && scopes !== undefined
     && scopes.length > 0
     && scopes.every(validScopeReceipt)
-    && new Set(scopes.map((entry) => (entry as ReliabilityV2ScopeReceipt).scopeKey)).size === scopes.length
+    && new Set(scopes.map((entry) => entry.scopeKey)).size === scopes.length
     && (settledAt === undefined || timestamp(settledAt))
     && (settledKind === undefined || settledKind === "success" || settledKind === "failure" || settledKind === "cancelled")
     && ((settledAt === undefined) === (settledKind === undefined));
@@ -555,13 +572,15 @@ function validState(value: unknown, config: ReliabilityV2Config): value is Relia
   for (const key of scopeKeys) {
     const record = ownValue(scopes, key);
     const encodedModel = key.match(/^model:(\d+):(.+)$/);
-    if (!encodedModel || Number(encodedModel[1]) !== encodedModel[2]!.length || !modelKey(encodedModel[2]) || !validScope(record)) return false;
+    const encodedLength = encodedModel?.[1];
+    const encodedValue = encodedModel?.[2];
+    if (encodedLength === undefined || encodedValue === undefined || Number(encodedLength) !== encodedValue.length || !modelKey(encodedValue) || !validScope(record)) return false;
   }
   const receiptOutcomes = new Set<string>();
   for (const id of dispatchKeys) {
     const rawReceipt = ownValue(dispatches, id);
     if (!opaqueId(id) || !validDispatchReceipt(rawReceipt, id)) return false;
-    const receipt = rawReceipt as ReliabilityV2DispatchReceipt;
+    const receipt = rawReceipt;
     if (receiptOutcomes.has(receipt.outcomeId)) return false;
     receiptOutcomes.add(receipt.outcomeId);
     const expectedProofUntil = safeAdd(receipt.admittedAt, config.maxDispatchLifetimeMs);
@@ -577,17 +596,19 @@ function validState(value: unknown, config: ReliabilityV2Config): value is Relia
       if (receipt.settledAt > receipt.proofUntil) return false;
       const outcome = ownValue(outcomes, receipt.outcomeId);
       const record = plainRecord(outcome);
-      if (!record || !timestamp(ownValue(record, "expiresAt")) || (ownValue(record, "expiresAt") as number) < receipt.proofUntil) return false;
+      const outcomeExpiresAt: unknown = record ? ownValue(record, "expiresAt") : undefined;
+      if (!record || !timestamp(outcomeExpiresAt) || outcomeExpiresAt < receipt.proofUntil) return false;
       const observation = ownValue(record, "observation");
       if (observation !== undefined) {
         if (receipt.settledKind !== "failure" || receipt.scopes.length !== 1) return false;
         const summary = plainRecord(observation);
-        const scopeReceipt = receipt.scopes[0]!;
-        if (!summary || ownValue(summary, "modelKey") !== scopeReceipt.modelKey
-          || !timestamp(ownValue(summary, "observedAt"))
-          || (ownValue(summary, "observedAt") as number) < receipt.admittedAt
-          || (ownValue(summary, "observedAt") as number) > receipt.settledAt
-          || !validObservationSummary(summary, receipt.outcomeId, ownValue(summary, "observedAt") as number)) return false;
+        const scopeReceipt = receipt.scopes[0];
+        const summaryObservedAt: unknown = summary ? ownValue(summary, "observedAt") : undefined;
+        if (!summary || scopeReceipt === undefined || ownValue(summary, "modelKey") !== scopeReceipt.modelKey
+          || !timestamp(summaryObservedAt)
+          || summaryObservedAt < receipt.admittedAt
+          || summaryObservedAt > receipt.settledAt
+          || !validObservationSummary(summary, receipt.outcomeId, summaryObservedAt)) return false;
       }
     } else if (ownValue(outcomes, receipt.outcomeId) !== undefined) {
       return false;
@@ -595,23 +616,27 @@ function validState(value: unknown, config: ReliabilityV2Config): value is Relia
   }
   for (const id of outcomeKeys) {
     const outcome = plainRecord(ownValue(outcomes, id));
-    if (!opaqueId(id) || !outcome || !hasOnlyKeys(outcome, ["expiresAt"], ["observation"]) || !timestamp(ownValue(outcome, "expiresAt"))) return false;
+    const outcomeExpiresAt: unknown = outcome ? ownValue(outcome, "expiresAt") : undefined;
+    if (!opaqueId(id) || !outcome || !hasOnlyKeys(outcome, ["expiresAt"], ["observation"]) || !timestamp(outcomeExpiresAt)) return false;
     const observation = ownValue(outcome, "observation");
     if (observation !== undefined) {
       const summary = plainRecord(observation);
       const key = summary ? ownValue(summary, "modelKey") : undefined;
       const observedAt = summary ? ownValue(summary, "observedAt") : undefined;
       if (!summary || !modelKey(key) || !timestamp(observedAt)
-        || observedAt > (ownValue(outcome, "expiresAt") as number)
+        || observedAt > outcomeExpiresAt
         || !scopeKeys.includes(modelScopeKey(key))
         || !validObservationSummary(summary, id, observedAt)) return false;
     }
   }
   for (const key of scopeKeys) {
-    const current = ownValue(scopes, key) as ReliabilityV2Scope;
+    const currentRaw: unknown = ownValue(scopes, key);
+    if (!validScope(currentRaw)) return false;
+    const current = currentRaw;
     const lease = current.lease;
-    if (!lease) continue;
-    const receipt = ownValue(dispatches, lease.dispatchId) as ReliabilityV2DispatchReceipt | undefined;
+    if (lease === undefined) continue;
+    const receiptRaw: unknown = ownValue(dispatches, lease.dispatchId);
+    const receipt = receiptRaw !== undefined && validDispatchReceipt(receiptRaw, lease.dispatchId) ? receiptRaw : undefined;
     const scopeReceipt = receipt?.scopes.find((entry) => entry.scopeKey === key);
     if (!receipt || receipt.settledAt !== undefined || !scopeReceipt
       || receipt.ownerToken !== lease.ownerToken
@@ -676,7 +701,7 @@ function releaseExpiredReceiptLeases(state: ReliabilityV2State, receipt: Reliabi
     if (scopeReceipt.leaseId === undefined || scopeReceipt.expiresAt === undefined || scopeReceipt.maxExpiresAt === undefined) continue;
     const current = mapValue(state.scopes, scopeReceipt.scopeKey);
     const lease = current?.lease;
-    const matchesReceipt = lease
+    const matchesReceipt: boolean = lease !== undefined && current !== undefined
       && lease.expiresAt <= now
       && lease.ownerToken === receipt.ownerToken
       && lease.dispatchId === receipt.dispatchId
@@ -686,7 +711,7 @@ function releaseExpiredReceiptLeases(state: ReliabilityV2State, receipt: Reliabi
       && lease.generation === current.generation
       && lease.expiresAt === scopeReceipt.expiresAt
       && lease.maxExpiresAt === scopeReceipt.maxExpiresAt;
-    if (matchesReceipt) {
+    if (matchesReceipt && current !== undefined) {
       const { lease: _lease, ...withoutLease } = current;
       state.scopes[scopeReceipt.scopeKey] = withoutLease;
     }
@@ -719,7 +744,7 @@ function commit(state: ReliabilityV2State): ReliabilityV2State | undefined {
 }
 
 function noChange(status: ReliabilityV2ResultStatus, reason?: string, state?: ReliabilityV2State): ReliabilityV2Result {
-  return { status, ...(reason ? { reason } : {}), state: state ?? emptyReliabilityV2State() };
+  return { status, ...(reason !== undefined && reason.length > 0 ? { reason } : {}), state: state ?? emptyReliabilityV2State() };
 }
 
 function ownDispatch(
@@ -735,13 +760,21 @@ function ownDispatch(
 }
 
 function leaseReferences(receipt: ReliabilityV2DispatchReceipt): ReliabilityV2LeaseReference[] {
-  return receipt.scopes.flatMap((scope) => scope.leaseId === undefined ? [] : [{
-    scopeKey: scope.scopeKey,
-    generation: scope.generation,
-    leaseId: scope.leaseId,
-    expiresAt: scope.expiresAt!,
-    maxExpiresAt: scope.maxExpiresAt!,
-  }]);
+  const references: ReliabilityV2LeaseReference[] = [];
+  for (const scope of receipt.scopes) {
+    const leaseId = scope.leaseId;
+    const expiresAt = scope.expiresAt;
+    const maxExpiresAt = scope.maxExpiresAt;
+    if (leaseId === undefined || expiresAt === undefined || maxExpiresAt === undefined) continue;
+    references.push({
+      scopeKey: scope.scopeKey,
+      generation: scope.generation,
+      leaseId,
+      expiresAt,
+      maxExpiresAt,
+    });
+  }
+  return references;
 }
 
 function sameReferences(actual: readonly ReliabilityV2LeaseReference[], expected: readonly ReliabilityV2LeaseReference[]): boolean {
@@ -750,7 +783,7 @@ function sameReferences(actual: readonly ReliabilityV2LeaseReference[], expected
   if (byKey.size !== actual.length) return false;
   return expected.every((reference) => {
     const found = byKey.get(reference.scopeKey);
-    return !!found
+    return found !== undefined
       && found.generation === reference.generation
       && found.leaseId === reference.leaseId
       && found.expiresAt === reference.expiresAt
@@ -765,10 +798,10 @@ function liveOwnedLease(
   now: number,
 ): boolean {
   const lease = scope?.lease;
-  return !!lease
+  return lease !== undefined && scope !== undefined
     && lease.expiresAt > now
     && lease.generation === reference.generation
-    && lease.generation === scope?.generation
+    && lease.generation === scope.generation
     && lease.leaseId === reference.leaseId
     && lease.expiresAt === reference.expiresAt
     && lease.maxExpiresAt === reference.maxExpiresAt
@@ -826,7 +859,12 @@ export function admitReliabilityV2Dispatch(
     })) {
     return noChange("invalid", "invalid_admission_identity_or_models", checked.state);
   }
-  const ignoredSet = new Set(legacyMarkers.map((marker) => (marker as ReliabilityV2LegacyAllowanceMarker).modelKey));
+  const ignoredSet = new Set<string>();
+  for (const marker of legacyMarkers) {
+    const markerRecord = plainRecord(marker);
+    const markerModelKey: unknown = markerRecord ? ownValue(markerRecord, "modelKey") : undefined;
+    if (modelKey(markerModelKey)) ignoredSet.add(markerModelKey);
+  }
   const keys = models.map((key) => modelScopeKey(key));
   if (new Set(keys).size !== keys.length) return noChange("invalid", "duplicate_model_scope", checked.state);
 
@@ -841,9 +879,11 @@ export function admitReliabilityV2Dispatch(
   const scopes: ReliabilityV2ScopeReceipt[] = [];
   const blockedModels: Array<{ key: string; reason: string }> = [];
   for (let index = 0; index < models.length; index += 1) {
-    const key = keys[index]!;
+    const key = keys[index];
+    const model = models[index];
+    if (key === undefined || model === undefined) continue;
     const current = next.scopes[key] ?? { generation: 0, failures: [] };
-    const ignoredActiveCooldown = ignoredSet.has(models[index]!);
+    const ignoredActiveCooldown = ignoredSet.has(model);
     if (!ignoredActiveCooldown && current.openUntil !== undefined && current.openUntil > checked.now) {
       blockedModels.push({ key, reason: "open" });
       continue;
@@ -853,7 +893,7 @@ export function admitReliabilityV2Dispatch(
       blockedModels.push({ key, reason: "lease_owned" });
       continue;
     }
-    const scopeReceipt: ReliabilityV2ScopeReceipt = { scopeKey: key, modelKey: models[index]!, generation: current.generation };
+    const scopeReceipt: ReliabilityV2ScopeReceipt = { scopeKey: key, modelKey: model, generation: current.generation };
     if (halfOpen) {
       const maxExpiresAt = safeAdd(checked.now, checked.config.maxDispatchLifetimeMs);
       const requestedExpiry = safeAdd(checked.now, checked.config.leaseTtlMs);
@@ -884,7 +924,7 @@ export function admitReliabilityV2Dispatch(
   };
   const committed = commit(next);
   return committed
-    ? { status: "admitted", state: committed, leases: leaseReferences(next.dispatches[dispatchId]!) }
+    ? { status: "admitted", state: committed, leases: leaseReferences(next.dispatches[dispatchId]) }
     : noChange("overflow", "revision_overflow", checked.state);
 }
 
@@ -961,14 +1001,15 @@ export function claimReliabilityV2ScopeTrial(
   const lease: ReliabilityV2Lease = { ownerToken, dispatchId, outcomeId, leaseId: dispatchId,
     generation: current.generation, expiresAt, maxExpiresAt };
   next.scopes[scopeKey] = { ...current, failures: [...current.failures], lease };
-  next.dispatches[dispatchId] = {
+  const createdDispatch: ReliabilityV2DispatchReceipt = {
     ownerToken, dispatchId, outcomeId, admittedAt: checked.now, proofUntil,
     scopes: [{ scopeKey, modelKey: key, generation: current.generation,
       leaseId: dispatchId, expiresAt, maxExpiresAt }],
   };
+  next.dispatches[dispatchId] = createdDispatch;
   const committed = commit(next);
   return committed
-    ? { status: "admitted", state: committed, leases: leaseReferences(next.dispatches[dispatchId]!) }
+    ? { status: "admitted", state: committed, leases: leaseReferences(createdDispatch) }
     : noChange("overflow", "revision_overflow", checked.state);
 }
 
@@ -986,7 +1027,7 @@ function validateLeaseOperation(
   const receipt = ownDispatch(checked.state, ownValue(request, "ownerToken"), ownValue(request, "dispatchId"), ownValue(request, "outcomeId"));
   const inputRefs = safeArray(ownValue(request, "leaseReferences"));
   if (!receipt || !inputRefs || !inputRefs.every(validLeaseReference)) return undefined;
-  const refs = inputRefs as ReliabilityV2LeaseReference[];
+  const refs = inputRefs;
   const expected = leaseReferences(receipt);
   if (!sameReferences(refs, expected) || (required && expected.length === 0)) return undefined;
   return { request, checked, receipt, refs };
@@ -996,13 +1037,15 @@ function validLeaseReference(value: unknown): value is ReliabilityV2LeaseReferen
   const reference = plainRecord(value);
   if (!reference || !hasOnlyKeys(reference, ["scopeKey", "generation", "leaseId", "expiresAt", "maxExpiresAt"])) return false;
   const scopeKey = ownValue(reference, "scopeKey");
+  const expiresAt: unknown = ownValue(reference, "expiresAt");
+  const maxExpiresAt: unknown = ownValue(reference, "maxExpiresAt");
   return typeof scopeKey === "string"
     && scopeKey.startsWith("model:")
     && safeInteger(ownValue(reference, "generation"))
     && opaqueId(ownValue(reference, "leaseId"))
-    && timestamp(ownValue(reference, "expiresAt"))
-    && timestamp(ownValue(reference, "maxExpiresAt"))
-    && (ownValue(reference, "expiresAt") as number) <= (ownValue(reference, "maxExpiresAt") as number);
+    && timestamp(expiresAt)
+    && timestamp(maxExpiresAt)
+    && expiresAt <= maxExpiresAt;
 }
 
 /** Renews every lease in the admission receipt or renews none. */
@@ -1026,19 +1069,23 @@ export function renewReliabilityV2Leases(
     if (!liveOwnedLease(scope, reference, receipt, now)) return noChange("stale", "lease_owner_or_generation_changed", checked.state);
   }
   const next = cleanupCandidate(checked.state, now);
+  const nextReceipt = next.dispatches[receipt.dispatchId];
+  if (nextReceipt === undefined) return noChange("stale", "lease_owner_or_generation_changed", checked.state);
   for (const reference of refs) {
-    const scope = next.scopes[reference.scopeKey]!;
-    const lease = scope.lease!;
+    const scope = next.scopes[reference.scopeKey];
+    const lease = scope?.lease;
+    if (scope === undefined || lease === undefined) return noChange("stale", "lease_owner_or_generation_changed", checked.state);
     const requestedExpiry = safeAdd(now, ttlMs);
     if (requestedExpiry === undefined) return noChange("overflow", "lease_time_overflow", checked.state);
     const expiresAt = Math.min(requestedExpiry, lease.maxExpiresAt);
     next.scopes[reference.scopeKey] = { ...scope, lease: { ...lease, expiresAt } };
-    const receiptScope = next.dispatches[receipt.dispatchId]!.scopes.find((entry) => entry.scopeKey === reference.scopeKey)!;
+    const receiptScope = nextReceipt.scopes.find((entry) => entry.scopeKey === reference.scopeKey);
+    if (receiptScope === undefined) return noChange("stale", "lease_owner_or_generation_changed", checked.state);
     receiptScope.expiresAt = expiresAt;
   }
   const committed = commit(next);
   return committed
-    ? { status: "renewed", state: committed, leases: leaseReferences(next.dispatches[receipt.dispatchId]!) }
+    ? { status: "renewed", state: committed, leases: leaseReferences(nextReceipt) }
     : noChange("overflow", "revision_overflow", checked.state);
 }
 
@@ -1050,10 +1097,10 @@ function validSettlement(value: unknown): value is ReliabilityV2Settlement {
   if (kind !== "failure" || !hasOnlyKeys(settlement, ["kind"], ["observation", "allowanceExhaustion"])) return false;
   const observation = ownValue(settlement, "observation");
   const allowanceExhaustion = ownValue(settlement, "allowanceExhaustion");
-  const validObservation = observation === undefined || !!normalizeObservationFields(observation, MAX_TIMESTAMP);
+  const validObservation = observation === undefined || normalizeObservationFields(observation, MAX_TIMESTAMP) !== undefined;
   if (!validObservation || allowanceExhaustion === undefined) return validObservation;
   const allowance = normalizeObservationFields(allowanceExhaustion, MAX_TIMESTAMP);
-  return !!allowance && (allowance.category === "allowance_exhausted" || allowance.category === "billing_denied")
+  return allowance !== undefined && (allowance.category === "allowance_exhausted" || allowance.category === "billing_denied")
     && allowance.source === "runtime";
 }
 
@@ -1065,18 +1112,19 @@ function observationSummaryForReceipt(
   if (value === undefined) return undefined;
   if (receipt.scopes.length !== 1) return undefined;
   const observation = normalizeObservationFields(value, now);
-  const scope = receipt.scopes[0]!;
-  if (!observation || observation.outcomeId !== receipt.outcomeId
+  const scope = receipt.scopes[0];
+  if (!observation || scope === undefined || observation.outcomeId !== receipt.outcomeId
     || observation.modelKey !== scope.modelKey
     || observation.observedAt < receipt.admittedAt
     || observation.observedAt > receipt.proofUntil) return undefined;
+  const trustedRetryAt = trustedAllowanceRetryAt(observation, now);
   return {
     modelKey: observation.modelKey,
     category: observation.category,
     categoryEvidence: observation.categoryEvidence,
     observedAt: observation.observedAt,
-    ...(observation.retryAt === undefined || !trustedAllowanceRetryAt(observation, now) && observation.category === "allowance_exhausted"
-      ? {} : { retryAt: observation.retryAt }),
+    ...(observation.retryAt !== undefined && (trustedRetryAt !== undefined || observation.category !== "allowance_exhausted")
+      ? { retryAt: observation.retryAt } : {}),
     source: observation.source,
   };
 }
@@ -1115,7 +1163,8 @@ function settledClone(
     expiresAt: expiry,
     ...(observation === undefined ? {} : { observation }),
   };
-  const nextReceipt = next.dispatches[receipt.dispatchId]!;
+  const nextReceipt = next.dispatches[receipt.dispatchId];
+  if (nextReceipt === undefined) return undefined;
   nextReceipt.settledAt = checked.now;
   nextReceipt.settledKind = settlement.kind;
   return next;
@@ -1142,12 +1191,14 @@ export function settleReliabilityV2Dispatch(
   if (!receipt) return noChange("stale", "admission_receipt_missing_or_owner_mismatch", checked.state);
   if (checked.now > receipt.proofUntil) return noChange("expired", "dispatch_proof_horizon_expired", checked.state);
   if (checked.now < receipt.admittedAt) return noChange("stale", "clock_before_admission", checked.state);
-  const suppliedObservation = ownValue(plainRecord(settlement)!, "observation");
+  const settlementRecord = plainRecord(settlement);
+  if (!settlementRecord) return noChange("invalid", "invalid_settlement_identity_or_kind", checked.state);
+  const suppliedObservation = ownValue(settlementRecord, "observation");
   const observation = observationSummaryForReceipt(suppliedObservation, receipt, checked.now);
   if (suppliedObservation !== undefined && (!observation || settlement.kind !== "failure")) {
     return noChange("invalid", "invalid_failure_observation_binding", checked.state);
   }
-  const suppliedAllowanceExhaustion = ownValue(plainRecord(settlement)!, "allowanceExhaustion");
+  const suppliedAllowanceExhaustion = ownValue(settlementRecord, "allowanceExhaustion");
   const allowanceEvidence = observationSummaryForReceipt(suppliedAllowanceExhaustion, receipt, checked.now);
   if (suppliedAllowanceExhaustion !== undefined && (!allowanceEvidence
     || (allowanceEvidence.category !== "allowance_exhausted" && allowanceEvidence.category !== "billing_denied")
@@ -1182,12 +1233,18 @@ export function settleReliabilityV2Dispatch(
   if (settlement.kind === "success") {
     for (const scopeReceipt of receipt.scopes) {
       if (scopeReceipt.leaseId === undefined) continue;
+      const expiresAt = scopeReceipt.expiresAt;
+      const maxExpiresAt = scopeReceipt.maxExpiresAt;
+      if (expiresAt === undefined || maxExpiresAt === undefined) {
+        staleSuccess = true;
+        continue;
+      }
       const reference: ReliabilityV2LeaseReference = {
         scopeKey: scopeReceipt.scopeKey,
         generation: scopeReceipt.generation,
         leaseId: scopeReceipt.leaseId,
-        expiresAt: scopeReceipt.expiresAt!,
-        maxExpiresAt: scopeReceipt.maxExpiresAt!,
+        expiresAt,
+        maxExpiresAt,
       };
       if (!liveOwnedLease(checked.state.scopes[scopeReceipt.scopeKey], reference, receipt, checked.now)) {
         staleSuccess = true;
@@ -1220,17 +1277,18 @@ export function settleReliabilityV2Dispatch(
         && (allowanceTrigger?.category === "allowance_exhausted" || allowanceTrigger?.category === "billing_denied")
         && allowanceTrigger.source === "runtime"
         && allowanceTrigger.modelKey === scopeReceipt.modelKey;
+      const allowanceRetryAt = allowanceTrigger === undefined ? undefined : trustedAllowanceRetryAt(allowanceTrigger, checked.now);
       if (admittedTrial) {
         cooldownMultiplier = Math.min((cooldownMultiplier ?? 1) * 2, 1_000_000);
         const delay = checked.config.cooldownMs * cooldownMultiplier;
         const until = safeAdd(checked.now, delay);
         if (until === undefined) return noChange("overflow", "cooldown_time_overflow", checked.state);
         openUntil = Math.max(previous.openUntil ?? 0, until,
-          allowanceExhausted ? trustedAllowanceRetryAt(allowanceTrigger!, checked.now) ?? 0 : 0);
+          allowanceExhausted ? allowanceRetryAt ?? 0 : 0);
       } else if (allowanceExhausted) {
         const until = safeAdd(checked.now, checked.config.cooldownMs);
         if (until === undefined) return noChange("overflow", "cooldown_time_overflow", checked.state);
-        openUntil = Math.max(previous.openUntil ?? 0, until, trustedAllowanceRetryAt(allowanceTrigger!, checked.now) ?? 0);
+        openUntil = Math.max(previous.openUntil ?? 0, until, allowanceRetryAt ?? 0);
       } else if (failures.length >= checked.config.failureThreshold
         || previous.openUntil !== undefined && previous.openUntil <= checked.now) {
         const until = safeAdd(checked.now, checked.config.cooldownMs);
@@ -1247,7 +1305,8 @@ export function settleReliabilityV2Dispatch(
   } else if (settlement.kind === "success" && !staleSuccess) {
     for (const scopeReceipt of receipt.scopes) {
       if (scopeReceipt.leaseId === undefined) continue;
-      const previous = next.scopes[scopeReceipt.scopeKey]!;
+      const previous = next.scopes[scopeReceipt.scopeKey];
+      if (previous === undefined) continue;
       const generation = increment(previous.generation);
       if (generation === undefined) return noChange("overflow", "scope_generation_overflow", checked.state);
       next.scopes[scopeReceipt.scopeKey] = { generation, failures: [] };
@@ -1255,7 +1314,9 @@ export function settleReliabilityV2Dispatch(
   } else if (settlement.kind === "cancelled") {
     for (const scopeReceipt of receipt.scopes) {
       if (scopeReceipt.leaseId === undefined) continue;
-      const { lease: _lease, ...withoutLease } = next.scopes[scopeReceipt.scopeKey]!;
+      const scoped = next.scopes[scopeReceipt.scopeKey];
+      if (scoped === undefined) continue;
+      const { lease: _lease, ...withoutLease } = scoped;
       next.scopes[scopeReceipt.scopeKey] = withoutLease;
     }
   }
@@ -1307,7 +1368,7 @@ export function modelV2Evidence(snapshot: Readonly<ReliabilityV2State>, key: str
   const observed = scope ? inspectV2ModelScope(key, scope) : undefined;
   return { source: "model_v2", status: "available", facts: { revision: snapshot.revision,
     paused: (observed?.openUntil ?? 0) > now,
-    trialActive: !!scope?.lease && scope.lease.generation === scope.generation && scope.lease.expiresAt > now,
+    trialActive: scope !== undefined && scope.lease !== undefined && scope.lease.generation === scope.generation && scope.lease.expiresAt > now,
     ...(observed ? { generation: observed.generation, recentFailures: observed.recentFailureCount } : {}),
     ...(observed?.openUntil === undefined ? {} : { openUntil: observed.openUntil }) } };
 }
