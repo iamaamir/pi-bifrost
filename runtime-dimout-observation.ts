@@ -17,7 +17,7 @@ type Latest = {
   readonly recordedAt: number;
   readonly status: "neutral" | "would_prefer";
   readonly reason: string;
-  readonly evidence?: DimoutObservationEvidence;
+  readonly evidence?: DimoutObservationEvidence | undefined;
   readonly alternativeIds: readonly string[];
   readonly alternativeCount: number;
 };
@@ -45,14 +45,14 @@ const ACTIONABLE_CAUSES = new Map([
 
 const EMPTY_REPORT: DimoutObservationReport = { state: "not_evaluated", total: 0, observations: [] };
 
-type TierState = { latest: Latest; episode?: string };
-type RuleAvailability = { tier: string; state: DimoutFactAssessment["state"]; reason: string; windowIds: readonly string[]; notifiedCause?: string };
+type TierState = { latest: Latest; episode?: string | undefined };
+type RuleAvailability = { tier: string; state: DimoutFactAssessment["state"]; reason: string; windowIds: readonly string[]; notifiedCause?: string | undefined };
 type SessionState = { id: string; generation: number; tiers: Map<string, TierState>; rules: Map<string, RuleAvailability> };
 type Slot = {
   ui: ExtensionUIContext;
   tier: string;
   deadline: number;
-  timer?: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout> | undefined;
 };
 
 
@@ -81,7 +81,7 @@ function pressureEpisode(evidence: DimoutObservationEvidence): string {
 // Escape identifiers at the read boundary; retain canonical identities in state.
 function reportObservation(latest: Latest, now: number): DimoutObservationReport["observations"][number] {
   const evidence = latest.evidence;
-  const fresh = evidence && now >= evidence.evaluatedAt && now < evidence.validUntil;
+  const fresh = evidence !== undefined && now >= evidence.evaluatedAt && now < evidence.validUntil;
   return {
     ...latest,
     tier: escapeId(latest.tier),
@@ -164,7 +164,7 @@ export function createDimoutObservations(now = Date.now) {
     try {
       ui.setWidget(WIDGET, dimoutWidgetLines(ui.theme, evidence, latest.alternativeIds, latest.alternativeCount));
       slot.timer = setTimeout(() => remove(manager, slot), Math.min(MAX_VISIBLE_MS, Math.max(0, deadline - now())));
-      slot.timer.unref?.();
+      slot.timer.unref();
     } catch {
       remove(manager, slot);
     }
@@ -229,7 +229,7 @@ export function createDimoutObservations(now = Date.now) {
 
   function assess(ctx: ExtensionContext, generation: number, policy: ReservePolicy | undefined, snapshot: EconomicSnapshot | undefined, dimout: DimoutPolicy | undefined, acquisitionReason?: (scopeRef: string) => string | undefined): void {
     try {
-      if (!policy || !snapshot || !dimout?.enabled) return;
+      if (!policy || !snapshot || dimout?.enabled !== true) return;
       const state = session(ctx.sessionManager, ctx.sessionManager.getSessionId(), generation);
       pruneRules(state, dimout);
       const notices = new Map<string, string[]>();
@@ -268,7 +268,7 @@ export function createDimoutObservations(now = Date.now) {
   function collectInactiveNotice(rule: RuleAvailability, notices: Map<string, string[]>): void {
     if (rule.state !== "inactive") return;
     const cause = ACTIONABLE_CAUSES.get(rule.reason);
-    if (!cause || rule.notifiedCause === cause) return;
+    if (cause === undefined || rule.notifiedCause === cause) return;
     rule.notifiedCause = cause;
     const tiers = notices.get(cause) ?? [];
     tiers.push(rule.tier);

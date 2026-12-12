@@ -41,6 +41,10 @@ export function classifierHistoryEligible(state: HistoryScope, ctx: ExtensionCon
   return inactiveScope(state, ctx, classifierEnabled) === undefined;
 }
 
+function nonemptyLeaf(leaf: string | null | undefined): leaf is string {
+  return typeof leaf === "string" && leaf.length > 0;
+}
+
 function completed(event: AgentBeforeSettleEvent, ctx: ExtensionContext): boolean {
   return event.outcome === "completed" && !event.continue && !event.context.canContinue
     && event.context.pendingMessages.length === 0 && ctx.signal?.aborted !== true;
@@ -74,8 +78,7 @@ export function createPiClassifierContext(deps: Dependencies) {
     const proof = deps.lastProof(ctx.sessionManager);
     const assistant = event.context.llmMessages.at(-1);
     const leaf = ctx.sessionManager.getLeafId();
-    const hasLeaf = Boolean(leaf);
-    if (!proof || !hasLeaf || leaf === undefined || assistant?.role !== "assistant" || assistant.stopReason !== "stop") return;
+    if (!proof || !nonemptyLeaf(leaf) || assistant?.role !== "assistant" || assistant.stopReason !== "stop") return;
     if (!authority(ctx, proof) || !proof.userMessage.deref() || !entryMatches(ctx, leaf, assistant)) return;
     witnesses.set(ctx.sessionManager, { proof, assistant: new WeakRef(assistant), leaf, settled: false,
       classifierGeneration: deps.classifierGeneration(ctx.sessionManager) });

@@ -43,12 +43,16 @@ export function safeEpoch(value: unknown): value is number {
   return Number.isSafeInteger(value) && typeof value === "number" && value >= 0 && value <= 8.64e15;
 }
 
+function scopeRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object";
+}
+
 export function validScope(scope: unknown): boolean {
-  if (scope === null || typeof scope !== "object" || !("kind" in scope)) return false;
-  if (scope.kind === "model") return "model" in scope && canonicalModelId(scope.model);
-  if (scope.kind === "provider") return "provider" in scope && boundedId(scope.provider, MAX_ID);
-  return scope.kind === "account"
-    && "provider" in scope && boundedId(scope.provider, MAX_ID)
-    && "accountRef" in scope && boundedId(scope.accountRef, MAX_ID)
-    && "epoch" in scope && boundedId(scope.epoch, MAX_ID);
+  if (!scopeRecord(scope)) return false;
+  if (scope["kind"] === "model") return canonicalModelId(scope["model"]);
+  if (scope["kind"] === "provider") return boundedId(scope["provider"], MAX_ID);
+  return scope["kind"] === "account"
+    && boundedId(scope["provider"], MAX_ID)
+    && boundedId(scope["accountRef"], MAX_ID)
+    && boundedId(scope["epoch"], MAX_ID);
 }

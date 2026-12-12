@@ -38,7 +38,8 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function normalizeAlternatives(raw: unknown): readonly string[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_DIMOUT_ALTERNATIVES) return;
-  const keys: unknown[] = [...raw];
+  const items: readonly unknown[] = raw;
+  const keys = [...items];
   return keys.every(canonicalModelId) && new Set(keys).size === keys.length ? Object.freeze(keys) : undefined;
 }
 

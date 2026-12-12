@@ -143,7 +143,7 @@ export class ClassifierMetricsStore {
 
   record(observation: TypeSafeObservation): void {
     if (!this.enabled) return;
-    const base = observation.model !== undefined && observation.model.length <= 200 && observation.model !== this.state.model
+    const base = observation.model !== undefined && observation.model.length > 0 && observation.model.length <= 200 && observation.model !== this.state.model
       ? { ...emptyState(), model: observation.model }
       : this.state;
     const outcome = observation.outcome;
