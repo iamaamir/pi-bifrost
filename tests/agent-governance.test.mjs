@@ -16,14 +16,15 @@ test("role tools and project context match their authority", () => {
     assert.ok(frontmatter);
     assert.match(frontmatter, new RegExp(`^name: ${role}$`, "m"));
     assert.match(frontmatter, role === "crux"
-      ? /^tools: read, grep, find, ls, codemode, bash$/m
+      ? /^tools: read, grep, find, ls$/m
       : /^tools: read, grep, find, ls, edit, codemode, bash$/m);
     assert.match(frontmatter, /^inheritProjectContext: true$/m);
     assert.match(frontmatter, /^inheritSkills: false$/m);
     assert.match(definition, /never claim/i);
     assert.doesNotMatch(definition, /AGENT-DELIVERY\.md|system_one|misplaced blank line|P2.*report-only/);
   }
-  assert.match(guide, /Crux inspects; Axiom and Prism inspect, verify and\s+make eligible edits/);
+  assert.match(guide, /Crux uses read-only tools/);
+  assert.match(guide, /Axiom and Prism may use bash and codemode to inspect, verify and make eligible\s+edits/);
   assert.match(guide, /do not bypass restrictions through another tool/);
   assert.match(crux, /Remain read-only/);
 });
