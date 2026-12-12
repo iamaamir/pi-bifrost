@@ -5,6 +5,7 @@ import type {
   RouteDecisionSummary,
 } from "../classification-pipeline.ts";
 import { formatDiagnosticTimestamp } from "./format.ts";
+import { hasText } from "./report-format.ts";
 
 // ── Preview report ─────────────────────────────────────────
 
@@ -288,7 +289,7 @@ function renderPool(label: string, pool: TracePool): string[] {
       ?.map(({ code, source }) => `${code} from ${source}`)
       .join(", ");
     lines.push(
-      `  ${candidate.status}: ${candidate.model}${candidate.exclusion ? ` (${candidate.exclusion})` : ""}${Boolean(evidence) ? `; evidence: ${evidence}` : ""}`,
+      `  ${candidate.status}: ${candidate.model}${candidate.exclusion ? ` (${candidate.exclusion})` : ""}${hasText(evidence) ? `; evidence: ${evidence}` : ""}`,
     );
   }
   for (const entry of pool.unresolvedPatterns ?? []) {
@@ -322,16 +323,16 @@ function renderAffinity(affinity: NonNullable<BifrostTracePreview["affinity"]>):
       `  anchor: ${affinity.anchor.modelKey} at ${formatDiagnosticTimestamp(affinity.anchor.lastSuccessfulDispatchAt)}`,
     );
   }
-  if (Boolean(affinity.strategyWinner)) lines.push(`  strategy winner: ${affinity.strategyWinner}`);
-  if (Boolean(affinity.selectedModel)) lines.push(`  selected model: ${affinity.selectedModel}`);
-  if (Boolean(affinity.selectedTier)) lines.push(`  selected tier: ${affinity.selectedTier}`);
+  if (hasText(affinity.strategyWinner)) lines.push(`  strategy winner: ${affinity.strategyWinner}`);
+  if (hasText(affinity.selectedModel)) lines.push(`  selected model: ${affinity.selectedModel}`);
+  if (hasText(affinity.selectedTier)) lines.push(`  selected tier: ${affinity.selectedTier}`);
   return lines;
 }
 
 function renderClassifierDisclosure(trace: BifrostTracePreview): string[] {
   const enabled = trace.classifierDisclosure.enabled;
   return [
-    `classification: ${trace.classification.source}${Boolean(trace.classification.tier) ? ` → ${trace.classification.tier}` : ""}`,
+    `classification: ${trace.classification.source}${hasText(trace.classification.tier) ? ` → ${trace.classification.tier}` : ""}`,
     `classifier disclosure: ${
       enabled
         ? "enabled; the configured classifier may receive the preview prompt"
@@ -369,7 +370,7 @@ export function renderTracePreview(trace: BifrostTracePreview): string[] {
     ...(trace.fallbackReason ? [`fallback reason: ${trace.fallbackReason}`] : []),
     ...(trace.affinity ? renderAffinity(trace.affinity) : []),
     ...(trace.selectedStrategy ? [`selected strategy: ${trace.selectedStrategy}`] : []),
-    `selected: ${Boolean(trace.selected) ? `${trace.selectedTier} → ${trace.selected}` : "none"}`,
+    `selected: ${hasText(trace.selected) ? `${trace.selectedTier} → ${trace.selected}` : "none"}`,
     "----------------------",
   ];
   // Array-literal concatenation, never push(...rows): a valid tier can carry
@@ -393,7 +394,7 @@ function renderPreviewCandidates(report: BifrostPreviewSuccess): string[] {
   // empty-string tier name is treated as absent rather than rendered as a header.
   const showsFallback =
     report.fallbackCandidates.length > 0 &&
-    Boolean(report.defaultTier) &&
+    hasText(report.defaultTier) &&
     report.defaultTier !== report.tier;
   // Array-literal concatenation, never push(...rows), so a very large pool
   // still renders instead of overflowing the argument limit.
@@ -432,8 +433,8 @@ export function renderPreviewReport(report: BifrostPreviewSuccess): string[] {
     `tier:      ${report.tier}`,
     `strategy:  ${report.strategy}`,
     `selected tier: ${report.selectedTier ?? PREVIEW_NONE}`,
-    ...(Boolean(report.fallbackReason) ? [`fallback:  ${report.fallbackReason}`] : []),
-    ...(Boolean(report.signInNote) ? [`sign-in:  ${report.signInNote}`] : []),
+    ...(hasText(report.fallbackReason) ? [`fallback:  ${report.fallbackReason}`] : []),
+    ...(hasText(report.signInNote) ? [`sign-in:  ${report.signInNote}`] : []),
     ...renderPreviewCandidates(report),
     ...renderPreviewBoundary(report),
     `selected:  ${report.selected ?? PREVIEW_NONE}`,
