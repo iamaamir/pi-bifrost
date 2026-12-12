@@ -146,7 +146,8 @@ if (terminal) {
     ["classifier on", "Enable classifier", "classifier", "Configured classifier enabled."],
     ["classifier off", "Disable classifier", "classifier", "Rules and the default tier remain available."],
     ["classifier inherit", "Resume configured classifier", "classifier", "Clears this session's classifier override."],
-    ["classifier test", "Test selected classifier backend", "classifier", "Makes a fresh classifier request in Pi; usage can apply."],
+    ["classifier test", "Test selected classifier backend", "classifier", "Makes a fresh classifier request; context mode uses a fixed synthetic exchange."],
+    ["classifier test context", "Test classifier with synthetic context", "classifier", "Requires an opt-in direct backend and a qualified adapter."],
     ["debug", "Show config and routing state", "debug", "Shows effective routing and reliability diagnostics."],
   ];
   for (const [value, , chapter, detail] of commands) {

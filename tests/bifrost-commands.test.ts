@@ -554,6 +554,50 @@ describe("classifier test command rejected direct confidence", () => {
   });
 });
 
+describe("classifier test modes", () => {
+  function modeState() {
+    const state = makeState() as any;
+    state.config.classifier = { enabled: true, backend: "typesafe", typesafe: { model: "jev-1.13.0" }, minConfidence: 0.8 };
+    state.effectiveClassifierBackend = () => ({ backend: "typesafe", reason: "configured", auto: false });
+    return state;
+  }
+
+  it("runs the prompt-only test with a diagnostic purpose, explicit cache bypass and no context", async () => {
+    const { ctx } = makeCtx([makeModel("fixture", "classifier")]);
+    const state = modeState();
+    let seen: Record<string, unknown> | undefined;
+    state.classifyForSession = async (_ctx: unknown, _prompt: string, _signal: AbortSignal | undefined, options: Record<string, unknown>) => {
+      seen = options;
+      return { kind: "fallback" as const, tier: "general" };
+    };
+
+    await createCommandRouter(state as never)("classifier test", printModeCtx(ctx));
+
+    assert.equal(seen?.purpose, "diagnostic-prompt");
+    assert.equal(seen?.cacheEligible, false);
+    assert.equal(seen?.directContext, undefined);
+    assert.equal(typeof seen?.requestId, "string");
+  });
+
+  it("runs the context test with a fixed synthetic exchange and no real history access", async () => {
+    const { ctx } = makeCtx([makeModel("fixture", "classifier")]);
+    const state = modeState();
+    let seen: Record<string, unknown> | undefined;
+    state.classifyForSession = async (_ctx: unknown, _prompt: string, _signal: AbortSignal | undefined, options: Record<string, unknown>) => {
+      seen = options;
+      return { kind: "fallback" as const, tier: "general" };
+    };
+
+    await createCommandRouter(state as never)("classifier test context", printModeCtx(ctx));
+
+    assert.equal(seen?.purpose, "diagnostic-context");
+    assert.equal(seen?.cacheEligible, false);
+    const directContext = seen?.directContext as { capture: () => { user: string; assistant: string } };
+    assert.equal(typeof directContext.capture, "function");
+    assert.equal(directContext.capture().user, "Synthetic prior request for classifier transport verification.");
+  });
+});
+
 function writeRecentProbeCache(path: string, results: unknown): void {
   writeFileSync(path, JSON.stringify(results));
   const recent = new Date(Date.now() - 60_000);
@@ -5024,8 +5068,8 @@ describe("dashboard menu", () => {
   });
 
 
-it("offers 27 rows", async () => {
-    assert.equal((await rowsFor()).length, 27);
+it("offers 28 rows", async () => {
+    assert.equal((await rowsFor()).length, 28);
   });
 
   it("keeps the top row actionable in every state combination", async () => {

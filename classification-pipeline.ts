@@ -67,9 +67,21 @@ function safeDirectObservation(value: DirectClassifierObservation | undefined): 
 }
 
 export type ClassificationResult =
-  | { readonly kind: "classified"; readonly tier: string; readonly source: ClassificationSource; readonly judgment?: ClassificationJudgment; readonly classificationOutcome?: ClassificationOutcome; readonly classifierAttempt?: ClassifierAttemptSummary }
-  | { readonly kind: "fallback"; readonly tier: string; readonly classificationOutcome?: ClassificationOutcome; readonly classifierAttempt?: ClassifierAttemptSummary }
-  | { readonly kind: "unclassified"; readonly classificationOutcome?: ClassificationOutcome; readonly classifierAttempt?: ClassifierAttemptSummary };
+  | { readonly kind: "classified"; readonly tier: string; readonly source: ClassificationSource; readonly judgment?: ClassificationJudgment; readonly classificationOutcome?: ClassificationOutcome; readonly classifierAttempt?: ClassifierAttemptSummary; readonly diagnosticTermination?: DiagnosticTermination }
+  | { readonly kind: "fallback"; readonly tier: string; readonly classificationOutcome?: ClassificationOutcome; readonly classifierAttempt?: ClassifierAttemptSummary; readonly diagnosticTermination?: DiagnosticTermination }
+  | { readonly kind: "unclassified"; readonly classificationOutcome?: ClassificationOutcome; readonly classifierAttempt?: ClassifierAttemptSummary; readonly diagnosticTermination?: DiagnosticTermination };
+
+/** Terminal diagnostic disposition. Present only for diagnostic-purpose calls. */
+export type DiagnosticTermination = {
+  readonly reason: "direct_stage_absent" | "context_denied" | "capture_missing" | "adapter_unqualified" | "authority_revoked" | "no_attempt_regex" | "no_attempt_zero_tiers";
+  readonly sends: 0;
+};
+
+/** One discriminator for routing, prompt diagnostics and strict context diagnostics. */
+export type ClassifyOptions<DirectContext = never> =
+  | { readonly purpose?: "routing"; readonly offline?: boolean; readonly directContext?: DirectContext; readonly cacheEligible?: boolean; readonly requestId?: string }
+  | { readonly purpose: "diagnostic-prompt"; readonly requestId: string; readonly cacheEligible: false; readonly directContext?: undefined; readonly offline?: boolean }
+  | { readonly purpose: "diagnostic-context"; readonly requestId: string; readonly directContext: DirectContext; readonly cacheEligible: false; readonly offline?: boolean };
 
 export type RouteDecisionExclusionCode = SkippedCandidate["reason"] | CandidateDiscoveryExclusion["reason"] | UnresolvedCandidatePattern["reason"] | "economic_reserve";
 export type RouteDecisionEvidenceSource = "reliability_state" | "economic_snapshot" | "registry_snapshot" | "config_snapshot" | "sign_in_check" | "request_failure";
@@ -384,7 +396,7 @@ export interface PipelineDeps<MClassifier extends { readonly id: string } = { re
 // ── Pipeline interface ─────────────────────────────────────────
 
 export interface ClassificationPipeline<DirectContext = never> {
-  readonly classify: (text: string, signal?: AbortSignal, options?: { readonly offline?: boolean; readonly directContext?: DirectContext; readonly cacheEligible?: boolean }) => Promise<ClassificationResult>;
+  readonly classify: (text: string, signal?: AbortSignal, options?: ClassifyOptions<DirectContext>) => Promise<ClassificationResult>;
   /** Cheap local check used to preserve explicit rule ownership before recovery routing. */
   readonly matchRule: (text: string) => string | undefined;
   /** Rules this pipeline classifies with, so other pre-dispatch steps cannot
@@ -440,7 +452,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
     return eligible === false ? undefined : cacheLookup(text);
   }
 
-  async function classify(text: string, signal?: AbortSignal, options?: { readonly offline?: boolean; readonly directContext?: DirectContext; readonly cacheEligible?: boolean }): Promise<ClassificationResult> {
+  async function classify(text: string, signal?: AbortSignal, options?: ClassifyOptions<DirectContext>): Promise<ClassificationResult> {
     const startedAt = performance.now();
     const deadlineAt = totalTimeoutValid && totalTimeoutMs !== undefined ? startedAt + totalTimeoutMs : undefined;
     let runController: AbortController | undefined;

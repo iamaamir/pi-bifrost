@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { BifrostConfig } from "../../config.ts";
 import type { CacheEntry } from "../../cache.ts";
-import type { ClassificationPipeline, ClassificationResult } from "../../classification-pipeline.ts";
+import type { ClassificationPipeline, ClassificationResult, ClassifyOptions } from "../../classification-pipeline.ts";
 import type { ClassifierBackend } from "../../classifier-backends.ts";
 import type { ClassifierMetricsStore } from "../../classifier-metrics.ts";
 import type { EffectiveBackend } from "../../classifier-detection.ts";
@@ -53,7 +53,7 @@ export interface BifrostState {
     ctx: ExtensionContext,
     text: string,
     signal?: AbortSignal,
-    options?: { readonly offline?: boolean },
+    options?: ClassifyOptions<import("../../typesafe-classifier.ts").TypeSafeContext>,
   ) => Promise<ClassificationResult>;
   pinned: boolean;
   cacheEntries: CacheEntry[];

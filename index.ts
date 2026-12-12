@@ -20,6 +20,7 @@ import {
   type ClassifierModelRef,
   type PipelineDeps,
   type ClassificationPipeline,
+  type ClassifyOptions,
   type DirectClassifierAttempt,
   type DirectClassifierObservation,
   type ClassificationResult,
@@ -1087,13 +1088,16 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     ctx: ExtensionContext,
     text: string,
     signal?: AbortSignal,
-    options?: { readonly offline?: boolean; readonly directContext?: TypeSafeContext; readonly cacheEligible?: boolean },
+    options?: ClassifyOptions<TypeSafeContext>,
   ): Promise<ClassificationResult> {
     const session = classifierSessionFor(ctx.sessionManager);
     const generation = session.generation;
     const sessionSignal = classifierSignalFor(ctx, signal);
     const contextSignal = options?.directContext?.signal;
-    const observeResult = options?.cacheEligible !== undefined ? conversationContext.resultObserver(ctx) : undefined;
+    // A diagnostic call must never replace the last real Auto observation.
+    const observeResult = options?.purpose === undefined || options.purpose === "routing"
+      ? (options?.cacheEligible !== undefined ? conversationContext.resultObserver(ctx) : undefined)
+      : undefined;
     const result = await getPipeline(ctx).classify(text, contextSignal ? AbortSignal.any([sessionSignal, contextSignal]) : sessionSignal, options);
     const current: ClassificationResult = classifierSessionIsCurrent(ctx.sessionManager, session, generation)
       ? result : { kind: "unclassified", classificationOutcome: "aborted" };
