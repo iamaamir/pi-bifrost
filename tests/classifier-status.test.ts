@@ -235,7 +235,7 @@ it("summarizes context without repeating machine states", () => {
   const text = summaryText(panel).join("\n");
   assert.match(text, /History\s+Eligible on Auto/);
   assert.match(text, /Previous exchange\s+Settled/);
-  assert.match(text, /Last decision\s+Historical: Send blocked; classifier aborted/);
+  assert.match(text, /Last decision\s+Historical: History captured; send blocked; classifier aborted/);
   assert.doesNotMatch(text, /Context setting|Context availability|previous_configuration/);
   for (const width of [120, 60]) {
     assert.ok(summaryPanel(theme, panel).render(width).every(line => visibleWidth(line) <= width));

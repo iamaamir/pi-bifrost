@@ -97,15 +97,17 @@ const historyReasons: Readonly<Record<string, string>> = {
 export function historySummary(current: Evidence | undefined): string {
   const availability = current?.facts?.availability;
   if (availability === "off") return "Off (prompt only)";
-  if (availability === "eligible") return "Eligible on Auto (up to one settled exchange)";
+  if (availability === "eligible") return current?.reason === "native_api_last_observed"
+    ? "Eligible on Auto (last observed adapter)" : "Eligible on Auto (up to one settled exchange)";
   const reason = historyReasons[current?.reason ?? "session_not_observed"] ?? "check classifier settings";
   if (availability === "inactive") return "Configured on; inactive: " + reason;
   return (current?.facts?.configured === true ? "Configured on; unknown: " : "Unknown: ") + reason;
 }
 
 function historyUse(facts: NonNullable<Evidence["facts"]>): string {
-  if (facts.delegatedHistory === "included") return "History delegated";
-  if (facts.guard === "blocked") return "Send blocked";
+  if (facts.delegatedHistory === "included") return facts.guard === "blocked"
+    ? "History delegated; later send blocked" : "History delegated";
+  if (facts.guard === "blocked") return facts.history === "captured" ? "History captured; send blocked" : "Send blocked";
   if (facts.delegatedHistory === "prompt-only") return "Prompt only delegated";
   if (facts.history === "captured") return "History captured; send unobserved";
   if (facts.history === "omitted") return "History omitted; send unobserved";
