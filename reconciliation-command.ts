@@ -4,6 +4,7 @@ import {
   type ReconciliationChange,
   type ReconciliationInput,
   type ReconciliationOwnershipSnapshot,
+  type ReconciliationOwnershipSource,
   type ReconciliationProposal,
   type ReconciliationWarningCode,
 } from "./reconciliation.ts";
@@ -167,6 +168,14 @@ function validProvider(value: unknown): value is string {
     && value.trim() === value && VALID_TEXT.test(value) && !value.includes("/");
 }
 
+function supportedFlag(value: string | undefined): value is string {
+  return value !== undefined && SUPPORTED_FLAGS.has(value);
+}
+
+function stringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
+}
+
 function failUsage(): ParsedReconciliationCommand {
   return Object.freeze({ ok: false, reason: "usage" });
 }
@@ -186,8 +195,8 @@ export function parseReconciliationCommandArgs(args: string): ParsedReconciliati
   const seen = new Set<string>();
 
   for (let index = 0; index < tokens.length; index++) {
-    const token = tokens[index]!;
-    if (!SUPPORTED_FLAGS.has(token)) {
+    const token = tokens[index];
+    if (!supportedFlag(token)) {
       return failUsage();
     }
     if (seen.has(token)) return failUsage();
@@ -197,7 +206,7 @@ export function parseReconciliationCommandArgs(args: string): ParsedReconciliati
     if (token === "--refresh") { refresh = true; continue; }
     if (token === "--json") { json = true; continue; }
     const value = tokens[++index];
-    if (!value || value.startsWith("--")) return failUsage();
+    if (value === undefined || value.startsWith("--")) return failUsage();
     if (token === "--source") {
       if (value !== "project" && value !== "workspace" && value !== "user") return failUsage();
       source = value;
@@ -231,7 +240,7 @@ export function buildInitOwnershipReceipt(
   for (const [tier, rawModels] of Object.entries(previouslyConfiguredModels)) {
     if (!validTier(tier)) return undefined;
     const values = typeof rawModels === "string" ? [rawModels] : rawModels;
-    if (!Array.isArray(values) || values.length > 5_000 || values.some((entry) => typeof entry !== "string" || entry.length > 512)) return undefined;
+    if (!stringArray(values) || values.length > 5_000 || values.some((entry) => entry.length > 512)) return undefined;
     prior.set(tier, new Set(values));
   }
   const sources: Record<string, ReconciliationOwnershipSnapshot["sources"][string]> = {};
@@ -245,8 +254,8 @@ export function buildInitOwnershipReceipt(
       const provider = modelKey.slice(0, separator);
       const id = modelKey.slice(separator + 1);
       if (separator <= 0 || separator === modelKey.length - 1 || provider.includes("/") || modelKey.includes("*")
-        || modelKey.trim() !== modelKey || byProvider.get(provider)?.includes(modelKey)) return undefined;
-      if (prior.get(tier)?.has(modelKey)) continue;
+        || modelKey.trim() !== modelKey || byProvider.get(provider)?.includes(modelKey) === true) return undefined;
+      if (prior.get(tier)?.has(modelKey) === true) continue;
       byProvider.set(provider, [...(byProvider.get(provider) ?? []), modelKey]);
       if (!id) return undefined;
     }
@@ -277,8 +286,8 @@ function blocked(
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }
 
@@ -310,6 +319,11 @@ function inventoryStatus(snapshot: ReconciliationRegistrySnapshot, provider: str
   return "complete";
 }
 
+function inventoryModelsForTier(models: InitMembershipInventory["modelsByTier"], tier: string): Record<string, readonly string[]> {
+  const entries = models[tier];
+  return Object.hasOwn(models, tier) && entries !== undefined ? { [tier]: entries } : {};
+}
+
 function modelKeysForProvider(snapshot: ReconciliationRegistrySnapshot, provider: string): string[] {
   return [...new Set(snapshot.models
     .filter((model) => !model.virtual && model.provider === provider && typeof model.id === "string" && model.id.length > 0)
@@ -328,10 +342,10 @@ export function buildInitMembershipPlan(
   let sourceConfig: Record<string, unknown>;
   try { sourceConfig = assertPlainJsonObject(source.configBytes); }
   catch { return { status: "blocked", reason: "source_invalid", changes: [], warnings: [] }; }
-  if (!sourceConfig || source.ownershipBytes && source.ownershipBytes.byteLength > MAX_OWNERSHIP_BYTES) {
+  if (source.ownershipBytes && source.ownershipBytes.byteLength > MAX_OWNERSHIP_BYTES) {
     return { status: "blocked", reason: "source_invalid", changes: [], warnings: [] };
   }
-  const rawModels = sourceConfig.models;
+  const rawModels = sourceConfig["models"];
   if (rawModels !== undefined && !isPlainRecord(rawModels)) return { status: "blocked", reason: "source_invalid", changes: [], warnings: [] };
   const models: Record<string, unknown> = isPlainRecord(rawModels) ? { ...rawModels } : {};
   if (inheritedModels) {
@@ -367,7 +381,7 @@ export function buildInitMembershipPlan(
       if (!ownershipMatchesProviderTier(ownership, sourceId, inventory.provider, tier)) {
         return { status: "blocked", reason: "source_invalid", changes: [], warnings: [] };
       }
-      const modelsByTier = Object.hasOwn(inventory.modelsByTier, tier) ? { [tier]: inventory.modelsByTier[tier]! } : {};
+      const modelsByTier = inventoryModelsForTier(inventory.modelsByTier, tier);
       const revision = sha256(Buffer.from(JSON.stringify([inventory.provider, modelsByTier]), "utf8"));
       const proposal = proposeReconciliation({
         configDigest,
@@ -400,7 +414,7 @@ export function buildInitMembershipPlan(
     const candidate = applyModelChanges({ ...candidateConfig, models }, tier, changes.filter((change) => change.tier === tier));
     if (!candidate) return { status: "blocked", reason: "source_invalid", changes: [], warnings: [] };
     candidateConfig = candidate;
-    Object.assign(models, candidate.models);
+    Object.assign(models, candidate["models"]);
   }
   const nextConfigBytes = changes.length ? serialize(candidateConfig) : Buffer.from(source.configBytes);
   if (changes.length && !validateMergedConfig(source.source, nextConfigBytes)) {
@@ -443,11 +457,23 @@ export function buildInitMembershipPlan(
   };
 }
 
+function membershipMap(value: unknown): value is Record<string, readonly string[]> {
+  return isPlainRecord(value) && Object.values(value).every(stringArray);
+}
+
+function ownershipSource(value: unknown): value is ReconciliationOwnershipSource {
+  return isPlainRecord(value) && membershipMap(value["generated"]) && membershipMap(value["tombstones"]);
+}
+
+function isOwnershipSnapshot(value: unknown): value is ReconciliationOwnershipSnapshot {
+  return isPlainRecord(value) && value["version"] === 1
+    && isPlainRecord(value["sources"]) && Object.values(value["sources"]).every(ownershipSource);
+}
+
 function ownershipFromBytes(bytes: Uint8Array | null): ReconciliationOwnershipSnapshot | undefined | null {
   if (bytes === null) return undefined;
   const parsed = parseJsonObject(bytes, MAX_OWNERSHIP_BYTES);
-  if (!parsed) return null;
-  return parsed as unknown as ReconciliationOwnershipSnapshot;
+  return isOwnershipSnapshot(parsed) ? parsed : null;
 }
 
 function ownershipMatchesProviderTier(
@@ -487,12 +513,12 @@ function applyModelChanges(
   changes: readonly ReconciliationChange[],
 ): Record<string, unknown> | undefined {
   const candidate = parseJsonObject(serialize(sourceConfig), MAX_CONFIG_BYTES);
-  if (!candidate || !isPlainRecord(candidate.models) || !Object.hasOwn(candidate.models, tier)) return undefined;
-  const models = { ...candidate.models };
+  if (!candidate || !isPlainRecord(candidate["models"]) || !Object.hasOwn(candidate["models"], tier)) return undefined;
+  const models = { ...candidate["models"] };
   const rawPool = models[tier];
-  const pool = typeof rawPool === "string" ? [rawPool] : Array.isArray(rawPool) ? [...rawPool] : undefined;
-  if (!pool || pool.some((item) => typeof item !== "string")) return undefined;
-  const next = [...pool] as string[];
+  const pool = typeof rawPool === "string" ? [rawPool] : rawPool;
+  if (!stringArray(pool)) return undefined;
+  const next = [...pool];
   for (const change of changes) {
     if (change.tier !== tier) return undefined;
     if (change.kind === "remove") {
@@ -511,11 +537,10 @@ function applyOwnershipChanges(
   changes: ReconciliationProposal["ownershipChanges"],
 ): ReconciliationOwnershipSnapshot | undefined {
   if (changes.length === 0) return snapshot;
-  const sources: Record<string, unknown> = { ...snapshot?.sources };
-  const rawSource = sources[sourceId];
-  const source = isPlainRecord(rawSource) ? { ...rawSource } : { generated: {}, tombstones: {} };
-  const generated = isPlainRecord(source.generated) ? { ...source.generated } : {};
-  const tombstones = isPlainRecord(source.tombstones) ? { ...source.tombstones } : {};
+  const sources: Record<string, ReconciliationOwnershipSource> = { ...snapshot?.sources };
+  const source = sources[sourceId];
+  const generated: Record<string, readonly string[]> = { ...source?.generated };
+  const tombstones: Record<string, readonly string[]> = { ...source?.tombstones };
   const membership = (target: Record<string, unknown>, tier: string): string[] => {
     const current = target[tier];
     return Array.isArray(current) ? current.filter((entry): entry is string => typeof entry === "string") : [];
@@ -533,10 +558,8 @@ function applyOwnershipChanges(
       setOwn(tombstones, change.tier, tombstoneTier.sort());
     }
   }
-  setOwn(source, "generated", generated);
-  setOwn(source, "tombstones", tombstones);
-  setOwn(sources, sourceId, source);
-  return { version: 1, sources: sources as ReconciliationOwnershipSnapshot["sources"] };
+  setOwn(sources, sourceId, { generated, tombstones });
+  return { version: 1, sources };
 }
 
 function stableProposalDigest(input: {
@@ -576,10 +599,10 @@ function buildPlan(
   } catch {
     return blocked(request, "source_invalid");
   }
-  if (!isPlainRecord(sourceConfig.models) || !Object.hasOwn(sourceConfig.models, request.tier)) {
+  if (!isPlainRecord(sourceConfig["models"]) || !Object.hasOwn(sourceConfig["models"], request.tier)) {
     return blocked(request, "tier_not_explicit");
   }
-  const pool = sourceConfig.models[request.tier];
+  const pool = sourceConfig["models"][request.tier];
   if (!(typeof pool === "string" || Array.isArray(pool) && pool.every((value) => typeof value === "string"))) {
     return blocked(request, "source_invalid");
   }
@@ -599,7 +622,7 @@ function buildPlan(
     configDigest,
     ownershipRevision: ownershipDigest,
     ...(ownership ? { ownership } : {}),
-    configuredModels: { [request.tier]: pool as string | readonly string[] },
+    configuredModels: { [request.tier]: pool },
     inventory: {
       sourceId,
       revision: inventoryRevision,
@@ -638,7 +661,7 @@ function buildPlan(
     action: request.action,
     source: request.source,
     status: proposal.status === "ready" ? "ready" : "advisory",
-    ...(proposal.status !== "ready" ? { reason: status === "complete" ? undefined : inventoryReason(status, registry) } : {}),
+    ...inventoryReasonFact(proposal.status, status, registry),
     provider: request.provider,
     tier: request.tier,
     inventoryStatus: status,
@@ -671,6 +694,12 @@ function buildPlan(
     const reason = storeErrorReason(error);
     return Object.freeze({ ...report, action: "apply", status: reason === "store_conflict" ? "conflict" : "blocked", reason });
   }
+}
+
+function inventoryReasonFact(proposalStatus: ReconciliationProposal["status"], status: ReconciliationCommandReport["inventoryStatus"], registry: ReconciliationRegistrySnapshot): Pick<ReconciliationCommandReport, "reason"> {
+  if (proposalStatus === "ready" || status === "complete") return {};
+  const reason = inventoryReason(status, registry);
+  return reason === undefined ? {} : { reason };
 }
 
 function inventoryReason(
