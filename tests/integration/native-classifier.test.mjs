@@ -451,6 +451,16 @@ it("qualifies alternate native activation rejections and physical cache persiste
 });
 
 it("qualifies the native System One contextual request through the host registry", async () => {
+  await qualifyNativeHost("typesafe-system-one");
+});
+
+it("qualifies the additional native contextual APIs through the host registry", async () => {
+  for (const api of ["cloudflare-workers-ai-system-one", "openai-decisions", "pi-decision"]) {
+    await qualifyNativeHost(api);
+  }
+});
+
+async function qualifyNativeHost(api) {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-native-system-one-"));
   const violations = join(scratch, "violations.log");
   const received = [];
@@ -459,19 +469,20 @@ it("qualifies the native System One contextual request through the host registry
     let body = "";
     for await (const chunk of request) body += chunk;
     const payload = JSON.parse(body);
-    received.push({ path: request.url, authorization: request.headers.authorization, body: payload });
-    if (payload.state.prompt === "repair native fallback") {
+    const state = nativeWireState(payload);
+    received.push({ path: request.url, authorization: request.headers.authorization, body: payload, state });
+    if (state.prompt === "repair native fallback") {
       response.writeHead(402, { "Content-Type": "application/json" }).end(JSON.stringify({ error: { message: "Payment required" } }));
       return;
     }
-    const choice = payload.state.previous_exchange?.assistant === "original response" ? "quick" : "general";
+    const choice = state.previous_exchange?.assistant === "original response" ? "quick" : "general";
     response.setHeader("Content-Type", "application/json");
-    if (payload.state.prompt === "revoke native response by model selection") {
+    if (state.prompt === "revoke native response by model selection") {
       response.on("close", () => { heldResponseClosed = !response.writableFinished; });
       response.flushHeaders();
       return;
     }
-    response.end(JSON.stringify(systemOneAnswer(choice)));
+    response.end(JSON.stringify(nativeWireAnswer(request.url, state.prompt, choice)));
   });
   let cleanupSafe = true;
   try {
@@ -488,7 +499,7 @@ it("qualifies the native System One contextual request through the host registry
         BIFROST_TEST_ALLOWED_ORIGIN: origin, BIFROST_TEST_NETWORK_VIOLATIONS: violations,
         BIFROST_NATIVE_CLASSIFIER_SCRATCH: scratch, BIFROST_CONTEXT_ENABLED: "1",
         BIFROST_NATIVE_SYSTEM_ONE: "1", BIFROST_CONTEXT_BRANCH: "1",
-        BIFROST_NATIVE_RECEIVER_ORIGIN: origin,
+        BIFROST_NATIVE_TRANSPORT_API: api, BIFROST_NATIVE_RECEIVER_ORIGIN: origin,
         NODE_OPTIONS: `--require=${guard}`,
       },
     });
@@ -497,20 +508,20 @@ it("qualifies the native System One contextual request through the host registry
     assert.match(result.stdout, /D03 branch receipt/);
     assert.equal(readFileSync(violations, "utf8"), "");
     assert.equal(received.length, 16, "receiver must observe prior lifecycle sends, held response and authorized recovery");
-    assert.ok(received.every(entry => !["revoke native auth by reload", "cancel native auth before branch"].includes(entry.body.state.prompt)), "revoked prompts must never reach the HTTP receiver");
+    assert.ok(received.every(entry => !["revoke native auth by reload", "cancel native auth before branch"].includes(entry.state.prompt)), "revoked prompts must never reach the HTTP receiver");
     for (const entry of received) {
-      assert.equal(entry.path, "/native/v1/systemone", "request-time Pi auth must select the endpoint");
+      assert.equal(entry.path, "/native/v1/" + nativeEndpoint(api), "request-time Pi auth must select the endpoint");
       assert.equal(entry.authorization, "Bearer fixture-only");
       assert.equal(entry.body.model, "fixture-jev");
     }
-    assert.deepEqual(received[1].body.state, {
+    assert.deepEqual(received[1].state, {
       prompt: "continue native request",
       previous_exchange: { user: "prior native user canary", assistant: "first assistant canary" },
     });
-    assert.deepEqual(received[2].body.state, { prompt: "restore original leaf" });
-    assert.equal(received[6].body.state.prompt, received[1].body.state.prompt);
-    assert.notDeepEqual(received[6].body.state.previous_exchange, received[1].body.state.previous_exchange);
-    assert.deepEqual(received[8].body.state, { prompt: "physical cache persistence witness" });
+    assert.deepEqual(received[2].state, { prompt: "restore original leaf" });
+    assert.equal(received[6].state.prompt, received[1].state.prompt);
+    assert.notDeepEqual(received[6].state.previous_exchange, received[1].state.previous_exchange);
+    assert.deepEqual(received[8].state, { prompt: "physical cache persistence witness" });
     const host = transportReceiptWithPrefix(result.stdout, "D04 host receipt ");
     const agent = transportReceiptWithPrefix(result.stdout, "D04 agent diagnostic receipt ");
     assert.equal(agent.sends, 2);
@@ -524,14 +535,18 @@ it("qualifies the native System One contextual request through the host registry
     const modelSelection = transportReceiptWithPrefix(result.stdout, "D04 model selection receipt ");
     assert.deepEqual(modelSelection, { aborted: true, dispatches: 1, sends: 2 });
     assert.equal(heldResponseClosed, true, "model selection must close the held HTTP response before recovery");
-    retainTransportReceipts([{ host, agent, unsupported, opaque, lifecycle, modelSelection, sends: received.length, paths: received.map(entry => entry.path) }], "d04-native-host");
+    retainTransportReceipts([{ api, host, agent, unsupported, opaque, lifecycle, modelSelection, sends: received.length, paths: received.map(entry => entry.path) }], api === "typesafe-system-one" ? "d04-native-host" : "d05-native-host-" + api);
     console.log(result.stdout);
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
     if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
   }
-});
+}
+
+function nativeEndpoint(api) {
+  return { "typesafe-system-one": "systemone", "cloudflare-workers-ai-system-one": "run", "openai-decisions": "decisions", "pi-decision": "decision" }[api];
+}
 
 function systemOneAnswer(choice = "general") {
   return { answers: { tier: {
@@ -561,32 +576,50 @@ function transportReceiver(wirePath) {
       response.end(JSON.stringify(systemOneAnswer()));
       return;
     }
-    if (prompt === "decisions-504" || prompt === "missing-504" || (prompt === "503-504" && count > 1)) {
-      response.writeHead(504, { "Content-Type": "text/html" }).end("<html>Gateway timeout</html>");
-      return;
-    }
-    if (prompt === "no-response" && count === 1) {
-      request.socket.destroy();
-      return;
-    }
-    if (prompt === "cloudflare-rejected") {
-      response.end(JSON.stringify({ success: false, errors: [{ message: "Rejected" }] }));
-      return;
-    }
-    if (prompt === "redirect") {
-      response.writeHead(307, { Location: "/sink" }).end();
-      return;
-    }
-    if (["exhausted", "retry-revoked"].includes(prompt) || (["retry-success", "503-504"].includes(prompt) && count === 1)) {
-      response.writeHead(503).end(JSON.stringify({ error: { message: "Service unavailable" } }));
-      return;
-    }
-    if (prompt === "deadline") {
-      setTimeout(() => response.end(JSON.stringify(systemOneAnswer())), 1_500);
-      return;
-    }
+    if (respondTransportFault(request, response, prompt, count)) return;
     response.end(JSON.stringify(nativeWireAnswer(request.url, prompt)));
   });
+}
+
+function fixtureFailureStatus(prompt, count) {
+  if (["decisions-504", "missing-504", "off-504"].includes(prompt)) return 504;
+  if (prompt === "503-504") return count === 1 ? 503 : 504;
+  if (["exhausted", "retry-revoked"].includes(prompt)) return 503;
+  if (prompt === "retry-success" && count === 1) return 503;
+  return undefined;
+}
+
+function respondTransportFault(request, response, prompt, count) {
+  const status = fixtureFailureStatus(prompt, count);
+  if (status === 504) {
+    response.writeHead(504, { "Content-Type": "text/html" }).end("<html>Gateway timeout</html>");
+    return true;
+  }
+  if (status === 503) {
+    response.writeHead(503).end(JSON.stringify({ error: { message: "Service unavailable" } }));
+    return true;
+  }
+  if (prompt === "no-response" && count === 1) {
+    request.socket.destroy();
+    return true;
+  }
+  if (prompt === "cloudflare-rejected") {
+    response.end(JSON.stringify({ success: false, errors: [{ message: "Rejected" }] }));
+    return true;
+  }
+  if (prompt === "cloudflare-incomplete") {
+    response.end(JSON.stringify({ success: true, result: { state: "Failed" } }));
+    return true;
+  }
+  if (prompt === "redirect") {
+    response.writeHead(307, { Location: "/sink" }).end();
+    return true;
+  }
+  if (prompt === "deadline") {
+    setTimeout(() => response.end(JSON.stringify(nativeWireAnswer(request.url, prompt))), 1_500);
+    return true;
+  }
+  return false;
 }
 
 function nativeWireState(body) {
@@ -598,6 +631,7 @@ function nativeWireAnswer(path, prompt, choice = "general") {
   const answer = systemOneAnswer(choice);
   if (prompt === "invalid-confidence") answer.answers.tier.confidence = 1.2;
   if (prompt === "low-confidence") answer.answers.tier.confidence = 0.2;
+  if (prompt === "invalid-probabilities") answer.answers.tier.probabilities.quick = 0.05;
   if (path.endsWith("/decisions")) {
     const tier = answer.answers.tier;
     return { answers: [{ ...tier, name: "tier", probabilities: Object.entries(tier.probabilities).map(([value, probability]) => ({ value, probability })) }] };
@@ -656,17 +690,7 @@ it("qualifies native System One retries, revocation and redirect faults at the H
     const scenarios = ["off", "missing", "retry-success", "exhausted", "redirect", "auth-revoked", "retry-revoked", "late-revoked", "admission-revoked", "deadline", "capability-fault", "authority-fault", "initial-authority-fault"];
     for (const scenario of scenarios) await green(root, scenario);
 
-    for (const api of ["cloudflare-workers-ai-system-one", "openai-decisions", "pi-decision"]) {
-      for (const scenario of ["off", "missing", "retry-success", "redirect", "auth-revoked", "retry-revoked", "late-revoked", "low-confidence"]) {
-        await green(root, scenario + ":" + api);
-      }
-    }
-    for (const scenario of ["decisions-504", "missing-504", "503-504", "no-response", "invalid-confidence"]) {
-      await green(root, scenario + ":openai-decisions");
-    }
-    for (const scenario of ["cloudflare-wrapped", "cloudflare-rejected", "invalid-confidence"]) {
-      await green(root, scenario + ":cloudflare-workers-ai-system-one");
-    }
+    await qualifyAdditionalTransports(green);
     await proveNativeTransportFaults(scratch, runCase, green, receipts);
     retainTransportReceipts(receipts);
   } finally {
@@ -675,6 +699,20 @@ it("qualifies native System One retries, revocation and redirect faults at the H
     if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+async function qualifyAdditionalTransports(green) {
+  for (const api of ["cloudflare-workers-ai-system-one", "openai-decisions", "pi-decision"]) {
+    for (const scenario of ["off", "missing", "retry-success", "redirect", "auth-revoked", "retry-revoked", "late-revoked", "low-confidence", "invalid-probabilities", "paired-off", "paired-on"]) {
+      await green(root, scenario + ":" + api);
+    }
+  }
+  for (const scenario of ["decisions-504", "missing-504", "503-504", "off-504", "no-response", "invalid-confidence"]) {
+    await green(root, scenario + ":openai-decisions");
+  }
+  for (const scenario of ["cloudflare-wrapped", "cloudflare-rejected", "cloudflare-incomplete", "invalid-confidence"]) {
+    await green(root, scenario + ":cloudflare-workers-ai-system-one");
+  }
+}
 
 async function proveNativeTransportFaults(scratch, runCase, green, receipts) {
   const source = join(scratch, "fault-source");

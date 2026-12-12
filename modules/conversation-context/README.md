@@ -38,7 +38,7 @@ flowchart TD
     B -->|Yes| H["Check which model can answer"]
     B -->|No| C{"Can Bifrost use conversation history?"}
     C -->|Yes| D{"Is the previous exchange available and within the limits?"}
-    D -->|Yes| E["TypeSafe reads the prompt and previous exchange"]
+    D -->|Yes| E["The classifier reads the prompt and previous exchange"]
     D -->|No| F["Classify the current prompt only"]
     C -->|No| G{"Can Bifrost reuse a saved classification?"}
     G -->|Yes| H
@@ -57,8 +57,8 @@ flowchart TD
 ```
 
 Conversation history is off by default. When enabled, the direct TypeSafe
-backend and Pi's native TypeSafe System One API can receive one previous
-completed exchange on Auto user turns. Other classifier APIs receive only
+backend and Pi's supported built-in classifier APIs can receive one previous
+completed exchange on Auto user turns. See [supported APIs](../../docs/guide/classifiers.md#conversation-context-opt-in). Other classifier APIs receive only
 the current prompt. Pi selects the native model and endpoint.
 
 Sensitive text can remain after filtering. Bifrost does not save or reuse
