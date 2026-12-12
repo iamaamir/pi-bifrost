@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { it } from "node:test";
+import { createProvider } from "@earendil-works/pi-ai";
+import { classify as classifySystemOne } from "@earendil-works/pi-ai/api/typesafe-system-one";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { createPiNativeClassifier } from "../../classifier-pi-native.ts";
+import { assertCredentialsAbsent } from "./faux-harness.mjs";
+
+const scratch = process.env.BIFROST_NATIVE_CLASSIFIER_SCRATCH;
+const origin = process.env.BIFROST_NATIVE_RECEIVER_ORIGIN;
+const wirePath = process.env.BIFROST_NATIVE_WIRE;
+const scenario = process.env.BIFROST_NATIVE_TRANSPORT_CASE;
+const providerId = "fixture-system";
+const modelId = "fixture-jev";
+const key = "classifier/pi-native/" + providerId + "/" + modelId;
+assert.ok(scratch && origin && wirePath && scenario);
+assertCredentialsAbsent("system-one-transport");
+process.env.PI_OFFLINE = "1";
+
+const expected = {
+  off: { calls: 1, sends: 1, outcome: "success", claim: "success", errors: 0 },
+  missing: { calls: 1, sends: 1, outcome: "success", claim: "success", errors: 0 },
+  "retry-success": { calls: 2, sends: 2, outcome: "success", claim: "success", errors: 1 },
+  exhausted: { calls: 2, sends: 2, outcome: "network", claim: "failure", errors: 2 },
+  redirect: { calls: 1, sends: 1, claim: "failure", errors: 1 },
+  "auth-revoked": { calls: 1, sends: 0, outcome: "aborted", claim: "abandoned", errors: 0 },
+  "retry-revoked": { calls: 1, sends: 1, outcome: "aborted", claim: "abandoned", errors: 1 },
+  "late-revoked": { calls: 1, sends: 1, outcome: "aborted", claim: "abandoned", errors: 0 },
+  "admission-revoked": { calls: 0, sends: 0, outcome: "aborted", errors: 0 },
+  deadline: { calls: 1, sends: 1, outcome: "timeout", claim: "failure", errors: 0 },
+  recovery: { calls: 1, sends: 1, outcome: "success", claim: "success", errors: 0 },
+}[scenario];
+assert.ok(expected);
+
+async function createRuntime(authority) {
+  mkdirSync(scratch, { recursive: true });
+  const runtime = await ModelRuntime.create({ authPath: join(scratch, "auth.json"), modelsPath: null, refreshOnCreate: false });
+  const provider = createProvider({
+    id: providerId,
+    auth: { apiKey: {
+      name: "fixture",
+      resolve: async () => {
+        if (authority.armed && scenario === "auth-revoked") authority.current = false;
+        return { auth: { apiKey: "fixture-only", baseUrl: origin + "/native/v1" } };
+      },
+    } },
+    models: [{
+      type: "classifier", provider: providerId, id: modelId, name: modelId,
+      api: "typesafe-system-one", baseUrl: origin + "/wrong", input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32_768,
+    }],
+    classifiers: { "typesafe-system-one": { classify: classifySystemOne } },
+  });
+  runtime.registerNativeProvider(provider);
+  await runtime.setRuntimeApiKey(providerId, "fixture-only");
+  await runtime.refresh({ allowNetwork: false });
+  return runtime;
+}
+
+function receiverRecords() {
+  const raw = readFileSync(wirePath, "utf8").trim();
+  return raw ? raw.split("\n").map(line => JSON.parse(line)) : [];
+}
+
+function claimRecorder(events) {
+  return {
+    tryClaimTrial: value => {
+      assert.equal(value, key);
+      events.push("claim");
+      return { allowed: true, claimed: true };
+    },
+    recordSuccess: value => { assert.equal(value, key); events.push("success"); },
+    recordFailure: value => { assert.equal(value, key); events.push("failure"); },
+    abandonTrial: value => { assert.equal(value, key); events.push("abandoned"); },
+  };
+}
+
+function observeRegistry(runtime, authority) {
+  const calls = [];
+  const pending = [];
+  return {
+    calls, pending,
+    registry: {
+      getModelOfType: runtime.getModelOfType.bind(runtime),
+      getAvailableOfType: runtime.getAvailableOfType.bind(runtime),
+      classify(model, context, options) {
+        calls.push({ context, options });
+        authority.armed = true;
+        const result = runtime.classify(model, context, options).then(value => {
+          if (scenario === "late-revoked") authority.current = false;
+          return value;
+        });
+        pending.push(result);
+        return result;
+      },
+    },
+  };
+}
+
+function assertReceipt(observed, records) {
+  assert.equal(observed.calls.length, expected.calls, "actual registry call count");
+  assert.equal(records.length, expected.sends, "actual HTTP send count");
+  for (const record of records) {
+    assert.equal(record.path, "/native/v1/systemone", "Pi auth override must own the actual endpoint");
+    assert.equal(record.authorized, true);
+    assert.equal(record.body.model, modelId);
+    const expectedState = scenario === "off" || scenario === "missing"
+      ? { prompt: scenario }
+      : { prompt: scenario, previous_exchange: { user: "plan", assistant: "approved" } };
+    assert.deepEqual(record.body.state, expectedState);
+  }
+  for (const { options } of observed.calls) {
+    assert.equal(options.maxRetries, scenario === "off" ? undefined : 0);
+    assert.equal(typeof options.fetch, scenario === "off" ? "undefined" : "function");
+    if (scenario === "auth-revoked" || scenario === "deadline") assert.equal(options.signal.aborted, true);
+  }
+}
+
+it("proves actual native System One transport: " + scenario, async () => {
+  const authority = { current: true, armed: false };
+  const runtime = await createRuntime(authority);
+  const observed = observeRegistry(runtime, authority);
+  const claims = [];
+  const outcomes = [];
+  let errors = 0;
+  try {
+    const classify = createPiNativeClassifier({
+      registry: observed.registry,
+      model: providerId + "/" + modelId,
+      maxAttempts: scenario === "redirect" ? 1 : 2,
+      timeoutMs: scenario === "deadline" ? 1_000 : 5_000,
+      reliability: claimRecorder(claims),
+      observe: value => outcomes.push(value),
+      onProviderSelected: async () => {
+        if (scenario === "admission-revoked") authority.current = false;
+        return true;
+      },
+      onProviderError: () => { errors++; },
+      sleepImpl: async () => {
+        if (scenario === "retry-revoked") authority.current = false;
+      },
+    });
+    const context = scenario === "off" ? undefined : {
+      isCurrent: () => authority.current,
+      capture: () => scenario === "missing" ? undefined : { user: "plan", assistant: "approved" },
+    };
+    const started = performance.now();
+    const judgment = await classify({ prompt: scenario, tiers: ["quick", "general"],
+      criteria: { quick: "Small task", general: "Ordinary task" } }, undefined, undefined, context);
+    const elapsedMs = performance.now() - started;
+    await Promise.all(observed.pending);
+    const records = receiverRecords();
+    assertReceipt(observed, records);
+    assert.equal(judgment?.tier, expected.outcome === "success" ? "general" : undefined);
+    assert.equal(errors, expected.errors, "stale result must not record provider failure");
+    assert.deepEqual(claims, expected.claim ? ["claim", expected.claim] : [], "exact trial disposition");
+    assert.equal(outcomes.length, 1);
+    if (expected.outcome) assert.equal(outcomes[0].outcome, expected.outcome);
+    console.log("D04_TRANSPORT " + JSON.stringify({
+      scenario, registryCalls: observed.calls.length, httpSends: records.length,
+      outcome: outcomes[0].outcome, errors, claims, elapsedMs,
+    }));
+  } finally {
+    runtime.unregisterProvider(providerId);
+  }
+});

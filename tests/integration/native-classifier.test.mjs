@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { it } from "node:test";
 import { createOwnedRunner } from "../fixtures/owned-process.mjs";
+import { assertOutboundFence, fixtureChildEnv } from "../fixtures/faux-harness.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const child = join(root, "tests", "fixtures", "native-classifier-child.mjs");
@@ -455,12 +456,11 @@ it("qualifies the native System One contextual request through the host registry
   const server = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
-    received.push({ path: request.url, authorization: request.headers.authorization, body: JSON.parse(body) });
+    const payload = JSON.parse(body);
+    received.push({ path: request.url, authorization: request.headers.authorization, body: payload });
+    const choice = payload.state.previous_exchange?.assistant === "original response" ? "quick" : "general";
     response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify({ answers: { tier: {
-      type: "choice", choice: "general", confidence: 0.85,
-      probabilities: { quick: 0.15, general: 0.85 },
-    } } }));
+    response.end(JSON.stringify(systemOneAnswer(choice)));
   });
   let cleanupSafe = true;
   try {
@@ -485,7 +485,7 @@ it("qualifies the native System One contextual request through the host registry
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /D03 branch receipt/);
     assert.equal(readFileSync(violations, "utf8"), "");
-    assert.equal(received.length, 6, "native receiver must observe six actual HTTP sends");
+    assert.equal(received.length, 7, "native receiver must observe seven actual HTTP sends");
     for (const entry of received) {
       assert.equal(entry.path, "/native/v1/systemone", "request-time Pi auth must select the endpoint");
       assert.equal(entry.authorization, "Bearer fixture-only");
@@ -496,8 +496,137 @@ it("qualifies the native System One contextual request through the host registry
       previous_exchange: { user: "prior native user canary", assistant: "first assistant canary" },
     });
     assert.deepEqual(received[2].body.state, { prompt: "restore original leaf" });
+    assert.equal(received[6].body.state.prompt, received[1].body.state.prompt);
+    assert.notDeepEqual(received[6].body.state.previous_exchange, received[1].body.state.previous_exchange);
     console.log("D04 receiver receipt " + JSON.stringify({ sends: received.length, paths: received.map(entry => entry.path) }));
     console.log(result.stdout);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+function systemOneAnswer(choice = "general") {
+  return { answers: { tier: {
+    type: "choice", choice, confidence: 0.85,
+    probabilities: { quick: choice === "quick" ? 0.85 : 0.15, general: choice === "general" ? 0.85 : 0.15 },
+  } } };
+}
+
+function transportReceiver(wirePath) {
+  const counts = new Map();
+  return createServer(async (request, response) => {
+    if (request.url === "/probe") {
+      response.end("loopback fixture");
+      return;
+    }
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    const body = JSON.parse(raw);
+    const prompt = body.state.prompt;
+    const count = (counts.get(prompt) ?? 0) + 1;
+    counts.set(prompt, count);
+    appendFileSync(wirePath, JSON.stringify({ path: request.url, body, authorized: request.headers.authorization === "Bearer fixture-only" }) + "\n");
+    response.setHeader("Content-Type", "application/json");
+    if (request.url === "/sink") {
+      response.end(JSON.stringify(systemOneAnswer()));
+      return;
+    }
+    if (prompt === "redirect") {
+      response.writeHead(307, { Location: "/sink" }).end();
+      return;
+    }
+    if (prompt === "exhausted" || prompt === "retry-revoked" || (prompt === "retry-success" && count === 1)) {
+      response.writeHead(503).end(JSON.stringify({ error: { message: "Service unavailable" } }));
+      return;
+    }
+    if (prompt === "deadline") {
+      setTimeout(() => response.end(JSON.stringify(systemOneAnswer())), 1_500);
+      return;
+    }
+    response.end(JSON.stringify(systemOneAnswer()));
+  });
+}
+
+function transportReceipt(stdout) {
+  const prefix = "D04_TRANSPORT ";
+  const line = stdout.split("\n").find(value => value.includes(prefix));
+  assert.ok(line, "missing actual native transport receipt");
+  return JSON.parse(line.slice(line.indexOf(prefix) + prefix.length));
+}
+
+it("qualifies native System One retries, revocation and redirect faults at the HTTP receiver", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "bifrost-system-one-transport-"));
+  const violations = join(scratch, "violations.log");
+  const wirePath = join(scratch, "wire.jsonl");
+  const server = transportReceiver(wirePath);
+  const receipts = [];
+  let cleanupSafe = true;
+  let sequence = 0;
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const origin = "http://127.0.0.1:" + server.address().port;
+    const env = fixtureChildEnv({ scratch, violations, allowedOrigin: origin });
+    await assertOutboundFence({ env, violations, allowedUrl: origin + "/probe",
+      expectAllowedText: "loopback fixture", blockedPort: server.address().port === 65535 ? 65534 : server.address().port + 1 });
+
+    async function runCase(source, scenario) {
+      const runScratch = join(scratch, "case-" + ++sequence);
+      mkdirSync(runScratch, { recursive: true });
+      writeFileSync(violations, "");
+      writeFileSync(wirePath, "");
+      cleanupSafe = false;
+      const result = await runNode(["--test", "--experimental-strip-types", join(source, "tests/fixtures/native-system-one-transport-child.mjs")], {
+        cwd: root, env: { ...env, BIFROST_NATIVE_CLASSIFIER_SCRATCH: runScratch,
+          BIFROST_NATIVE_RECEIVER_ORIGIN: origin, BIFROST_NATIVE_WIRE: wirePath, BIFROST_NATIVE_TRANSPORT_CASE: scenario },
+      });
+      cleanupSafe = result.groupTerminated === true;
+      assert.ok(cleanupSafe, "owned native transport child must terminate");
+      assert.equal(readFileSync(violations, "utf8"), "");
+      return result;
+    }
+    async function green(source, scenario) {
+      const result = await runCase(source, scenario);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      receipts.push(transportReceipt(result.stdout));
+    }
+    const scenarios = ["off", "missing", "retry-success", "exhausted", "redirect", "auth-revoked", "retry-revoked", "late-revoked", "admission-revoked", "deadline", "recovery"];
+    for (const scenario of scenarios) await green(root, scenario);
+
+    const source = join(scratch, "fault-source");
+    cpSync(root, source, { recursive: true, filter: path => !path.includes("/.git") && !path.includes("/node_modules") && !path.includes("/coverage") });
+    symlinkSync(join(root, "node_modules"), join(source, "node_modules"));
+    const path = join(source, "classifier-pi-native.ts");
+    const original = readFileSync(path, "utf8");
+    const faults = [
+      { scenario: "redirect", from: 'redirect: "error"', to: 'redirect: "follow"', assertion: /actual HTTP send count/ },
+      { scenario: "auth-revoked", from: "        isCancelled();\n        if (performance.now()", to: "        if (performance.now()", assertion: /actual HTTP send count/ },
+      { scenario: "auth-revoked", from: 'controller.abort(new DOMException("Aborted", "AbortError"));', to: "", assertion: /actual HTTP send count/ },
+    ];
+    for (const fault of faults) {
+      const changed = original.replace(fault.from, fault.to);
+      assert.notEqual(changed, original, "fault must modify its exact guard boundary");
+      try {
+        writeFileSync(path, changed);
+        const red = await runCase(source, fault.scenario);
+        assert.notEqual(red.status, 0, "native receiver must detect controlled fault");
+        assert.match(red.stdout + red.stderr, fault.assertion);
+        receipts.push({ fault: fault.scenario, removed: fault.from, status: red.status, assertion: String(fault.assertion) });
+      } finally {
+        writeFileSync(path, original);
+      }
+      await green(source, fault.scenario);
+    }
+    const artifactRoot = process.env.BIFROST_ACCEPTANCE_ARTIFACT_DIR;
+    if (artifactRoot) {
+      const directory = join(artifactRoot, "cases", "d04-native-transport");
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, "transport.json"), JSON.stringify(receipts, null, 2) + "\n");
+    }
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
