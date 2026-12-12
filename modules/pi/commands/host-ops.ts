@@ -97,7 +97,7 @@ export function clearBifrostWidgets(ctx: ExtensionContext) {
 
 export function syncBifrostModeStatus(ctx: ExtensionContext, state: BifrostModeStatusState) {
   const economics = state.config.economics;
-  const economicMode = economics !== undefined && economics.admission.length > 0 ? economics.mode : undefined;
+  const economicMode = economics !== undefined && Array.isArray(economics.admission) && economics.admission.length > 0 ? economics.mode : undefined;
   setBifrostModeStatus(ctx, {
     enabled: state.enabled,
     pinned: state.pinned,
