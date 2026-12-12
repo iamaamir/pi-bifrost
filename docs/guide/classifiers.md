@@ -165,7 +165,7 @@ The active classifier receives the current prompt and tier instructions. Convers
 
 `/bifrost preview <prompt>` uses the same steps Bifrost uses to pick a tier for a normal message (local classification cache → optional classifier → rules → default). A leading tier name stays literal in preview. When no local cache entry resolves first, an enabled prompt, TypeSafe/Jev, or Pi-native classifier can receive the preview prompt and incur classifier usage. Preview reports the route without submitting a generation turn or activating the selected provider model.
 
-Direct-classifier metrics are content-free and local. With global debug enabled, the JSONL log records typed direct-classifier outcomes and the actual fallback used, even when detailed TypeSafe debug is off. Detailed direct TypeSafe traces still require both global debug and TypeSafe debug. In `.pi/bifrost.json`:
+Direct-classifier metrics are content-free and local. With global debug enabled, the JSONL log records typed direct-classifier outcomes and the actual fallback used, even when detailed TypeSafe debug is off. `attempt_outcome` events also include `proposed_tier` and `confidence` when returned; these describe classifier output, not necessarily the tier Bifrost routed. Detailed direct TypeSafe traces still require both global debug and TypeSafe debug. In `.pi/bifrost.json`:
 
 ```json
 {

@@ -12,7 +12,7 @@ import { BIFROST_AUTO_ID, BIFROST_AUTO_PROVIDER } from "../virtual-model.ts";
 import { makeModel } from "./helpers.ts";
 
 describe("direct classifier degradation at the registered Auto route", () => {
-  it("warns on TypeSafe degradation and keeps debug request content separate from operational traces", async () => {
+  it("warns on classifier degradation and isolates prompt content to its request-content event", async () => {
     const previousCwd = process.cwd();
     const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
     const previousApiKey = process.env[TYPE_SAFE_API_KEY_ENV];
@@ -48,7 +48,7 @@ describe("direct classifier degradation at the registered Auto route", () => {
     const notifications: Array<{ message: string; type?: string }> = [];
     const branch: unknown[] = [];
     const sessionManager = { getHeader: () => ({ id: "classifier-degradation" }), getBranch: () => branch };
-    let fetchMode: "timeout" | "success" = "timeout";
+    let fetchMode: "timeout" | "low_confidence" | "success" = "timeout";
     let externalRequests = 0;
     let promptRequests = 0;
     let now = 1_800_000_000_000;
@@ -98,10 +98,11 @@ describe("direct classifier degradation at the registered Auto route", () => {
       Date.now = () => now;
       globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
         externalRequests += 1;
-        if (fetchMode === "success") {
+        if (fetchMode !== "timeout") {
+          const confidence = fetchMode === "low_confidence" ? 0.7 : 0.95;
           const payload = {
             model: "jev-1.13.0",
-            answers: { tier: { type: "choice", choice: "quick", confidence: 0.95, probabilities: { quick: 1 } } },
+            answers: { tier: { type: "choice", choice: "quick", confidence, probabilities: { quick: 1 } } },
           };
           return new Response(JSON.stringify(payload), { status: 200 });
         }
@@ -135,17 +136,21 @@ describe("direct classifier degradation at the registered Auto route", () => {
       const openUntil = 1_800_000_060_000;
       assert.match(warningAfterTimeout[0]!.message, new RegExp(new Date(openUntil).toISOString()));
       now = openUntil + 1;
-      fetchMode = "success";
+      fetchMode = "low_confidence";
       await route(routeRequest(), ctx);
       assert.equal(externalRequests, 2);
-      await flushDebug();
-      assert.equal(promptRequests, 2, "a successful direct classifier no longer uses the prompt fallback");
+      assert.equal(promptRequests, 3, "a low-confidence result uses the configured prompt fallback");
+      fetchMode = "success";
+      notifications.length = 0;
+      await route(routeRequest(), ctx);
+      assert.equal(externalRequests, 3);
+      assert.equal(promptRequests, 3, "a successful direct classifier does not use the prompt fallback");
       assert.ok(notifications.some(({ message }) => /typesafe classifier recovered/.test(message)));
       notifications.length = 0;
       const healthyCtx = { ...ctx, sessionManager: { getHeader: () => ({ id: "healthy-classifier" }), getBranch: () => [] } } as unknown as ExtensionContext;
       await route(routeRequest(), healthyCtx);
-      assert.equal(externalRequests, 3);
-      assert.equal(promptRequests, 2);
+      assert.equal(externalRequests, 4);
+      assert.equal(promptRequests, 3);
       assert.equal(notifications.filter(({ type }) => type === "warning").length, 0, "a healthy classifier does not emit a degradation warning");
       await flushDebug();
       const events = readFileSync(join(cwd, ".pi", "degradation.jsonl"), "utf8")
@@ -154,9 +159,13 @@ describe("direct classifier degradation at the registered Auto route", () => {
       const degraded = events.find((event) => event.module === "classifier" && event.event === "degraded");
       assert.ok(degraded);
       const attempts = events.filter((event) => event.module === "classifier" && event.event === "attempt_outcome");
-      assert.deepEqual(attempts.map((event) => event.outcome), ["timeout", "circuit_open", "success", "success"]);
+      assert.deepEqual(attempts.map((event) => event.outcome), ["timeout", "circuit_open", "low_confidence", "success", "success"]);
+      assert.equal(attempts[2]?.proposed_tier, "quick");
+      assert.equal(attempts[2]?.confidence, 0.7);
+      assert.equal(attempts[3]?.proposed_tier, "quick");
+      assert.equal(attempts[3]?.confidence, 0.95);
       assert.equal(new Set(attempts.slice(0, 3).map((event) => event.request_correlation_id)).size, 3);
-      assert.equal(events.filter((event) => event.module === "classifier" && event.event === "degraded").length, 1);
+      assert.equal(events.filter((event) => event.module === "classifier" && event.event === "degraded").length, 2);
       assert.ok(events.some((event) => event.module === "classifier" && event.event === "recovered"));
       const decisions = events.filter((event) => event.module === "virtual" && event.event === "route_decision");
       const firstDecision = decisions[0]?.decision as { classifierAttempt?: { outcome?: string; fallbackKind?: string; fallbackModel?: string } } | undefined;
@@ -174,7 +183,7 @@ describe("direct classifier degradation at the registered Auto route", () => {
       const operationalEvents = events.filter((event) => event.event !== "request_content");
       const serializedOperationalEvents = JSON.stringify(operationalEvents);
       assert.equal(serializedOperationalEvents.includes("SECRET_PROMPT_SENTINEL"), false);
-      assert.equal(serializedOperationalEvents.includes("test-only-key"), false);
+      assert.equal(JSON.stringify(events).includes("test-only-key"), false);
     } finally {
       await flushDebug();
       globalThis.fetch = previousFetch;

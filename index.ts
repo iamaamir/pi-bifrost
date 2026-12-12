@@ -251,6 +251,8 @@ function reportClassifierAttempt(
       backend: attempt.backend,
       outcome: attempt.outcome,
       ...(attempt.model ? { model: attempt.model } : {}),
+      proposed_tier: attempt.tier,
+      confidence: attempt.confidence,
       fallback: attempt.fallbackKind,
       ...(attempt.fallbackModel ? { fallback_model: attempt.fallbackModel } : {}),
       ...(attempt.circuitOpenUntil ? { circuit_open_until: attempt.circuitOpenUntil } : {}),
