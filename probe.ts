@@ -33,6 +33,31 @@ const PROBE_TIMEOUT_MS = 10_000;
 /** Bound provider error text retained by the probe. */
 export const MAX_PROBE_ERROR_CHARS = 200;
 
+function isAborted(signal: AbortSignal | undefined): boolean {
+  if (signal === undefined) return false;
+  return signal.aborted;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function defineValue(target: object, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+function costValue(model: Model<Api>, key: "input" | "output"): number | undefined {
+  const cost: unknown = model.cost;
+  if (typeof cost !== "object" || cost === null) return undefined;
+  const value: unknown = Reflect.get(cost, key);
+  return typeof value === "number" ? value : undefined;
+}
+
 function boundProbeError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return message.length <= MAX_PROBE_ERROR_CHARS ? message : `${message.slice(0, MAX_PROBE_ERROR_CHARS - 1)}…`;
@@ -115,19 +140,29 @@ export function validateCompleteProbeReport(
   const seen = new Set<string>();
   const results: ProbeResult[] = [];
   for (const entry of value) {
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return undefined;
-    const row = entry as Record<string, unknown>;
-    if (typeof row.provider !== "string" || typeof row.model !== "string"
-      || (row.status !== "ok" && row.status !== "error" && row.status !== "timeout")) return undefined;
-    const key = JSON.stringify([row.provider, row.model]);
+    if (!isRecord(entry)) return undefined;
+    const row = entry;
+    const provider: unknown = row["provider"];
+    const model: unknown = row["model"];
+    const status: unknown = row["status"];
+    if (typeof provider !== "string" || typeof model !== "string"
+      || (status !== "ok" && status !== "error" && status !== "timeout")) return undefined;
+    const key = JSON.stringify([provider, model]);
     if (!expected.has(key) || seen.has(key)) return undefined;
     seen.add(key);
     for (const field of ["cost_input", "cost_output", "duration_ms"] as const) {
-      if (row[field] !== undefined && (typeof row[field] !== "number" || !Number.isFinite(row[field]))) return undefined;
+      const fieldValue: unknown = row[field];
+      if (fieldValue !== undefined && (typeof fieldValue !== "number" || !Number.isFinite(fieldValue))) return undefined;
     }
-    if (row.error !== undefined && typeof row.error !== "string") return undefined;
-    // SAFETY: Preserve the existing cache contract; missing numeric fields and optional metadata are not validated here.
-    results.push(row as unknown as ProbeResult);
+    const errorValue: unknown = row["error"];
+    if (errorValue !== undefined && typeof errorValue !== "string") return undefined;
+    // Preserve the existing cache contract; missing numeric fields and optional metadata are not validated here.
+    const result: ProbeResult = { provider, model, cost_input: 0, cost_output: 0, status, duration_ms: 0 };
+    for (const [fieldKey, fieldVal] of Object.entries(row)) defineValue(result, fieldKey, fieldVal);
+    for (const field of ["cost_input", "cost_output", "duration_ms"] as const) {
+      if (!Object.hasOwn(row, field)) Reflect.deleteProperty(result, field);
+    }
+    results.push(result);
   }
   return seen.size === expected.size ? results : undefined;
 }
@@ -179,7 +214,10 @@ export function probeOptionsFromConfig(config?: {
   concurrency?: number;
   timeoutMs?: number;
 }): Pick<RunProbeOptions, "concurrency" | "timeoutMs"> {
-  return { concurrency: config?.concurrency, timeoutMs: config?.timeoutMs };
+  const options: Pick<RunProbeOptions, "concurrency" | "timeoutMs"> = {};
+  defineValue(options, "concurrency", config?.concurrency);
+  defineValue(options, "timeoutMs", config?.timeoutMs);
+  return options;
 }
 
 function probeDebug(runId: string, event: string, meta: Record<string, unknown>) {
@@ -191,24 +229,25 @@ const SAFE_PARAMETER_NAMES = new Set(["temperature", "max_tokens", "max_output_t
 function failureDetails(result: ProbeResult): { reason: string; httpStatus?: number; parameter?: string } | undefined {
   if (result.status === "ok") return undefined;
   if (result.error === "model is no longer eligible") return { reason: "not_eligible" };
-  if (result.error?.startsWith("unsupported api:")) return { reason: "unsupported_api" };
+  if (result.error !== undefined && result.error.startsWith("unsupported api:")) return { reason: "unsupported_api" };
   if (result.error === "empty response") return { reason: "empty_response" };
   if (result.status === "timeout") return { reason: "timeout" };
-  if (result.status === "skipped" && !result.error) return { reason: "cancelled" };
+  if (result.status === "skipped" && (result.error === undefined || result.error.length === 0)) return { reason: "cancelled" };
   const error = result.error?.toLowerCase() ?? "";
   const status = /\bHTTP(?:\/\d(?:\.\d)?)?\s+(\d{3})\b/i.exec(result.error ?? "")
     ?? /\bstatus\s*[:=]\s*(\d{3})\b/i.exec(result.error ?? "");
   const httpStatus = status ? Number(status[1]) : undefined;
+  const hasHttpStatus = httpStatus !== undefined && httpStatus !== 0;
   if (httpStatus === 401 || httpStatus === 403 || /unauthorized|forbidden|authentication failed|no api key|failed to extract accountid from token|no account id in token/.test(error)) {
-    return { reason: "authentication_or_access", ...(httpStatus ? { httpStatus } : {}) };
+    return { reason: "authentication_or_access", ...(hasHttpStatus ? { httpStatus } : {}) };
   }
-  if (/\b429\b|rate[ -]?limit/.test(error)) return { reason: "rate_limited", ...(httpStatus ? { httpStatus } : {}) };
-  if (/\b402\b|quota|credit|billing|usage limit/.test(error)) return { reason: "allowance_exhausted", ...(httpStatus ? { httpStatus } : {}) };
+  if (/\b429\b|rate[ -]?limit/.test(error)) return { reason: "rate_limited", ...(hasHttpStatus ? { httpStatus } : {}) };
+  if (/\b402\b|quota|credit|billing|usage limit/.test(error)) return { reason: "allowance_exhausted", ...(hasHttpStatus ? { httpStatus } : {}) };
   const unsupported = /(?:unsupported|unknown|unrecognized|not supported)[^\n]{0,100}?\b(temperature|max_tokens|max_output_tokens|max_completion_tokens|reasoning|service_tier)\b/i.exec(result.error ?? "")?.[1]?.toLowerCase();
-  if (unsupported && SAFE_PARAMETER_NAMES.has(unsupported)) {
-    return { reason: "unsupported_parameter", parameter: unsupported, ...(httpStatus ? { httpStatus } : {}) };
+  if (unsupported !== undefined && unsupported.length > 0 && SAFE_PARAMETER_NAMES.has(unsupported)) {
+    return { reason: "unsupported_parameter", parameter: unsupported, ...(hasHttpStatus ? { httpStatus } : {}) };
   }
-  return { reason: httpStatus ? "http_error" : "provider_error", ...(httpStatus ? { httpStatus } : {}) };
+  return { reason: hasHttpStatus ? "http_error" : "provider_error", ...(hasHttpStatus ? { httpStatus } : {}) };
 }
 
 function reportProbeResult(runId: string, result: ProbeResult) {
@@ -249,14 +288,15 @@ export async function runProbe(
   const catalog = ctx.modelRegistry.getAvailable().filter(isGenerativeModel);
   const available = (options.models ?? catalog).filter(isGenerativeModel);
   const total = available.length;
-  const results: ProbeResult[] = Array.from({ length: total });
-  const providerCounts: Record<string, number> = Object.create(null) as Record<string, number>;
+  const results: Array<ProbeResult | undefined> = Array.from({ length: total });
+  const providerCounts: Record<string, number> = {};
+  Object.setPrototypeOf(providerCounts, null);
   let inputPricedModels = 0;
   let outputPricedModels = 0;
   for (const model of catalog) {
     providerCounts[model.provider] = (providerCounts[model.provider] ?? 0) + 1;
-    if (Number.isFinite(model.cost?.input)) inputPricedModels++;
-    if (Number.isFinite(model.cost?.output)) outputPricedModels++;
+    if (Number.isFinite(costValue(model, "input"))) inputPricedModels++;
+    if (Number.isFinite(costValue(model, "output"))) outputPricedModels++;
   }
   probeDebug(runId, "catalog", {
     modelCount: catalog.length,
@@ -278,12 +318,13 @@ export async function runProbe(
     while (cursor < total && !workerSignal.aborted) {
       const i = cursor++;
       const model = available[i];
+      if (model === undefined) continue;
       let eligible = true;
       try { eligible = shouldProbe?.(model) ?? true; }
       catch { eligible = false; }
       const result: ProbeResult = eligible
         ? await probeOne(ctx, model, promptWithSession, timeoutMs, workerSignal, sessionFallback)
-        : { provider: model.provider, model: model.id, cost_input: model.cost?.input ?? 0, cost_output: model.cost?.output ?? 0, status: "skipped", duration_ms: 0, error: "model is no longer eligible" };
+        : { provider: model.provider, model: model.id, cost_input: costValue(model, "input") ?? 0, cost_output: costValue(model, "output") ?? 0, status: "skipped", duration_ms: 0, error: "model is no longer eligible" };
       // Failed runs no longer own progress, even if a transport settles late.
       if (failureController.signal.aborted) return;
       results[i] = result;
@@ -292,7 +333,7 @@ export async function runProbe(
       try { onProgress?.(completed, total, result); }
       catch (error) {
         // A synchronous callback failure must revoke authority before another worker starts.
-        if (!failureController.signal.aborted) failureController.abort(error);
+        if (!isAborted(failureController.signal)) failureController.abort(error);
         throw error;
       }
     }
@@ -311,30 +352,30 @@ export async function runProbe(
     throw error;
   }
 
-  if (signal?.aborted) {
-    const partial = results.filter((result): result is ProbeResult => result !== undefined);
-    reportProbeCompletion(runId, partial, catalog.length, { cache: "not_written", cacheReason: "cancelled" }, true);
-    return { results: partial, path: outputPath, persisted: false, cancelled: true };
+  const settledResults = results.filter((result): result is ProbeResult => result !== undefined);
+  if (isAborted(signal)) {
+    reportProbeCompletion(runId, settledResults, catalog.length, { cache: "not_written", cacheReason: "cancelled" }, true);
+    return { results: settledResults, path: outputPath, persisted: false, cancelled: true };
   }
   if (!validateCompleteProbeReport(results, catalog)) {
-    reportProbeCompletion(runId, results, catalog.length, { cache: "not_written", cacheReason: "incomplete_report" });
-    return { results, path: outputPath, persisted: false };
+    reportProbeCompletion(runId, settledResults, catalog.length, { cache: "not_written", cacheReason: "incomplete_report" });
+    return { results: settledResults, path: outputPath, persisted: false };
   }
   if (!persist) {
-    reportProbeCompletion(runId, results, catalog.length, { cache: "not_written", cacheReason: "persistence_disabled" });
-    return { results, path: outputPath, persisted: false };
+    reportProbeCompletion(runId, settledResults, catalog.length, { cache: "not_written", cacheReason: "persistence_disabled" });
+    return { results: settledResults, path: outputPath, persisted: false };
   }
   try {
-    writeJsonFile(outputPath, results);
+    writeJsonFile(outputPath, settledResults);
   } catch {
     // Persistence is best-effort: a completed probe must still return its
     // results so callers record reliability outcomes and render the report.
     console.error("[bifrost] failed to write probe results");
-    reportProbeCompletion(runId, results, catalog.length, { cache: "error", cacheError: "write_failed" });
-    return { results, path: outputPath, persisted: false };
+    reportProbeCompletion(runId, settledResults, catalog.length, { cache: "error", cacheError: "write_failed" });
+    return { results: settledResults, path: outputPath, persisted: false };
   }
-  reportProbeCompletion(runId, results, catalog.length, { cache: "written" });
-  return { results, path: outputPath, persisted: true };
+  reportProbeCompletion(runId, settledResults, catalog.length, { cache: "written" });
+  return { results: settledResults, path: outputPath, persisted: true };
 }
 
 async function probeOne(
@@ -348,20 +389,20 @@ async function probeOne(
   const base: ProbeResult = {
     provider: model.provider,
     model: model.id,
-    cost_input: model.cost?.input ?? 0,
-    cost_output: model.cost?.output ?? 0,
+    cost_input: costValue(model, "input") ?? 0,
+    cost_output: costValue(model, "output") ?? 0,
     status: "skipped",
     duration_ms: 0,
   };
 
   const api = model.api as string | undefined;
-  if (!api) {
+  if (api === undefined || api.length === 0) {
     base.error = "unsupported api: undefined";
     return base;
   }
 
   const start = performance.now();
-  if (signal?.aborted) return base;
+  if (isAborted(signal)) return base;
   try {
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -391,7 +432,7 @@ async function probeOne(
         new Promise<never>((_, reject) => { removeAbortListener = rejectOnAbort(reject); }),
       ]);
       if (controller.signal.aborted) {
-        base.status = signal?.aborted ? "skipped" : "timeout";
+        base.status = isAborted(signal) ? "skipped" : "timeout";
         return base;
       }
       if (response.stopReason === "error") {
@@ -416,11 +457,12 @@ async function probeOne(
           }),
           new Promise<never>((_, reject) => { removeAbortListener = rejectOnAbort(reject); }),
         ]);
-        if (controller.signal.aborted) {
-          base.status = signal?.aborted ? "skipped" : "timeout";
+        if (isAborted(controller.signal)) {
+          base.status = isAborted(signal) ? "skipped" : "timeout";
           return base;
         }
-        if (!fallbackText?.trim()) {
+        const trimmedFallback = fallbackText?.trim();
+        if (trimmedFallback === undefined || trimmedFallback.length === 0) {
           base.status = "error";
           base.error = "empty response";
           return base;
@@ -438,7 +480,7 @@ async function probeOne(
       signal?.removeEventListener("abort", abort);
     }
   } catch (err) {
-    if (signal?.aborted) {
+    if (isAborted(signal)) {
       base.status = "skipped";
       return base;
     }

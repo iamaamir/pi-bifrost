@@ -64,8 +64,12 @@ export function nativeFailoverEnabled(config?: ReliabilityConfig): boolean {
   return (config?.enabled ?? DEFAULT_RELIABILITY.enabled) && (config?.failover ?? DEFAULT_RELIABILITY.failover);
 }
 
+function defineOptionalValue(target: object, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 export function resolveReliabilityConfig(config?: ReliabilityConfig): Required<Omit<ReliabilityConfig, "path" | "stateVersion" | "observations">> & Pick<ReliabilityConfig, "path"> {
-  return {
+  const resolved: Required<Omit<ReliabilityConfig, "path" | "stateVersion" | "observations">> & Pick<ReliabilityConfig, "path"> = {
     enabled: config?.enabled ?? DEFAULT_RELIABILITY.enabled,
     cooldownOnAllowanceExhausted: config?.cooldownOnAllowanceExhausted ?? DEFAULT_RELIABILITY.cooldownOnAllowanceExhausted,
     allowanceCooldownScope: config?.allowanceCooldownScope ?? DEFAULT_RELIABILITY.allowanceCooldownScope,
@@ -74,14 +78,15 @@ export function resolveReliabilityConfig(config?: ReliabilityConfig): Required<O
     failureThreshold: config?.failureThreshold ?? DEFAULT_RELIABILITY.failureThreshold,
     windowMinutes: config?.windowMinutes ?? DEFAULT_RELIABILITY.windowMinutes,
     cooldownMinutes: config?.cooldownMinutes ?? DEFAULT_RELIABILITY.cooldownMinutes,
-    path: config?.path,
   };
+  defineOptionalValue(resolved, "path", config?.path);
+  return resolved;
 }
 
 /** Exact persisted, content-free marker for a still-active runtime allowance cooldown. */
 export function hasActiveAllowanceCooldown(state: ReliabilityState, model: string, now: number): boolean {
   const record = state.models[model];
-  return !!record
+  return record !== undefined
     && typeof record.openUntil === "number" && Number.isFinite(record.openUntil) && record.openUntil > now
     && (record.lastFailureReason === "allowance_exhausted:structured:model-only"
       || record.lastFailureReason === "allowance_exhausted:text_heuristic:model-only"
@@ -100,31 +105,43 @@ function pruneFailures(failures: unknown, now: number, windowMinutes: number): n
   return failures.filter((ts): ts is number => typeof ts === "number" && Number.isFinite(ts) && ts >= cutoff);
 }
 
-function normalizeRecord(raw: unknown): ReliabilityRecord | undefined {
-  if (!raw || typeof raw !== "object") return undefined;
-  const record = raw as Record<string, unknown>;
-  const failures = pruneFailures(record.failures, Date.now(), Number.MAX_SAFE_INTEGER);
-  const openUntil = typeof record.openUntil === "number" && Number.isFinite(record.openUntil)
-    ? record.openUntil
-    : undefined;
-  const lastFailureAt = typeof record.lastFailureAt === "number" && Number.isFinite(record.lastFailureAt)
-    ? record.lastFailureAt
-    : undefined;
-  const lastSuccessAt = typeof record.lastSuccessAt === "number" && Number.isFinite(record.lastSuccessAt)
-    ? record.lastSuccessAt
-    : undefined;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
-  return {
-    failures,
-    openUntil,
-    trialActive: typeof record.trialActive === "boolean" ? record.trialActive : undefined,
-    cooldownMultiplier: typeof record.cooldownMultiplier === "number" && Number.isFinite(record.cooldownMultiplier) && record.cooldownMultiplier > 0 ? record.cooldownMultiplier : undefined,
-    lastFailureAt,
-    lastFailureSource: typeof record.lastFailureSource === "string" ? record.lastFailureSource : undefined,
-    lastFailureReason: typeof record.lastFailureReason === "string" ? record.lastFailureReason : undefined,
-    lastSuccessAt,
-    lastSuccessSource: typeof record.lastSuccessSource === "string" ? record.lastSuccessSource : undefined,
-  };
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function normalizeRecord(raw: unknown): ReliabilityRecord | undefined {
+  if (!isRecord(raw)) return undefined;
+  const record = raw;
+  const failures = pruneFailures(record["failures"], Date.now(), Number.MAX_SAFE_INTEGER);
+  const openUntil = finiteNumber(record["openUntil"]);
+  const lastFailureAt = finiteNumber(record["lastFailureAt"]);
+  const lastSuccessAt = finiteNumber(record["lastSuccessAt"]);
+  const trialActiveRaw: unknown = record["trialActive"];
+  const trialActive = typeof trialActiveRaw === "boolean" ? trialActiveRaw : undefined;
+  const multiplierRaw = finiteNumber(record["cooldownMultiplier"]);
+  const cooldownMultiplier = multiplierRaw !== undefined && multiplierRaw > 0 ? multiplierRaw : undefined;
+  const lastFailureSource = stringValue(record["lastFailureSource"]);
+  const lastFailureReason = stringValue(record["lastFailureReason"]);
+  const lastSuccessSource = stringValue(record["lastSuccessSource"]);
+
+  const entry: ReliabilityRecord = { failures };
+  defineOptionalValue(entry, "openUntil", openUntil);
+  defineOptionalValue(entry, "trialActive", trialActive);
+  defineOptionalValue(entry, "cooldownMultiplier", cooldownMultiplier);
+  defineOptionalValue(entry, "lastFailureAt", lastFailureAt);
+  defineOptionalValue(entry, "lastFailureSource", lastFailureSource);
+  defineOptionalValue(entry, "lastFailureReason", lastFailureReason);
+  defineOptionalValue(entry, "lastSuccessAt", lastSuccessAt);
+  defineOptionalValue(entry, "lastSuccessSource", lastSuccessSource);
+  return entry;
 }
 
 export function getCircuitState(
@@ -137,13 +154,14 @@ export function getCircuitState(
   const record = state.models[model];
   const failures = pruneFailures(record?.failures ?? [], now, resolved.windowMinutes);
   const openUntil = record?.openUntil;
-  return {
-    open: !!openUntil && openUntil > now,
-    halfOpen: !!openUntil && openUntil <= now && !record?.trialActive,
-    trialActive: !!record?.trialActive,
-    openUntil,
+  const circuit: CircuitState = {
+    open: openUntil !== undefined && openUntil !== 0 && openUntil > now,
+    halfOpen: openUntil !== undefined && openUntil !== 0 && openUntil <= now && (record === undefined || record.trialActive !== true),
+    trialActive: record !== undefined && record.trialActive === true,
     recentFailures: failures.length,
   };
+  defineOptionalValue(circuit, "openUntil", openUntil);
+  return circuit;
 }
 
 function boundRuntimeAllowanceObservation(
@@ -155,12 +173,13 @@ function boundRuntimeAllowanceObservation(
   // A diagnostic alone is never an instruction to impose an immediate cooldown.
   const normalizedObservation = allowanceExhaustion && isNormalizedFailureObservation(allowanceExhaustion, { now })
     ? allowanceExhaustion : undefined;
-  return normalizedObservation
+  const scopeKind: unknown = normalizedObservation?.scope.kind;
+  return normalizedObservation !== undefined
     && source === "agent_settled"
     && (normalizedObservation.category === "allowance_exhausted" || normalizedObservation.category === "billing_denied")
     && normalizedObservation.source === "runtime"
     && normalizedObservation.modelKey === model
-    && normalizedObservation.scope.kind === "model"
+    && scopeKind === "model"
     && normalizedObservation.scope.modelKey === model
     ? normalizedObservation : undefined;
 }
@@ -180,7 +199,7 @@ export function recordModelFailure(
 
   const current = state.models[model] ?? { failures: [] };
   const boundAllowanceObservation = boundRuntimeAllowanceObservation(allowanceExhaustion, model, source, now);
-  const wasTrial = current.trialActive;
+  const wasTrial = current.trialActive === true;
   const multiplier = wasTrial ? (current.cooldownMultiplier ?? 1) * 2 : (current.cooldownMultiplier ?? 1);
   const cooldownMs = resolved.cooldownMinutes * 60_000 * multiplier;
   const failures = [...pruneFailures(current.failures, now, resolved.windowMinutes), now];
@@ -197,20 +216,21 @@ export function recordModelFailure(
     ? `${boundAllowanceObservation.category}:${boundAllowanceObservation.categoryEvidence}:model-only`
     : preserveActiveAllowanceMarker ? current.lastFailureReason : reason;
 
+  const entry: ReliabilityRecord = {
+    ...current,
+    failures,
+    trialActive: false,
+    lastFailureAt: now,
+    lastFailureSource: source,
+  };
+  defineOptionalValue(entry, "openUntil", openUntil);
+  defineOptionalValue(entry, "cooldownMultiplier", wasTrial ? multiplier : current.cooldownMultiplier);
+  defineOptionalValue(entry, "lastFailureReason", storedReason);
   return {
     ...state,
     models: {
       ...state.models,
-      [model]: {
-        ...current,
-        failures,
-        openUntil,
-        trialActive: false,
-        cooldownMultiplier: wasTrial ? multiplier : current.cooldownMultiplier,
-        lastFailureAt: now,
-        lastFailureSource: source,
-        lastFailureReason: storedReason,
-      },
+      [model]: entry,
     },
   };
 }
@@ -245,19 +265,20 @@ export function recordModelSuccess(
     };
   }
 
+  const entry: ReliabilityRecord = {
+    ...current,
+    failures: [],
+    trialActive: false,
+    lastSuccessAt: now,
+    lastSuccessSource: source,
+  };
+  defineOptionalValue(entry, "openUntil", undefined);
+  defineOptionalValue(entry, "cooldownMultiplier", undefined);
   return {
     ...state,
     models: {
       ...state.models,
-      [model]: {
-        ...current,
-        failures: [],
-        openUntil: undefined,
-        trialActive: false,
-        cooldownMultiplier: undefined,
-        lastSuccessAt: now,
-        lastSuccessSource: source,
-      },
+      [model]: entry,
     },
   };
 }
@@ -267,7 +288,7 @@ export function beginTrial(
   model: string,
 ): ReliabilityState {
   const current = state.models[model];
-  if (!current || current.trialActive) return state;
+  if (current === undefined || current.trialActive === true) return state;
   return {
     ...state,
     models: {
@@ -286,7 +307,7 @@ export function abandonTrial(
   model: string,
 ): ReliabilityState {
   const current = state.models[model];
-  if (!current?.trialActive) return state;
+  if (current === undefined || current.trialActive !== true) return state;
   return {
     ...state,
     models: {
@@ -315,20 +336,30 @@ export function reliabilityPath(cwd: string, configuredPath?: string): string {
   return resolveStoragePath(cwd, configuredPath, ".pi/bifrost-reliability.json");
 }
 
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  return "unknown error";
+}
+
 export function loadReliability(path: string): ReliabilityState {
   try {
-    const parsed = readJsonFile<Partial<ReliabilityState>>(path);
-    if (parsed?.version !== 1 || typeof parsed.models !== "object" || !parsed.models) {
+    const parsed: unknown = readJsonFile(path);
+    if (!isRecord(parsed) || parsed["version"] !== 1) {
+      return emptyReliabilityState();
+    }
+    const modelsRaw: unknown = parsed["models"];
+    if (typeof modelsRaw !== "object" || modelsRaw === null) {
       return emptyReliabilityState();
     }
     const models: Record<string, ReliabilityRecord> = {};
-    for (const [key, raw] of Object.entries(parsed.models)) {
+    for (const [key, raw] of Object.entries(modelsRaw)) {
       const normalized = normalizeRecord(raw);
-      if (normalized) models[key] = normalized;
+      if (normalized !== undefined) models[key] = normalized;
     }
     return { version: 1, models };
   } catch (err) {
-    console.error(`[bifrost] failed to load reliability state: ${err}`);
+    console.error(`[bifrost] failed to load reliability state: ${errorText(err)}`);
     return emptyReliabilityState();
   }
 }
@@ -362,7 +393,7 @@ export function reliabilityPolicyEvidence(enabled: boolean): Evidence {
 }
 
 export function modelV1Evidence(view: ReliabilityState, config: ReliabilityConfig | undefined, key: string, now: number): Evidence {
-  if ((view.models[key]?.failures?.length ?? 0) > 4096) return unavailable("model_v1", "input_limit");
+  if ((view.models[key]?.failures.length ?? 0) > 4096) return unavailable("model_v1", "input_limit");
   const circuit = getCircuitState(view, key, now, config);
   return { source: "model_v1", status: "available", facts: { paused: circuit.open, trialActive: circuit.trialActive, halfOpen: circuit.halfOpen, recentFailures: circuit.recentFailures,
     ...(circuit.openUntil === undefined ? {} : { openUntil: circuit.openUntil }) } };
