@@ -23,6 +23,15 @@ import type { DimoutIntent } from "../../dimout/projection.ts";
 import { PREVIEW_SUB } from "../../commands/catalog.ts";
 import { parseInlineOverride } from "../../../inline-override.ts";
 import type { BifrostConfig } from "../../../config.ts";
+
+function previewResolutionConfig(config: BifrostConfig) {
+  const { models, categoryStrategies, ...rest } = config;
+  return {
+    ...rest,
+    ...(models !== undefined ? { models } : {}),
+    ...(categoryStrategies !== undefined ? { categoryStrategies } : {}),
+  };
+}
 import { setBifrostStatus } from "../../../ux-status.ts";
 import type { BifrostState } from "../state.ts";
 import {
@@ -221,12 +230,7 @@ async function reportClassified(
     dimoutIntent,
   );
   if (flags.trace) {
-    const { models, categoryStrategies, ...rest } = state.config;
-    const options = buildTierResolutionOptions(classification.tier, {
-      ...rest,
-      ...(models !== undefined ? { models } : {}),
-      ...(categoryStrategies !== undefined ? { categoryStrategies } : {}),
-    });
+    const options = buildTierResolutionOptions(classification.tier, previewResolutionConfig(state.config));
     const summary = buildRouteDecisionSummary(classification, { resolution: display.resolution, options });
     await emitTraceOnly(ctx, summary, flags.json, classifierReady);
     return;
