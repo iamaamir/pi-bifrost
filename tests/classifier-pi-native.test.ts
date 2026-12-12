@@ -624,3 +624,30 @@ describe("decodePiNativeJudgment", () => {
     assert.equal(decodePiNativeJudgment(rigged, tiers), undefined);
   });
 });
+
+it("passes bounded history and disables native retries only on the qualified API", async () => {
+  const target = { ...model(), api: "typesafe-system-one" } as ClassifierModel<ClassifierApi>;
+  const h = harness({ listed: [target], results: [answer()] });
+  const registry: PiClassifierRegistry = {
+    ...h.registry,
+    classify: async (_model, context, options) => {
+      assert.deepEqual(context.state, { prompt: request.prompt, previous_exchange: { user: "review", assistant: "reviewed" } });
+      assert.equal(options?.maxRetries, 0);
+      assert.equal(typeof options?.fetch, "function");
+      return answer();
+    },
+  };
+  const result = await createPiNativeClassifier({ registry })(request, undefined, undefined, {
+    isCurrent: () => true, capture: () => ({ user: "review", assistant: "reviewed" }),
+  });
+  assert.equal(result?.tier, "general");
+});
+
+it("does not capture history for an unqualified native API", async () => {
+  const h = harness({ listed: [model()], results: [answer()] });
+  const result = await createPiNativeClassifier({ registry: h.registry })(request, undefined, undefined, {
+    isCurrent: () => true, capture: () => assert.fail("unsupported API captured history"),
+  });
+  assert.equal(result?.tier, "general");
+  assert.deepEqual(h.contexts[0]?.state, { prompt: request.prompt });
+});

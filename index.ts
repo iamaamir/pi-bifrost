@@ -622,12 +622,13 @@ function buildPipeline(
       ),
       observe: (observation) => classifierMetricsStore.record(observation),
     });
-    classifyDirect = async (text, availableTiers, signal) => {
+    classifyDirect = async (text, availableTiers, signal, context) => {
       let observation: TypeSafeObservation | undefined;
       const judgment = await classify(
         { prompt: boundedClassifierPrompt(text), tiers: availableTiers, criteria: config.classifier?.criteria ?? DEFAULT_CLASSIFIER_CRITERIA },
         signal,
         (value) => { observation = value; },
+        context,
       );
       return directClassifierAttempt("pi-native", observation, judgment, reliabilityStore, config);
     };

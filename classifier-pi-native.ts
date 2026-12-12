@@ -5,14 +5,16 @@ import type { ReliabilityStore } from "./reliability-store.ts";
 import { debug as bifrostDebug } from "./debug.ts";
 import type { TypeSafeObservation, TypeSafeOutcome } from "./classifier-metrics.ts";
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_API_KEY_ENV, type ClassificationJudgment, type ClassifierRequest } from "./classifier-backends.ts";
-import { abortableDelay, criterionText, DIRECT_CLASSIFIER_INSTRUCTIONS, finite, sleep } from "./classifier-semantics.ts";
+import { abortableDelay, criterionText, CONTEXT_CLASSIFIER_INSTRUCTIONS, DIRECT_CLASSIFIER_INSTRUCTIONS, finite, sleep } from "./classifier-semantics.ts";
+import type { ClassifierHistory } from "./modules/conversation-context/capture.ts";
+import type { TypeSafeContext } from "./typesafe-classifier.ts";
 import { TYPESAFE_MIN_CONFIDENCE } from "./typesafe-classifier.ts";
 
 /**
  * Pi-native classifier transport (ADR 0020). Wraps Pi's own classify() in
  * Bifrost deadline, retry, minConfidence, reliability, and metrics policy.
- * classify() is single-attempt and accepts neither timeoutMs nor maxAttempts,
- * so those stay policy fields here and never enter its options.
+ * Context-enabled System One requests disable Pi transport retries so the
+ * existing Bifrost attempt cap remains the only retry policy.
  */
 export const DEFAULT_PI_NATIVE_TIMEOUT_MS = 3_000;
 export const DEFAULT_PI_NATIVE_MAX_ATTEMPTS = 2;
@@ -95,15 +97,15 @@ function abortableResult<T>(promise: Promise<T>, signal: AbortSignal): Promise<T
   });
 }
 
-function buildContext(request: ClassifierRequest): ClassifierContext {
+function buildContext(request: ClassifierRequest, history?: ClassifierHistory): ClassifierContext {
   const criteria: Record<string, string> = {};
   for (const tier of request.tiers) criteria[tier] = criterionText(request.criteria[tier] ?? tier);
   return {
-    state: { prompt: request.prompt },
+    state: history ? { prompt: request.prompt, previous_exchange: { ...history } } : { prompt: request.prompt },
     questions: {
       tier: {
         type: "choice",
-        instructions: DIRECT_CLASSIFIER_INSTRUCTIONS,
+        instructions: history ? CONTEXT_CLASSIFIER_INSTRUCTIONS : DIRECT_CLASSIFIER_INSTRUCTIONS,
         criteria,
       },
     },
@@ -169,13 +171,23 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     request: ClassifierRequest,
     signal?: AbortSignal,
     onObservation?: (observation: TypeSafeObservation) => void,
+    directContext?: TypeSafeContext,
   ): Promise<PiNativeJudgment | undefined> {
     const startedAt = performance.now();
     const deadline = startedAt + timeoutMs;
     const controller = new AbortController();
     const abort = () => controller.abort(new DOMException("Aborted", "AbortError"));
-    signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) abort();
+    const callerSignal = directContext?.signal && signal
+      ? AbortSignal.any([signal, directContext.signal]) : directContext?.signal ?? signal;
+    const revoked = () => {
+      if (callerSignal?.aborted || (directContext && !directContext.isCurrent())) {
+        abort();
+        return true;
+      }
+      return false;
+    };
+    callerSignal?.addEventListener("abort", abort, { once: true });
+    revoked();
     const timer = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), timeoutMs);
     const traceId = randomUUID();
     const trace = (event: string, meta: Record<string, unknown> = {}) => {
@@ -226,16 +238,17 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
 
     try {
       if (!piClassificationSupported(options.registry)) return finish("unsupported");
-      if (signal?.aborted) return finish("aborted");
+      if (revoked()) return finish("aborted");
       let resolved: ModelResolution;
       try {
         resolved = await abortableResult(resolveClassifierModel(options, controller.signal), controller.signal);
       } catch {
-        if (signal?.aborted) return finish("aborted");
+        if (revoked()) return finish("aborted");
         if (controller.signal.aborted) return finish("timeout");
         trace("discovery_error", { outcome: "network" });
         return finish("network");
       }
+      if (revoked()) return finish("aborted");
       if (typeof resolved === "string") {
         if (!warnedMissingModel) {
           warnedMissingModel = true;
@@ -255,11 +268,12 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         }
       };
       if (!await providerAvailable()) {
-        if (signal?.aborted) return finish("aborted");
+        if (revoked()) return finish("aborted");
         if (controller.signal.aborted) return finish("timeout");
         trace("provider_circuit_open", { provider: resolved.model.provider });
         return finish("circuit_open");
       }
+      if (revoked()) return finish("aborted");
       key = `classifier/${CLASSIFIER_BACKEND_IDS.piNative}/${resolved.id}`;
       if (options.reliability) {
         const claim = options.reliability.tryClaimTrial(key);
@@ -279,12 +293,34 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         trialClaimed = false;
       };
 
-      const context = buildContext(request);
+      const contextual = directContext !== undefined && resolved.model.api === "typesafe-system-one";
+      if (revoked()) return finish("aborted");
+      let history: ClassifierHistory | undefined;
+      try {
+        history = contextual ? directContext.capture() : undefined;
+      } catch {
+        abort();
+        return finish("aborted");
+      }
+      if (revoked()) return finish("aborted");
+      const context = buildContext(request, history);
+      const requestOptions: ModelsClassifierOptions = { signal: controller.signal };
+      if (contextual) {
+        requestOptions.maxRetries = 0;
+        requestOptions.fetch = (input, init) => {
+          if (revoked()) return Promise.reject(controller.signal.reason);
+          if (performance.now() >= deadline) controller.abort(new DOMException("Timed out", "TimeoutError"));
+          if (controller.signal.aborted) return Promise.reject(controller.signal.reason);
+          if (init?.signal?.aborted) return Promise.reject(init.signal.reason);
+          trace("request", { history: history ? "included" : "prompt-only" });
+          return globalThis.fetch(input, { ...init, redirect: "error" });
+        };
+      }
       let failure: TypeSafeOutcome = "network";
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        if (signal?.aborted) return finish("aborted");
+        if (revoked()) return finish("aborted");
         if (attempt > 1 && !await providerAvailable()) {
-          if (signal?.aborted) return finish("aborted");
+          if (revoked()) return finish("aborted");
           if (controller.signal.aborted) {
             recordFailure("timeout");
             return finish("timeout");
@@ -294,6 +330,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           trace("provider_circuit_open", { provider: resolved.model.provider, attempt });
           return finish("circuit_open");
         }
+        if (revoked()) return finish("aborted");
         attempts = attempt;
         const remaining = deadline - performance.now();
         trace("attempt", { attempt, model: resolved.id, remaining_ms: Math.max(0, Math.round(remaining)) });
@@ -301,9 +338,9 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
 
         let result: ClassifierResult | undefined;
         try {
-          result = await abortableResult(options.registry.classify(resolved.model, context, { signal: controller.signal }), controller.signal);
+          result = await abortableResult(options.registry.classify(resolved.model, context, requestOptions), controller.signal);
         } catch {
-          if (signal?.aborted) return finish("aborted");
+          if (revoked()) return finish("aborted");
           if (controller.signal.aborted) {
             recordFailure("timeout");
             return finish("timeout");
@@ -311,8 +348,8 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           // Defensive: classify() never rejects. A thrown error is a transport miss.
           result = undefined;
         }
-        if (signal?.aborted) return finish("aborted");
-        if (controller.signal.aborted) {
+        if (revoked()) return finish("aborted");
+        if (controller.signal.aborted || performance.now() >= deadline) {
           recordFailure("timeout");
           return finish("timeout");
         }
@@ -342,18 +379,18 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         failure = policy.outcome;
         try {
           await abortableResult(
-            Promise.resolve().then(() => options.onProviderError?.(resolved.model, result?.errorMessage)),
+            Promise.resolve().then(() => revoked() ? undefined : options.onProviderError?.(resolved.model, result?.errorMessage)),
             controller.signal,
           );
         } catch {
-          if (signal?.aborted) return finish("aborted");
+          if (revoked()) return finish("aborted");
           if (controller.signal.aborted) {
             recordFailure("timeout");
             return finish("timeout");
           }
           // Provider pause recording is handled by the enclosing router; classifier fallback remains bounded.
         }
-        if (signal?.aborted) return finish("aborted");
+        if (revoked()) return finish("aborted");
         if (controller.signal.aborted) {
           recordFailure("timeout");
           return finish("timeout");
@@ -377,17 +414,18 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           }
           const continued = await abortableDelay(delay, sleepImpl, controller.signal);
           if (!continued) {
-            if (signal?.aborted) return finish("aborted");
+            if (revoked()) return finish("aborted");
             recordFailure("timeout");
             return finish("timeout");
           }
         }
       }
+      if (revoked()) return finish("aborted");
       recordFailure(failure);
       return finish(failure);
     } finally {
       clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
+      callerSignal?.removeEventListener("abort", abort);
     }
   };
 }

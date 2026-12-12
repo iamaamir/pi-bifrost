@@ -5,7 +5,7 @@ export const PI_NATIVE_TRACE_KEYS = new Set([
   ...DEBUG_BASE_KEYS,
   "trace_id", "model", "tiers", "prompt_length", "timeout_ms", "max_attempts",
   "outcome", "attempts", "tier", "confidence", "elapsed_ms", "cause", "provider",
-  "attempt", "remaining_ms", "valid", "min_confidence", "stop_reason", "retryable",
+  "attempt", "remaining_ms", "valid", "min_confidence", "stop_reason", "retryable", "history",
 ]);
 export const TYPESAFE_TRACE_KEYS = new Set([
   ...DEBUG_BASE_KEYS,
@@ -48,7 +48,7 @@ export function assertContextTraceValues(row) {
     assert.ok(CONTEXT_REASONS[row.event]?.includes(row.reason), `undeclared context reason: ${row.event}/${row.reason}`);
     if (row.event === "cache_policy") assert.equal(typeof row.eligible, "boolean");
   }
-  if (row.module === "typesafe" && row.event === "request") {
+  if ((row.module === "typesafe" || row.module === "pi-native") && row.event === "request") {
     assert.ok(["included", "prompt-only"].includes(row.history), "declared history scope");
   }
 }

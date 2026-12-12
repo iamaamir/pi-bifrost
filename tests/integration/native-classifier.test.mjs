@@ -195,8 +195,8 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
       .replace("if (classificationOutcome === \"deadline\" || (deadlineAt !== undefined && performance.now() >= deadlineAt)) {", "if (false) {")
       .replace("      }\n      if (signal?.aborted) return stop(\"aborted\");\n    }\n\n    // Existing prompt classifier", "      }\n    }\n\n    // Existing prompt classifier");
     const faultyNative = originalNative
-      .replace("result = await abortableResult(options.registry.classify(resolved.model, context, { signal: controller.signal }), controller.signal);", "result = await options.registry.classify(resolved.model, context, { signal: controller.signal });")
-      .replace("        if (signal?.aborted) return finish(\"aborted\");\n        if (controller.signal.aborted) {\n          recordFailure(\"timeout\");\n          return finish(\"timeout\");\n        }\n\n        if (result?.stopReason === \"aborted\")", "        if (result?.stopReason === \"aborted\")");
+      .replace("result = await abortableResult(options.registry.classify(resolved.model, context, requestOptions), controller.signal);", "result = await options.registry.classify(resolved.model, context, requestOptions);")
+      .replace("        if (revoked()) return finish(\"aborted\");\n        if (controller.signal.aborted || performance.now() >= deadline) {\n          recordFailure(\"timeout\");\n          return finish(\"timeout\");\n        }\n\n        if (result?.stopReason === \"aborted\")", "        if (result?.stopReason === \"aborted\")");
     assert.notEqual(faultyPipeline, originalPipeline, "controlled late-result fault must mutate pipeline deadline guards");
     assert.notEqual(faultyNative, originalNative, "controlled late-result fault must bypass native abort guards");
     writeFileSync(pipelinePath, faultyPipeline);
@@ -443,5 +443,30 @@ it("qualifies alternate native activation rejections and physical cache persiste
     for (const scenario of scenarios) await green(source, scenario);
   } finally {
     if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+it("qualifies the native System One contextual request through the host registry", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "bifrost-native-system-one-"));
+  const violations = join(scratch, "violations.log");
+  let cleanupSafe = true;
+  try {
+    writeFileSync(violations, "");
+    const result = await runNode(["--test", "--experimental-strip-types", join(root, "tests/fixtures/native-typesafe-context-child.mjs")], {
+      cwd: root, env: {
+        PATH: process.env.PATH, HOME: join(scratch, "home"),
+        BIFROST_TEST_DENY_ALL: "1", BIFROST_TEST_NETWORK_VIOLATIONS: violations,
+        BIFROST_NATIVE_CLASSIFIER_SCRATCH: scratch, BIFROST_CONTEXT_ENABLED: "1",
+        BIFROST_NATIVE_SYSTEM_ONE: "1", BIFROST_CONTEXT_BRANCH: "1",
+        NODE_OPTIONS: `--require=${guard}`,
+      },
+    });
+    cleanupSafe = result.groupTerminated === true;
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /D03 branch receipt/);
+    assert.equal(readFileSync(violations, "utf8"), "");
+    console.log(result.stdout);
+  } finally {
+    if (cleanupSafe) rmSync(scratch, { recursive: true, force: true });
   }
 });

@@ -361,7 +361,7 @@ function resolveModel(runtime, key) {
  *
  * Returns per-provider faux handles plus the recorded dispatch invocations.
  */
-export async function startFauxHarness({ scratch, bifrost, providers, startModel, selectModel, wipeEnv = false, preserveEnv = [], uncredentialedProviders = [], extensionFactories = [] }) {
+export async function startFauxHarness({ scratch, bifrost, providers, startModel, selectModel, wipeEnv = false, preserveEnv = [], uncredentialedProviders = [], extensionFactories = [], configureRuntime }) {
   assertCredentialsAbsent("faux");
   const previous = { cwd: process.cwd(), env: { ...process.env } };
   if (wipeEnv) {
@@ -424,6 +424,7 @@ export async function startFauxHarness({ scratch, bifrost, providers, startModel
         })),
       });
     }
+    await configureRuntime?.(runtime);
     await runtime.refresh({ allowNetwork: false });
     const { default: bifrostExtension } = await import(join(REPO_ROOT, "index.ts"));
     const resourceLoader = new DefaultResourceLoader({ cwd: paths.cwd, agentDir: paths.agentDir, extensionFactories: [...extensionFactories, bifrostExtension] });
