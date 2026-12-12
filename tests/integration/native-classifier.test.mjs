@@ -370,7 +370,7 @@ it("qualifies the complete native contextual user journey and discriminating fau
     await fault(source, "typesafe-classifier.ts", "buildTypeSafeRequest(input, history)", "buildTypeSafeRequest(input)", /identical prompt with small context selects quick: physical dispatch exactly once/);
     await fault(source, "typesafe-classifier.ts", 'activeSignal?.addEventListener("abort", abort, { once: true });', "", /native cancellation must reach the classifier transport signal/);
     await fault(source, "typesafe-classifier.ts", "status === undefined || status === 429 || status === 529", "status === undefined || status === 402 || status === 429 || status === 529", /contextual classifier failure uses default without replay: classifier call count/);
-    await fault(source, "classifier-semantics.ts", "config.classifier.context?.enabled === true", "true", /default-off second turn: exact classifier state/);
+    await fault(source, "classifier-semantics.ts", "config.classifier?.context?.enabled === true", "config.classifier !== undefined", /default-off second turn: exact classifier state/);
     await green(source);
     const correction = "tests/fixtures/native-typesafe-correction-child.mjs";
     await green(root, correction, /D03 correction receipt /);
