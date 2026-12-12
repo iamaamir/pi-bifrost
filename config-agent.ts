@@ -1251,7 +1251,7 @@ function routingSummary(
     },
     affinity: {
       mode: config.affinity?.mode ?? "off",
-      surfaceNote: "Pi Auto defaults to retain-within-tier; physical routing and the resolve-only API stay off unless configured.",
+      surfaceNote: "Pi Auto defaults to sticky; physical routing and the resolve-only API stay off unless configured. retain-within-tier is accepted as a legacy alias.",
     },
     rules: { configRules: config.rules?.length ?? 0, routeFile },
     routeFileOverridesRules: routeFile !== null,

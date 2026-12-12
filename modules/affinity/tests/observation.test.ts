@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { observeAffinity, resolvePiAffinityMode } from "../affinity.ts";
+import { resolvePiAffinityMode } from "../mode.ts";
+import { observeAffinity } from "../observation.ts";
 
 describe("affinity observation", () => {
   it("uses the Auto-only host default while leaving physical and public defaults off", () => {
-    assert.deepEqual(resolvePiAffinityMode(undefined, "auto"), { mode: "retain-within-tier", source: "auto_default" });
+    assert.deepEqual(resolvePiAffinityMode(undefined, "auto"), { mode: "sticky", source: "auto_default" });
     assert.deepEqual(resolvePiAffinityMode(undefined, "physical"), { mode: "off", source: "physical_default" });
     assert.deepEqual(resolvePiAffinityMode("off", "auto"), { mode: "off", source: "config" });
     assert.deepEqual(resolvePiAffinityMode("observe", "physical"), { mode: "observe", source: "config" });
     assert.deepEqual(resolvePiAffinityMode("retain-within-tier", "physical"), { mode: "retain-within-tier", source: "config" });
+    assert.deepEqual(resolvePiAffinityMode("sticky", "physical"), { mode: "sticky", source: "config" });
   });
 
   it("reports eligible-current evidence and compares the unchanged strategy winner", () => {

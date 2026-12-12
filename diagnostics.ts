@@ -7,7 +7,7 @@ import { getCircuitState, type ReliabilityConfig, type ReliabilityState } from "
 import { REGISTRY_REFRESH_TTL_MS } from "./registry-refresh.ts";
 import { isVirtualModel } from "./virtual-model.ts";
 import { classifierReadiness, type ClassifierReadiness, type RuntimeStateIssue } from "./runtime-state.ts";
-import type { AffinityInspectEvidence } from "./affinity.ts";
+import type { AffinityInspectEvidence } from "./modules/affinity/evidence.ts";
 import type { ReliabilityV2InspectEvidence } from "./reliability-v2-inspect.ts";
 
 export type DiagnosticSeverity = "error" | "warning" | "info";
@@ -100,6 +100,7 @@ export interface InspectDiagnosticsInput {
 }
 
 export interface InspectDiagnosticsReport {
+  readonly classifierContext?: readonly import("./modules/diagnostics/contracts.ts").Evidence[];
   readonly version: 1;
   readonly kind: "inspection";
   readonly observedAt: number;
@@ -443,7 +444,7 @@ export function inspectDiagnostics(input: InspectDiagnosticsInput): InspectDiagn
   };
 }
 
-export type { AffinityInspectEvidence } from "./affinity.ts";
+export type { AffinityInspectEvidence } from "./modules/affinity/evidence.ts";
 
 export interface EconomicInspectEvidence {
   readonly mode: "off" | "observe" | "policy" | "invalid";

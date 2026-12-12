@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { it } from "node:test";
 import { createOwnedRunner } from "../fixtures/owned-process.mjs";
+import { assertOutboundFence, fixtureChildEnv } from "../fixtures/faux-harness.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const child = join(root, "tests", "fixtures", "native-classifier-child.mjs");
@@ -193,12 +194,15 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     const faultyPipeline = originalPipeline
       .replace("const abort = () => finish({ status: \"aborted\" });", "const abort = () => {};" )
       .replace("if (classificationOutcome === \"deadline\" || (deadlineAt !== undefined && performance.now() >= deadlineAt)) {", "if (false) {")
-      .replace("      }\n      if (signal?.aborted) return stop(\"aborted\");\n    }\n\n    // Existing prompt classifier", "      }\n    }\n\n    // Existing prompt classifier");
+      .replace("      if (directCancelled(signal, options?.directContext, directObservation)) return stop(\"aborted\");", "");
     const faultyNative = originalNative
-      .replace("result = await abortableResult(options.registry.classify(resolved.model, context, { signal: controller.signal }), controller.signal);", "result = await options.registry.classify(resolved.model, context, { signal: controller.signal });")
-      .replace("        if (signal?.aborted) return finish(\"aborted\");\n        if (controller.signal.aborted) {\n          recordFailure(\"timeout\");\n          return finish(\"timeout\");\n        }\n\n        if (result?.stopReason === \"aborted\")", "        if (result?.stopReason === \"aborted\")");
+      .replace("result = await abortableResult(options.registry.classify(resolved.model, context, requestOptions), controller.signal);", "result = await options.registry.classify(resolved.model, context, requestOptions);")
+      .replace("        if (isCancelled()) return finish(\"aborted\");\n        if (deadlineExpired()) {\n          recordFailure(\"timeout\");\n          return finish(\"timeout\");\n        }\n\n        if (result?.stopReason === \"aborted\")", "        if (result?.stopReason === \"aborted\")");
     assert.notEqual(faultyPipeline, originalPipeline, "controlled late-result fault must mutate pipeline deadline guards");
+    assert.ok(!faultyPipeline.includes('if (directCancelled(signal, options?.directContext, directObservation)) return stop("aborted");'));
     assert.notEqual(faultyNative, originalNative, "controlled late-result fault must bypass native abort guards");
+    assert.ok(faultyNative.includes("result = await options.registry.classify(resolved.model, context, requestOptions);"));
+    assert.ok(!faultyNative.includes('if (deadlineExpired()) {\n          recordFailure("timeout");\n          return finish("timeout");\n        }\n\n        if (result?.stopReason === "aborted")'));
     writeFileSync(pipelinePath, faultyPipeline);
     writeFileSync(nativePath, faultyNative);
     const lateFault = await runChild({ BIFROST_NATIVE_CLASSIFIER_SCENARIO: "deadline-late" }, join(faultRoot, "tests/fixtures/native-classifier-child.mjs"));
@@ -207,7 +211,7 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
 
     writeFileSync(nativePath, originalNative);
     const nativeMissMutant = originalNative.replace(
-      "const judgment = decodePiNativeJudgment(result, request.tiers, 0, resolved.id);",
+      "const judgment = decodePiNativeJudgment(result, request.tiers, 0, modelId);",
       "const judgment = undefined;",
     );
     assert.notEqual(nativeMissMutant, originalNative, "precedence mutant must force native classification miss");
@@ -368,7 +372,7 @@ it("qualifies the complete native contextual user journey and discriminating fau
     await fault(source, "typesafe-classifier.ts", "buildTypeSafeRequest(input, history)", "buildTypeSafeRequest(input)", /identical prompt with small context selects quick: physical dispatch exactly once/);
     await fault(source, "typesafe-classifier.ts", 'activeSignal?.addEventListener("abort", abort, { once: true });', "", /native cancellation must reach the classifier transport signal/);
     await fault(source, "typesafe-classifier.ts", "status === undefined || status === 429 || status === 529", "status === undefined || status === 402 || status === 429 || status === 529", /contextual classifier failure uses default without replay: classifier call count/);
-    await fault(source, "classifier-semantics.ts", "config.classifier.context?.enabled === true", "true", /default-off second turn: exact classifier state/);
+    await fault(source, "classifier-semantics.ts", "config.classifier?.context?.enabled === true", "config.classifier !== undefined", /default-off second turn: exact classifier state/);
     await green(source);
     const correction = "tests/fixtures/native-typesafe-correction-child.mjs";
     await green(root, correction, /D03 correction receipt /);
@@ -445,3 +449,223 @@ it("qualifies alternate native activation rejections and physical cache persiste
     if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+it("qualifies the native System One contextual request through the host registry", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "bifrost-native-system-one-"));
+  const violations = join(scratch, "violations.log");
+  const received = [];
+  let heldResponseClosed = false;
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const payload = JSON.parse(body);
+    received.push({ path: request.url, authorization: request.headers.authorization, body: payload });
+    if (payload.state.prompt === "repair native fallback") {
+      response.writeHead(402, { "Content-Type": "application/json" }).end(JSON.stringify({ error: { message: "Payment required" } }));
+      return;
+    }
+    const choice = payload.state.previous_exchange?.assistant === "original response" ? "quick" : "general";
+    response.setHeader("Content-Type", "application/json");
+    if (payload.state.prompt === "revoke native response by model selection") {
+      response.on("close", () => { heldResponseClosed = !response.writableFinished; });
+      response.flushHeaders();
+      return;
+    }
+    response.end(JSON.stringify(systemOneAnswer(choice)));
+  });
+  let cleanupSafe = true;
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const origin = "http://127.0.0.1:" + server.address().port;
+    writeFileSync(violations, "");
+    cleanupSafe = false;
+    const result = await runNode(["--test", "--experimental-strip-types", join(root, "tests/fixtures/native-typesafe-context-child.mjs")], {
+      cwd: root, env: {
+        PATH: process.env.PATH, HOME: join(scratch, "home"),
+        BIFROST_TEST_ALLOWED_ORIGIN: origin, BIFROST_TEST_NETWORK_VIOLATIONS: violations,
+        BIFROST_NATIVE_CLASSIFIER_SCRATCH: scratch, BIFROST_CONTEXT_ENABLED: "1",
+        BIFROST_NATIVE_SYSTEM_ONE: "1", BIFROST_CONTEXT_BRANCH: "1",
+        BIFROST_NATIVE_RECEIVER_ORIGIN: origin,
+        NODE_OPTIONS: `--require=${guard}`,
+      },
+    });
+    cleanupSafe = result.groupTerminated === true;
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /D03 branch receipt/);
+    assert.equal(readFileSync(violations, "utf8"), "");
+    assert.equal(received.length, 16, "receiver must observe prior lifecycle sends, held response and authorized recovery");
+    assert.ok(received.every(entry => !["revoke native auth by reload", "cancel native auth before branch"].includes(entry.body.state.prompt)), "revoked prompts must never reach the HTTP receiver");
+    for (const entry of received) {
+      assert.equal(entry.path, "/native/v1/systemone", "request-time Pi auth must select the endpoint");
+      assert.equal(entry.authorization, "Bearer fixture-only");
+      assert.equal(entry.body.model, "fixture-jev");
+    }
+    assert.deepEqual(received[1].body.state, {
+      prompt: "continue native request",
+      previous_exchange: { user: "prior native user canary", assistant: "first assistant canary" },
+    });
+    assert.deepEqual(received[2].body.state, { prompt: "restore original leaf" });
+    assert.equal(received[6].body.state.prompt, received[1].body.state.prompt);
+    assert.notDeepEqual(received[6].body.state.previous_exchange, received[1].body.state.previous_exchange);
+    assert.deepEqual(received[8].body.state, { prompt: "physical cache persistence witness" });
+    const host = transportReceiptWithPrefix(result.stdout, "D04 host receipt ");
+    const agent = transportReceiptWithPrefix(result.stdout, "D04 agent diagnostic receipt ");
+    assert.equal(agent.sends, 2);
+    const unsupported = transportReceiptWithPrefix(result.stdout, "D04 unsupported diagnostic receipt ");
+    assert.equal(unsupported.calls, 2);
+    const opaque = transportReceiptWithPrefix(result.stdout, "D04 opaque adapter receipt ");
+    assert.equal(opaque.calls, 2);
+    const lifecycle = transportReceiptWithPrefix(result.stdout, "D04 native lifecycle receipt ");
+    assert.equal(lifecycle.sends, 3);
+    assert.equal(lifecycle.navigationBlockedWhileActive, true);
+    const modelSelection = transportReceiptWithPrefix(result.stdout, "D04 model selection receipt ");
+    assert.deepEqual(modelSelection, { aborted: true, dispatches: 1, sends: 2 });
+    assert.equal(heldResponseClosed, true, "model selection must close the held HTTP response before recovery");
+    retainTransportReceipts([{ host, agent, unsupported, opaque, lifecycle, modelSelection, sends: received.length, paths: received.map(entry => entry.path) }], "d04-native-host");
+    console.log(result.stdout);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+function systemOneAnswer(choice = "general") {
+  return { answers: { tier: {
+    type: "choice", choice, confidence: 0.85,
+    probabilities: { quick: choice === "quick" ? 0.85 : 0.15, general: choice === "general" ? 0.85 : 0.15 },
+  } } };
+}
+
+function transportReceiver(wirePath) {
+  const counts = new Map();
+  return createServer(async (request, response) => {
+    if (request.url === "/probe") {
+      response.end("loopback fixture");
+      return;
+    }
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    const body = JSON.parse(raw);
+    const prompt = body.state.prompt;
+    const count = (counts.get(prompt) ?? 0) + 1;
+    counts.set(prompt, count);
+    appendFileSync(wirePath, JSON.stringify({ path: request.url, body, authorized: request.headers.authorization === "Bearer fixture-only" }) + "\n");
+    response.setHeader("Content-Type", "application/json");
+    if (request.url === "/sink") {
+      response.end(JSON.stringify(systemOneAnswer()));
+      return;
+    }
+    if (prompt === "redirect") {
+      response.writeHead(307, { Location: "/sink" }).end();
+      return;
+    }
+    if (["exhausted", "retry-revoked"].includes(prompt) || (prompt === "retry-success" && count === 1)) {
+      response.writeHead(503).end(JSON.stringify({ error: { message: "Service unavailable" } }));
+      return;
+    }
+    if (prompt === "deadline") {
+      setTimeout(() => response.end(JSON.stringify(systemOneAnswer())), 1_500);
+      return;
+    }
+    response.end(JSON.stringify(systemOneAnswer()));
+  });
+}
+
+function transportReceiptWithPrefix(stdout, prefix) {
+  const line = stdout.split("\n").find(value => value.includes(prefix));
+  assert.ok(line, "missing actual native transport receipt");
+  return JSON.parse(line.slice(line.indexOf(prefix) + prefix.length));
+}
+
+it("qualifies native System One retries, revocation and redirect faults at the HTTP receiver", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "bifrost-system-one-transport-"));
+  const violations = join(scratch, "violations.log");
+  const wirePath = join(scratch, "wire.jsonl");
+  const server = transportReceiver(wirePath);
+  const receipts = [];
+  let cleanupSafe = true;
+  let sequence = 0;
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const origin = "http://127.0.0.1:" + server.address().port;
+    const env = fixtureChildEnv({ scratch, violations, allowedOrigin: origin });
+    await assertOutboundFence({ env, violations, allowedUrl: origin + "/probe",
+      expectAllowedText: "loopback fixture", blockedPort: server.address().port === 65535 ? 65534 : server.address().port + 1 });
+
+    async function runCase(source, scenario) {
+      const runScratch = join(scratch, "case-" + ++sequence);
+      mkdirSync(runScratch, { recursive: true });
+      writeFileSync(violations, "");
+      writeFileSync(wirePath, "");
+      cleanupSafe = false;
+      const result = await runNode(["--test", "--experimental-strip-types", join(source, "tests/fixtures/native-system-one-transport-child.mjs")], {
+        cwd: root, env: { ...env, BIFROST_NATIVE_CLASSIFIER_SCRATCH: runScratch,
+          BIFROST_NATIVE_RECEIVER_ORIGIN: origin, BIFROST_NATIVE_WIRE: wirePath, BIFROST_NATIVE_TRANSPORT_CASE: scenario },
+      });
+      cleanupSafe = result.groupTerminated === true;
+      assert.ok(cleanupSafe, "owned native transport child must terminate");
+      assert.equal(readFileSync(violations, "utf8"), "");
+      return result;
+    }
+    async function green(source, scenario) {
+      const result = await runCase(source, scenario);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      receipts.push(transportReceiptWithPrefix(result.stdout, "D04_TRANSPORT "));
+    }
+    const scenarios = ["off", "missing", "retry-success", "exhausted", "redirect", "auth-revoked", "retry-revoked", "late-revoked", "admission-revoked", "deadline", "capability-fault", "authority-fault", "initial-authority-fault"];
+    for (const scenario of scenarios) await green(root, scenario);
+
+    await proveNativeTransportFaults(scratch, runCase, green, receipts);
+    retainTransportReceipts(receipts);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+async function proveNativeTransportFaults(scratch, runCase, green, receipts) {
+  const source = join(scratch, "fault-source");
+  cpSync(root, source, { recursive: true, filter: path => !path.includes("/.git") && !path.includes("/node_modules") && !path.includes("/coverage") });
+  symlinkSync(join(root, "node_modules"), join(source, "node_modules"));
+  const path = join(source, "classifier-pi-native.ts");
+  const original = readFileSync(path, "utf8");
+  const faults = [
+    { scenario: "redirect", from: 'redirect: "error"', to: 'redirect: "follow"', assertion: /actual HTTP send count/ },
+    { scenario: "auth-revoked", from: "        isCancelled();\n        if (performance.now()", to: "        if (performance.now()", assertion: /actual HTTP send count/ },
+    { scenario: "auth-revoked", from: 'controller.abort(new DOMException("Aborted", "AbortError"));', to: "", assertion: /actual HTTP send count/ },
+    { scenario: "capability-fault", from: 'console.error("[bifrost] pi-native adapter capability read failed");\n        cancel();', to: 'console.error("[bifrost] pi-native adapter capability read failed");', assertion: /exceptional authority must not delegate HTTP|local read fault must stop the pipeline/ },
+    { scenario: "capability-fault", from: "options.reliability?.abandonTrial(key);", to: "", assertion: /owned half-open trial must be released/ },
+    { scenario: "initial-authority-fault", from: 'callerSignal?.removeEventListener("abort", cancel);', to: "", assertion: /native caller abort listener must be released/ },
+    { scenario: "authority-fault", from: 'console.error("[bifrost] pi-native context authority read failed");\n        cancel();', to: 'console.error("[bifrost] pi-native context authority read failed");', assertion: /exceptional authority must not delegate HTTP/ },
+  ];
+  for (const fault of faults) {
+    const changed = original.replace(fault.from, fault.to);
+    assert.notEqual(changed, original, "fault must modify its exact guard boundary");
+    try {
+      writeFileSync(path, changed);
+      const red = await runCase(source, fault.scenario);
+      assert.notEqual(red.status, 0, "native receiver must detect controlled fault");
+      assert.match(red.stdout + red.stderr, fault.assertion);
+      receipts.push({ fault: fault.scenario, removed: fault.from, status: red.status, assertion: String(fault.assertion) });
+    } finally {
+      writeFileSync(path, original);
+    }
+    await green(source, fault.scenario);
+  }
+}
+
+function retainTransportReceipts(receipts, name = "d04-native-transport") {
+  const artifactRoot = process.env.BIFROST_ACCEPTANCE_ARTIFACT_DIR;
+  if (!artifactRoot) return;
+  const directory = join(artifactRoot, "cases", name);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "transport.json"), JSON.stringify(receipts, null, 2) + "\n");
+}

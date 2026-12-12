@@ -253,6 +253,43 @@ function codexAllowanceFixture(request, response) {
   });
 }
 
+function parseSystemOneRequest(body) {
+  let payload;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  if (typeof payload?.model !== "string" || payload.model.length === 0) return undefined;
+  const state = payload.state;
+  if (!state || typeof state !== "object" || Array.isArray(state)) return undefined;
+  if (typeof state.prompt !== "string") return undefined;
+  return payload;
+}
+
+function systemOneFixture(request, response) {
+  response.on("error", () => {});
+  request.on("error", () => {});
+  let body = "";
+  request.on("data", chunk => { body += chunk; });
+  request.on("end", () => {
+    const payload = parseSystemOneRequest(body);
+    if (!payload) return json(response, 400, { error: "Invalid System One request" });
+    const model = payload.model;
+    const attempt = (attempts.get(model) ?? 0) + 1;
+    attempts.set(model, attempt);
+    const stat = { provider: "fixture-system", model, attempt, kind: "classifier",
+      historyIncluded: Object.hasOwn(payload.state, "previous_exchange"), completed: false };
+    stats.push(stat);
+    response.on("finish", () => { stat.completed = true; });
+    response.on("close", () => { if (!response.writableFinished) stat.clientClosed = true; });
+    if (payload.state.prompt === "d04 hold") return;
+    return json(response, 200, { answers: { tier: {
+      type: "choice", choice: "general", confidence: 1, probabilities: { general: 1 },
+    } } });
+  });
+}
+
 function handleFixtureRequest(request, response) {
   response.on("error", () => {});
   request.on("error", () => {});
@@ -403,6 +440,7 @@ function handleFixtureRequest(request, response) {
 }
 
 const server = http.createServer((request, response) => {
+  if (request.method === "POST" && request.url === "/v1/systemone") return systemOneFixture(request, response);
   if (request.method === "POST" && request.url?.startsWith("/_allowance?")) {
     const value = new URL(request.url, "http://127.0.0.1").searchParams.get("usedPercent");
     const used = Number(value);

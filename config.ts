@@ -16,6 +16,7 @@ import { allowsAlternativeScope } from "./modules/dimout/projection.ts";
 import { SUPPORTED_SCHEMA_VERSIONS, schemaVersionAtLeast } from "./schema-version.ts";
 import { mergeRoutingScope, routingScopeConflicts, type RoutingScope } from "./routing-scope.ts";
 import { ALL_STRATEGIES } from "./modules/strategies/selection.ts";
+import { isAffinityMode, type AffinityMode } from "./modules/affinity/mode.ts";
 
 export { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL } from "./classifier-backends.ts";
 export type { ClassifierBackend, TierCriterion } from "./classifier-backends.ts";
@@ -75,7 +76,7 @@ export interface TierPolicy {
 }
 
 export interface AffinityConfig {
-  mode: "off" | "observe" | "retain-within-tier";
+  mode: AffinityMode;
   /** Report same-provider candidate availability as advisory evidence. */
   providerAdvisory?: boolean;
 }
@@ -107,7 +108,7 @@ export interface PiNativeConfig {
 export interface ClassifierConfig {
   enabled?: boolean;
   backend?: ClassifierBackend;
-  /** Global opt-in for bounded history sent to the fixed TypeSafe recipient. */
+  /** Global opt-in for bounded history on supported direct classifiers. */
   context?: { enabled?: boolean };
   /** Optional total external classification budget. Absent preserves backend-specific timeouts. */
   totalTimeoutMs?: number;
@@ -854,7 +855,7 @@ export function validateConfig(
   if (affinityRaw !== undefined) {
     if (!criterionObject(affinityRaw)
       || Object.keys(affinityRaw).some((key) => key !== "mode" && key !== "providerAdvisory")
-      || (affinityRaw.mode !== "off" && affinityRaw.mode !== "observe" && affinityRaw.mode !== "retain-within-tier")
+      || !isAffinityMode(affinityRaw.mode)
       || (affinityRaw.providerAdvisory !== undefined && typeof affinityRaw.providerAdvisory !== "boolean")) {
       issues.push({ severity: "error", code: "config.affinity_invalid", path: "affinity", message: "affinity must contain a supported mode and optional boolean providerAdvisory." });
     }

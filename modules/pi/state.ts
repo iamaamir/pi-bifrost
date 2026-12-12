@@ -11,7 +11,8 @@ import type { ClassifierEnablement, RuntimeStateIssue } from "../../runtime-stat
 import type { ProviderCooldownStore } from "../../provider-cooldowns.ts";
 import type { ReliabilityStore } from "../../reliability-store.ts";
 import type { ReliabilityV2Store } from "../../reliability-v2-store.ts";
-import type { AffinityAnchor } from "../../affinity.ts";
+import type { AffinityAnchor } from "../affinity/observation.ts";
+import type { Evidence } from "../diagnostics/contracts.ts";
 
 // ── Mutable state shared across commands ────────────────────
 
@@ -84,6 +85,8 @@ export interface BifrostState {
    * signal is unresolved instead of implying every provider is ready.
    */
   getSignInExclusions?: (ctx: ExtensionContext) => ReadonlySet<string> | undefined;
+  /** Passive context-owner evidence for inspect and the agent tool. */
+  getClassifierContextEvidence?: (ctx: ExtensionContext) => readonly Evidence[];
   classifierMetricsStore: ClassifierMetricsStore;
   extensionDir: string;
   /** Uses the extension instance's sticky detector without locking on context-free facts. */

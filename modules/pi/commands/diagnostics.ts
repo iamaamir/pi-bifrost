@@ -18,7 +18,8 @@ import { effectiveWindowStamp } from "../../../modules/economics/immutability.ts
 import { dimoutRuleLine } from "../../../ui/dimout-diagnostics.ts";
 import { formatDiagnosticTimestamp } from "../../../ui/format.ts";
 import { showInspectView } from "../../../ui/inspect-view.ts";
-import { inspectAffinityFacts, resolvePiAffinityMode } from "../../../affinity.ts";
+import { affinityModeIsOff, resolvePiAffinityMode } from "../../affinity/mode.ts";
+import { inspectAffinityFacts } from "../../affinity/evidence.ts";
 import { isBifrostAuto } from "../../../virtual-model.ts";
 import { ReliabilityV2StoreError } from "../../../reliability-v2-store.ts";
 import { reliabilityV2Config } from "../../../runtime-reliability-v2.ts";
@@ -62,6 +63,7 @@ export type DiagnosticsState = Readonly<Pick<
   | "getAffinityAnchor"
   | "effectiveClassifierBackend"
   | "getClassifierEnablementForSession"
+  | "getClassifierContextEvidence"
 >>;
 
 // -- Evidence probe ---------------------------------------------------------------
@@ -72,7 +74,7 @@ function inspectAffinity(
 ): AffinityInspectEvidence | undefined {
   const surface = isBifrostAuto(ctx.model) && state.enabled && !state.pinned ? "auto" : "physical";
   const { mode, source } = resolvePiAffinityMode(state.config.affinity?.mode, surface);
-  return inspectAffinityFacts(mode, source, mode === "off" ? undefined : state.getAffinityAnchor?.(ctx));
+  return inspectAffinityFacts(mode, source, affinityModeIsOff(mode) ? undefined : state.getAffinityAnchor?.(ctx));
 }
 
 function parseDiagnosticJsonFlag(
@@ -369,6 +371,15 @@ function affinityReportLines(report: InspectReport): string[] {
   return lines;
 }
 
+function classifierContextLines(report: InspectReport): string[] {
+  const lines: string[] = [];
+  for (const evidence of report.classifierContext ?? []) {
+    lines.push(evidence.source + ": " + evidence.status + (evidence.reason ? " (" + evidence.reason + ")" : ""));
+    for (const [key, value] of Object.entries(evidence.facts ?? {})) lines.push("  " + key + ": " + value);
+  }
+  return lines;
+}
+
 function renderDiagnosticLines(
   report:
     | ValidateDiagnosticsReport
@@ -402,6 +413,7 @@ function renderDiagnosticLines(
     pushLines(lines, economicsReportLines(report));
     pushLines(lines, reliabilityV2ReportLines(report));
     pushLines(lines, affinityReportLines(report));
+    pushLines(lines, classifierContextLines(report));
   }
   if (report.diagnostics.length === 0) lines.push("diagnostics: none");
   else lines.push("diagnostics:", ...report.diagnostics.map(renderDiagnostic));
@@ -508,6 +520,7 @@ function buildDiagnosticsReport(
           effectiveClassifierBackend: state.effectiveClassifierBackend(state.config, ctx).backend,
           ...classifierFields,
         }),
+        classifierContext: state.getClassifierContextEvidence?.(ctx),
         economics: inspectEconomicEvidence(state),
         ...(affinityEvidence ? { affinity: affinityEvidence } : {}),
         ...(v2Evidence ? { reliabilityV2: v2Evidence } : {}),

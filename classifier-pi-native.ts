@@ -5,14 +5,16 @@ import type { ReliabilityStore } from "./reliability-store.ts";
 import { debug as bifrostDebug } from "./debug.ts";
 import type { TypeSafeObservation, TypeSafeOutcome } from "./classifier-metrics.ts";
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_API_KEY_ENV, type ClassificationJudgment, type ClassifierRequest } from "./classifier-backends.ts";
-import { abortableDelay, criterionText, DIRECT_CLASSIFIER_INSTRUCTIONS, finite, sleep } from "./classifier-semantics.ts";
+import { abortableDelay, criterionText, CONTEXT_CLASSIFIER_INSTRUCTIONS, DIRECT_CLASSIFIER_INSTRUCTIONS, finite, sleep } from "./classifier-semantics.ts";
+import type { ClassifierHistory } from "./modules/conversation-context/capture.ts";
+import type { NativeContextObservation, TypeSafeContext } from "./typesafe-classifier.ts";
 import { TYPESAFE_MIN_CONFIDENCE } from "./typesafe-classifier.ts";
 
 /**
  * Pi-native classifier transport (ADR 0020). Wraps Pi's own classify() in
  * Bifrost deadline, retry, minConfidence, reliability, and metrics policy.
- * classify() is single-attempt and accepts neither timeoutMs nor maxAttempts,
- * so those stay policy fields here and never enter its options.
+ * Context-enabled System One requests disable Pi transport retries so the
+ * existing Bifrost attempt cap remains the only retry policy.
  */
 export const DEFAULT_PI_NATIVE_TIMEOUT_MS = 3_000;
 export const DEFAULT_PI_NATIVE_MAX_ATTEMPTS = 2;
@@ -31,6 +33,9 @@ export interface PiClassifierRegistry {
   getModelOfType(type: "classifier", provider: string, modelId: string): ClassifierModel<ClassifierApi> | undefined;
   getAvailableOfType(type: "classifier", provider?: string, options?: AuthOperationOptions): Promise<readonly ClassifierModel<ClassifierApi>[]>;
   classify(model: ClassifierModel<ClassifierApi>, context: ClassifierContext, options?: ModelsClassifierOptions): Promise<ClassifierResult>;
+  getRegisteredNativeProvider?(provider: string): unknown;
+  getRegisteredProviderConfig?(provider: string): { classifiers?: object } | undefined;
+  getProvider?(provider: string): { classify?: unknown } | undefined;
 }
 
 /** Feature-detect host classification support. Structural only — no host-name checks. */
@@ -95,19 +100,40 @@ function abortableResult<T>(promise: Promise<T>, signal: AbortSignal): Promise<T
   });
 }
 
-function buildContext(request: ClassifierRequest): ClassifierContext {
+function buildContext(request: ClassifierRequest, history?: ClassifierHistory): ClassifierContext {
   const criteria: Record<string, string> = {};
   for (const tier of request.tiers) criteria[tier] = criterionText(request.criteria[tier] ?? tier);
   return {
-    state: { prompt: request.prompt },
+    state: history ? { prompt: request.prompt, previous_exchange: { ...history } } : { prompt: request.prompt },
     questions: {
       tier: {
         type: "choice",
-        instructions: DIRECT_CLASSIFIER_INSTRUCTIONS,
+        instructions: history ? CONTEXT_CLASSIFIER_INSTRUCTIONS : DIRECT_CLASSIFIER_INSTRUCTIONS,
         criteria,
       },
     },
   };
+}
+
+/** Pi 1.9 composes extension classifiers over built-in implementations.
+ * Native provider objects hide their implementation maps; do not infer capability from their API names.
+ */
+function qualifiedSystemOne(registry: PiClassifierRegistry, model: ClassifierModel<ClassifierApi>): boolean {
+  if (model.api !== "typesafe-system-one") return false;
+  if (!registry.getRegisteredNativeProvider || !registry.getRegisteredProviderConfig) return false;
+  if (registry.getRegisteredNativeProvider(model.provider)) return false;
+  // Without an extension classifier map, Pi dispatches through its built-in API map.
+  // A missing API implementation fails inside Pi without delegating a request.
+  if (registry.getRegisteredProviderConfig(model.provider)?.classifiers) return false;
+  return typeof registry.getProvider?.(model.provider)?.classify === "function";
+}
+
+/** Log the prepared registry input, not host-owned HTTP credentials or body. */
+function logSystemOneInput(resolved: ResolvedClassifierModel, context: ClassifierContext, traceId: string): void {
+  bifrostDebug("classifier", "request_content", {
+    backend: "pi-native", model: resolved.id, native_api: resolved.model.api,
+    trace_id: traceId, stage: "registry_input", request: context,
+  });
 }
 
 /**
@@ -159,6 +185,10 @@ export function decodePiNativeJudgment(result: ClassifierResult, tiers: readonly
   };
 }
 
+function combineSignals(first?: AbortSignal, second?: AbortSignal): AbortSignal | undefined {
+  return first && second ? AbortSignal.any([first, second]) : first ?? second;
+}
+
 export function createPiNativeClassifier(options: PiNativeOptions) {
   const timeoutMs = Math.min(MAX_PI_NATIVE_TIMEOUT_MS, Math.max(100, Math.floor(options.timeoutMs ?? DEFAULT_PI_NATIVE_TIMEOUT_MS)));
   const maxAttempts = Math.min(MAX_PI_NATIVE_ATTEMPTS, Math.max(1, Math.floor(options.maxAttempts ?? DEFAULT_PI_NATIVE_MAX_ATTEMPTS)));
@@ -169,35 +199,109 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     request: ClassifierRequest,
     signal?: AbortSignal,
     onObservation?: (observation: TypeSafeObservation) => void,
+    directContext?: TypeSafeContext,
   ): Promise<PiNativeJudgment | undefined> {
     const startedAt = performance.now();
     const deadline = startedAt + timeoutMs;
     const controller = new AbortController();
-    const abort = () => controller.abort(new DOMException("Aborted", "AbortError"));
-    signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) abort();
-    const timer = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), timeoutMs);
+    let cancelled = false;
+    const cancel = () => {
+      cancelled = true;
+      controller.abort(new DOMException("Aborted", "AbortError"));
+    };
+    const callerSignal = combineSignals(signal, directContext?.signal);
+
+    function isCancelled(): boolean {
+      if (cancelled) return true;
+      try {
+        if (callerSignal?.aborted || directContext?.isCurrent() === false) cancel();
+      } catch {
+        console.error("[bifrost] pi-native context authority read failed");
+        cancel();
+      }
+      return cancelled;
+    }
+
+    function qualifyContext(model: ClassifierModel<ClassifierApi>): boolean {
+      try {
+        return qualifiedSystemOne(options.registry, model);
+      } catch {
+        console.error("[bifrost] pi-native adapter capability read failed");
+        cancel();
+        return false;
+      }
+    }
+
+    function deadlineExpired(): boolean {
+      return performance.now() >= deadline || controller.signal.aborted;
+    }
+
+    function captureHistory(context: TypeSafeContext | undefined): ClassifierHistory | undefined {
+      if (isCancelled()) return undefined;
+      try {
+        return context?.capture();
+      } catch {
+        console.error("[bifrost] pi-native context capture failed");
+        cancel();
+        return undefined;
+      }
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const traceId = randomUUID();
     const trace = (event: string, meta: Record<string, unknown> = {}) => {
       if (options.debug) bifrostDebug(CLASSIFIER_BACKEND_IDS.piNative, event, { trace_id: traceId, model: options.model, ...meta });
     };
+    let stage: NativeContextObservation["stage"] = "discovery";
+    let guard: NativeContextObservation["guard"] = "not_observed";
+    let delegatedSends = 0;
+    let sentHistory: NativeContextObservation["history"] = "not_observed";
+    let api: string | undefined;
+    let contextQualified: boolean | undefined;
+    function contextualRequestOptions(history: ClassifierHistory | undefined): ModelsClassifierOptions {
+      // Pi owns the URL, payload and credentials. Check authority immediately
+      // before sending, and leave retries to Bifrost.
+      const guardedFetch: typeof globalThis.fetch = async (input, init) => {
+        stage = "pre_send";
+        guard = "blocked";
+        isCancelled();
+        if (performance.now() >= deadline) controller.abort(new DOMException("Timed out", "TimeoutError"));
+        controller.signal.throwIfAborted();
+        init?.signal?.throwIfAborted();
+        sentHistory = history ? "included" : "prompt-only";
+        const attempt = attempts;
+        trace("request", { attempt, history: sentHistory });
+        guard = "delegated";
+        delegatedSends += 1;
+        stage = "response";
+        const response = await globalThis.fetch(input, { ...init, redirect: "error" });
+        trace("http_response", { attempt, status: response.status, ok: response.ok });
+        return response;
+      };
+      return { signal: controller.signal, maxRetries: 0, fetch: guardedFetch };
+    }
+
     trace("start", { tiers: request.tiers, prompt_length: request.prompt.length, timeout_ms: timeoutMs, max_attempts: maxAttempts });
     let attempts = 0;
     let observed = false;
     let trialClaimed = false;
     let key = "";
     let resolvedModelId: string | undefined;
+    function abandonOwnedTrial(): void {
+      if (!trialClaimed) return;
+      trialClaimed = false;
+      options.reliability?.abandonTrial(key);
+    }
+
     const finish = (outcome: TypeSafeOutcome, judgment?: PiNativeJudgment): PiNativeJudgment | undefined => {
-      if (outcome === "aborted" && trialClaimed) {
-        options.reliability?.abandonTrial(key);
-        trialClaimed = false;
-      }
+      if (outcome === "aborted") abandonOwnedTrial();
       trace("finish", {
         outcome,
         attempts,
         model: judgment?.model ?? resolvedModelId,
         tier: judgment?.tier,
         confidence: judgment?.confidence,
+        native_api: api, context_qualified: contextQualified, stage, guard, delegated_sends: delegatedSends, history: sentHistory,
         elapsed_ms: Math.round(performance.now() - startedAt),
       });
       if (!observed) {
@@ -216,6 +320,11 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           console.error("[bifrost] pi-native observation failed");
         }
         try {
+          directContext?.observeNative?.({ model: resolvedModelId, api, contextQualified, stage, guard, delegatedSends, history: sentHistory, outcome });
+        } catch {
+          console.error("[bifrost] pi-native context observation failed");
+        }
+        try {
           onObservation?.(observation);
         } catch {
           // Per-call observers are advisory and must not change classification.
@@ -225,17 +334,21 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     };
 
     try {
+      callerSignal?.addEventListener("abort", cancel, { once: true });
+      timer = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), timeoutMs);
       if (!piClassificationSupported(options.registry)) return finish("unsupported");
-      if (signal?.aborted) return finish("aborted");
+      if (isCancelled()) return finish("aborted");
       let resolved: ModelResolution;
       try {
         resolved = await abortableResult(resolveClassifierModel(options, controller.signal), controller.signal);
       } catch {
-        if (signal?.aborted) return finish("aborted");
-        if (controller.signal.aborted) return finish("timeout");
+        if (isCancelled()) return finish("aborted");
+        if (deadlineExpired()) return finish("timeout");
         trace("discovery_error", { outcome: "network" });
         return finish("network");
       }
+      if (isCancelled()) return finish("aborted");
+      if (deadlineExpired()) return finish("timeout");
       if (typeof resolved === "string") {
         if (!warnedMissingModel) {
           warnedMissingModel = true;
@@ -245,6 +358,8 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         return finish(resolved === "missing_credential" ? "missing_key" : "missing_catalog");
       }
       resolvedModelId = resolved.id;
+      api = resolved.model.api;
+      stage = "admission";
       const providerAvailable = async (): Promise<boolean> => {
         try {
           return !options.onProviderSelected || await abortableResult(
@@ -254,9 +369,10 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           return false;
         }
       };
-      if (!await providerAvailable()) {
-        if (signal?.aborted) return finish("aborted");
-        if (controller.signal.aborted) return finish("timeout");
+      const available = await providerAvailable();
+      if (isCancelled()) return finish("aborted");
+      if (deadlineExpired()) return finish("timeout");
+      if (!available) {
         trace("provider_circuit_open", { provider: resolved.model.provider });
         return finish("circuit_open");
       }
@@ -279,40 +395,91 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         trialClaimed = false;
       };
 
-      const context = buildContext(request);
+      contextQualified = qualifyContext(resolved.model);
+      const contextual = contextQualified ? directContext : undefined;
+      if (!contextual) guard = "not_used";
+      stage = "capture";
+      const history = captureHistory(contextual);
+      if (isCancelled()) return finish("aborted");
+
+      const context = buildContext(request, history);
+      if (contextQualified) logSystemOneInput(resolved, context, traceId);
+      const requestOptions = contextual
+        ? contextualRequestOptions(history)
+        : { signal: controller.signal };
+
+      function acceptJudgment(result: ClassifierResult, modelId: string, attempt: number): PiNativeJudgment | undefined {
+        const judgment = decodePiNativeJudgment(result, request.tiers, 0, modelId);
+        trace("decoded", { attempt, tier: judgment?.tier, confidence: judgment?.confidence, valid: Boolean(judgment) });
+        if (!judgment) {
+          recordFailure("decoder");
+          return finish("invalid_response");
+        }
+        recordSuccess();
+        if (judgment.confidence < (options.minConfidence ?? TYPESAFE_MIN_CONFIDENCE)) {
+          trace("low_confidence", { confidence: judgment.confidence, min_confidence: options.minConfidence ?? TYPESAFE_MIN_CONFIDENCE });
+          finish("low_confidence", judgment);
+          return undefined;
+        }
+        trace("success", { tier: judgment.tier, confidence: judgment.confidence, attempts, model: judgment.model });
+        return finish("success", judgment);
+      }
+
+      async function retryAdmission(attempt: number, model: ClassifierModel<ClassifierApi>): Promise<TypeSafeOutcome | undefined> {
+        if (await providerAvailable()) return undefined;
+        if (isCancelled()) return "aborted";
+        if (deadlineExpired()) {
+          recordFailure("timeout");
+          return "timeout";
+        }
+        abandonOwnedTrial();
+        trace("provider_circuit_open", { provider: model.provider, attempt });
+        return "circuit_open";
+      }
+
+      async function waitForRetry(attempt: number): Promise<TypeSafeOutcome | undefined> {
+        const delay = Math.min(1_000 * 2 ** (attempt - 1), 30_000);
+        if (delay >= deadline - performance.now()) {
+          recordFailure("timeout");
+          return "timeout";
+        }
+        stage = "retry_wait";
+        trace("retry_wait", { attempt, delay_ms: delay });
+        if (await abortableDelay(delay, sleepImpl, controller.signal)) return undefined;
+        if (isCancelled()) return "aborted";
+        recordFailure("timeout");
+        return "timeout";
+      }
+
       let failure: TypeSafeOutcome = "network";
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        if (signal?.aborted) return finish("aborted");
-        if (attempt > 1 && !await providerAvailable()) {
-          if (signal?.aborted) return finish("aborted");
-          if (controller.signal.aborted) {
-            recordFailure("timeout");
-            return finish("timeout");
-          }
-          if (trialClaimed) options.reliability?.abandonTrial(key);
-          trialClaimed = false;
-          trace("provider_circuit_open", { provider: resolved.model.provider, attempt });
-          return finish("circuit_open");
+        if (isCancelled()) return finish("aborted");
+        if (attempt > 1) {
+          const rejection = await retryAdmission(attempt, resolved.model);
+          if (rejection) return finish(rejection);
         }
+        if (isCancelled()) return finish("aborted");
         attempts = attempt;
         const remaining = deadline - performance.now();
         trace("attempt", { attempt, model: resolved.id, remaining_ms: Math.max(0, Math.round(remaining)) });
         if (remaining <= 0) { failure = "timeout"; break; }
 
+        // Pi captures its provider synchronously before awaiting request-time auth.
+        if (contextual && !qualifyContext(resolved.model)) {
+          contextQualified = false;
+          cancel();
+          return finish("aborted");
+        }
+        stage = "native_call";
         let result: ClassifierResult | undefined;
         try {
-          result = await abortableResult(options.registry.classify(resolved.model, context, { signal: controller.signal }), controller.signal);
+          result = await abortableResult(options.registry.classify(resolved.model, context, requestOptions), controller.signal);
         } catch {
-          if (signal?.aborted) return finish("aborted");
-          if (controller.signal.aborted) {
-            recordFailure("timeout");
-            return finish("timeout");
-          }
-          // Defensive: classify() never rejects. A thrown error is a transport miss.
+          // The common post-await guard handles cancellation and timeout.
           result = undefined;
         }
-        if (signal?.aborted) return finish("aborted");
-        if (controller.signal.aborted) {
+        if (isCancelled()) return finish("aborted");
+        if (deadlineExpired()) {
           recordFailure("timeout");
           return finish("timeout");
         }
@@ -321,40 +488,22 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           trace("aborted", { attempt });
           return finish("aborted");
         }
-        if (result?.stopReason === "stop") {
-          const judgment = decodePiNativeJudgment(result, request.tiers, 0, resolved.id);
-          trace("decoded", { attempt, tier: judgment?.tier, confidence: judgment?.confidence, valid: Boolean(judgment) });
-          if (!judgment) {
-            recordFailure("decoder");
-            return finish("invalid_response");
-          }
-          recordSuccess();
-          if (judgment.confidence < (options.minConfidence ?? TYPESAFE_MIN_CONFIDENCE)) {
-            trace("low_confidence", { confidence: judgment.confidence, min_confidence: options.minConfidence ?? TYPESAFE_MIN_CONFIDENCE });
-            finish("low_confidence", judgment);
-            return undefined;
-          }
-          trace("success", { tier: judgment.tier, confidence: judgment.confidence, attempts, model: judgment.model });
-          return finish("success", judgment);
-        }
+        if (result?.stopReason === "stop") return acceptJudgment(result, resolved.id, attempt);
 
         const policy = errorPolicy(result?.errorMessage, !result);
         failure = policy.outcome;
         try {
           await abortableResult(
-            Promise.resolve().then(() => options.onProviderError?.(resolved.model, result?.errorMessage)),
+            Promise.resolve().then(() => {
+              if (!isCancelled() && !deadlineExpired()) return options.onProviderError?.(resolved.model, result?.errorMessage);
+            }),
             controller.signal,
           );
         } catch {
-          if (signal?.aborted) return finish("aborted");
-          if (controller.signal.aborted) {
-            recordFailure("timeout");
-            return finish("timeout");
-          }
-          // Provider pause recording is handled by the enclosing router; classifier fallback remains bounded.
+          // Provider pause recording is advisory; the common guard handles cancellation.
         }
-        if (signal?.aborted) return finish("aborted");
-        if (controller.signal.aborted) {
+        if (isCancelled()) return finish("aborted");
+        if (deadlineExpired()) {
           recordFailure("timeout");
           return finish("timeout");
         }
@@ -362,32 +511,29 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         if (!policy.retry) {
           if (failure === "auth") {
             // New credentials can make the next attempt succeed; do not poison a circuit.
-            if (trialClaimed) options.reliability?.abandonTrial(key);
-            trialClaimed = false;
+            abandonOwnedTrial();
           } else {
             recordFailure(policy.quota ? "quota" : failure);
           }
           return finish(failure);
         }
         if (attempt < maxAttempts) {
-          const delay = Math.min(1_000 * 2 ** (attempt - 1), 30_000);
-          if (delay >= deadline - performance.now()) {
-            recordFailure("timeout");
-            return finish("timeout");
-          }
-          const continued = await abortableDelay(delay, sleepImpl, controller.signal);
-          if (!continued) {
-            if (signal?.aborted) return finish("aborted");
-            recordFailure("timeout");
-            return finish("timeout");
-          }
+          const stop = await waitForRetry(attempt);
+          if (stop) return finish(stop);
         }
       }
+      if (isCancelled()) return finish("aborted");
       recordFailure(failure);
       return finish(failure);
+    } catch {
+      // An unexpected local defect must not grant contextual fallback authority.
+      console.error("[bifrost] pi-native execution failed");
+      cancel();
+      return finish("aborted");
     } finally {
       clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
+      callerSignal?.removeEventListener("abort", cancel);
+      abandonOwnedTrial();
     }
   };
 }

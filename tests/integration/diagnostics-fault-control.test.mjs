@@ -59,6 +59,50 @@ describe("diagnostic fault-control matrix", { concurrency: 1, timeout: 180_000 }
     console.error("E06 session-replacement fault proof", JSON.stringify(result));
   });
 
+  it("missing classifier context evidence is detected by the tool boundary", async () => {
+    const result = await prove({
+      testFile: "tests/diagnostic-tool.test.ts",
+      targetFile: "modules/pi/tools/diagnostics-tool.ts",
+      testName: "classifier diagnostics project owner evidence without changing routing",
+      expectedRed: "classifier_context_last",
+      mutation: source => mutateOnce(source, '...(state.getClassifierContextEvidence?.(ctx) ?? [])', '...[]'),
+    });
+    console.error("D04 classifier context projection fault proof", JSON.stringify(result));
+  });
+
+  it("missing context session identity guard is detected", async () => {
+    const result = await prove({
+      testFile: "tests/diagnostic-tool.test.ts",
+      targetFile: "modules/pi/classifier-context.ts",
+      testName: "missing or throwing session identity does not interrupt context routing or retain evidence",
+      expectedRed: "missing session identity must not interrupt routing",
+      mutation: source => mutateOnce(source, '  try {\n    return manager.getSessionId?.();\n  } catch {\n    return undefined;\n  }', '  return manager.getSessionId();'),
+    });
+    console.error("D04 diagnostic session identity fault proof", JSON.stringify(result));
+  });
+
+  it("invalid classifier configuration availability guard is detected", async () => {
+    const result = await prove({
+      testFile: "tests/diagnostic-tool.test.ts",
+      targetFile: "modules/pi/classifier-context.ts",
+      testName: "context evidence rejects invalid classifier configuration",
+      expectedRed: "invalid classifier configuration must make context inactive",
+      mutation: source => mutateOnce(source, 'if (hasClassifierConfigErrors(state.config, backend, true))', 'if (false)'),
+    });
+    console.error("D04 config availability fault proof", JSON.stringify(result));
+  });
+
+  it("missing direct credentials availability guard is detected", async () => {
+    const result = await prove({
+      testFile: "tests/diagnostic-tool.test.ts",
+      targetFile: "modules/pi/classifier-context.ts",
+      testName: "context evidence rejects missing direct credentials and recovers",
+      expectedRed: "missing TypeSafe credentials must make context inactive",
+      mutation: source => mutateOnce(source, 'if (backend === CLASSIFIER_BACKEND_IDS.typesafe && !deps.typeSafeCredentialAvailable())', 'if (false)'),
+    });
+    console.error("D04 credential availability fault proof", JSON.stringify(result));
+  });
+
   it("missing serialized bounds are detected", async () => {
     const result = await prove({
       testFile: "modules/diagnostics/tests/report.test.ts",
@@ -73,7 +117,7 @@ describe("diagnostic fault-control matrix", { concurrency: 1, timeout: 180_000 }
   it("incompatible affinity projection is detected", async () => {
     const result = await prove({
       testFile: "tests/diagnostic-tool.test.ts",
-      targetFile: "affinity.ts",
+      targetFile: "modules/affinity/evidence.ts",
       testName: "uncollected affinity anchor remains unknown",
       expectedRed: "unknown",
       mutation: (source) => mutateOnce(source,
@@ -81,6 +125,24 @@ describe("diagnostic fault-control matrix", { concurrency: 1, timeout: 180_000 }
         '"available"'),
     });
     console.error("E06 incompatible-projection fault proof", JSON.stringify(result));
+  });
+
+  it("SDK invalid-anchor admission is detected before classification", async () => {
+    const result = await prove({
+      testFile: "tests/router.test.ts",
+      targetFile: "router.ts",
+      testName: "rejects malformed and future affinity anchors before a granted classifier can run",
+      expectedRed: "Missing expected exception",
+      mutation: (source) => {
+        const admission = mutateOnce(source,
+          "  if (snapshot.affinity !== undefined) checkedAffinitySnapshot(snapshot.affinity, snapshot.now);",
+          "  if (snapshot.affinity !== undefined && false) checkedAffinitySnapshot(snapshot.affinity, snapshot.now);");
+        return mutateOnce(admission,
+          "freezeTree(checkedAffinitySnapshot(normalized.affinity, now))",
+          "freezeTree(normalized.affinity)");
+      },
+    });
+    console.error("E06 SDK invalid-anchor fault proof", JSON.stringify(result));
   });
 
   it("reliability-disabled cached exclusion cannot be short-circuited", async () => {

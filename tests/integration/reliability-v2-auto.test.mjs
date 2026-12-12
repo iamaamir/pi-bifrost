@@ -359,10 +359,10 @@ const nativePolicyCases = [
     affinity: { mode: "off" }, prompts: ["native-policy first", "native-policy second"],
     expected: ["fake/fail", nativeB, "fake/fail", nativeB], success: true, ratePaused: false },
   { name: "failed alternate does not establish automatic affinity", models: { quick: ["fake/fail", nativeC] },
-    affinity: { mode: "retain-within-tier" }, prompts: ["native-policy first", "native-policy second"],
+    affinity: { mode: "sticky" }, prompts: ["native-policy first", "native-policy second"],
     expected: ["fake/fail", nativeC, "fake/fail", nativeC], success: false, ratePaused: false },
   { name: "explicit tier alternate does not establish automatic affinity", models: { quick: ["fake/fail", nativeB] },
-    affinity: { mode: "retain-within-tier" }, prompts: ["quick native-policy first", "native-policy second"],
+    affinity: { mode: "sticky" }, prompts: ["quick native-policy first", "native-policy second"],
     expected: ["fake/fail", nativeB, "fake/fail", nativeB], success: true, ratePaused: false },
 ];
 

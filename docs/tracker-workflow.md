@@ -90,5 +90,5 @@ A 404 means that path is not on that branch.
 ## Conventions
 
 - One milestone per wave. Labels: `wave` on parents, `ready-for-agent` on tickets, `experimental` on waves without production authorization.
-- Tickets cite requirement IDs from the PRD instead of restating requirements.
+- Tickets cite requirement IDs from the [acceptance coverage map](acceptance-coverage.md) instead of restating requirements.
 - Correcting a ticket set means editing issues: preserve requirement IDs, issue numbers and scope, and do not recreate issues to fix text or edges.

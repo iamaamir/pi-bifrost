@@ -3,7 +3,7 @@ import { type CandidateDiscoveryExclusion, type RoutingModelBase, type RoutedMod
 import { debug, debugMeasure } from "./debug.ts";
 import { CLASSIFIER_BACKEND_IDS, type ClassificationJudgment, type ClassifierOutput, type ClassifierBackend } from "./classifier-backends.ts";
 import type { BillingPreferenceProjection } from "./economic-preferences.ts";
-import type { AffinityRouteObservation } from "./affinity.ts";
+import type { AffinityRouteObservation } from "./modules/affinity/retention.ts";
 import type { TypeSafeOutcome } from "./classifier-metrics.ts";
 import { performance } from "node:perf_hooks";
 
@@ -395,6 +395,10 @@ export interface ClassificationPipeline<DirectContext = never> {
   readonly compiledRules: readonly CompiledRule[];
 }
 
+function directCancelled(signal: AbortSignal | undefined, context: unknown, observation: DirectClassifierObservation | undefined): boolean {
+  return signal?.aborted === true || (context !== undefined && observation?.outcome === "aborted");
+}
+
 function normalizeJudgment(output: ClassifierOutput, backend: ClassifierBackend): ClassificationJudgment {
   return typeof output === "string"
     ? { tier: output, backend }
@@ -588,7 +592,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
         finishDirect({ outcome: signal?.aborted ? "aborted" : "error" });
         emitDebug("pipeline", "direct.error", { aborted: signal?.aborted ?? false });
       }
-      if (signal?.aborted) return stop("aborted");
+      if (directCancelled(signal, options?.directContext, directObservation)) return stop("aborted");
     }
 
     // Existing prompt classifier — try each model in priority order.

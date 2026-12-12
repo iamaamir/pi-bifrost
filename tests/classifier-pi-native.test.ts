@@ -6,6 +6,7 @@ import { createPiNativeClassifier, decodePiNativeJudgment, type PiClassifierRegi
 import { ReliabilityStore, type ReliabilityIo } from "../reliability-store.ts";
 import { emptyReliabilityState, type ReliabilityState } from "../reliability.ts";
 import type { TypeSafeObservation } from "../classifier-metrics.ts";
+import type { NativeContextObservation } from "../typesafe-classifier.ts";
 import { setupDebug } from "../debug.ts";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -55,6 +56,9 @@ function harness(impl: {
   let calls = 0;
   let listCalls = 0;
   const registry: PiClassifierRegistry = {
+    getRegisteredNativeProvider: () => undefined,
+    getRegisteredProviderConfig: () => undefined,
+    getProvider: () => ({ classify: () => {} }),
     getModelOfType: (_type, provider, id) => {
       lookups.push(`${provider}/${id}`);
       return impl.byId?.find((entry) => entry.provider === provider && entry.id === id);
@@ -623,4 +627,108 @@ describe("decodePiNativeJudgment", () => {
     (rigged.answers.tier as { probabilities: Record<string, number> }).probabilities = { quick: 0.5, general: 0.4, frontier: 0.1 };
     assert.equal(decodePiNativeJudgment(rigged, tiers), undefined);
   });
+});
+
+it("passes bounded history and disables native retries only on the qualified API", async () => {
+  const target = { ...model(), api: "typesafe-system-one" } as ClassifierModel<ClassifierApi>;
+  const h = harness({ listed: [target], results: [answer()] });
+  const registry: PiClassifierRegistry = {
+    ...h.registry,
+    classify: async (_model, context, options) => {
+      assert.deepEqual(context.state, { prompt: request.prompt, previous_exchange: { user: "review", assistant: "reviewed" } });
+      assert.equal(options?.maxRetries, 0);
+      assert.equal(typeof options?.fetch, "function");
+      return answer();
+    },
+  };
+  const result = await createPiNativeClassifier({ registry })(request, undefined, undefined, {
+    isCurrent: () => true, capture: () => ({ user: "review", assistant: "reviewed" }),
+  });
+  assert.equal(result?.tier, "general");
+});
+
+it("does not capture history for an unqualified native API", async () => {
+  const target = { ...model(), api: "fixture-classify" } as unknown as ClassifierModel<ClassifierApi>;
+  const h = harness({ listed: [target], results: [answer()] });
+  const observations: NativeContextObservation[] = [];
+  const result = await createPiNativeClassifier({ registry: h.registry })(request, undefined, undefined, {
+    isCurrent: () => true, capture: () => assert.fail("unsupported API captured history"),
+    observeNative: observation => observations.push(observation),
+  });
+  assert.equal(result?.tier, "general");
+  assert.deepEqual(h.contexts[0]?.state, { prompt: request.prompt });
+  assert.equal(observations[0]?.api, "fixture-classify");
+  assert.equal(observations[0]?.guard, "not_used");
+  assert.equal(observations[0]?.history, "not_observed");
+  assert.equal(observations[0]?.delegatedSends, 0);
+});
+
+it("cancels a native request when authority changes before its HTTP send", async (t) => {
+  const target = { ...model(), api: "typesafe-system-one" } as ClassifierModel<ClassifierApi>;
+  const h = harness({ listed: [target], results: [answer()] });
+  const observations: TypeSafeObservation[] = [];
+  const outbound = t.mock.method(globalThis, "fetch", async () => Response.json({}));
+  let current = true;
+  let pending: Promise<ClassifierResult> | undefined;
+  let providerErrors = 0;
+
+  async function send(options: Parameters<PiClassifierRegistry["classify"]>[2]) {
+    assert.ok(options?.fetch);
+    current = false;
+    await assert.rejects(options.fetch("https://fixture.invalid/systemone"), { name: "AbortError" });
+    assert.equal(options.signal?.aborted, true);
+    return answer();
+  }
+
+  const registry: PiClassifierRegistry = {
+    ...h.registry,
+    classify: (_model, _context, options) => {
+      pending = send(options);
+      return pending;
+    },
+  };
+  const classify = createPiNativeClassifier({
+    registry,
+    observe: observation => observations.push(observation),
+    onProviderError: () => { providerErrors++; },
+  });
+  const judgment = await classify(request, undefined, undefined, {
+    isCurrent: () => current,
+    capture: () => ({ user: "review", assistant: "reviewed" }),
+  });
+
+  assert.ok(pending, "native call must reach the pre-send boundary");
+  await pending;
+  assert.equal(outbound.mock.callCount(), 0);
+  assert.equal(judgment, undefined);
+  assert.equal(providerErrors, 0);
+  assert.equal(observations[0]?.outcome, "aborted");
+});
+
+it("treats failed history capture as cancellation, not a provider miss", async () => {
+  const target = { ...model(), api: "typesafe-system-one" } as ClassifierModel<ClassifierApi>;
+  const h = harness({ listed: [target], results: [answer()] });
+  const observations: TypeSafeObservation[] = [];
+  const classify = createPiNativeClassifier({ registry: h.registry, observe: value => observations.push(value) });
+  const result = await classify(request, undefined, undefined, {
+    isCurrent: () => true,
+    capture: () => { throw new Error("capture failed"); },
+  });
+  assert.equal(result, undefined);
+  assert.equal(h.calls(), 0);
+  assert.equal(observations[0]?.outcome, "aborted");
+});
+
+it("does not capture history for an opaque native adapter using the System One API", async () => {
+  const target = { ...model(), api: "typesafe-system-one" } as ClassifierModel<ClassifierApi>;
+  const h = harness({ listed: [target], results: [answer()] });
+  const registry = { ...h.registry, getRegisteredNativeProvider: () => ({}) };
+  const observations: NativeContextObservation[] = [];
+  const result = await createPiNativeClassifier({ registry })(request, undefined, undefined, {
+    isCurrent: () => true, capture: () => assert.fail("unqualified adapter must not capture history"),
+    observeNative: value => observations.push(value),
+  });
+  assert.equal(result?.tier, "general");
+  assert.deepEqual(h.contexts[0]?.state, { prompt: request.prompt });
+  assert.equal(observations[0]?.contextQualified, false);
 });

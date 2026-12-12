@@ -12,7 +12,7 @@ A tier is a named group of allowed models, such as `quick`, `general`, or `front
 
 Bifrost filters a tier's model pool before it selects a model. Availability checks, reliability circuits, and configured reserve rules can exclude candidates. A reliability circuit blocks a model after observed failures until a controlled recovery trial. A reserve rule can exclude a model based on configured allowance facts. A billing preference can narrow candidates by billing class when enabled. The configured strategy then selects a model.
 
-Auto uses `retain-within-tier` by default. Bifrost keeps one model anchor for each branch. A proven successful automatic Auto user turn sets the anchor. Bifrost retains that model on a later automatic turn only when the current tier's final eligible pool contains it. Otherwise, Bifrost uses the strategy winner. Explicit tier prefixes and exact model bindings bypass affinity and do not replace the prior anchor. Pi-owned retries and tool continuations stay on the dispatched physical model without reranking. Opt-in bounded allowance recovery may select another configured model.
+Auto uses `sticky` by default. `retain-within-tier` is accepted as a legacy alias. Affinity `sticky` means keeping a proven anchor inside the selected tier's final pool; it isn't session-base stickiness or pinning. Bifrost keeps one model anchor for each branch. A proven successful automatic Auto user turn sets the anchor. Bifrost retains that model on a later automatic turn only when the current tier's final eligible pool contains it. Otherwise, Bifrost uses the strategy winner. Explicit tier prefixes and exact model bindings bypass affinity and don't replace the prior anchor. Pi-owned retries and tool continuations stay on the dispatched physical model without reranking. Opt-in bounded allowance recovery may select another configured model.
 
 ```mermaid
 flowchart TD
@@ -25,7 +25,7 @@ flowchart TD
     F -- No --> G{Fallback policy allows another tier?}
     G -- Yes --> B
     G -- No --> H[No configured model selected]
-    I --> J{Automatic Auto route, retain-within-tier mode,<br/>and proven anchor in final pool?}
+    I --> J{Automatic Auto route, sticky mode,<br/>and proven anchor in final pool?}
     J -- Yes --> K[Keep the anchor]
     J -- No --> L[Use strategy winner]
     K --> M{Pre-send reliability check required?}
@@ -41,7 +41,7 @@ flowchart TD
 
 A fallback policy controls what happens when a tier has no eligible model. Legacy configuration can fall back to the configured default tier. Schema version 2 can set an ordered `tierPolicies.<tier>.fallbackTiers` list. An empty list makes that tier a boundary and stops fallback there. Version 2 alone keeps legacy fallback behavior. See [fallback boundaries](configuration.md#explicit-fallback-boundaries-schema-version-2).
 
-An explicit fallback boundary, active provider pause, or configured `mode: "policy"` reserve admission prevents reuse of the last dispatched model. A reserve observation alone does not create a hard boundary. Without one of these guards, permissive fallback can warn and reuse the last dispatched model, including a model on an ordinary failure cooldown.
+An explicit fallback boundary, active provider pause, or configured `mode: "policy"` reserve admission prevents reuse of the last dispatched model. A reserve observation alone doesn't create a hard boundary. Without one of these guards, permissive fallback can warn and reuse the last dispatched model, including a model on an ordinary failure cooldown.
 
 This selection diagram shows tier-based routing. A direct model binding skips tier selection and its strategy. Bifrost still applies normal model eligibility and reliability checks.
 
@@ -53,7 +53,7 @@ Before classification, Bifrost completes required routing checks. If a check fai
 
 An explicit tier prefix takes precedence and chooses one tier for one turn. Bifrost removes the prefix before it sends the prompt. A direct model rule selects an exact `provider/id` and skips tier selection and its strategy.
 
-For other prompts, Bifrost checks its local classification cache first. The cache maps normalized prompt terms to selected tiers. A cache hit skips classifier calls. On a miss, Bifrost tries a configured direct classifier, then a configured prompt classifier or prompt fallback, then remaining regex rules, then the default tier.
+For other prompts, Bifrost checks its local classification cache first. The cache maps normalized prompt terms to selected tiers. A cache hit skips classifier calls. On a miss, Bifrost tries a configured direct classifier, then a configured prompt classifier or prompt fallback, then remaining regular expression rules, then the default tier.
 
 ```mermaid
 flowchart TD

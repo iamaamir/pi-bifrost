@@ -1,6 +1,7 @@
 import type { ClassifierBackend } from "../classifier-backends.ts";
 import type { ClassifierEnablement, ClassifierReadiness } from "../runtime-state.ts";
 import type { SummaryBlock, SummaryPanelContent } from "./summary-panel.ts";
+import type { Evidence } from "../modules/diagnostics/contracts.ts";
 
 /** Effective direct-classifier transport, already resolved by the handler. */
 export interface ClassifierBackendFacts {
@@ -35,7 +36,7 @@ export interface ClassifierStatusFacts {
   readonly configured: boolean;
   readonly readiness: ClassifierReadiness;
   readonly backend: ClassifierBackendFacts;
-  readonly history?: string;
+  readonly contextEvidence?: readonly Evidence[];
   readonly errors?: readonly string[];
   readonly activity?: ClassifierActivityFacts;
 }
@@ -78,6 +79,79 @@ function activityBlocks(activity: ClassifierActivityFacts | undefined): SummaryB
   ];
 }
 
+const historyReasons: Readonly<Record<string, string>> = {
+  recipient_inactive: "select a supported classifier",
+  routing_inactive: "run /bifrost on, /bifrost unpin, then select Auto",
+  physical_model: "select Auto",
+  child_agent: "not used by child agents",
+  classifier_inactive: "enable classification",
+  classifier_config_invalid: "fix classifier configuration and reload",
+  typesafe_credential_missing: "sign in to TypeSafe or set its API key",
+  native_recipient_floating: "select a native classifier model",
+  native_api_not_observed: "complete an Auto user turn",
+  native_api_unsupported: "select a System One classifier",
+  native_adapter_unqualified: "select a qualified System One adapter",
+  session_not_observed: "start an Auto user turn",
+};
+
+function unavailableHistory(current: Evidence | undefined): string {
+  const reason = historyReasons[current?.reason ?? "session_not_observed"] ?? "check classifier settings";
+  if (current?.facts?.availability === "inactive") return "Configured on; inactive: " + reason;
+  return (current?.facts?.configured === true ? "Configured on; unknown: " : "Unknown: ") + reason;
+}
+
+export function historySummary(current: Evidence | undefined): string {
+  const availability = current?.facts?.availability;
+  if (availability === "off") return "Off (prompt only)";
+  if (availability === "eligible") return current?.reason === "native_api_last_observed"
+    ? "Eligible on Auto (last observed adapter)" : "Eligible on Auto (up to one settled exchange)";
+  return unavailableHistory(current);
+}
+
+function blockedHistory(facts: NonNullable<Evidence["facts"]>): string {
+  if (facts.delegatedHistory === "included") return "History delegated; later send blocked";
+  return facts.history === "captured" ? "History captured; send blocked" : "Send blocked";
+}
+
+function historyUse(facts: NonNullable<Evidence["facts"]>): string {
+  if (facts.guard === "blocked") return blockedHistory(facts);
+  if (facts.delegatedHistory === "included") return "History delegated";
+  if (facts.delegatedHistory === "prompt-only") return "Prompt only delegated";
+  if (facts.history === "captured") return "History captured; send unobserved";
+  if (facts.history === "omitted") return "History omitted; send unobserved";
+  return "Not observed";
+}
+
+export function lastHistorySummary(last: Evidence | undefined): string {
+  const facts = last?.facts;
+  if (!facts) return "Not observed";
+  const freshness = facts.freshness === "current" ? "" : "Historical: ";
+  const outcome = typeof facts.outcome === "string" ? "; classifier " + facts.outcome.replaceAll("_", " ") : "";
+  return freshness + historyUse(facts) + outcome;
+}
+
+function contextBlocks(evidence: readonly Evidence[] | undefined): SummaryBlock[] {
+  const current = evidence?.find(item => item.source === "classifier_context");
+  const last = evidence?.find(item => item.source === "classifier_context_last");
+  if (!current) return [];
+  const witness = current.facts?.witness;
+  return [
+    ...row("History", historySummary(current)),
+    ...row("Previous exchange", witness === "settled" ? "Settled" : "Not ready"),
+    ...row("Last decision", lastHistorySummary(last)),
+    ...lastContextDetails(last),
+  ];
+}
+
+function lastContextDetails(last: Evidence | undefined): SummaryBlock[] {
+  const facts = last?.facts;
+  if (!facts) return [];
+  return [
+    ...row("Last recipient", [facts.model, facts.nativeApi].filter(Boolean).join(" · ")),
+    ...row("Last classification", [facts.classification, facts.classificationBackend].filter(Boolean).join(" · ")),
+  ];
+}
+
 function diagnosticBlocks(facts: ClassifierStatusFacts): SummaryBlock[] {
   const blocks: SummaryBlock[] = [];
   const conflict = facts.enablement.legacyConflict;
@@ -111,7 +185,6 @@ export function classifierStatusPanel(facts: ClassifierStatusFacts): SummaryPane
     { kind: "row", label: "Backend", value: backendLabel(backend) },
     ...row("Model", backend.model),
     ...row("Endpoint", backend.endpoint),
-    ...row("History", facts.history),
     ...row("Method", backend.method),
     ...row("Minimum confidence", backend.minConfidence === undefined ? undefined : String(backend.minConfidence)),
     ...row("Credential", backend.credential),
@@ -126,6 +199,7 @@ export function classifierStatusPanel(facts: ClassifierStatusFacts): SummaryPane
       ...diagnosticBlocks(facts),
       { kind: "spacing" },
       ...settings,
+      ...contextBlocks(facts.contextEvidence),
       ...(activity.length ? [{ kind: "spacing" } as const, ...activity] : []),
     ],
   };
