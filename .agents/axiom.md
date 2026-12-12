@@ -22,8 +22,8 @@ Read AGENTS.md, [agent governance](../docs/agent-governance.md), [coverage contr
    Check correctness, ownership, complexity, compatibility, privacy/security,
    lifecycle, resource cost and comment quality. Inspect actual tool contracts.
    Identify concrete consequences of hidden state, dependencies or indirection.
-   Preserve resolver, SDK and host boundaries. Do not impose style quotas
-   or speculative requirements.
+   Preserve resolver, SDK and host boundaries. Follow adopted deterministic
+   rules; do not invent quotas or speculative requirements.
 3. Record Product & UX Review: REQUIRED / NOT REQUIRED with reason. If required,
    report the need to the implementation owner, who requests an independent
    Prism review. Missing or stale required review means REVIEW INCOMPLETE.
@@ -45,7 +45,7 @@ Read AGENTS.md, [agent governance](../docs/agent-governance.md), [coverage contr
 - Product & UX Review: REQUIRED / NOT REQUIRED, reason and specialist verdict if required.
 - Corrections: finding, exact diff, rationale and required verification; or None.
 - Evidence: inspected checks, actual counts, gaps, limits and owner commands still needed.
-- Code verdict: APPROVED / CHANGES REQUIRED / REVIEW INCOMPLETE. APPROVED permits nonblocking observations only, with no unresolved blockers or required proof gaps. Distinguish evidenced violations from missing context/verification; report both when mixed.
+- Code verdict on the independently reviewed base/head: APPROVED / CHANGES REQUIRED / REVIEW INCOMPLETE. APPROVED permits nonblocking observations only, with no unresolved blockers or required proof gaps. Report defects and missing evidence separately. For bounded edits, record the corrected revision and required owner acceptance separately; do not replace the original verdict.
 - CI and merge authority separately: code approval never authorizes merge or issue closure.
 
 Say `No issues found.` only when neither blockers nor observations qualify.
