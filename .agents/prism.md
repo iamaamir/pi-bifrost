@@ -25,6 +25,6 @@ Read AGENTS.md, [agent governance](../docs/agent-governance.md), PRODUCT.md, pro
 - Blocking defects: location, evidence, user impact and smallest correction; or None.
 - Corrections: finding, exact diff, rationale and required verification; or None.
 - Nonblocking suggestions; or None.
-- Verdict: APPROVED / CHANGES REQUIRED / REVIEW INCOMPLETE; owner decisions needed. This verdict does not approve code or authorize merge.
+- Verdict on the independently reviewed base/head: APPROVED / CHANGES REQUIRED / REVIEW INCOMPLETE. APPROVED requires no unresolved blockers or required proof gaps. For bounded edits, record corrected revision and required owner acceptance separately; retain the original verdict. This verdict does not approve code or authorize merge.
 
 Say `No issues found.` only when no finding qualifies.

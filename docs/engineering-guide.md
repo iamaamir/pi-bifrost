@@ -23,7 +23,7 @@ conflicts with the owner. This guide adds no gate or feature.
 | Numbers | State units and ranges. Use bigint only for a real domain need; preserve serialization and API contracts. |
 | Async | Returning, awaiting or tracking a promise can transfer ownership. Discarding it does not. A timeout or rejection handler does not prove settlement. |
 | Performance | Estimate workload, frequency, CPU, memory, disk/network cost and failure amplification. Measure material changes. Avoid speculative batching or background infrastructure. |
-| Style | No Zig naming, static allocation, arbitrary function-length, line-width or helper-count quota. |
+| Style | Do not import Zig naming, static allocation or arbitrary quotas. Follow adopted deterministic formatting and complexity rules. |
 
 ## Decision procedure
 
