@@ -191,7 +191,7 @@ HTTP response status, retry delay, final lifecycle stage, guard state, and
 delegated-send count. An unguarded call has no observed HTTP status.
 Bifrost omits auth headers, endpoint overrides, and raw response bodies.
 
-Bifrost's separate classification cache may store normalized prompt words and selected tiers. Treat those terms as sensitive. Set `cache.enabled` to `false` to stop cache use. Saved entries remain until `/bifrost cache clear`; see [the local cache](reliability-and-cache.md#local-classification-cache). The selected generation provider receives the prompt.
+The separate Bifrost classification cache may store normalized prompt words and selected tiers. Treat those terms as sensitive. Set `cache.enabled` to `false` to stop cache use. Saved entries remain until `/bifrost cache clear`; see [the local cache](reliability-and-cache.md#local-classification-cache). The selected generation provider receives the prompt.
 
 
 ## Conversation context (opt-in)
