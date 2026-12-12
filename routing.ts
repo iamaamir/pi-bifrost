@@ -383,11 +383,11 @@ export interface AffinityRoutingContext {
 
 export interface TierResolutionConfig {
   schemaVersion?: number;
-  tierPolicies?: Record<string, { fallbackTiers?: string[] }>;
-  models?: Record<string, string | string[]>;
+  tierPolicies?: Record<string, { fallbackTiers?: string[] }> | undefined;
+  models?: Record<string, string | string[]> | undefined;
   default?: string;
   strategy?: RoutingStrategy;
-  categoryStrategies?: Record<string, RoutingStrategy>;
+  categoryStrategies?: Record<string, RoutingStrategy> | undefined;
   affinity?: { mode: AffinityMode; providerAdvisory?: boolean };
   /** Hard provider allowlists; absent preserves legacy behavior. */
   routingScope?: RoutingScope;
@@ -409,8 +409,8 @@ export interface ConfiguredTierResolution<M extends RoutingModelBase = RoutingMo
 export function buildTierResolutionOptions(
   tier: string,
   config: {
-    models?: Record<string, string | string[]>;
-    categoryStrategies?: Record<string, RoutingStrategy>;
+    models?: Record<string, string | string[]> | undefined;
+    categoryStrategies?: Record<string, RoutingStrategy> | undefined;
     strategy?: RoutingStrategy;
     default?: string;
   },
