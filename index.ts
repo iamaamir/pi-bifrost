@@ -1258,7 +1258,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     getClassifierContextEvidence: (ctx) => {
       const session = classifierSessions.get(ctx.sessionManager);
       const sessionId = observedClassifierSessionId(ctx.sessionManager);
-      if (!session || !sessionId || session.sessionId !== sessionId || session.controller.signal.aborted) {
+      if (!session || sessionId === undefined || sessionId.length === 0 || session.sessionId !== sessionId || session.controller.signal.aborted) {
         return [{ source: "classifier_context", status: "unknown", reason: "session_not_observed" }];
       }
       return conversationContext.evidence(ctx);
@@ -3925,7 +3925,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             ? { kind: "fallback", tier: activeRecoveryToken.requestedTier }
             : recoveryRuleTier !== undefined
               ? { kind: "classified", tier: recoveryRuleTier, source: "regex" }
-              : forcedTier
+              : forcedTier !== undefined && forcedTier.length > 0
             ? { kind: "classified", tier: forcedTier, source: "inline" }
             : await withDebugRequest(requestCorrelationId, () => {
                 contextualRoute = conversationContext.forRoute(ctx, request, autoBoundary, requestCorrelationId);

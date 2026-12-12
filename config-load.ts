@@ -235,8 +235,9 @@ function reservedDescriptionEntries(document: Record<string, unknown>): { readon
 function classifierContextSourceIssues(layer: ConfigSourceLayer, semantic: Record<string, unknown>): string[] {
   const classifier = semantic["classifier"];
   if (!criterionObject(classifier) || classifier["context"] === undefined) return [];
-  if (!validClassifierContext(classifier["context"])) return ["classifier.context must contain only an optional boolean enabled field."];
-  if ((classifier["context"] as { enabled?: boolean }) !== undefined && (classifier["context"] as { enabled?: boolean }).enabled !== true) return [];
+  const context: unknown = classifier["context"];
+  if (!validClassifierContext(context)) return ["classifier.context must contain only an optional boolean enabled field."];
+  if (!criterionObject(context) || context["enabled"] !== true) return [];
   return layer === "global" && (classifier["backend"] === "typesafe" || classifier["backend"] === "pi-native") ? []
     : ["classifier.context.enabled can only be true in global config with explicit classifier.backend typesafe or pi-native."];
 }

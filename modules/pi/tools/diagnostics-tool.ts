@@ -128,7 +128,7 @@ function collect(state: DiagnosticState, ctx: ExtensionContext, request: ParsedR
   switch (request.subject) {
     case "summary": return [authority(state, ctx)];
     case "classifier": return [classifier(state, ctx, peeks), ...(state.getClassifierContextEvidence?.(ctx) ?? [])];
-    case "economics": return economics(state, request.tier!, now);
+    case "economics": return economics(state, request.tier, now);
     case "affinity": {
       return [affinity(state, ctx)];
     }

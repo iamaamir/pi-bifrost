@@ -47,7 +47,10 @@ type DecisionObservation = {
 /** Missing or unreadable host identity cannot establish diagnostic authority. */
 export function observedClassifierSessionId(manager: Manager): string | undefined {
   try {
-    return manager.getSessionId?.();
+    const getSessionId: unknown = manager.getSessionId;
+    if (typeof getSessionId !== "function") return undefined;
+    const sessionId: unknown = getSessionId.call(manager);
+    return typeof sessionId === "string" ? sessionId : undefined;
   } catch {
     return undefined;
   }
@@ -68,7 +71,7 @@ function decisionEvidence(decision: DecisionObservation, configGeneration: numbe
     history: decision.history,
   };
   if (identifier(decision.requestId)) facts["requestCorrelationId"] = decision.requestId;
-  if (decision.reason) facts["historyReason"] = decision.reason;
+  if (decision.reason !== undefined && decision.reason.length > 0) facts["historyReason"] = decision.reason;
   Object.assign(facts, decision.transport, decision.result);
   return { source: "classifier_context_last", status: "available", sourceObservedAt: decision.at, facts };
 }
@@ -96,15 +99,15 @@ function nativeEvidenceFacts(native: NativeContextObservation): TransportEvidenc
 }
 
 function nativeAvailability(last: DecisionObservation | undefined, model: string | undefined, configGeneration: number, classifierGeneration: number): Pick<Evidence, "status" | "reason"> {
-  if (!model) return { status: "unknown", reason: "native_recipient_floating" };
+  if (model === undefined || model.length === 0) return { status: "unknown", reason: "native_recipient_floating" };
   if (!last || observationFreshness(last, configGeneration, classifierGeneration) !== "current") {
     return { status: "unknown", reason: "native_api_not_observed" };
   }
   if (last.transport?.model !== model || last.transport.contextQualified === undefined) {
     return { status: "unknown", reason: "native_api_not_observed" };
   }
-  if (last.transport.contextQualified) return { status: "available", reason: "native_api_last_observed" };
-  return { status: "disabled", reason: last.transport.systemOneApi ? "native_adapter_unqualified" : "native_api_unsupported" };
+  if (last.transport.contextQualified === true) return { status: "available", reason: "native_api_last_observed" };
+  return { status: "disabled", reason: last.transport.systemOneApi === true ? "native_adapter_unqualified" : "native_api_unsupported" };
 }
 
 function availabilityLabel(status: Evidence["status"], configured: boolean): string {
@@ -239,7 +242,7 @@ function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
       requestId, at: Date.now(), history: "not_observed",
     };
     // Unobserved identity must not retain a record or affect routing.
-    if (decision.sessionId) decisions.set(ctx.sessionManager, decision);
+    if (decision.sessionId !== undefined && decision.sessionId.length > 0) decisions.set(ctx.sessionManager, decision);
     else decisions.delete(ctx.sessionManager);
     return decision;
   }
@@ -255,7 +258,7 @@ function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
     };
     if (request.reason !== "user") return omit("non_user_request");
     const inactive = inactiveScope(deps.getState(), ctx, deps.classifierEnabled(ctx));
-    if (inactive) return omit(inactive);
+    if (inactive !== undefined) return omit(inactive);
     const native = deps.getState().config.classifier?.backend === CLASSIFIER_BACKEND_IDS.piNative;
     const missing = (reason: string): TypeSafeContext | undefined => {
       omit(reason);
@@ -263,7 +266,8 @@ function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
     };
     if (!boundary) return missing("boundary_unproved");
     const witness = witnesses.get(ctx.sessionManager);
-    if (!eligibleWitness(ctx, witness)) return missing(witness ? "witness_stale_or_unsettled" : "witness_missing");
+    const witnessPresent = witness !== undefined;
+    if (!eligibleWitness(ctx, witness)) return missing(witnessPresent ? "witness_stale_or_unsettled" : "witness_missing");
     const user = witness.proof.userMessage.deref();
     const assistant = witness.assistant.deref();
     if (!user || !assistant) return missing("witness_collected");
@@ -292,7 +296,7 @@ function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
       if (deps.classifierGeneration(manager) !== generation) return false;
       if (exchange && witnesses.get(manager) !== exchange.witness) return false;
       if (boundary && !currentBoundary(ctx, boundary)) return false;
-      return !request.signal?.aborted && !ctx.signal?.aborted;
+      return request.signal?.aborted !== true && ctx.signal?.aborted !== true;
     };
     const isCurrent = () => {
       if (!current() && !controller.signal.aborted) {
@@ -351,7 +355,7 @@ function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
   function currentObservation(ctx: ExtensionContext): DecisionObservation | undefined {
     const observed = decisions.get(ctx.sessionManager);
     const sessionId = observedClassifierSessionId(ctx.sessionManager);
-    return sessionId && observed?.sessionId === sessionId ? observed : undefined;
+    return sessionId !== undefined && sessionId.length > 0 && observed?.sessionId === sessionId ? observed : undefined;
   }
 
   function effectiveInactiveReason(state: HistoryScope): string | undefined {
@@ -369,7 +373,7 @@ function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
     const model = classifier?.piNative?.model;
     // Effective availability is diagnostic-only: keep routing/cache eligibility unchanged.
     const inactive = inactiveScope(state, ctx, deps.classifierEnabled(ctx)) ?? effectiveInactiveReason(state);
-    const availability = inactive ? { status: "disabled" as const, reason: inactive }
+    const availability = inactive !== undefined ? { status: "disabled" as const, reason: inactive }
       : native ? nativeAvailability(last, model, state.configGeneration ?? 0, generation)
         : { status: "available" as const };
     return {

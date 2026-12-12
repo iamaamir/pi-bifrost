@@ -122,7 +122,8 @@ function buildContext(request: ClassifierRequest, history?: ClassifierHistory): 
 function qualifiedSystemOne(registry: PiClassifierRegistry, model: ClassifierModel<ClassifierApi>): boolean {
   if (model.api !== "typesafe-system-one") return false;
   if (!registry.getRegisteredNativeProvider || !registry.getRegisteredProviderConfig) return false;
-  if (registry.getRegisteredNativeProvider(model.provider)) return false;
+  const registered: unknown = registry.getRegisteredNativeProvider(model.provider);
+  if (registered !== undefined && registered !== null) return false;
   // Without an extension classifier map, Pi dispatches through its built-in API map.
   // A missing API implementation fails inside Pi without delegating a request.
   if (registry.getRegisteredProviderConfig(model.provider)?.classifiers) return false;
@@ -220,7 +221,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     function isCancelled(): boolean {
       if (cancelled) return true;
       try {
-        if (callerSignal?.aborted || directContext?.isCurrent() === false) cancel();
+        if (callerSignal?.aborted === true || directContext?.isCurrent() === false) cancel();
       } catch {
         console.error("[bifrost] pi-native context authority read failed");
         cancel();

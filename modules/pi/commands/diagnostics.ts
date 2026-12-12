@@ -379,7 +379,7 @@ function affinityReportLines(report: InspectReport): string[] {
 function classifierContextLines(report: InspectReport): string[] {
   const lines: string[] = [];
   for (const evidence of report.classifierContext ?? []) {
-    lines.push(evidence.source + ": " + evidence.status + (evidence.reason ? " (" + evidence.reason + ")" : ""));
+    lines.push(evidence.source + ": " + evidence.status + (evidence.reason !== undefined && evidence.reason.length > 0 ? " (" + evidence.reason + ")" : ""));
     for (const [key, value] of Object.entries(evidence.facts ?? {})) lines.push("  " + key + ": " + value);
   }
   return lines;
