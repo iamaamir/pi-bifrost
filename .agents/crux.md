@@ -1,7 +1,7 @@
 ---
 name: crux
 description: Independent pre-implementation issue challenge against current source, owners, dependencies and acceptance evidence.
-tools: read, grep, find, ls, codemode, bash
+tools: read, grep, find, ls
 thinking: high
 systemPromptMode: replace
 inheritProjectContext: true
