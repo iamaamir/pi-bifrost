@@ -19,6 +19,7 @@ type Witness = { readonly proof: PriorProof; readonly assistant: WeakRef<object>
 type DecisionObservation = {
   readonly sessionId: string | undefined;
   readonly configGeneration: number;
+  readonly classifierGeneration: number;
   readonly requestId?: string;
   at: number;
   history: "not_observed" | "captured" | "omitted";
@@ -57,6 +58,25 @@ function nativeEvidenceFacts(native: NativeContextObservation): Record<string, F
   if (native.api !== undefined) facts.systemOneApi = native.api === "typesafe-system-one";
   if (native.outcome) facts.outcome = native.outcome;
   return facts;
+}
+
+function nativeAvailability(last: DecisionObservation | undefined, model: string | undefined, configGeneration: number, classifierGeneration: number): Pick<Evidence, "status" | "reason"> {
+  if (!model) return { status: "unknown", reason: "native_recipient_floating" };
+  if (!last || last.configGeneration !== configGeneration || last.classifierGeneration !== classifierGeneration) {
+    return { status: "unknown", reason: "native_api_not_observed" };
+  }
+  if (last.native?.model !== model || typeof last.native.systemOneApi !== "boolean") {
+    return { status: "unknown", reason: "native_api_not_observed" };
+  }
+  return last.native.systemOneApi
+    ? { status: "available", reason: "native_api_last_observed" }
+    : { status: "disabled", reason: "native_api_unsupported" };
+}
+
+function availabilityLabel(status: Evidence["status"], configured: boolean): string {
+  if (!configured) return "off";
+  if (status === "available") return "eligible";
+  return status === "disabled" ? "inactive" : "unknown";
 }
 
 interface Dependencies {
@@ -157,6 +177,7 @@ export function createPiClassifierContext(deps: Dependencies) {
     const decision: DecisionObservation = {
       sessionId: ctx.sessionManager.getSessionId(),
       configGeneration: deps.getState().configGeneration ?? 0,
+      classifierGeneration: deps.classifierGeneration(ctx.sessionManager),
       requestId, at: Date.now(), history: "not_observed",
     };
     decisions.set(ctx.sessionManager, decision);
@@ -254,16 +275,28 @@ export function createPiClassifierContext(deps: Dependencies) {
   function evidence(ctx: ExtensionContext): Evidence[] {
     const state = deps.getState();
     const scope = inactiveScope(state, ctx, deps.classifierEnabled(ctx));
-    const current: Evidence = {
-      source: "classifier_context", status: scope ? "disabled" : "available",
-      reason: scope, facts: { configured: state.config.classifier?.context?.enabled === true,
-        scope: scope ?? "eligible_auto", witness: witnessState(ctx) },
-    };
-    const last = decisions.get(ctx.sessionManager);
-    const historical = last && last.sessionId === ctx.sessionManager.getSessionId()
-      ? decisionEvidence(last, state.configGeneration ?? 0)
+    const observed = decisions.get(ctx.sessionManager);
+    const last = observed?.sessionId === ctx.sessionManager.getSessionId() ? observed : undefined;
+    const current = currentEvidence(ctx, scope, last);
+    const historical = last ? decisionEvidence(last, state.configGeneration ?? 0)
       : { source: "classifier_context_last", status: "unknown" as const, reason: "decision_not_observed" };
     return [current, historical];
+  }
+
+  function currentEvidence(ctx: ExtensionContext, scope: string | undefined, last: DecisionObservation | undefined): Evidence {
+    const state = deps.getState();
+    const classifier = state.config.classifier;
+    const configured = classifier?.context?.enabled === true;
+    const native = classifier?.backend === CLASSIFIER_BACKEND_IDS.piNative;
+    const model = classifier?.piNative?.model;
+    const availability = scope ? { status: "disabled" as const, reason: scope }
+      : native ? nativeAvailability(last, model, state.configGeneration ?? 0, deps.classifierGeneration(ctx.sessionManager))
+        : { status: "available" as const };
+    return {
+      source: "classifier_context", ...availability,
+      facts: { configured, availability: availabilityLabel(availability.status, configured),
+        scope: scope ?? "eligible_auto", witness: witnessState(ctx), ...(native && identifier(model) ? { configuredModel: model } : {}) },
+    };
   }
 
   return { invalidate, remember, settle, forRoute, eligibleForDecision, evidence };

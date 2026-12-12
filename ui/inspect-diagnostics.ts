@@ -96,6 +96,10 @@ export function classifierRow(report: InspectDiagnosticsReport): ExpandableRow {
     domainState: classifier.readiness,
     observedAt: report.observedAt,
   });
+  return appendContextRows(row, report);
+}
+
+function appendContextRows(row: ExpandableRow, report: InspectDiagnosticsReport): ExpandableRow {
   const contextRows = (report.classifierContext ?? []).map(evidence => diagnosticSection({
     row: {
       id: evidence.source,

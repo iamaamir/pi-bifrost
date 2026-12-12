@@ -195,11 +195,19 @@ function historyActive(state: BifrostState, ctx: ExtensionContext, runtime: Clas
   return state.config.classifier?.backend !== CLASSIFIER_BACKEND_IDS.typesafe || resolveTypeSafeApiKey().source !== "missing";
 }
 
+function nativeHistoryScope(state: BifrostState, ctx: ExtensionContext): string {
+  const evidence = state.getClassifierContextEvidence?.(ctx)?.find(item => item.source === "classifier_context");
+  const availability = evidence?.facts?.availability;
+  if (availability === "eligible") return "Eligible (last observed native API; up to one settled exchange)";
+  if (availability === "inactive") return "Configured on; inactive (" + evidence?.reason + ")";
+  return "Configured on; unknown (" + (evidence?.reason ?? "native_api_not_observed") + ")";
+}
+
 function historyScope(state: BifrostState, ctx: ExtensionContext, runtime: ClassifierEnablement, errors: readonly string[]): string {
   if (state.config.classifier?.context?.enabled !== true) return "Off (prompt only)";
   if (!historyActive(state, ctx, runtime, errors)) return "Configured on; inactive";
   if (state.config.classifier?.backend === CLASSIFIER_BACKEND_IDS.piNative) {
-    return "On for supported native APIs (up to one settled exchange on Auto user turns)";
+    return nativeHistoryScope(state, ctx);
   }
   return "On (up to one settled exchange on Auto user turns)";
 }
@@ -224,6 +232,7 @@ function classifierStatusFacts(state: BifrostState, ctx: ExtensionContext): Clas
     readiness: classifierReadiness(runtime, errors),
     backend: classifierBackendFacts(effective, classifier),
     history: historyScope(state, ctx, runtime, errors),
+    contextEvidence: state.getClassifierContextEvidence?.(ctx),
     ...classifierErrorsFact(errors),
     ...classifierActivityFact(state, effective.backend),
   };

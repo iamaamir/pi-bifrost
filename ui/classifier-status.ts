@@ -1,6 +1,7 @@
 import type { ClassifierBackend } from "../classifier-backends.ts";
 import type { ClassifierEnablement, ClassifierReadiness } from "../runtime-state.ts";
 import type { SummaryBlock, SummaryPanelContent } from "./summary-panel.ts";
+import type { Evidence } from "../modules/diagnostics/contracts.ts";
 
 /** Effective direct-classifier transport, already resolved by the handler. */
 export interface ClassifierBackendFacts {
@@ -36,6 +37,7 @@ export interface ClassifierStatusFacts {
   readonly readiness: ClassifierReadiness;
   readonly backend: ClassifierBackendFacts;
   readonly history?: string;
+  readonly contextEvidence?: readonly Evidence[];
   readonly errors?: readonly string[];
   readonly activity?: ClassifierActivityFacts;
 }
@@ -75,6 +77,28 @@ function activityBlocks(activity: ClassifierActivityFacts | undefined): SummaryB
     ...row("Activity", `${activity.observations} observations (persisted aggregate)`),
     ...row("Outcomes", outcomeSummary(activity.outcomes)),
     ...row("Average latency", averageLatency(activity)),
+  ];
+}
+
+function contextBlocks(evidence: readonly Evidence[] | undefined): SummaryBlock[] {
+  const current = evidence?.find(item => item.source === "classifier_context");
+  const last = evidence?.find(item => item.source === "classifier_context_last");
+  if (!current) return [];
+  return [
+    ...row("Context setting", String(current.facts?.configured ?? "unknown")),
+    ...row("Context availability", [current.facts?.availability ?? "unknown", current.reason].filter(Boolean).join(" · ")),
+    ...row("Settled witness", String(current.facts?.witness ?? "unknown")),
+    ...lastContextBlocks(last),
+  ];
+}
+
+function lastContextBlocks(last: Evidence | undefined): SummaryBlock[] {
+  const facts = last?.facts;
+  if (!facts) return row("Last context", "unknown");
+  return [
+    ...row("Last context", [facts.history, facts.historyReason, facts.currentGeneration === false ? "previous configuration" : undefined].filter(Boolean).join(" · ")),
+    ...row("Last recipient", [facts.model, facts.nativeApi].filter(Boolean).join(" · ")),
+    ...row("Last transport", [facts.delegatedHistory ?? "unknown", facts.guard, facts.outcome].filter(Boolean).join(" · ")),
   ];
 }
 
@@ -126,6 +150,7 @@ export function classifierStatusPanel(facts: ClassifierStatusFacts): SummaryPane
       ...diagnosticBlocks(facts),
       { kind: "spacing" },
       ...settings,
+      ...contextBlocks(facts.contextEvidence),
       ...(activity.length ? [{ kind: "spacing" } as const, ...activity] : []),
     ],
   };
