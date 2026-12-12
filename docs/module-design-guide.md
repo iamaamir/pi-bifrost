@@ -26,9 +26,8 @@ Adoption is incremental. Ordinary maintenance does not require converting all le
 
 ### Information hiding and change locality
 
-Name the decision hidden from consumers. Compare which callers change when
-the representation, algorithm or dependency changes. A forwarding wrapper
-does not establish a useful boundary. See [engineering guidance](engineering-guide.md).
+Apply [engineering guidance](engineering-guide.md) to module contracts.
+The consumer should not change when an internal decision changes.
 
 ## Architectural guarantees
 
@@ -119,11 +118,8 @@ Use runtime validation at untrusted boundaries. Do not silently convert missing 
 
 A replacement MUST preserve observable guarantees, not merely compatible signatures. Behavior-oriented tests should survive changes to internal algorithms. A different language or WebAssembly implementation is a possible future technique, not a requirement. Use an alternative prototype only when it resolves material uncertainty; do not build a second production implementation or dynamic registry to demonstrate ordinary substitutability.
 
-For interchangeable implementations, define common observable guarantees,
-including failures, cancellation, bounds and authority. Keep distinct
-capabilities explicit. Verify each actual boundary, including a rejected case.
-Do not invent an implementation or test abstraction solely for this proof.
-Trace authorization and stale, missing or duplicate feedback across owners.
+Verify common observable contracts at each interchangeable implementation's
+actual boundary; retain capability-specific cases.
 
 ### Imports and encapsulation
 

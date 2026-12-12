@@ -47,18 +47,14 @@ Lint, typechecking, and runtime tests provide complementary checks. Structural l
 
 ### Contract-oriented test design
 
-Derive assertions from the affected contract in [engineering guidance](engineering-guide.md).
-Check valid, boundary and invalid cases. Test forbidden outcomes separately
-from conditional progress. For shared contracts, check the same observable
-guarantees at each actual boundary; retain backend-specific cases.
+Use typed valid fixtures; pass deliberately malformed or unknown data at the
+validation boundary. Do not cast away fixture errors or weaken assertions.
+Exercise valid, boundary and rejected cases. Assert observable results and
+effects that distinguish a valid implementation from a faulty one.
 
-Use typed valid fixtures and deliberately malformed or unknown inputs at
-validation boundaries. Do not cast away fixture errors or weaken assertions.
-Assert results, errors, state or effects that distinguish valid from faulty behavior.
-
+Test forbidden outcomes separately from conditional progress. Shared
+contracts need common expectations at each actual boundary.
 Models and extracted functions do not replace required real-boundary tests.
-[Scheduled mutation measurement](mutation-testing.md) retains its separate
-contract. Reuse existing discriminating tests instead of duplicating them.
 
 ## Per-change review evidence
 
