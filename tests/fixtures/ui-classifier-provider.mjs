@@ -1,7 +1,42 @@
+import assert from "node:assert/strict";
 import { appendFileSync } from "node:fs";
+import { classify as classifySystemOne } from "@earendil-works/pi-ai/api/typesafe-system-one";
 import { createProvider } from "@earendil-works/pi-ai";
 
+function contextProviders(pi) {
+  const baseUrl = process.env.BIFROST_TEST_ALLOWED_ORIGIN + "/v1";
+  const model = {
+    type: "classifier", id: "fixture-jev", name: "Fixture Jev",
+    api: "typesafe-system-one", input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32768,
+  };
+  pi.registerProvider("fixture-system", {
+    apiKey: "fixture-only", baseUrl, models: [model],
+    classifiers: { "typesafe-system-one": { classify: classifySystemOne } },
+  });
+  pi.registerProvider(createProvider({
+    id: "fixture-opaque",
+    auth: { apiKey: { name: "fixture", resolve: async () => ({ auth: {} }) } },
+    models: [{ ...model, provider: "fixture-opaque", baseUrl }],
+    classifiers: { "typesafe-system-one": { classify: async (selected, context, options) => {
+      assert.equal(Object.hasOwn(context.state, "previous_exchange"), false);
+      assert.equal(options.fetch, undefined);
+      assert.equal(options.maxRetries, undefined);
+      appendFileSync("opaque-classifier-calls.txt", "prompt-only\n");
+      return {
+        api: selected.api, provider: selected.provider, model: selected.id,
+        answers: { tier: { type: "choice", choice: "general", confidence: 1, probabilities: { general: 1 } } },
+        stopReason: "stop", timestamp: Date.now(),
+      };
+    } } },
+  }));
+}
+
 export default function (pi) {
+  if (process.env.BIFROST_UI_CONTEXT === "1") {
+    contextProviders(pi);
+    return;
+  }
   for (const id of ["fixture-class-a", "fixture-class-b"]) {
     pi.registerProvider(createProvider({
       id,

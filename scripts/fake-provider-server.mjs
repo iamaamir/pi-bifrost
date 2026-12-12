@@ -253,6 +253,26 @@ function codexAllowanceFixture(request, response) {
   });
 }
 
+function systemOneFixture(request, response) {
+  let body = "";
+  request.on("data", chunk => { body += chunk; });
+  request.on("end", () => {
+    const payload = JSON.parse(body);
+    const model = payload.model;
+    const attempt = (attempts.get(model) ?? 0) + 1;
+    attempts.set(model, attempt);
+    const stat = { provider: "fixture-system", model, attempt, kind: "classifier",
+      historyIncluded: Object.hasOwn(payload.state, "previous_exchange"), completed: false };
+    stats.push(stat);
+    response.on("finish", () => { stat.completed = true; });
+    response.on("close", () => { if (!response.writableFinished) stat.clientClosed = true; });
+    if (payload.state.prompt === "d04 hold") return;
+    return json(response, 200, { answers: { tier: {
+      type: "choice", choice: "general", confidence: 1, probabilities: { general: 1 },
+    } } });
+  });
+}
+
 function handleFixtureRequest(request, response) {
   response.on("error", () => {});
   request.on("error", () => {});
@@ -280,6 +300,7 @@ function handleFixtureRequest(request, response) {
     } else return json(response, 404, { error: "unknown generation gate action" });
     return json(response, 200, { model, held: heldGenerationModels.has(model) });
   }
+  if (request.method === "POST" && request.url === "/v1/systemone") return systemOneFixture(request, response);
   if (request.url === "/_stats") return json(response, 200, { attempts: Object.fromEntries(attempts), stats, catalogRequests });
   if (request.method === "GET" && request.url === "/v1/models") {
     catalogRequests++;
