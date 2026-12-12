@@ -56,3 +56,8 @@ export function reportRows(
 export function reportIndented(line: string, depth = 1): string {
   return `${INDENT.repeat(depth)}${line}`;
 }
+
+/** A display value is present only when it contains text; whitespace is retained. */
+export function hasText(value: string | undefined): value is string {
+  return typeof value === "string" && value.length > 0;
+}
