@@ -771,6 +771,26 @@ describe("experimental resolve-only router", () => {
     } }), { networkClassifierGrant: true, networkClassifier: { classify: async () => undefined } }), /Invalid router snapshot data/);
   });
 
+  it("accepts the supported classifier context setting without changing the offline route", async () => {
+    const route = async (context: { enabled: boolean }) => {
+      const router = createRouter(snapshot({ config: {
+        models: { quick: ["fixture/quick-model"] }, default: "quick", rules: [],
+        classifier: { enabled: false, context },
+      } }));
+      const result = await router.resolve({ prompt: "request" });
+      assert.equal(result.status, "completed");
+      return result.status === "completed" ? result.decision.selected : undefined;
+    };
+    assert.equal(await route({ enabled: false }), "fixture/quick-model");
+    assert.equal(await route({ enabled: true }), "fixture/quick-model");
+    for (const context of [{ enabled: "true" }, { enabled: true, extra: 1 }, "on"]) {
+      assert.throws(() => createRouter(snapshot({ config: {
+        models: { quick: ["fixture/quick-model"] }, default: "quick", rules: [],
+        classifier: { enabled: false, context: context as unknown as { enabled: boolean } },
+      } })), /Invalid router/);
+    }
+  });
+
   it("honors configured minimum confidence and fails closed when confidence is absent", async () => {
     const config = {
       models: { quick: ["fixture/quick-model"] }, default: "quick", rules: [],
