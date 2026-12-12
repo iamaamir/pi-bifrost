@@ -1,6 +1,6 @@
 import { types as nodeTypes } from "node:util";
 import { validateConfig, type BifrostConfig } from "./config.ts";
-import { buildRouteDecisionSummary, createPipelineFromCompiledRules, type ClassificationResult, type RouteDecisionSummary } from "./classification-pipeline.ts";
+import { buildRouteDecisionSummary, createPipelineFromCompiledRules, type ClassificationResult, type RouteDecisionSummary as InternalRouteDecisionSummary } from "./classification-pipeline.ts";
 import { compileRule, type CompiledRule, type RouteRule } from "./modules/rules/compiled.ts";
 import type { ClassificationJudgment, TierCriterion } from "./classifier-backends.ts";
 import { parseInlineOverride } from "./inline-override.ts";
@@ -87,6 +87,61 @@ export interface RouterResolveRequest {
   readonly random?: () => number;
 }
 
+type RouterDecisionExclusionCode =
+  | "open_circuit"
+  | "trial_active"
+  | "provider_not_allowed"
+  | "sign_in_unavailable"
+  | "virtual_model"
+  | "classifier_model"
+  | "model_unavailable"
+  | "pattern_unavailable"
+  | "economic_reserve";
+
+type RouterDecisionFallbackReason =
+  | "requested_tier_unhealthy"
+  | "requested_tier_unavailable"
+  | "requested_tier_excluded"
+  | "requested_tier_provider_excluded"
+  | "sign_in_unavailable"
+  | "all_tiers_exhausted";
+
+type RouterDecisionEvidenceSource =
+  | "reliability_state"
+  | "economic_snapshot"
+  | "registry_snapshot"
+  | "config_snapshot"
+  | "sign_in_check";
+
+/** SDK-facing route decision summary. Pi-only retry diagnostics
+ * (`request_attempted`, `request_failure`, `request_candidates_exhausted`)
+ * are host-internal and intentionally absent from the standalone router API. */
+export type RouteDecisionSummary = Omit<InternalRouteDecisionSummary, "fallbackReason" | "requested" | "fallback" | "attempted"> & {
+  readonly fallbackReason?: RouterDecisionFallbackReason;
+  readonly requested?: RouterDecisionPool;
+  readonly fallback?: RouterDecisionPool;
+  readonly attempted?: readonly RouterDecisionPool[];
+};
+
+type RouterDecisionPool = Omit<NonNullable<InternalRouteDecisionSummary["requested"]>, "candidates" | "unresolvedPatterns"> & {
+  readonly candidates: readonly RouterDecisionCandidate[];
+  readonly unresolvedPatterns?: readonly {
+    readonly pattern: string;
+    readonly exclusion: "pattern_unavailable";
+    readonly exclusionEvidence: readonly RouteDecisionExclusionEvidence[];
+  }[];
+};
+
+type RouterDecisionCandidate = Omit<NonNullable<InternalRouteDecisionSummary["requested"]>["candidates"][number], "exclusion" | "exclusionEvidence"> & {
+  readonly exclusion?: RouterDecisionExclusionCode;
+  readonly exclusionEvidence?: readonly RouteDecisionExclusionEvidence[];
+};
+
+export interface RouteDecisionExclusionEvidence {
+  readonly code: RouterDecisionExclusionCode;
+  readonly source: RouterDecisionEvidenceSource;
+}
+
 export type RouterResolveResult =
   | { readonly version: 1; readonly status: "aborted"; readonly asOf: number }
   | {
@@ -107,6 +162,8 @@ export interface Router {
   readonly resolve: (request: RouterResolveRequest) => Promise<RouterResolveResult>;
 }
 
+
+
 const MAX_PROMPT_CHARS = 16_384;
 const DEFAULT_CLASSIFIER_TIMEOUT_MS = 5_000;
 const MAX_CLASSIFIER_TIMEOUT_MS = 60_000;
@@ -116,7 +173,7 @@ const MAX_EPOCH = 8.64e15;
 interface InternalRegistry {
   readonly find: (provider: string, modelId: string) => RoutingModelBase | undefined;
   readonly getAvailable: () => RoutingModelBase[];
-  readonly knownUnavailable: (decision: RouteDecisionSummary) => readonly string[];
+  readonly knownUnavailable: (decision: InternalRouteDecisionSummary) => readonly string[];
 }
 
 function safeId(value: unknown, max = MAX_ID_LENGTH): value is string {
@@ -361,8 +418,8 @@ function buildRegistry(snapshot: RouterRegistrySnapshot): InternalRegistry {
   return {
     find: (provider, modelId) => availableByKey.get(`${provider}/${modelId}`),
     getAvailable: () => [...available],
-    knownUnavailable: (decision) => {
-      const pools = decision.attempted ?? [decision.requested, decision.fallback].filter((pool) => pool !== undefined);
+    knownUnavailable: (decision: InternalRouteDecisionSummary) => {
+      const pools = decision.attempted ?? [decision.requested, decision.fallback].filter((pool): pool is NonNullable<typeof pool> => pool !== undefined);
       const unavailable = new Set<string>();
       for (const pool of pools) {
         for (const pattern of pool.patterns) {
@@ -734,7 +791,7 @@ export function createRouterWithRuleCompiler(
         classification = { kind: "fallback", tier: config.default };
       }
       if (classification.kind === "unclassified") {
-        const decision = buildRouteDecisionSummary(classification);
+        const decision = buildRouteDecisionSummary(classification) as unknown as RouteDecisionSummary;
         return { version: 1, status: "completed", asOf: now, decision, knownUnavailableModels: [] };
       }
       const resolved = resolveConfiguredTier(
@@ -757,11 +814,12 @@ export function createRouterWithRuleCompiler(
       );
       if (signal?.aborted) return { version: 1, status: "aborted", asOf: now };
       const decision = buildRouteDecisionSummary(classification, resolved);
+      const sdkDecision = decision as unknown as RouteDecisionSummary;
       return {
         version: 1,
         status: "completed",
         asOf: now,
-        decision,
+        decision: sdkDecision,
         knownUnavailableModels: registry.knownUnavailable(decision),
       };
     },
