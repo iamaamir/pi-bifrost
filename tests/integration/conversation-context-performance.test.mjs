@@ -147,20 +147,24 @@ function debugTimingEnvironment(scratch, block, backend, debugEnabled) {
 async function measureAdapterPairs(execute, scratch) {
   const results = {};
   for (const api of ["cloudflare-workers-ai-system-one", "openai-decisions", "pi-decision"]) {
-    const pairs = [];
-    for (const block of [0, 1]) {
-      const order = block === 0 ? ["cached", "uncached", "context"] : ["context", "uncached", "cached"];
-      const runs = {};
-      for (const condition of order) {
-        runs[condition] = await measureAdapterArm(execute, scratch, api, block, condition);
-      }
-      pairs.push({ block, order, ...runs,
-        deltasMs: runs.context.samplesMs.map((value, index) => value - runs.uncached.samplesMs[index]) });
-    }
-    const bypass = pairs.map(pair => ({ deltasMs: pair.uncached.samplesMs.map((value, index) => value - pair.cached.samplesMs[index]) }));
-    results[api] = { pairs, matchedTransport: summarizePairs(pairs), cacheBypass: summarizePairs(bypass) };
+    results[api] = await measureAdapter(execute, scratch, api);
   }
   return results;
+}
+
+async function measureAdapter(execute, scratch, api) {
+  const pairs = [];
+  for (const block of [0, 1]) {
+    const order = block === 0 ? ["cached", "uncached", "context"] : ["context", "uncached", "cached"];
+    const runs = {};
+    for (const condition of order) {
+      runs[condition] = await measureAdapterArm(execute, scratch, api, block, condition);
+    }
+    pairs.push({ block, order, ...runs,
+      deltasMs: runs.context.samplesMs.map((value, index) => value - runs.uncached.samplesMs[index]) });
+  }
+  const bypass = pairs.map(pair => ({ deltasMs: pair.uncached.samplesMs.map((value, index) => value - pair.cached.samplesMs[index]) }));
+  return { pairs, matchedTransport: summarizePairs(pairs), cacheBypass: summarizePairs(bypass) };
 }
 
 async function measureAdapterArm(execute, scratch, api, block, condition) {
