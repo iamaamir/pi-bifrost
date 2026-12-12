@@ -93,7 +93,10 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       return;
     }
     const prompts = ["prior native user canary", "continue native request"];
-    if (receiverOrigin) await verifyUnknownRecipient(harness.session, requests);
+    if (receiverOrigin) {
+      await verifyPinnedRecovery(harness, requests);
+      await verifyUnknownRecipient(harness.session, requests);
+    }
     await harness.session.prompt(prompts[0]);
     const firstLeaf = harness.session.sessionManager.getLeafId();
     await harness.session.prompt(prompts[1]);
@@ -244,6 +247,21 @@ async function captureCommand(session, command) {
     console.error = original;
   }
   return lines.join("\n");
+}
+
+async function verifyPinnedRecovery(harness, requests) {
+  const session = harness.session;
+  await session.prompt("/bifrost pin");
+  await session.prompt("/bifrost on");
+  const records = await inspectContext(session);
+  assert.equal(records[0].reason, "routing_inactive", "mode on must not clear pin");
+  const status = await captureCommand(session, "/bifrost classifier status");
+  assert.match(status, /History\s+Configured on; inactive: run \/bifrost on, \/bifrost unpin, then select Auto/);
+  await session.prompt("/bifrost unpin");
+  await session.setModel(harness.getModel("bifrost/auto"));
+  assert.equal((await inspectContext(session))[0].facts.availability, "unknown");
+  assert.equal(requests.length, 0, "recovery controls must not send classifier requests");
+  // The existing following two-turn journey proves eligibility and delegation.
 }
 
 async function inspectContext(session) {

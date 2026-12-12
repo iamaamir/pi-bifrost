@@ -212,8 +212,24 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     const callerSignal = combineSignals(signal, directContext?.signal);
 
     function isCancelled(): boolean {
-      if (callerSignal?.aborted || directContext?.isCurrent() === false) cancel();
+      if (cancelled) return true;
+      try {
+        if (callerSignal?.aborted || directContext?.isCurrent() === false) cancel();
+      } catch {
+        console.error("[bifrost] pi-native context authority read failed");
+        cancel();
+      }
       return cancelled;
+    }
+
+    function qualifyContext(model: ClassifierModel<ClassifierApi>): boolean {
+      try {
+        return qualifiedSystemOne(options.registry, model);
+      } catch {
+        console.error("[bifrost] pi-native adapter capability read failed");
+        cancel();
+        return false;
+      }
     }
 
     function deadlineExpired(): boolean {
@@ -231,9 +247,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
       }
     }
 
-    callerSignal?.addEventListener("abort", cancel, { once: true });
-    isCancelled();
-    const timer = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), timeoutMs);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const traceId = randomUUID();
     const trace = (event: string, meta: Record<string, unknown> = {}) => {
       if (options.debug) bifrostDebug(CLASSIFIER_BACKEND_IDS.piNative, event, { trace_id: traceId, model: options.model, ...meta });
@@ -273,11 +287,14 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     let trialClaimed = false;
     let key = "";
     let resolvedModelId: string | undefined;
+    function abandonOwnedTrial(): void {
+      if (!trialClaimed) return;
+      trialClaimed = false;
+      options.reliability?.abandonTrial(key);
+    }
+
     const finish = (outcome: TypeSafeOutcome, judgment?: PiNativeJudgment): PiNativeJudgment | undefined => {
-      if (outcome === "aborted" && trialClaimed) {
-        options.reliability?.abandonTrial(key);
-        trialClaimed = false;
-      }
+      if (outcome === "aborted") abandonOwnedTrial();
       trace("finish", {
         outcome,
         attempts,
@@ -317,6 +334,8 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     };
 
     try {
+      callerSignal?.addEventListener("abort", cancel, { once: true });
+      timer = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), timeoutMs);
       if (!piClassificationSupported(options.registry)) return finish("unsupported");
       if (isCancelled()) return finish("aborted");
       let resolved: ModelResolution;
@@ -376,7 +395,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         trialClaimed = false;
       };
 
-      contextQualified = qualifiedSystemOne(options.registry, resolved.model);
+      contextQualified = qualifyContext(resolved.model);
       const contextual = contextQualified ? directContext : undefined;
       if (!contextual) guard = "not_used";
       stage = "capture";
@@ -413,8 +432,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           recordFailure("timeout");
           return "timeout";
         }
-        if (trialClaimed) options.reliability?.abandonTrial(key);
-        trialClaimed = false;
+        abandonOwnedTrial();
         trace("provider_circuit_open", { provider: model.provider, attempt });
         return "circuit_open";
       }
@@ -447,7 +465,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         if (remaining <= 0) { failure = "timeout"; break; }
 
         // Pi captures its provider synchronously before awaiting request-time auth.
-        if (contextual && !qualifiedSystemOne(options.registry, resolved.model)) {
+        if (contextual && !qualifyContext(resolved.model)) {
           contextQualified = false;
           cancel();
           return finish("aborted");
@@ -493,8 +511,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         if (!policy.retry) {
           if (failure === "auth") {
             // New credentials can make the next attempt succeed; do not poison a circuit.
-            if (trialClaimed) options.reliability?.abandonTrial(key);
-            trialClaimed = false;
+            abandonOwnedTrial();
           } else {
             recordFailure(policy.quota ? "quota" : failure);
           }
@@ -508,9 +525,15 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
       if (isCancelled()) return finish("aborted");
       recordFailure(failure);
       return finish(failure);
+    } catch {
+      // An unexpected local defect must not grant contextual fallback authority.
+      console.error("[bifrost] pi-native execution failed");
+      cancel();
+      return finish("aborted");
     } finally {
       clearTimeout(timer);
       callerSignal?.removeEventListener("abort", cancel);
+      abandonOwnedTrial();
     }
   };
 }

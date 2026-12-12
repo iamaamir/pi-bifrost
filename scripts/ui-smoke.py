@@ -1454,6 +1454,15 @@ def context_inspect(master: int, log_path: Path, size: tuple[int, int], prefix: 
 
 
 def qualify_context_ui(master: int, log_path: Path, workspace: Path, agent_dir: Path, port: int, size: tuple[int, int], prefix: str, cancel: threading.Event) -> None:
+    send(master, "/bifrost pin\r", cancel=cancel)
+    wait_stable(log_path, cancel=cancel)
+    send(master, "/bifrost on\r", cancel=cancel)
+    wait_stable(log_path, cancel=cancel)
+    context_status(master, log_path, size, prefix + "-pinned", ("inactive:", "/bifrost unpin", "then select Auto"), cancel)
+    send(master, "/bifrost unpin\r", cancel=cancel)
+    wait_stable(log_path, cancel=cancel)
+    send(master, "/model bifrost/auto\r", cancel=cancel)
+    wait_stable(log_path, cancel=cancel)
     context_status(master, log_path, size, prefix + "-unknown", ("unknown:", "complete an Auto user turn"), cancel)
     context_turn(master, log_path, port, "d04 first", cancel)
     context_turn(master, log_path, port, "d04 follow-up", cancel)
@@ -2043,7 +2052,7 @@ def capture(
 def capture_outputs(name: str) -> list[Path]:
     paths = [OUT / f"{name}{suffix}" for suffix in (".ansi.log", ".txt", ".png")]
     if name.startswith("d04-context-"):
-        for stage in ("unknown", "eligible", "inspect", "context-expanded", "decision-scrolled", "aborted", "aborted-inspect", "recovered", "unsupported", "unsupported-inspect"):
+        for stage in ("pinned", "unknown", "eligible", "inspect", "context-expanded", "decision-scrolled", "aborted", "aborted-inspect", "recovered", "unsupported", "unsupported-inspect"):
             paths.extend(OUT / f"{name}-{stage}{suffix}" for suffix in (".png", ".txt"))
     if name == "dimout-observe":
         paths.append(OUT / "dimout-observe-expired.png")

@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
+import { getEventListeners } from "node:events";
+import { ReliabilityStore } from "../../reliability-store.ts";
+import { createPipelineFromCompiledRules } from "../../classification-pipeline.ts";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createPiNativeClassifier } from "../../classifier-pi-native.ts";
 import { setupDebug, flushDebug } from "../../debug.ts";
@@ -31,7 +34,8 @@ const expected = {
   "admission-revoked": { calls: 0, sends: 0, outcome: "aborted", errors: 0 },
   deadline: { calls: 1, sends: 1, outcome: "timeout", claim: "failure", errors: 0 },
 }[scenario];
-assert.ok(expected);
+const exceptional = scenario.endsWith("-fault");
+assert.ok(expected || exceptional);
 
 async function createRuntime(authority) {
   mkdirSync(scratch, { recursive: true });
@@ -145,7 +149,99 @@ async function assertDebugReceipt(path, observed, records, outcome) {
   assert.doesNotMatch(JSON.stringify(operational), /"previous_exchange"|"prompt"|"questions"/);
 }
 
-it("proves actual native System One transport: " + scenario, async () => {
+function faultReliability(events) {
+  let now = 1000;
+  const store = new ReliabilityStore({
+    cwd: scratch, config: { enabled: true, failureThreshold: 1, windowMinutes: 5, cooldownMinutes: 1 },
+    now: () => now,
+  });
+  store.recordFailure(key, "classifier", "prior failure");
+  now += 61000;
+  assert.equal(store.getCircuitState(key).halfOpen, true);
+  const abandon = store.abandonTrial.bind(store);
+  store.abandonTrial = value => { events.push("abandoned"); abandon(value); };
+  return store;
+}
+
+async function verifyExceptionalCleanup() {
+  const authority = { current: true, armed: false, revokeOnAuth: false };
+  const runtime = await createRuntime(authority);
+  try {
+    const observed = observeRegistry(runtime, authority);
+    const events = [];
+    const store = faultReliability(events);
+    const before = store.getState().models[key].lastFailureReason;
+    const outcomes = [];
+    let fault = true;
+    let errors = 0;
+    let fallbacks = 0;
+    const readCapability = observed.registry.getRegisteredProviderConfig;
+    observed.registry.getRegisteredProviderConfig = provider => {
+      if (fault && scenario === "capability-fault") {
+        assert.equal(store.getCircuitState(key).trialActive, true, "capability fault must occur after trial claim");
+        throw new Error("synthetic capability fault");
+      }
+      return readCapability(provider);
+    };
+    const context = {
+      isCurrent: () => {
+        if (fault && scenario === "initial-authority-fault") throw new Error("synthetic initial authority fault");
+        if (fault && authority.armed && scenario === "authority-fault") {
+          assert.equal(store.getCircuitState(key).trialActive, true, "authority fault must occur after trial claim");
+          throw new Error("synthetic authority fault");
+        }
+        return true;
+      },
+      capture: () => ({ user: "plan", assistant: "approved" }),
+    };
+    const classify = createPiNativeClassifier({
+      registry: observed.registry, model: providerId + "/" + modelId,
+      reliability: store, onProviderError: () => { errors++; },
+    });
+    const signal = new AbortController().signal;
+    const pipeline = createPipelineFromCompiledRules({
+      cacheLookup: () => undefined, classifierModels: [{ kind: "endpoint", id: "fallback", baseUrl: origin }],
+      classifyWithLLM: async () => { fallbacks++; return "general"; },
+      regexRules: [], defaultTier: "general", tiers: ["quick", "general"],
+      classifyDirect: async (prompt, tiers, attemptSignal, directContext) => {
+        const listeners = getEventListeners(attemptSignal, "abort").length;
+        let observation;
+        try {
+          const judgment = await classify({ prompt, tiers, criteria: { quick: "Small task", general: "Ordinary task" } },
+            attemptSignal, value => { observation = value; outcomes.push(value.outcome); }, directContext);
+          return { kind: "direct-classifier-attempt", judgment, observation: { ...observation, backend: "pi-native" } };
+        } finally {
+          assert.equal(getEventListeners(attemptSignal, "abort").length, listeners, "native caller abort listener must be released");
+        }
+      },
+    }, []);
+    const classifyTurn = prompt => pipeline.classify(prompt, signal, { directContext: context, cacheEligible: false });
+    const result = await classifyTurn(scenario);
+    await Promise.all(observed.pending);
+    assert.equal(receiverRecords().length, 0, "exceptional authority must not delegate HTTP");
+    assert.equal(result.classificationOutcome, "aborted", "local read fault must stop the pipeline");
+    assert.equal(fallbacks, 0, "local read fault must not invoke prompt fallback");
+    assert.deepEqual(outcomes, ["aborted"], "local read fault must publish exactly one abort observation");
+    assert.equal(store.getCircuitState(key).trialActive, false, "owned half-open trial must be released");
+    assert.deepEqual(events, scenario === "initial-authority-fault" ? [] : ["abandoned"], "exact exceptional trial abandonment");
+    assert.equal(store.getState().models[key].lastFailureReason, before, "local defect must not fabricate provider failure");
+    assert.equal(errors, 0, "local defect must not report provider failure");
+    fault = false;
+    authority.armed = false;
+    const recovered = await classifyTurn("recovery");
+    assert.equal(recovered.kind, "classified");
+    assert.equal(recovered.source, "classifier");
+    assert.equal(receiverRecords().length, 1, "next authorized request must recover");
+    assert.deepEqual(outcomes, ["aborted", "success"]);
+    assert.equal(store.getCircuitState(key).trialActive, false);
+    console.log("D04_TRANSPORT " + JSON.stringify({ scenario, outcome: "aborted", httpSends: 0, fallbacks, errors, events, recovered: true }));
+  } finally {
+    runtime.unregisterProvider(providerId);
+  }
+}
+
+if (exceptional) it("contains native local read faults: " + scenario, verifyExceptionalCleanup);
+else it("proves actual native System One transport: " + scenario, async () => {
   const authority = { current: true, armed: false, revokeOnAuth: scenario === "auth-revoked" };
   const runtime = await createRuntime(authority);
   const observed = observeRegistry(runtime, authority);

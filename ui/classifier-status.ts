@@ -81,7 +81,7 @@ function activityBlocks(activity: ClassifierActivityFacts | undefined): SummaryB
 
 const historyReasons: Readonly<Record<string, string>> = {
   recipient_inactive: "select a supported classifier",
-  routing_inactive: "enable Auto routing",
+  routing_inactive: "run /bifrost on, /bifrost unpin, then select Auto",
   physical_model: "select Auto",
   child_agent: "not used by child agents",
   classifier_inactive: "enable classification",
