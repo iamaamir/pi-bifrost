@@ -14,6 +14,21 @@ type BifrostNotice = {
   expandedDetails?: string[];
 };
 
+type NoticeEntry = Omit<BifrostNotice, "message"> & { message?: string | null };
+
+function isOptionalLines(value: unknown): value is string[] | undefined {
+  return value === undefined || (Array.isArray(value) && value.every((line: unknown) => typeof line === "string"));
+}
+
+function isNoticeEntry(value: unknown): value is NoticeEntry {
+  if (value === null || typeof value !== "object" || !("title" in value) || !("level" in value)) return false;
+  return typeof value.title === "string"
+    && (value.level === "info" || value.level === "success" || value.level === "warning" || value.level === "error")
+    && (!("message" in value) || value.message === undefined || value.message === null || typeof value.message === "string")
+    && (!("details" in value) || isOptionalLines(value.details))
+    && (!("expandedDetails" in value) || isOptionalLines(value.expandedDetails));
+}
+
 let entryApi: ExtensionAPI | undefined;
 
 export function registerBifrostNotices(pi: ExtensionAPI) {
@@ -21,7 +36,8 @@ export function registerBifrostNotices(pi: ExtensionAPI) {
   entryApi = pi;
 
   pi.registerEntryRenderer("bifrost-notice", (entry, options, theme) => {
-    const data = entry.data as BifrostNotice;
+    const data: unknown = entry.data;
+    if (!isNoticeEntry(data)) throw new TypeError("Invalid Bifrost notice entry");
     const expanded = options.expanded === true;
 
     const styles = {
@@ -57,8 +73,9 @@ export function registerBifrostNotices(pi: ExtensionAPI) {
     const bodyLines =
       data.expandedDetails !== undefined && expanded ? data.expandedDetails : data.details;
 
-    if (data.message?.trim()) {
-      lines.push(theme.fg("muted", data.message.trim()));
+    const message = data.message?.trim();
+    if (message !== undefined && message !== "") {
+      lines.push(theme.fg("muted", message));
     }
     for (const detail of bodyLines ?? []) {
       lines.push(theme.fg("dim", `  ${detail}`));
@@ -97,7 +114,7 @@ export function log(
   }
   // Fallbacks stay compact: notify is a toast and headless already prints the
   // full per-model table via uiOutput.
-  const flat = details?.length ? `${message}\n${details.join("\n")}` : message;
+  const flat = (details?.length ?? 0) > 0 ? `${message}\n${details?.join("\n") ?? ""}` : message;
   if (ctx.hasUI) {
     ctx.ui.notify(`${title}: ${flat}`, level === "success" ? "info" : level);
     return;
