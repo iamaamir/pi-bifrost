@@ -92,6 +92,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       return;
     }
     const prompts = ["prior native user canary", "continue native request"];
+    if (receiverOrigin) await verifyUnknownRecipient(harness.session, requests);
     await harness.session.prompt(prompts[0]);
     const firstLeaf = harness.session.sessionManager.getLeafId();
     await harness.session.prompt(prompts[1]);
@@ -229,25 +230,49 @@ async function verifyBranchRestoration(harness, requests, generation, firstLeaf,
   console.log("D03 branch receipt: reliability disabled; away/back, fresh settlement, sibling, restoration; six classifier and six physical dispatches");
 }
 
-async function inspectContext(session) {
+async function captureCommand(session, command) {
   const lines = [];
   const original = console.error;
   console.error = (...args) => { lines.push(args.join(" ")); };
   try {
-    await session.prompt("/bifrost inspect --json");
+    await session.prompt(command);
   } finally {
     console.error = original;
   }
-  const line = lines.find(value => value.startsWith("[bifrost-json] "));
+  return lines.join("\n");
+}
+
+async function inspectContext(session) {
+  const output = await captureCommand(session, "/bifrost inspect --json");
+  const line = output.split("\n").find(value => value.startsWith("[bifrost-json] "));
   assert.ok(line, "inspect must produce JSON");
   return JSON.parse(line.slice("[bifrost-json] ".length)).classifierContext;
+}
+
+async function verifyUnknownRecipient(session, requests) {
+  const before = requests.length;
+  const records = await inspectContext(session);
+  const current = records.find(record => record.source === "classifier_context");
+  assert.equal(current.facts.availability, "unknown");
+  assert.equal(current.reason, "native_api_not_observed");
+  const status = await captureCommand(session, "/bifrost classifier status");
+  assert.match(status, /History\s+Configured on; unknown/);
+  assert.match(status, /Context availability\s+unknown/);
+  assert.equal(requests.length, before);
 }
 
 async function verifyContextInspection(session, requests, cachePath) {
   const before = requests.length;
   const bytes = readFileSync(cachePath, "utf8");
   const records = await inspectContext(session);
-  assert.equal(records.find(record => record.source === "classifier_context").facts.witness, "settled");
+  const current = records.find(record => record.source === "classifier_context");
+  assert.equal(current.facts.witness, "settled");
+  assert.equal(current.facts.availability, "eligible");
+  const status = await captureCommand(session, "/bifrost classifier status");
+  assert.match(status, /History\s+Eligible/);
+  assert.match(status, /Last recipient\s+fixture-system\/fixture-jev · typesafe-system-one/);
+  assert.match(status, /Last transport\s+included · delegated · success/);
+  assert.doesNotMatch(status, /first assistant canary|prior native user canary|continue native request|fixture-only/);
   const last = records.find(record => record.source === "classifier_context_last").facts;
   assert.equal(last.nativeApi, "typesafe-system-one");
   assert.equal(last.historyReason, "bounded_exchange");
@@ -359,6 +384,10 @@ async function verifyUnsupportedDiagnostic(harness, requests) {
   assert.equal(last.nativeApi, "fixture-classify");
   assert.equal(last.systemOneApi, false);
   assert.equal(last.historyReason, "native_api_unsupported");
+  assert.equal(records.find(record => record.source === "classifier_context").facts.availability, "inactive");
+  const status = await captureCommand(session, "/bifrost classifier status");
+  assert.match(status, /History\s+Configured on; inactive \(native_api_unsupported\)/);
+  assert.match(status, /Last context\s+omitted · native_api_unsupported/);
   assert.equal(last.guard, "not_used");
   assert.equal(last.delegatedHistory, "not_observed");
   assert.equal(last.outcome, "success");
