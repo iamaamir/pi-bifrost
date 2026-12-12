@@ -266,10 +266,12 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     let api: string | undefined;
     let contextQualified: boolean | undefined;
     let attemptResponseStatus: number | undefined;
+    let attemptActive = false;
     function contextualRequestOptions(history: ClassifierHistory | undefined, attempt: number): ModelsClassifierOptions {
       // Pi owns the URL, payload and credentials. Check authority immediately
       // before sending, and leave retries to Bifrost.
       const guardedFetch: typeof globalThis.fetch = async (input, init) => {
+        if (!attemptActive || attempt !== attempts) throw new DOMException("Stale native attempt", "AbortError");
         stage = "pre_send";
         guard = "blocked";
         isCancelled();
@@ -283,8 +285,8 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         stage = "response";
         const response = await globalThis.fetch(input, { ...init, redirect: "error" });
         // A settled, superseded or revoked attempt cannot update current evidence.
-        if (attempt === attempts && !observed && !isCancelled() && !deadlineExpired()) {
-          attemptResponseStatus = response.status;
+        if (attemptActive && attempt === attempts && !isCancelled() && !deadlineExpired()) {
+          if (api === "openai-decisions") attemptResponseStatus = response.status;
           trace("http_response", { attempt, status: response.status, ok: response.ok });
         }
         return response;
@@ -415,6 +417,10 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
 
       const context = buildContext(request, history);
       if (contextQualified) logNativeInput(resolved, context, traceId);
+      const optionsForAttempt = contextual
+        ? (attempt: number) => contextualRequestOptions(history, attempt)
+        : () => ({ signal: controller.signal });
+
       function acceptJudgment(result: ClassifierResult, modelId: string, attempt: number): PiNativeJudgment | undefined {
         const judgment = decodePiNativeJudgment(result, request.tiers, 0, modelId);
         trace("decoded", { attempt, tier: judgment?.tier, confidence: judgment?.confidence, valid: Boolean(judgment) });
@@ -478,7 +484,8 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           cancel();
           return finish("aborted");
         }
-        const requestOptions = contextual ? contextualRequestOptions(history, attempt) : { signal: controller.signal };
+        const requestOptions = optionsForAttempt(attempt);
+        attemptActive = true;
         stage = "native_call";
         let result: ClassifierResult | undefined;
         try {
@@ -486,6 +493,8 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         } catch {
           // The common post-await guard handles cancellation and timeout.
           result = undefined;
+        } finally {
+          attemptActive = false;
         }
         if (isCancelled()) return finish("aborted");
         if (deadlineExpired()) {
@@ -499,7 +508,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         }
         if (result?.stopReason === "stop") return acceptJudgment(result, resolved.id, attempt);
 
-        const policy = errorPolicy(result?.errorMessage, !result, api === "openai-decisions" ? attemptResponseStatus : undefined);
+        const policy = errorPolicy(result?.errorMessage, !result, attemptResponseStatus);
         failure = policy.outcome;
         try {
           await abortableResult(

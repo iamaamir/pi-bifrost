@@ -16,7 +16,7 @@ const origin = process.env.BIFROST_NATIVE_RECEIVER_ORIGIN;
 const wirePath = process.env.BIFROST_NATIVE_WIRE;
 const scenario = process.env.BIFROST_NATIVE_TRANSPORT_CASE;
 const api = process.env.BIFROST_NATIVE_TRANSPORT_API ?? "typesafe-system-one";
-const providerId = "typesafe";
+const providerId = { "typesafe-system-one": "typesafe", "cloudflare-workers-ai-system-one": "cloudflare", "openai-decisions": "openai", "pi-decision": "fixture-decision" }[api];
 const endpoint = { "typesafe-system-one": "systemone", "cloudflare-workers-ai-system-one": "run", "openai-decisions": "decisions", "pi-decision": "decision" }[api];
 assert.ok(endpoint);
 const modelId = "fixture-jev";
@@ -25,7 +25,14 @@ assert.ok(scratch && origin && wirePath && scenario);
 assertCredentialsAbsent("system-one-transport");
 process.env.PI_OFFLINE = "1";
 
+const promptOnly = ["off", "paired-off", "off-504"].includes(scenario);
+const prompt = ["paired-off", "paired-on"].includes(scenario) ? "paired request" : scenario;
 const expected = {
+  "paired-off": { calls: 1, sends: 1, outcome: "success", claim: "success", errors: 0 },
+  "paired-on": { calls: 1, sends: 1, outcome: "success", claim: "success", errors: 0 },
+  "off-504": { calls: 2, sends: 2, outcome: "network", claim: "failure", errors: 2 },
+  "invalid-probabilities": { calls: 1, sends: 1, outcome: "invalid_response", claim: "failure", errors: 0 },
+  "cloudflare-incomplete": { calls: 1, sends: 1, outcome: "http", claim: "failure", errors: 1 },
   "decisions-504": { calls: 1, sends: 1, outcome: "network", claim: "failure", errors: 1 },
   "missing-504": { calls: 1, sends: 1, outcome: "network", claim: "failure", errors: 1 },
   "503-504": { calls: 2, sends: 2, outcome: "network", claim: "failure", errors: 2 },
@@ -121,28 +128,36 @@ function assertReceipt(observed, records) {
     assert.equal(record.path, "/native/v1/" + endpoint, "Pi auth override must own the actual endpoint");
     assert.equal(record.authorized, true);
     assert.equal(record.body.model, modelId);
-    const expectedState = ["off", "missing", "missing-504"].includes(scenario)
-      ? { prompt: scenario }
-      : { prompt: scenario, previous_exchange: { user: "plan", assistant: "approved" } };
-    const context = observed.calls[0].context;
-    if (api === "openai-decisions") {
+    assertWireBody(record.body, observed.calls[0].context);
+  }
+  for (const { options } of observed.calls) {
+    assert.equal(options.maxRetries, promptOnly ? undefined : 0);
+    assert.equal(typeof options.fetch, promptOnly ? "undefined" : "function");
+    if (scenario === "auth-revoked" || scenario === "deadline") assert.equal(options.signal.aborted, true);
+  }
+}
+
+function assertWireBody(body, context) {
+  const expectedState = promptOnly || ["missing", "missing-504"].includes(scenario)
+    ? { prompt }
+    : { prompt, previous_exchange: { user: "plan", assistant: "approved" } };
+  if (api === "openai-decisions") {
       const question = context.questions.tier;
-      assert.deepEqual(record.body, { model: modelId, input: JSON.stringify(expectedState),
+      assert.deepEqual(body, { model: modelId, input: JSON.stringify(expectedState),
         questions: [{ type: "choice", name: "tier", instructions: question.instructions,
           choices: Object.entries(question.criteria).map(([value, description]) => ({ value, description })) }] });
     } else if (api === "cloudflare-workers-ai-system-one") {
-      assert.deepEqual(record.body, { model: modelId, input: { state: expectedState, questions: context.questions } });
+      assert.deepEqual(body, { model: modelId, input: { state: expectedState, questions: context.questions } });
     } else if (api === "pi-decision") {
-      assert.deepEqual(record.body, { model: modelId, context: { state: expectedState, questions: context.questions } });
+      assert.deepEqual(body, { model: modelId, context: { state: expectedState, questions: context.questions } });
     } else {
-      assert.deepEqual(record.body, { model: modelId, state: expectedState, questions: context.questions });
+      assert.deepEqual(body, { model: modelId, state: expectedState, questions: context.questions });
     }
-  }
-  for (const { options } of observed.calls) {
-    assert.equal(options.maxRetries, scenario === "off" ? undefined : 0);
-    assert.equal(typeof options.fetch, scenario === "off" ? "undefined" : "function");
-    if (scenario === "auth-revoked" || scenario === "deadline") assert.equal(options.signal.aborted, true);
-  }
+}
+
+function stateFromWire(body) {
+  if (typeof body.input === "string") return JSON.parse(body.input);
+  return body.input?.state ?? body.context?.state ?? body.state;
 }
 
 async function assertDebugReceipt(path, observed, records, outcome) {
@@ -157,17 +172,18 @@ async function assertDebugReceipt(path, observed, records, outcome) {
     assert.equal(content[0].backend, "pi-native");
     assert.equal(content[0].model, providerId + "/" + modelId);
     assert.deepEqual(content[0].request, observed.calls[0].context);
-    for (const record of records) assert.deepEqual(content[0].request.state, typeof record.body.input === "string" ? JSON.parse(record.body.input) : record.body.input?.state ?? record.body.context?.state ?? record.body.state);
+    for (const record of records) assert.deepEqual(content[0].request.state, stateFromWire(record.body));
   }
   const finish = rows.find(row => row.module === "pi-native" && row.event === "finish");
   assert.equal(finish.outcome, outcome);
-  assert.equal(finish.delegated_sends, scenario === "off" ? 0 : records.length);
+  assert.equal(finish.delegated_sends, promptOnly ? 0 : records.length);
   if (content.length > 0) assert.equal(content[0].trace_id, finish.trace_id);
   const responses = rows.filter(row => row.module === "pi-native" && row.event === "http_response");
   const expectedStatuses = { missing: [200], "retry-success": [503, 200], exhausted: [503, 503],
     "retry-revoked": [503], "late-revoked": [200], "decisions-504": [504], "missing-504": [504],
     "503-504": [503, 504], "no-response": [200], "cloudflare-wrapped": [200], "cloudflare-rejected": [200],
-    "invalid-confidence": [200], "low-confidence": [200] }[scenario] ?? [];
+    "invalid-confidence": [200], "low-confidence": [200], "invalid-probabilities": [200],
+    "cloudflare-incomplete": [200], "paired-on": [200] }[scenario] ?? [];
   assert.deepEqual(responses.map(row => row.status), expectedStatuses, "HTTP status must reflect actual guarded responses");
   assert.doesNotMatch(raw, /fixture-only|authorization|errorMessage/);
   const operational = rows.filter(row => !(row.module === "classifier" && row.event === "request_content"));
@@ -284,7 +300,7 @@ else it("proves actual native System One transport: " + scenario, async () => {
       registry: observed.registry,
       debug: true,
       model: providerId + "/" + modelId,
-      maxAttempts: scenario === "redirect" ? 1 : scenario === "503-504" ? 3 : 2,
+      maxAttempts: { redirect: 1, "503-504": 3 }[scenario] ?? 2,
       timeoutMs: scenario === "deadline" ? 1_000 : 5_000,
       reliability: claimRecorder(claims),
       observe: value => outcomes.push(value),
@@ -297,13 +313,13 @@ else it("proves actual native System One transport: " + scenario, async () => {
         if (scenario === "retry-revoked") authority.current = false;
       },
     });
-    const context = scenario === "off" ? undefined : {
+    const context = promptOnly ? undefined : {
       isCurrent: () => authority.current,
       observeNative: value => observations.push(value),
       capture: () => ["missing", "missing-504"].includes(scenario) ? undefined : { user: "plan", assistant: "approved" },
     };
     const started = performance.now();
-    const judgment = await classify({ prompt: scenario, tiers: ["quick", "general"],
+    const judgment = await classify({ prompt, tiers: ["quick", "general"],
       criteria: { quick: "Small task", general: "Ordinary task" } }, undefined, undefined, context);
     const elapsedMs = performance.now() - started;
     await Promise.all(observed.pending);
@@ -328,7 +344,7 @@ else it("proves actual native System One transport: " + scenario, async () => {
     if (expected.outcome) assert.equal(outcomes[0].outcome, expected.outcome);
     await assertDebugReceipt(debugPath, observed, records, outcomes[0].outcome);
     const receipt = {
-      scenario, api, wireBytes: records.reduce((sum, record) => sum + Buffer.byteLength(JSON.stringify(record.body)), 0), registryCalls: observed.calls.length, httpSends: records.length,
+      scenario, api, historyBearingSends: records.filter(record => Object.hasOwn(stateFromWire(record.body), "previous_exchange")).length, wireBytes: records.reduce((sum, record) => sum + Buffer.byteLength(JSON.stringify(record.body)), 0), registryCalls: observed.calls.length, httpSends: records.length,
       outcome: outcomes[0].outcome, errors, claims: [...claims], elapsedMs,
     };
     if (scenario === "auth-revoked") {
