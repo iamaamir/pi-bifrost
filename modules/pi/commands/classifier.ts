@@ -4,9 +4,8 @@ import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, type Class
 import type { ClassifierConfig } from "../../../config.ts";
 import type { EffectiveBackend } from "../../../classifier-detection.ts";
 import { classifierReadiness, type ClassifierEnablement } from "../../../runtime-state.ts";
-import { classifierStatusPanel, type ClassifierActivityFacts, type ClassifierBackendFacts, type ClassifierStatusFacts } from "../../../ui/classifier-status.ts";
+import { classifierStatusPanel, historySummary, type ClassifierActivityFacts, type ClassifierBackendFacts, type ClassifierStatusFacts } from "../../../ui/classifier-status.ts";
 import { debug } from "../../../debug.ts";
-import { classifierHistoryEligible } from "../classifier-context.ts";
 import { classifierConfigErrors } from "../../../config.ts";
 import { resolveTypeSafeApiKey } from "../../../typesafe-classifier.ts";
 import { buildClassifierTestReport } from "../../../ui/classifier-test-report.ts";
@@ -196,17 +195,9 @@ function classifierActivityFact(state: BifrostState, backend: ClassifierBackend)
   return { activity };
 }
 
-function historyScope(state: BifrostState, ctx: ExtensionContext, runtime: ClassifierEnablement, errors: readonly string[]): string {
-  if (state.config.classifier?.context?.enabled !== true) return "Off (prompt only)";
-  if (!classifierHistoryEligible(state, ctx, runtime.enabled) || errors.length > 0
-      || resolveTypeSafeApiKey().source === "missing") return "Configured on; inactive";
-  return "On (up to one settled exchange on Auto user turns)";
-}
-
 export function classifierHistoryNotice(state: BifrostState, ctx: ExtensionContext): string {
-  const runtime = classifierEnablementFor(state, ctx);
   const effective = state.effectiveClassifierBackend(state.config, ctx);
-  const scope = historyScope(state, ctx, runtime, classifierConfigErrors(state.config, effective.backend, runtime.enabled));
+  const scope = historySummary(state.getClassifierContextEvidence?.(ctx).find(item => item.source === "classifier_context"));
   return `Classifier history: ${scope}.${effective.backend === CLASSIFIER_BACKEND_IDS.typesafe ? ` Recipient: ${TYPE_SAFE_ENDPOINT}.` : ""}`;
 }
 
@@ -216,13 +207,14 @@ function classifierStatusFacts(state: BifrostState, ctx: ExtensionContext): Clas
   const effective = state.effectiveClassifierBackend(state.config, ctx);
   const runtime = classifierEnablementFor(state, ctx);
   const errors = classifierConfigErrors(state.config, effective.backend, runtime.enabled);
+  const contextEvidence = state.getClassifierContextEvidence?.(ctx);
   return {
     enablement: runtime,
     ...classifierConflictFact(runtime),
     configured: classifier?.enabled !== false,
     readiness: classifierReadiness(runtime, errors),
     backend: classifierBackendFacts(effective, classifier),
-    history: historyScope(state, ctx, runtime, errors),
+    contextEvidence,
     ...classifierErrorsFact(errors),
     ...classifierActivityFact(state, effective.backend),
   };

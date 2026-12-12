@@ -6,6 +6,9 @@ import { emptyEconomicSnapshot, publishEconomicEvidence } from "../modules/econo
 import { emptyReliabilityState } from "../reliability.ts";
 import { affinityEvidence } from "../affinity.ts";
 import { createDiagnosticsTool } from "../modules/pi/tools/diagnostics-tool.ts";
+import { createPiClassifierContext } from "../modules/pi/classifier-context.ts";
+import { classifierHistoryNotice } from "../modules/pi/commands/classifier.ts";
+import type { BifrostConfig } from "../config.ts";
 
 type DiagnosticState = Parameters<typeof createDiagnosticsTool>[0];
 type DiagnosticPeeks = Parameters<typeof createDiagnosticsTool>[1];
@@ -202,4 +205,140 @@ test("failed cached exclusion reads do not suppress independent reliability evid
   assert.equal(source("provider_cooldown")?.status, "available");
   assert.equal(source("provider_cooldown")?.facts?.revision, 11);
   assert.doesNotMatch(content.text, /private cache read failure/u);
+});
+
+test("classifier diagnostics project owner evidence without changing routing", async () => {
+  const evidence = Object.freeze({
+    source: "classifier_context_last", status: "available" as const, sourceObservedAt: 100,
+    facts: Object.freeze({ nativeApi: "typesafe-system-one", delegatedHistory: "included", guard: "delegated", delegatedSends: 1 }),
+  });
+  let reads = 0;
+  const state = {
+    config: {}, configGeneration: 2,
+    getClassifierContextEvidence: () => { reads++; return [evidence]; },
+  } as unknown as DiagnosticState;
+  const tool = createDiagnosticsTool(state, peeks);
+  const result = await tool.execute("diagnostic", { subject: "classifier" }, undefined, undefined, {} as never);
+  const content = result.content[0] as { type: "text"; text: string };
+  const report = JSON.parse(content.text);
+  assert.deepEqual(report.evidence.find((item: { source: string }) => item.source === evidence.source), evidence);
+  assert.equal(reads, 1);
+});
+
+
+function contextEvidenceFixture(config: BifrostConfig = {}, typeSafeCredentialAvailable = () => true) {
+  let sessionId = "fixture-session";
+  let configGeneration = 1;
+  let classifierGeneration = 1;
+  const manager = { getSessionId: () => sessionId, getHeader: () => ({ id: sessionId }) };
+  type Context = Parameters<ReturnType<typeof createPiClassifierContext>["forRoute"]>[0];
+  type Request = Parameters<ReturnType<typeof createPiClassifierContext>["forRoute"]>[1];
+  const ctx = { sessionManager: manager, model: { provider: "bifrost", id: "auto", api: "pi-virtual" } } as unknown as Context;
+  const owner = createPiClassifierContext({
+    getState: () => ({ config, enabled: true, pinned: false, configGeneration }),
+    getEpochs: () => ({ branchEpoch: 0, manualGeneration: 0 }),
+    classifierEnabled: () => true,
+    typeSafeCredentialAvailable,
+    classifierGeneration: () => classifierGeneration,
+    lastProof: () => undefined,
+    trace: () => {},
+  });
+  return {
+    owner, ctx, manager,
+    observe: () => owner.forRoute(ctx, { reason: "user" } as Request),
+    last: () => owner.evidence(ctx).find(entry => entry.source === "classifier_context_last"),
+    replaceSession: () => { sessionId = "replaced-session"; },
+    reload: () => { configGeneration++; },
+    override: () => { classifierGeneration++; },
+  };
+}
+
+test("context invalidation aborts only the active route and stale cleanup preserves its replacement", () => {
+  const fixture = contextEvidenceFixture({ classifier: { backend: "pi-native", context: { enabled: true } } });
+  const first = fixture.observe();
+  assert.ok(first?.signal);
+  const next = fixture.observe();
+  assert.ok(next?.signal);
+  assert.equal(first.signal.aborted, true, "replacement revokes the previous route");
+  fixture.owner.releaseRoute(fixture.manager, first);
+  assert.equal(next.signal.aborted, false);
+  fixture.owner.invalidate(fixture.manager, "model_selection");
+  assert.equal(next.signal.aborted, true, "model selection must abort the active route immediately");
+  const completed = fixture.observe();
+  assert.ok(completed?.signal);
+  fixture.owner.releaseRoute(fixture.manager, completed);
+  fixture.owner.invalidate(fixture.manager, "model_selection");
+  assert.equal(completed.signal.aborted, false, "completed route is no longer registered");
+});
+
+test("missing or throwing session identity does not interrupt context routing or retain evidence", () => {
+  const fixture = contextEvidenceFixture();
+  fixture.observe();
+  assert.equal(fixture.last()?.status, "available");
+  Reflect.deleteProperty(fixture.manager, "getSessionId");
+  assert.doesNotThrow(() => assert.equal(fixture.observe(), undefined), "missing session identity must not interrupt routing");
+  assert.equal(fixture.last()?.status, "unknown");
+  fixture.manager.getSessionId = () => { throw new Error("private identity failure"); };
+  assert.doesNotThrow(() => assert.equal(fixture.observe(), undefined), "throwing session identity must not interrupt routing");
+  assert.equal(fixture.last()?.status, "unknown");
+});
+
+test("context evidence labels prior generations and branch invalidation without leaking across sessions", () => {
+  const fixture = contextEvidenceFixture();
+  fixture.observe();
+  assert.equal(fixture.last()?.facts?.freshness, "current");
+  fixture.owner.invalidate(fixture.manager, "next_settlement");
+  assert.equal(fixture.last()?.facts?.freshness, "current");
+  fixture.owner.invalidate(fixture.manager, "branch_changed");
+  assert.equal(fixture.last()?.facts?.freshness, "branch_changed");
+  fixture.observe();
+  fixture.override();
+  assert.equal(fixture.last()?.facts?.freshness, "previous_classifier_generation");
+  fixture.observe();
+  fixture.reload();
+  assert.equal(fixture.last()?.facts?.freshness, "previous_configuration");
+  fixture.observe();
+  const late = fixture.owner.resultObserver(fixture.ctx);
+  fixture.replaceSession();
+  assert.equal(fixture.last()?.status, "unknown");
+  fixture.observe();
+  late({ kind: "fallback", tier: "quick" });
+  assert.equal(fixture.last()?.facts?.classification, undefined);
+  fixture.owner.invalidate(fixture.manager, "session_start");
+  assert.equal(fixture.last()?.status, "unknown");
+});
+
+async function assertContextAvailability(config: BifrostConfig, credential: () => boolean, reason: string, assertion: string) {
+  const fixture = contextEvidenceFixture(config, credential);
+  const evidence = () => fixture.owner.evidence(fixture.ctx);
+  const current = evidence().find(entry => entry.source === "classifier_context");
+  assert.equal(current?.facts?.availability, "inactive", assertion);
+  assert.equal(current?.reason, reason);
+  assert.equal(current?.facts?.scope, reason, "effective inactive scope must agree with availability");
+  const state = {
+    config, configGeneration: 1,
+    getClassifierContextEvidence: evidence,
+    effectiveClassifierBackend: () => ({ backend: config.classifier?.backend, auto: false, reason: "explicit config" }),
+  };
+  const notice = classifierHistoryNotice(state as unknown as Parameters<typeof classifierHistoryNotice>[0], fixture.ctx);
+  assert.ok(notice.includes("Configured on; inactive:"));
+  const result = await createDiagnosticsTool(state as unknown as DiagnosticState, peeks)
+    .execute("diagnostic", { subject: "classifier" }, undefined, undefined, fixture.ctx);
+  const report = JSON.parse((result.content[0] as { text: string }).text);
+  assert.deepEqual(report.evidence.find((entry: { source: string }) => entry.source === "classifier_context"), current);
+}
+
+test("context evidence rejects invalid classifier configuration", async () => {
+  const check = (backend: "typesafe" | "pi-native") => assertContextAvailability(
+    { classifier: { backend, context: { enabled: true }, minConfidence: 2 } },
+    () => true, "classifier_config_invalid", "invalid classifier configuration must make context inactive");
+  await check("typesafe");
+  await check("pi-native");
+});
+
+test("context evidence rejects missing direct credentials and recovers", async () => {
+  const config: BifrostConfig = { classifier: { backend: "typesafe", context: { enabled: true } } };
+  await assertContextAvailability(config, () => false, "typesafe_credential_missing", "missing TypeSafe credentials must make context inactive");
+  const fixture = contextEvidenceFixture(config);
+  assert.equal(fixture.owner.evidence(fixture.ctx)[0]?.facts?.availability, "eligible");
 });

@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { authorityEvidence } from "../../../runtime-state.ts";
 import { cachedExclusionEvidence, currentClassifierEvidence } from "../diagnostic-peeks.ts";
+import { observedClassifierSessionId } from "../classifier-context.ts";
 import { Type } from "typebox";
 import type { BifrostState } from "../state.ts";
 import { isBifrostAuto } from "../../../virtual-model.ts";
@@ -15,7 +16,7 @@ import { parseRequest, subjects, type ParsedRequest } from "./diagnostics-reques
 type DiagnosticState = Pick<BifrostState, "enabled" | "pinned" | "config" | "configGeneration" | "bootstrapModelsInMemory" |
   "legacyClassifierEnabled" | "classifierRuntimeStateIssue" | "reliabilityV2Store" | "reliabilityV2ConfigValid" |
   "reliabilityStore" | "providerCooldownStore" | "economicPolicy" | "economicSnapshot" | "dimoutPolicy" |
-  "economicPolicyValid" | "economicDiagnostics" | "getAllowanceDiagnostics">;
+  "economicPolicyValid" | "economicDiagnostics" | "getAllowanceDiagnostics" | "getClassifierContextEvidence">;
 
 type Peeks = {
   signInEntry(ctx: ExtensionContext): { readonly at: number; readonly generation: number; readonly excluded: ReadonlySet<string> } | undefined;
@@ -37,7 +38,7 @@ function exclusion(state: DiagnosticState, ctx: ExtensionContext, provider: stri
 
 function classifier(state: DiagnosticState, ctx: ExtensionContext, peeks: Peeks): Evidence {
   const session = peeks.classifierSession(ctx);
-  return currentClassifierEvidence(session, session ? ctx.sessionManager.getSessionId() : undefined,
+  return currentClassifierEvidence(session, session ? observedClassifierSessionId(ctx.sessionManager) : undefined,
     state.configGeneration, state.config.classifier?.enabled !== false,
     state.legacyClassifierEnabled, state.classifierRuntimeStateIssue);
 }
@@ -125,8 +126,8 @@ function affinity(state: DiagnosticState, ctx: ExtensionContext): Evidence {
 function collect(state: DiagnosticState, ctx: ExtensionContext, request: ParsedRequest, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {
   switch (request.subject) {
     case "summary": return [authority(state, ctx)];
-    case "classifier": return [classifier(state, ctx, peeks)];
-    case "economics": return economics(state, request.tier, now);
+    case "classifier": return [classifier(state, ctx, peeks), ...(state.getClassifierContextEvidence?.(ctx) ?? [])];
+    case "economics": return economics(state, request.tier!, now);
     case "affinity": {
       return [affinity(state, ctx)];
     }

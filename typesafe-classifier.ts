@@ -45,11 +45,25 @@ export interface TypeSafeOptions {
   readonly observe?: (observation: TypeSafeObservation) => void;
 }
 
+/** Content-free observations of the native transport, not routing authority. */
+export interface NativeContextObservation {
+  readonly model?: string | undefined;
+  readonly api?: string | undefined;
+  readonly contextQualified?: boolean | undefined;
+  readonly stage: "discovery" | "admission" | "capture" | "native_call" | "pre_send" | "response" | "retry_wait";
+  readonly guard: "not_observed" | "not_used" | "blocked" | "delegated";
+  readonly delegatedSends: number;
+  readonly history: "not_observed" | "prompt-only" | "included";
+  readonly outcome?: TypeSafeOutcome | undefined;
+}
+
 /** Per-decision authority; the host supplies a lazy, bounded projection. */
 export interface TypeSafeContext {
   readonly signal?: AbortSignal;
   readonly isCurrent: () => boolean;
   readonly capture: () => ClassifierHistory | undefined;
+  readonly observeNative?: (observation: NativeContextObservation) => void;
+  readonly observeDirect?: (sends: number, history: boolean, outcome: TypeSafeOutcome) => void;
 }
 
 export function buildTypeSafeRequest(input: TypeSafeInput, history?: ClassifierHistory): Record<string, unknown> {
@@ -251,6 +265,8 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
     let attempts = 0;
     let observed = false;
     let trialClaimed = false;
+    let delegatedSends = 0;
+    let historyIncluded = false;
     const finish = (outcome: TypeSafeOutcome, judgment?: TypeSafeJudgment): TypeSafeJudgment | undefined => {
       if (outcome === "aborted" && trialClaimed) {
         options.reliability?.abandonTrial(circuitKey());
@@ -277,6 +293,11 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
           options.observe?.(observation);
         } catch {
           console.error("[bifrost] TypeSafe observation failed");
+        }
+        try {
+          context?.observeDirect?.(delegatedSends, historyIncluded, outcome);
+        } catch {
+          console.error("[bifrost] TypeSafe context observation failed");
         }
         try {
           onObservation?.(observation);
@@ -313,13 +334,13 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
     };
     const deadline = performance.now() + timeoutMs;
     let body: string;
-    let historyIncluded = false;
     try {
       if (contextStale()) return finish("aborted");
       const history = context?.capture();
       historyIncluded = history !== undefined;
-      body = JSON.stringify(buildTypeSafeRequest(input, history));
-      bifrostDebug("classifier", "request_content", { request: JSON.parse(body) });
+      const prepared = buildTypeSafeRequest(input, history);
+      body = JSON.stringify(prepared);
+      bifrostDebug("classifier", "request_content", { backend: "typesafe", trace_id: traceId, request: prepared });
     } catch {
       // A host authority/capture failure is not a provider miss.
       return finish("aborted");
@@ -343,6 +364,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       try {
         if (contextStale()) return done("aborted");
         trace("request", { attempt, endpoint: TYPESAFE_SYSTEMONE_URL, history: historyIncluded ? "included" : "prompt-only" });
+        delegatedSends += 1;
         response = await fetchImpl(TYPESAFE_SYSTEMONE_URL, {
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },

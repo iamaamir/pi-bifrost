@@ -359,9 +359,10 @@ function resolveModel(runtime, key) {
  *                boot; `preserveEnv` names extra variables to keep (for example
  *                PI_SUBAGENT_CHILD for the marked child-host matrix)
  *
+ * configureRuntime registers additional test providers before catalog refresh.
  * Returns per-provider faux handles plus the recorded dispatch invocations.
  */
-export async function startFauxHarness({ scratch, bifrost, providers, startModel, selectModel, wipeEnv = false, preserveEnv = [], uncredentialedProviders = [], extensionFactories = [] }) {
+export async function startFauxHarness({ scratch, bifrost, providers, startModel, selectModel, wipeEnv = false, preserveEnv = [], uncredentialedProviders = [], extensionFactories = [], configureRuntime, noTools = "all" }) {
   assertCredentialsAbsent("faux");
   const previous = { cwd: process.cwd(), env: { ...process.env } };
   if (wipeEnv) {
@@ -424,6 +425,7 @@ export async function startFauxHarness({ scratch, bifrost, providers, startModel
         })),
       });
     }
+    await configureRuntime?.(runtime);
     await runtime.refresh({ allowNetwork: false });
     const { default: bifrostExtension } = await import(join(REPO_ROOT, "index.ts"));
     const resourceLoader = new DefaultResourceLoader({ cwd: paths.cwd, agentDir: paths.agentDir, extensionFactories: [...extensionFactories, bifrostExtension] });
@@ -434,7 +436,7 @@ export async function startFauxHarness({ scratch, bifrost, providers, startModel
     const model = typeof startModel === "function" ? startModel(runtime) : resolveModel(runtime, startModel);
     assert.ok(model, "the session start model must exist on the runtime");
     ({ session } = await createAgentSession({
-      cwd: paths.cwd, agentDir: paths.agentDir, modelRuntime: runtime, model, noTools: "all", resourceLoader,
+      cwd: paths.cwd, agentDir: paths.agentDir, modelRuntime: runtime, model, noTools, resourceLoader,
     }));
     await session.bindExtensions({ mode: "print" });
     if (selectModel !== undefined) {

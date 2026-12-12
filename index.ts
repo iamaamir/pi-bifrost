@@ -101,7 +101,7 @@ import { createVirtualRoute, noModelError, poolProblem } from "./virtual-routing
 import { provesNativeRetryLineage, type RetryLineageFact } from "./failover.ts";
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_API_KEY_ENV } from "./classifier-backends.ts";
 import { createTypeSafeClassifier, resolveTypeSafeApiKey, type TypeSafeContext } from "./typesafe-classifier.ts";
-import { createPiClassifierContext } from "./modules/pi/classifier-context.ts";
+import { createPiClassifierContext, observedClassifierSessionId } from "./modules/pi/classifier-context.ts";
 import { createPiNativeClassifier, piClassificationSupported } from "./classifier-pi-native.ts";
 import { collectDetectionFacts, createDetectionEngine, createDetectionNoticeGate, effectiveBackendOf, piNativeCredentialMissing, selectEffectiveBackend, type EffectiveBackend } from "./classifier-detection.ts";
 import {
@@ -695,12 +695,13 @@ function buildPipeline(
       ),
       observe: (observation) => classifierMetricsStore.record(observation),
     });
-    classifyDirect = async (text, availableTiers, signal) => {
+    classifyDirect = async (text, availableTiers, signal, context) => {
       let observation: TypeSafeObservation | undefined;
       const judgment = await classify(
         { prompt: boundedClassifierPrompt(text), tiers: availableTiers, criteria: config.classifier?.criteria ?? DEFAULT_CLASSIFIER_CRITERIA },
         signal,
         (value) => { observation = value; },
+        context,
       );
       return directClassifierAttempt("pi-native", observation, judgment, reliabilityStore, config);
     };
@@ -1046,9 +1047,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   const shouldNotifyDetection = createDetectionNoticeGate();
 
   function classifierSessionFor(manager: ExtensionContext["sessionManager"]): ClassifierSessionRuntime {
-    let sessionId: string | undefined;
-    try { sessionId = typeof manager.getSessionId === "function" ? manager.getSessionId() : undefined; }
-    catch { sessionId = undefined; }
+    const sessionId = observedClassifierSessionId(manager);
     let session = classifierSessions.get(manager);
     if (!session || session.sessionId !== sessionId) {
       session?.controller.abort(new Error("Classifier session changed"));
@@ -1181,8 +1180,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     const generation = session.generation;
     const sessionSignal = classifierSignalFor(ctx, signal);
     const contextSignal = options?.directContext?.signal;
+    const observeResult = options?.cacheEligible !== undefined ? conversationContext.resultObserver(ctx) : undefined;
     const result = await getPipeline(ctx).classify(text, contextSignal ? AbortSignal.any([sessionSignal, contextSignal]) : sessionSignal, options);
-    return classifierSessionIsCurrent(ctx.sessionManager, session, generation) ? result : { kind: "unclassified", classificationOutcome: "aborted" };
+    const current: ClassificationResult = classifierSessionIsCurrent(ctx.sessionManager, session, generation)
+      ? result : { kind: "unclassified", classificationOutcome: "aborted" };
+    observeResult?.(current);
+    return current;
   }
 
   function discardClassifierPipeline(manager: ExtensionContext["sessionManager"]): void {
@@ -1251,6 +1254,14 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       invalidatePipeline(manager);
     },
     classifyForSession,
+    getClassifierContextEvidence: (ctx) => {
+      const session = classifierSessions.get(ctx.sessionManager);
+      const sessionId = observedClassifierSessionId(ctx.sessionManager);
+      if (!session || !sessionId || session.sessionId !== sessionId || session.controller.signal.aborted) {
+        return [{ source: "classifier_context", status: "unknown", reason: "session_not_observed" }];
+      }
+      return conversationContext.evidence(ctx);
+    },
     pinned: runtimeState.pinned,
     cacheEntries,
     reliabilityStore,
@@ -2101,6 +2112,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     getState: () => state,
     getEpochs: (manager) => v2Receipts.forSession(manager),
     classifierEnabled: (ctx) => classifierEnablementFor(ctx).enabled,
+    typeSafeCredentialAvailable: () => resolveTypeSafeApiKey().source !== "missing",
     classifierGeneration: (manager) => classifierSessionFor(manager).generation,
     lastProof: (manager) => autoRouteProofsBySession.get(manager)?.at(-1),
     trace: (manager, turn, event, reason, requestId) => debugLifecycle("classifier-context", event, manager, turn, { reason, request_correlation_id: requestId ?? null }),
@@ -3908,19 +3920,24 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           classifierDispatchGeneration = classifierGeneration;
           classifierDispatchSession = classifierSession;
           classifierDispatchGuardEnabled = classifierWasEnabled;
-          let classification: ClassificationResult;
-          if (activeRecoveryToken) {
-            classification = { kind: "fallback", tier: activeRecoveryToken.requestedTier };
-          } else if (recoveryRuleTier !== undefined) {
-            classification = { kind: "classified", tier: recoveryRuleTier, source: "regex" };
-          } else if (hasText(forcedTier)) {
-            classification = { kind: "classified", tier: forcedTier, source: "inline" };
-          } else {
-            const directContext = conversationContext.forRoute(ctx, request, autoBoundary, requestCorrelationId);
-            contextualRoute = directContext;
-            classification = await withDebugRequest(requestCorrelationId, () => classifyForSession(ctx, prompt, signal, { cacheEligible, ...(directContext === undefined ? {} : { directContext }) }));
-          }
+          let classification: ClassificationResult = activeRecoveryToken
+            ? { kind: "fallback", tier: activeRecoveryToken.requestedTier }
+            : recoveryRuleTier !== undefined
+              ? { kind: "classified", tier: recoveryRuleTier, source: "regex" }
+              : forcedTier
+            ? { kind: "classified", tier: forcedTier, source: "inline" }
+            : await withDebugRequest(requestCorrelationId, () => {
+                contextualRoute = conversationContext.forRoute(ctx, request, autoBoundary, requestCorrelationId);
+                return classifyForSession(ctx, prompt, signal, {
+      cacheEligible,
+      ...(contextualRoute === undefined ? {} : { directContext: contextualRoute }),
+    });
+              });
           assertClassifierCurrent();
+          if (contextualRoute && classification.classificationOutcome === "aborted") {
+            terminalRouteCategory = "request_cancelled";
+            throw new Error("Bifrost: route aborted");
+          }
           if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
             terminalRouteCategory = "classifier_state_changed";
             throw new Error("Bifrost classifier settings changed during routing; no model was dispatched. Resubmit after repair.");
@@ -4237,6 +4254,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           reliabilityMode: v2Active ? "reliability_v2" : "reliability_v1",
         });
         throw error;
+      } finally {
+        conversationContext.releaseRoute(ctx.sessionManager, contextualRoute);
       }
     },
   });

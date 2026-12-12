@@ -100,6 +100,7 @@ export interface InspectDiagnosticsInput {
 }
 
 export interface InspectDiagnosticsReport {
+  readonly classifierContext?: readonly import("./modules/diagnostics/contracts.ts").Evidence[] | undefined;
   readonly version: 1;
   readonly kind: "inspection";
   readonly observedAt: number;
@@ -481,8 +482,8 @@ export interface EconomicInspectEvidence {
 export type { ReliabilityV2InspectEvidence } from "./reliability-v2-inspect.ts";
 
 export type InspectReport = InspectDiagnosticsReport & {
-  economics?: EconomicInspectEvidence;
-  reliabilityV2?: ReliabilityV2InspectEvidence;
-  affinity?: AffinityInspectEvidence;
-  modelPoolSource?: "configured" | "session_catalog_in_memory";
+  economics?: EconomicInspectEvidence | undefined;
+  reliabilityV2?: ReliabilityV2InspectEvidence | undefined;
+  affinity?: AffinityInspectEvidence | undefined;
+  modelPoolSource?: "configured" | "session_catalog_in_memory" | undefined;
 };

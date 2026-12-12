@@ -236,9 +236,9 @@ function classifierContextSourceIssues(layer: ConfigSourceLayer, semantic: Recor
   const classifier = semantic["classifier"];
   if (!criterionObject(classifier) || classifier["context"] === undefined) return [];
   if (!validClassifierContext(classifier["context"])) return ["classifier.context must contain only an optional boolean enabled field."];
-  if (!criterionObject(classifier["context"]) || classifier["context"]["enabled"] !== true) return [];
-  return layer === "global" && classifier["backend"] === "typesafe" ? []
-    : ["classifier.context.enabled can only be true in global config with explicit classifier.backend typesafe."];
+  if ((classifier["context"] as { enabled?: boolean }) !== undefined && (classifier["context"] as { enabled?: boolean }).enabled !== true) return [];
+  return layer === "global" && (classifier["backend"] === "typesafe" || classifier["backend"] === "pi-native") ? []
+    : ["classifier.context.enabled can only be true in global config with explicit classifier.backend typesafe or pi-native."];
 }
 
 function schemaVersionPath(path: string | undefined): boolean {

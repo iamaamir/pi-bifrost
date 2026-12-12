@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -38,28 +38,11 @@ it("records paired D03 extraction and native cache-bypass performance samples", 
       assert.equal(measured.results[count].pairs.length, 30);
     }
     assert.equal(measured.results["10000-missing"].entries, 10_000);
-    const pairs = [];
-    // Six independent matched blocks of five measured turns after one warmup.
-    // Alternate OFF/ON then ON/OFF; each condition starts in an isolated
-    // session with the same seeded cache, model and synthetic prompt.
-    for (let block = 0; block < 6; block++) {
-      const order = block % 2 === 0 ? [false, true] : [true, false];
-      const runs = {};
-      for (const enabled of order) {
-        const stdout = await execute(["--test", "--experimental-strip-types", "tests/fixtures/native-typesafe-context-child.mjs"], {
-          BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, `block-${block}-${enabled ? "on" : "off"}`),
-          BIFROST_CONTEXT_TIMING: "1", BIFROST_CONTEXT_ENABLED: enabled ? "1" : "0",
-        });
-        const native = receipt(stdout, "D03_NATIVE_TIMING ");
-        assert.equal(native.samplesMs.length, 5);
-        assert.equal(native.enabled, enabled);
-        runs[enabled ? "on" : "off"] = native;
-      }
-      pairs.push({ block, order, ...runs, deltasMs: runs.on.samplesMs.map((value, i) => value - runs.off.samplesMs[i]) });
-    }
-    assert.equal(pairs.flatMap(pair => pair.deltasMs).length, 30);
-    await measureDebugPairs(execute, scratch);
-    for (const pair of pairs) console.log("D03_NATIVE_PAIRED " + JSON.stringify(pair));
+    const directContext = await measureContextPairs(execute, scratch, "typesafe");
+    const nativeContext = await measureContextPairs(execute, scratch, "pi-native");
+    const directDebug = await measureDebugPairs(execute, scratch, "typesafe");
+    const nativeDebug = await measureDebugPairs(execute, scratch, "pi-native");
+    retainPerformance({ capture: measured, directContext, nativeContext, directDebug, nativeDebug });
     // Timing targets are reported independently of functional correctness:
     // noisy CI measurements outside the target remain unqualified, never a pass.
   } finally {
@@ -68,17 +51,67 @@ it("records paired D03 extraction and native cache-bypass performance samples", 
   }
 });
 
-async function measureDebugPairs(execute, scratch) {
+function retainPerformance(measurements) {
+  const artifactRoot = process.env.BIFROST_ACCEPTANCE_ARTIFACT_DIR;
+  if (!artifactRoot) return;
+  const directory = join(artifactRoot, "cases", "d04-context-performance");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "performance.json"), JSON.stringify({
+    schemaVersion: 1,
+    node: process.version,
+    // Samples use the native registry and simulated HTTP responses. They measure
+    // Bifrost/Pi overhead, not a paid provider's network latency.
+    ...measurements,
+  }, null, 2) + "\n");
+}
+
+async function measureContextPairs(execute, scratch, backend) {
+  const pairs = [];
+  const nativeFlag = String(Number(backend === "pi-native"));
+  // Six independent matched blocks of five measured turns after one warmup.
+  for (let block = 0; block < 6; block++) {
+    const order = block % 2 === 0 ? [false, true] : [true, false];
+    const runs = {};
+    for (const enabled of order) {
+      const condition = enabled ? "on" : "off";
+      const stdout = await execute(["--test", "--experimental-strip-types", "tests/fixtures/native-typesafe-context-child.mjs"], {
+        BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, `context-${backend}-${block}-${condition}`),
+        BIFROST_CONTEXT_TIMING: "1", BIFROST_CONTEXT_ENABLED: String(Number(enabled)),
+        BIFROST_NATIVE_SYSTEM_ONE: nativeFlag,
+      });
+      const native = receipt(stdout, "D03_NATIVE_TIMING ");
+      assert.equal(native.samplesMs.length, 5);
+      assert.equal(native.enabled, enabled);
+      assert.equal(native.classifierCalls, 6 * Number(enabled));
+      assert.equal(native.generationCalls, 6);
+      runs[condition] = native;
+    }
+    const pair = { backend, block, order, ...runs, deltasMs: runs.on.samplesMs.map((value, index) => value - runs.off.samplesMs[index]) };
+    pairs.push(pair);
+    console.log("D03_NATIVE_PAIRED " + JSON.stringify(pair));
+  }
+  return { pairs, summary: summarizePairs(pairs) };
+}
+
+function summarizePairs(pairs) {
+  const deltas = pairs.flatMap(pair => pair.deltasMs).sort((a, b) => a - b);
+  assert.equal(deltas.length, 30);
+  return {
+    samples: deltas.length,
+    medianDeltaMs: (deltas[14] + deltas[15]) / 2,
+    p95DeltaMs: deltas[Math.ceil(deltas.length * 0.95) - 1],
+    maxDeltaMs: deltas.at(-1),
+  };
+}
+
+async function measureDebugPairs(execute, scratch, backend) {
   const pairs = [];
   for (let block = 0; block < 6; block++) {
     const order = block % 2 === 0 ? [false, true] : [true, false];
     const runs = {};
     for (const debugEnabled of order) {
-      const stdout = await execute(["--test", "--experimental-strip-types", "tests/fixtures/native-typesafe-context-child.mjs"], {
-        BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, `debug-${block}-${debugEnabled ? "on" : "off"}`),
-        BIFROST_CONTEXT_TIMING: "1", BIFROST_CONTEXT_ENABLED: "1",
-        BIFROST_DEBUG_TIMING: "1", BIFROST_DEBUG_ENABLED: debugEnabled ? "1" : "0",
-      });
+      const stdout = await execute(["--test", "--experimental-strip-types", "tests/fixtures/native-typesafe-context-child.mjs"],
+        debugTimingEnvironment(scratch, block, backend, debugEnabled));
       const native = receipt(stdout, "D03_NATIVE_TIMING ");
       const logging = receipt(stdout, "D03_DEBUG_TIMING ");
       assert.equal(native.enabled, true);
@@ -90,14 +123,20 @@ async function measureDebugPairs(execute, scratch) {
       runs[debugEnabled ? "on" : "off"] = { ...native, logging };
     }
     const deltasMs = runs.on.samplesMs.map((value, index) => value - runs.off.samplesMs[index]);
-    const pair = { block, order, ...runs, deltasMs };
+    const pair = { backend, block, order, ...runs, deltasMs };
     pairs.push(pair);
     console.log("D03_DEBUG_PAIRED " + JSON.stringify(pair));
   }
-  const deltas = pairs.flatMap(pair => pair.deltasMs).sort((a, b) => a - b);
-  assert.equal(deltas.length, 30);
-  console.log("D03_DEBUG_SUMMARY " + JSON.stringify({
-    samples: deltas.length, medianDeltaMs: (deltas[14] + deltas[15]) / 2,
-    p95DeltaMs: deltas[Math.ceil(deltas.length * 0.95) - 1], maxDeltaMs: deltas.at(-1),
-  }));
+  const summary = summarizePairs(pairs);
+  console.log("D03_DEBUG_SUMMARY " + JSON.stringify({ backend, ...summary }));
+  return { pairs, summary };
+}
+
+function debugTimingEnvironment(scratch, block, backend, debugEnabled) {
+  return {
+    BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, `debug-${backend}-${block}-${debugEnabled ? "on" : "off"}`),
+    BIFROST_CONTEXT_TIMING: "1", BIFROST_CONTEXT_ENABLED: "1",
+    BIFROST_DEBUG_TIMING: "1", BIFROST_DEBUG_ENABLED: debugEnabled ? "1" : "0",
+    BIFROST_NATIVE_SYSTEM_ONE: backend === "pi-native" ? "1" : "0",
+  };
 }

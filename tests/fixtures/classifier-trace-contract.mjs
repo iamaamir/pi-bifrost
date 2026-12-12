@@ -5,7 +5,8 @@ export const PI_NATIVE_TRACE_KEYS = new Set([
   ...DEBUG_BASE_KEYS,
   "trace_id", "model", "tiers", "prompt_length", "timeout_ms", "max_attempts",
   "outcome", "attempts", "tier", "confidence", "elapsed_ms", "cause", "provider",
-  "attempt", "remaining_ms", "valid", "min_confidence", "stop_reason", "retryable",
+  "attempt", "remaining_ms", "valid", "min_confidence", "stop_reason", "retryable", "history",
+  "native_api", "context_qualified", "stage", "guard", "delegated_sends", "status", "ok", "delay_ms",
 ]);
 export const TYPESAFE_TRACE_KEYS = new Set([
   ...DEBUG_BASE_KEYS,
@@ -36,6 +37,10 @@ const CONTEXT_REASONS = {
   cache_policy: ["contextual_decision", "prompt_only_policy"],
 };
 
+function isHistoryRequest(row) {
+  return row.event === "request" && ["typesafe", "pi-native"].includes(row.module);
+}
+
 export function assertContextTraceValues(row) {
   if (Object.hasOwn(row, "request_correlation_id") && row.request_correlation_id !== null) {
     assert.match(row.request_correlation_id, REQUEST_ID, "opaque request correlation");
@@ -48,7 +53,7 @@ export function assertContextTraceValues(row) {
     assert.ok(CONTEXT_REASONS[row.event]?.includes(row.reason), `undeclared context reason: ${row.event}/${row.reason}`);
     if (row.event === "cache_policy") assert.equal(typeof row.eligible, "boolean");
   }
-  if (row.module === "typesafe" && row.event === "request") {
+  if (isHistoryRequest(row)) {
     assert.ok(["included", "prompt-only"].includes(row.history), "declared history scope");
   }
 }

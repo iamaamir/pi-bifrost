@@ -109,9 +109,10 @@ export function directStagePlan(input: {
   return { useDirect, usePromptFallback, directDegraded };
 }
 
-/** Global opt-in to the fixed TypeSafe recipient. */
+/** Global opt-in for supported direct classification. */
 export function classifierContextEnabled(config: BifrostConfig): boolean {
-  return config.classifier?.backend === CLASSIFIER_BACKEND_IDS.typesafe && config.classifier.context?.enabled === true;
+  return config.classifier?.context?.enabled === true
+    && (config.classifier.backend === CLASSIFIER_BACKEND_IDS.typesafe || config.classifier.backend === CLASSIFIER_BACKEND_IDS.piNative);
 }
 
 /** A floating Pi catalog model has no stable fingerprint before lookup. Do not read or write fuzzy decisions for it. */

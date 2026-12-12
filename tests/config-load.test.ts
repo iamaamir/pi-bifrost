@@ -475,7 +475,7 @@ function restoreContextTestAgentDir(previous: string | undefined): void {
   process.env.PI_CODING_AGENT_DIR = previous;
 }
 
-it("allows context opt-in only from global config with explicit TypeSafe backend", () => {
+it("allows context opt-in only from global config with explicit supported backend", () => {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-context-config-"));
   const cwd = join(scratch, "workspace");
   const agentDir = join(scratch, "agent");
@@ -485,6 +485,8 @@ it("allows context opt-in only from global config with explicit TypeSafe backend
   const project = join(cwd, ".pi", "bifrost.json");
   try {
     writeJson(global, { classifier: { backend: "typesafe", context: { enabled: true } } });
+    assert.equal(loadConfigForReload(cwd, scratch).config.classifier?.context?.enabled, true);
+    writeJson(global, { classifier: { backend: "pi-native", context: { enabled: true } } });
     assert.equal(loadConfigForReload(cwd, scratch).config.classifier?.context?.enabled, true);
     writeJson(project, { classifier: { context: { enabled: false } } });
     assert.equal(loadConfigForReload(cwd, scratch).config.classifier?.context?.enabled, false);

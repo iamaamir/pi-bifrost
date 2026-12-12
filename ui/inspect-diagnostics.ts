@@ -12,6 +12,7 @@ import type { ExpandableRow } from "./expandable-rows.ts";
 import { jsonTreeRow } from "./json-tree.ts";
 import { dimoutRuleLine } from "./dimout-diagnostics.ts";
 import { diagnosticSection } from "./diagnostic-section.ts";
+import { historySummary, lastHistorySummary } from "./classifier-status.ts";
 
 export type { InspectReport } from "../diagnostics.ts";
 
@@ -75,7 +76,7 @@ export function classifierRow(report: InspectDiagnosticsReport): ExpandableRow {
   const classifier = report.classifier;
   // Diagnostic-provenance backend still reflects the configured enablement source.
   const source = classifier.source === "diagnostic" ? "configuration" : classifier.source;
-  return diagnosticSection({
+  const row = diagnosticSection({
     row: {
       id: "classifier",
       label: `Classification · ${classifier.readiness === "blocked" ? "paused" : classifier.enabled ? "on" : "off"}`,
@@ -96,6 +97,21 @@ export function classifierRow(report: InspectDiagnosticsReport): ExpandableRow {
     domainState: classifier.readiness,
     observedAt: report.observedAt,
   });
+  return appendContextRows(row, report);
+}
+
+function appendContextRows(row: ExpandableRow, report: InspectDiagnosticsReport): ExpandableRow {
+  const contextRows = (report.classifierContext ?? []).map(evidence => diagnosticSection({
+    row: {
+      id: evidence.source,
+      label: evidence.source === "classifier_context"
+        ? "Conversation context: " + historySummary(evidence)
+        : "Last context decision: " + lastHistorySummary(evidence),
+      children: Object.entries(evidence.facts ?? {}).map(([key, value]) => ({ id: evidence.source + "-" + key, label: key + ": " + value })),
+    },
+    evidence, observedAt: report.observedAt,
+  }));
+  return { ...row, children: [...(row.children ?? []), ...contextRows] };
 }
 
 function diagnosticTimestamp(timestamp: number): string {
