@@ -174,14 +174,17 @@ function sessionHeaderId(sessionManager: unknown): string | undefined {
   }
 }
 
+// An absent observer keeps the base optional-host contract (`?.()` → no pending).
+// An implemented observer that throws or returns a non-boolean has not confirmed
+// an empty queue, so it must block (fail closed) rather than clear recovery authority.
 function hasPendingMessages(ctx: ExtensionContext): boolean {
   const fn: unknown = Reflect.get(ctx, "hasPendingMessages");
   if (typeof fn !== "function") return false;
   try {
     const result: unknown = Reflect.apply(fn, ctx, []);
-    return result === true;
+    return result !== false;
   } catch {
-    return false;
+    return true;
   }
 }
 

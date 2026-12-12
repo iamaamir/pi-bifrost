@@ -81,38 +81,40 @@ describe("commands helpers", () => {
         { quick: [], general: [], frontier: [] },
         "provider/classifier",
         ".",
-      ) as unknown as { categoryStrategies: Record<string, string>; models: Record<string, string[]> };
+      );
+      const modelsField: unknown = proposal["models"];
+      assert(modelsField !== null && typeof modelsField === "object", "proposal models must be an object");
       assert.deepEqual(
         Object.keys(proposal.categoryStrategies).sort(),
-        Object.keys(proposal.models).sort(),
+        Object.keys(modelsField).sort(),
       );
     });
 
     it("default matches first populated tier", () => {
       const models = { quick: ["a"], frontier: ["b"] };
-      const proposal = buildInitProposal(models, "provider/c", ".") as unknown as { default: string };
+      const proposal = buildInitProposal(models, "provider/c", ".");
       assert.equal(proposal.default, "quick");
     });
 
     it("prefers general as default regardless of discovered tier order", () => {
       const models = { frontier: ["provider/frontier"], general: ["provider/general"], quick: ["provider/quick"] };
-      const proposal = buildInitProposal(models, "provider/c", ".") as unknown as { default: string };
+      const proposal = buildInitProposal(models, "provider/c", ".");
       assert.equal(proposal.default, "general");
     });
 
     it("default falls back to general when models are empty", () => {
-      const proposal = buildInitProposal({}, "provider/c", ".") as unknown as { default: string };
+      const proposal = buildInitProposal({}, "provider/c", ".");
       assert.equal(proposal.default, "general");
     });
 
     it("omits prompt classifier model when no working model exists", () => {
-      const proposal = buildInitProposal({}, undefined, ".") as { classifier: Record<string, unknown> };
+      const proposal = buildInitProposal({}, undefined, ".");
       assert.equal(proposal.classifier.model, undefined);
     });
 
     it("leaves the classifier backend automatic unless the user explicitly chose one", () => {
-      const automatic = buildInitProposal({}, undefined, ".") as { classifier: Record<string, unknown> };
-      const explicit = buildInitProposal({}, undefined, ".", "typesafe") as { classifier: Record<string, unknown> };
+      const automatic = buildInitProposal({}, undefined, ".");
+      const explicit = buildInitProposal({}, undefined, ".", "typesafe");
       assert.equal(automatic.classifier.backend, undefined);
       assert.equal(explicit.classifier.backend, "typesafe");
     });

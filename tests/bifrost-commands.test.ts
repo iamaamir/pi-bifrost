@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { BIFROST_COMMAND_OPTIONS, BIFROST_JSON_PREFIX, buildClassifierTestReport, buildPreviewFailure, buildPreviewReport, buildTracePreview, createCommandRouter, describeInitCommitFailure, initRecoveryCommand, log, nextClassifierConfig, parsePreviewArgs, renderPreviewReport, renderTracePreview, resolveTierDisplay, runBifrostCommand, serializePreviewReport, syncBifrostModeStatus, type BifrostPreviewSuccess } from "../commands.ts";
 import { makeModel, makePiClassifierModel, makeRegistry } from "./helpers.ts";
+import { ModelRegistry, ModelRuntime, initTheme } from "@earendil-works/pi-coding-agent";
 import { buildRouteDecisionSummary, createPipeline } from "../classification-host.ts";
 import { DEFAULT_THRESHOLD, cachePath, loadCache, lookupCache, saveCache, touchCacheEntry, updateCache, type CacheEntry } from "../cache.ts";
 import { reliabilityPath } from "../reliability.ts";
@@ -558,6 +559,18 @@ function writeRecentProbeCache(path: string, results: unknown): void {
   writeFileSync(path, JSON.stringify(results));
   const recent = new Date(Date.now() - 60_000);
   utimesSync(path, recent, recent);
+}
+
+function makeRuntimeRegistry(models: Array<{ provider: string; id: string }>) {
+  const available = models.map((model) => makeModel(model.provider, model.id));
+  const fakeRuntime = Object.assign(Object.create(ModelRuntime.prototype) as ModelRuntime, {
+    getAvailableSnapshot: () => [...available],
+    getModel: (provider: string, id: string) => available.find((model) => model.provider === provider && model.id === id),
+    getError: () => undefined,
+    getRegisteredProviderIds: () => [...new Set(available.map((model) => model.provider))],
+    refresh: async () => ({ refreshed: [], errors: new Map() }),
+  });
+  return { registry: new ModelRegistry(fakeRuntime), available };
 }
 
 function makeCtx(
@@ -2708,6 +2721,77 @@ describe("bifrost command ui", () => {
       process.chdir(previousCwd);
       rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+
+  initTheme("dark");
+  const promptBackendPick = (_t: string, options: string[]) => options.find((o) => o.startsWith("prompt"));
+  const fakeTui = () => ({ requestRender() {} });
+  const fakeTheme = { fg: (_c: string, text: string) => text, bold: (t: string) => t };
+  const fakeKeys = { matches: (data: string, action: string) => ({
+    "tui.select.up": data === "\u001b[A", "tui.select.down": data === "\u001b[B",
+    "tui.select.confirm": data === "\r", "tui.select.cancel": data === "\u001b",
+  }[action] ?? false) };
+
+  it("selects a prompt model via the native picker, saves it and reloads it into state", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "bifrost-prompt-select-"));
+    const previousCwd = process.cwd(); process.chdir(tempDir);
+    try {
+      const { registry, available } = makeRuntimeRegistry([{ provider: "fixture", id: "chat" }, { provider: "fixture", id: "other" }]);
+      const { ctx, calls } = makeCtx([], promptBackendPick, async (factory) => {
+        let result: unknown;
+        const component = factory(fakeTui(), fakeTheme, fakeKeys, (v: unknown) => { result = v; }) as { render(w: number): string[]; handleInput?(d: string): void };
+        const initial = component.render(100).join("\n");
+        assert.match(initial, /fixture\/chat|chat/);
+        component.handleInput?.("\u001b[B");
+        component.handleInput?.("\r");
+        return result;
+      });
+      // makeCtx overrides modelRegistry via registryOverride spread order: getAvailable kept, runtime must be present.
+      (ctx as any).modelRegistry = registry;
+      (ctx as any).model = available[0];
+      (ctx as any).scopedModels = [];
+      const state = makeState();
+      await createCommandRouter(state as never)("classifier", ctx as never);
+      const saved = JSON.parse(readFileSync(join(tempDir, ".pi", "bifrost.json"), "utf8"));
+      assert.equal(saved.classifier.backend, "prompt");
+      assert.match(String(saved.classifier.model), /^fixture\//);
+      assert.equal((state.config as any).classifier?.model, saved.classifier.model, "reloaded state carries saved model");
+      assert(calls.some((c) => String(c.value).includes("config reloaded")));
+    } finally { process.chdir(previousCwd); rmSync(tempDir, { recursive: true, force: true }); }
+  });
+
+  it("cancelling the native prompt picker leaves config unchanged", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "bifrost-prompt-cancel-"));
+    const previousCwd = process.cwd(); process.chdir(tempDir);
+    try {
+      const { registry, available } = makeRuntimeRegistry([{ provider: "fixture", id: "chat" }]);
+      const { ctx } = makeCtx([], promptBackendPick, async (factory) => {
+        let result: unknown;
+        const component = factory(fakeTui(), fakeTheme, fakeKeys, (v: unknown) => { result = v; }) as { handleInput?(d: string): void };
+        component.handleInput?.("\u001b");
+        return result;
+      });
+      (ctx as any).modelRegistry = registry; (ctx as any).model = available[0]; (ctx as any).scopedModels = [];
+      await createCommandRouter(makeState() as never)("classifier", ctx as never);
+      assert.equal(existsSync(join(tempDir, ".pi", "bifrost.json")), false);
+    } finally { process.chdir(previousCwd); rmSync(tempDir, { recursive: true, force: true }); }
+  });
+
+  it("without a host runtime the prompt picker cancels explicitly and writes nothing", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "bifrost-prompt-unavail-"));
+    const previousCwd = process.cwd(); process.chdir(tempDir);
+    try {
+      const { ctx, calls } = makeCtx([{ provider: "fixture", id: "chat" }], promptBackendPick, async (factory) => {
+        let result: unknown;
+        factory(fakeTui(), fakeTheme, fakeKeys, (v: unknown) => { result = v; });
+        return result;
+      });
+      const state = makeState();
+      await createCommandRouter(state as never)("classifier", ctx as never);
+      assert.equal(existsSync(join(tempDir, ".pi", "bifrost.json")), false);
+      assert(calls.some((c) => String(c.value).includes("Prompt classifier model selection cancelled")), JSON.stringify(calls));
+    } finally { process.chdir(previousCwd); rmSync(tempDir, { recursive: true, force: true }); }
   });
 
   it("leaves config unchanged when prompt model picker is cancelled", async () => {
