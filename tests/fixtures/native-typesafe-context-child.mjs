@@ -70,6 +70,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     const faux = harness.providers.get("faux");
     const answers = timingScenario ? Array(timingSamples + 1).fill("synthetic timing response")
       : ["first assistant canary", "second response", "restored response", "new witness response", "sibling response", "original response"];
+    if (receiverOrigin) answers.push("different history response");
     faux.setResponses(answers.map((answer) =>
       (context, _options, _state, model) => {
         generation.push({ model: model.id, messages: JSON.stringify(context.messages) });
@@ -95,6 +96,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     assertGenerationHistory(generation[1].messages);
     assert.match(generation[1].messages, /continue native request/);
     if (branchScenario) await verifyBranchRestoration(harness, requests, generation, firstLeaf, secondLeaf);
+    if (receiverOrigin) await verifyDifferentHistory(harness, requests, generation, cachePath, seed);
     if (privacyScenario) await verifyPersistedOmission(harness, requests, generation, secondLeaf);
     assert.equal(readFileSync(violations, "utf8"), "");
   } finally {
@@ -203,6 +205,18 @@ async function verifyBranchRestoration(harness, requests, generation, firstLeaf,
   assert.equal(requests.length, 6);
   assert.deepEqual(generation.map(({ model }) => model), Array(6).fill("capable"));
   console.log("D03 branch receipt: reliability disabled; away/back, fresh settlement, sibling, restoration; six classifier and six physical dispatches");
+}
+
+async function verifyDifferentHistory(harness, requests, generation, cachePath, seed) {
+  await harness.session.prompt("continue native request");
+  assert.deepEqual(requestState(requests[6]), {
+    prompt: "continue native request",
+    previous_exchange: { user: "return from sibling", assistant: "original response" },
+  });
+  assert.equal(generation[1].model, "capable");
+  assert.equal(generation[6].model, "fast", "identical prompt with different history must select a different tier");
+  assert.equal(requests.length, 7);
+  assert.equal(readFileSync(cachePath, "utf8"), seed, "same-prompt contextual decisions must not write the prompt cache");
 }
 
 function omitFromGeneration(pi) {
