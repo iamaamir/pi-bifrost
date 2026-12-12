@@ -532,8 +532,8 @@ export function buildInitProposal(
   models: Record<string, string[]>,
   classifierModel: string | undefined,
   extensionDir: string,
-  classifierBackend?: ClassifierBackend,
-): Record<string, unknown> {
+  classifierBackend?: unknown,
+): Record<string, unknown> & { classifier: Record<string, unknown>; categoryStrategies: Record<string, RoutingStrategy> } {
   const tierKeys = Object.keys(models);
   const firstPopulatedTier = Object.entries(models).find(
     ([, candidates]) => candidates.length > 0,
@@ -556,7 +556,7 @@ export function buildInitProposal(
     categoryStrategies,
     classifier: {
       enabled: true,
-      ...(classifierBackend ? { backend: classifierBackend } : {}),
+      ...(typeof classifierBackend === "string" && classifierBackend.length > 0 ? { backend: classifierBackend } : {}),
       ...(classifierBackend !== CLASSIFIER_BACKEND_IDS.typesafe && hasText(classifierModel)
         ? { model: classifierModel, method: "auto" as const }
         : {}),
@@ -1053,10 +1053,6 @@ interface InheritedPools {
   readonly effective: ReadonlyMap<string, InheritedTierPool>;
 }
 
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function normalizeModelPool(value: unknown): readonly string[] {
   if (typeof value === "string") return [value];
   return Array.isArray(value)
@@ -1076,10 +1072,10 @@ function receiptGeneratedKeys(text: string | null): ReadonlyMap<string, Readonly
   if (text === null) return byTier;
   try {
     assertOwnershipPayload(Buffer.from(text, "utf8"));
-    const receipt = JSON.parse(text) as { sources?: unknown };
-    if (!isJsonObject(receipt.sources)) return byTier;
-    for (const source of Object.values(receipt.sources)) {
-      if (!isJsonObject(source) || !isJsonObject(source["generated"])) continue;
+    const receipt = parseConfigRecord(text);
+    if (!isRecord(receipt["sources"])) return byTier;
+    for (const source of Object.values(receipt["sources"])) {
+      if (!isRecord(source) || !isRecord(source["generated"])) continue;
       for (const [tier, keys] of Object.entries(source["generated"]))
         mergeTierKeys(byTier, tier, keys);
     }
@@ -1091,7 +1087,7 @@ function receiptGeneratedKeys(text: string | null): ReadonlyMap<string, Readonly
 
 function parseInheritedConfig(text: string): Record<string, unknown> {
   const parsed: unknown = JSON.parse(text);
-  if (!isJsonObject(parsed)) throw new Error("invalid inherited config");
+  if (!isRecord(parsed)) throw new Error("invalid inherited config");
   return parsed;
 }
 
@@ -1104,7 +1100,7 @@ function readInheritedLayerPools(layer: ReconciliationConfigSource): {
   const paths = reconciliationPaths(layer);
   const text = readInheritedConfigSnapshot(paths.configPath);
   const parsed = text === null ? {} : parseInheritedConfig(text);
-  const rawPools = isJsonObject(parsed["models"]) ? parsed["models"] : {};
+  const rawPools = isRecord(parsed["models"]) ? parsed["models"] : {};
   // No pools to protect, so the receipt cannot change the decision and is not read or tracked.
   const hasPools = Object.keys(rawPools).length > 0;
   const receiptText = hasPools ? readInheritedReceiptSnapshot(paths.ownershipPath) : null;
@@ -1721,7 +1717,7 @@ async function handleInitInner(
       : {};
   const configLayers = loadConfigForReload(process.cwd(), state.extensionDir);
   const publicDefaults = { ...BUNDLED_PUBLIC_INIT_DEFAULTS };
-  const layerOrder = ["global", "workspace", "project"] as const;
+  const layerOrder: readonly string[] = ["global", "workspace", "project"];
   const targetLayer =
     source.source === "project"
       ? "project"
@@ -1736,7 +1732,7 @@ async function handleInitInner(
           ({ layer, fields }) =>
             fields.length > 0 &&
             layer !== "effective" &&
-            layerOrder.indexOf(layer as (typeof layerOrder)[number]) < targetLayerIndex,
+            layerOrder.indexOf(layer) < targetLayerIndex,
         )
         .map(({ layer }) => layer),
     ),
@@ -1746,7 +1742,7 @@ async function handleInitInner(
       .filter(
         ({ layer }) =>
           layer !== "effective" &&
-          layerOrder.indexOf(layer as (typeof layerOrder)[number]) < targetLayerIndex,
+          layerOrder.indexOf(layer) < targetLayerIndex,
       )
       .flatMap(({ fields }) => fields),
   );
@@ -1796,15 +1792,15 @@ async function handleInitInner(
       ? undefined
       : classifierModel,
     state.extensionDir,
-    sourceClassifier["backend"] as ClassifierBackend | undefined,
-  ) as Record<string, unknown> & { classifier: Record<string, unknown> };
+    sourceClassifier["backend"],
+  );
   proposal["cache"] = publicDefaults["cache"] ?? {
     enabled: true,
     maxEntries: DEFAULT_MAX_ENTRIES,
     threshold: DEFAULT_THRESHOLD,
   };
   proposal.classifier = {
-    ...(publicDefaults["classifier"] as Record<string, unknown> | undefined),
+    ...(isRecord(publicDefaults["classifier"]) ? publicDefaults["classifier"] : {}),
     ...proposal.classifier,
   };
   proposal["reliability"] = publicDefaults["reliability"] ?? resolveReliabilityConfig(undefined);
@@ -1822,18 +1818,19 @@ async function handleInitInner(
   }
   proposal["enabled"] = sourceConfig["enabled"] ?? publicDefaults["enabled"] ?? true;
   proposal["strategy"] = sourceConfig["strategy"] ?? publicDefaults["strategy"] ?? "first";
-  const proposedStrategies = proposal["categoryStrategies"] as Record<string, RoutingStrategy>;
-  proposal["categoryStrategies"] = Object.fromEntries(
+  const proposedStrategies = proposal.categoryStrategies;
+  const sourceStrategies = isRecord(sourceConfig["categoryStrategies"]) ? sourceConfig["categoryStrategies"] : {};
+  const defaultStrategies = isRecord(publicDefaults["categoryStrategies"]) ? publicDefaults["categoryStrategies"] : {};
+  const categoryStrategies = Object.fromEntries(
     Object.keys(models).map((tier) => [
       tier,
-      (sourceConfig["categoryStrategies"] as Record<string, RoutingStrategy> | undefined)?.[tier] ??
-        (publicDefaults["categoryStrategies"] as Record<string, RoutingStrategy> | undefined)?.[
-          tier
-        ] ??
+      sourceStrategies[tier] ??
+        defaultStrategies[tier] ??
         proposedStrategies[tier] ??
         "first",
     ]),
   );
+  Object.assign(proposal, { categoryStrategies });
   if (sourceConfig["rules"] !== undefined) proposal["rules"] = sourceConfig["rules"];
   else delete proposal["rules"];
   const defaultTier = sourceConfig["default"] ?? publicDefaults["default"];
@@ -2407,7 +2404,7 @@ function persistBootstrapConfig(
       return (
         isRecord(parsed) &&
         Object.getPrototypeOf(parsed) === Object.prototype &&
-        Object.keys(parsed).length === 0,
+        Object.keys(parsed).length === 0
       );
     } catch {
       return false;
