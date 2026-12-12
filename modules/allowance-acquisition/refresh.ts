@@ -1,5 +1,8 @@
 import type { UsageReadResult } from "./http.ts";
 
+/** Timer substitutes need not expose Node's event-loop reference control. */
+function unrefTimer(timer: { unref?: () => unknown }): void { timer.unref?.(); }
+
 const MAX_PROVIDERS = 16;
 const MAX_ACTIVE = 2;
 const DEADLINE_MS = 15_000;
@@ -75,7 +78,7 @@ export function createAllowanceRefresh<T = unknown>(now: () => number = () => pe
     if (!state || !needed || state.slot || active >= MAX_ACTIVE || now() < state.nextAt) return;
     const slot: Slot = { controller: new AbortController(), startedAt: now(), retired: false, completed: false,
       timer: setTimeout(() => expire(state, slot, publish), DEADLINE_MS) };
-    slot.timer.unref();
+    unrefTimer(slot.timer);
     state.slot = slot;
     active++;
     return settle(state, slot, read, publish);

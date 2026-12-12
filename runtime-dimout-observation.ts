@@ -6,6 +6,9 @@ import { log } from "./ui/notice.ts";
 import { dimoutReasonText, escapeDimoutId as escapeId } from "./ui/dimout-diagnostics.ts";
 import { MAX_DIMOUT_RULES, type DimoutPolicy } from "./modules/dimout/configuration.ts";
 
+/** Timer substitutes need not expose Node's event-loop reference control. */
+function unrefTimer(timer: { unref?: () => unknown }): void { timer.unref?.(); }
+
 const WIDGET = "bifrost-dimout";
 const MAX_VISIBLE_MS = 30_000;
 const MAX_ALTERNATIVE_IDS = 4;
@@ -164,7 +167,7 @@ export function createDimoutObservations(now = Date.now) {
     try {
       ui.setWidget(WIDGET, dimoutWidgetLines(ui.theme, evidence, latest.alternativeIds, latest.alternativeCount));
       slot.timer = setTimeout(() => remove(manager, slot), Math.min(MAX_VISIBLE_MS, Math.max(0, deadline - now())));
-      slot.timer.unref();
+      unrefTimer(slot.timer);
     } catch {
       remove(manager, slot);
     }
