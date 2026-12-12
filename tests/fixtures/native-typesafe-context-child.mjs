@@ -54,7 +54,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     requests.push({ method: init?.method, redirect: init?.redirect, body: init?.body });
     if (receiverOrigin) {
       const response = await originalFetch(input, init);
-      if (responseGate?.prompt === JSON.parse(init.body).state.prompt) responseGate.entered.resolve(init.signal);
+      if (responseGate && responseGate.prompt === JSON.parse(init.body).state.prompt) responseGate.entered.resolve(init.signal);
       return response;
     }
     return Response.json({ model: "jev-1.13.0", answers: { tier: {
