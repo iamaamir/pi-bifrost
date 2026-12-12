@@ -41,12 +41,12 @@ export interface ClassifierStatusFacts {
 }
 
 function onOff(value: boolean): string {
-  return value !== undefined && value !== "" ? "On" : "Off";
+  return value ? "On" : "Off";
 }
 
 /** A row appears only when its value exists, so callers list settings declaratively. */
 function row(label: string, value: string | undefined): SummaryBlock[] {
-  return value ? [{ kind: "row", label, value }] : [];
+  return value !== undefined && value !== "" ? [{ kind: "row", label, value }] : [];
 }
 
 function statusValue(facts: ClassifierStatusFacts): string {
