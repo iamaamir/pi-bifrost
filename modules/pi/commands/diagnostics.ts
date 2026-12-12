@@ -434,7 +434,7 @@ function withProviderCooldowns(
       reliabilityState,
       store,
       registryModels,
-      state.config.reliability.cooldownOnAllowanceExhausted !== false &&
+      state.config.reliability?.cooldownOnAllowanceExhausted !== false &&
         state.config.reliability?.allowanceCooldownScope !== "model",
     );
   } catch {
