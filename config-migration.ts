@@ -60,7 +60,7 @@ export function parseConfigMigrationArgs(args: string): ParsedConfigMigrationReq
     if (token === "--apply") { apply = true; continue; }
     if (token === "--json") { json = true; continue; }
     const value = tokens[++index];
-    if (value === undefined || value === "" || value.startsWith("--")) return { ok: false };
+    if (value === undefined || value.startsWith("--")) return { ok: false };
     if (token === "--source") {
       if (value !== "project" && value !== "workspace" && value !== "user") return { ok: false };
       source = value;
