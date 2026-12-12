@@ -15,7 +15,8 @@ Follow [agent governance](../docs/agent-governance.md) and
 
 Challenge the premise, actual owners, dependencies, alternatives and acceptance
 contract against current source. Compare reuse, removal and no change.
-Identify material risks, counterexamples and discriminating boundary evidence.
+Map each acceptance criterion to actual owners, callers, tests and discriminating
+boundary evidence. Identify material risks and counterexamples.
 Do not reopen settled decisions for style.
 
 Report baseline, findings, responsible owners, proof gaps and readiness:
