@@ -29,7 +29,8 @@
 | `/bifrost classifier on` | Enable classifier for this Pi session after classifier validation |
 | `/bifrost classifier off` | Turn off classifier for this Pi session while retaining routing |
 | `/bifrost classifier inherit` | Clear this session's classifier override and resume configured behavior; invalid runtime state still blocks classification |
-| `/bifrost classifier test` | Make fresh classifier request and show result/fallback |
+| `/bifrost classifier test` | Make fresh synthetic prompt-only classifier request and show result/fallback |
+| `/bifrost classifier test context` | Make one synthetic contextual classifier request when the selected backend and adapter support context |
 | `/bifrost classifier status` | Show effective classifier implementation, detection reason, model, fallback, and safe metrics |
 | `/bifrost debug` | Show effective routing and reliability diagnostics |
 | `/bifrost providers` | List providers available through Pi |

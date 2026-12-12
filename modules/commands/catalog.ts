@@ -115,6 +115,7 @@ export const BIFROST_COMMAND_OPTIONS: readonly CommandSpec[] = [
   { value: "classifier off", description: "Disable LLM classifier for this session" },
   { value: "classifier inherit", description: "Clear this session's classifier override" },
   { value: "classifier test", description: "Test selected classifier backend" },
+  { value: "classifier test context", description: "Test classifier transport with a fixed synthetic exchange" },
   { value: "debug", description: "Show config and routing state" },
 ] as const;
 

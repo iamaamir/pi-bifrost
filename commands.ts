@@ -2876,6 +2876,7 @@ export function createCommandRouter(
     exact("cache clear", (_args, ctx) => handleCacheClear(ctx, state)),
 
     // Classifier
+    exact("classifier test context", (_args, ctx) => handleClassifierTest(ctx, state, "context")),
     exact("classifier test", (_args, ctx) => handleClassifierTest(ctx, state)),
     exact("classifier", (_, ctx) => handleClassifierChoose(ctx, state)),
     exact("classifier on", (_args, ctx) => handleClassifierOn(ctx, state)),
