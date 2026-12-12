@@ -104,10 +104,14 @@ export function historySummary(current: Evidence | undefined): string {
   return (current?.facts?.configured === true ? "Configured on; unknown: " : "Unknown: ") + reason;
 }
 
+function blockedHistory(facts: NonNullable<Evidence["facts"]>): string {
+  if (facts.delegatedHistory === "included") return "History delegated; later send blocked";
+  return facts.history === "captured" ? "History captured; send blocked" : "Send blocked";
+}
+
 function historyUse(facts: NonNullable<Evidence["facts"]>): string {
-  if (facts.delegatedHistory === "included") return facts.guard === "blocked"
-    ? "History delegated; later send blocked" : "History delegated";
-  if (facts.guard === "blocked") return facts.history === "captured" ? "History captured; send blocked" : "Send blocked";
+  if (facts.guard === "blocked") return blockedHistory(facts);
+  if (facts.delegatedHistory === "included") return "History delegated";
   if (facts.delegatedHistory === "prompt-only") return "Prompt only delegated";
   if (facts.history === "captured") return "History captured; send unobserved";
   if (facts.history === "omitted") return "History omitted; send unobserved";

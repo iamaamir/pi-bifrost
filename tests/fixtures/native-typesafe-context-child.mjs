@@ -16,7 +16,7 @@ const branchScenario = process.env.BIFROST_CONTEXT_BRANCH === "1";
 const privacyScenario = process.env.BIFROST_CONTEXT_PRIVACY === "1";
 const nativeSystemOne = process.env.BIFROST_NATIVE_SYSTEM_ONE === "1";
 const backend = nativeSystemOne ? "pi-native" : "typesafe";
-const nativeModel = "fixture-system/fixture-jev";
+const nativeModel = "typesafe/fixture-jev";
 const unsupportedRequests = [];
 let authGate;
 const receiverOrigin = process.env.BIFROST_NATIVE_RECEIVER_ORIGIN;
@@ -316,7 +316,7 @@ async function verifyContextInspection(session, requests, cachePath) {
   assert.equal(current.facts.availability, "eligible");
   const status = await captureCommand(session, "/bifrost classifier status");
   assert.match(status, /History\s+Eligible/);
-  assert.match(status, /Last recipient\s+fixture-system\/fixture-jev · typesafe-system-one/);
+  assert.match(status, /Last recipient\s+typesafe\/fixture-jev · typesafe-system-one/);
   assert.match(status, /Last decision\s+History delegated; classifier success/);
   assert.doesNotMatch(status, /first assistant canary|prior native user canary|continue native request|fixture-only/);
   const last = records.find(record => record.source === "classifier_context_last").facts;
@@ -509,7 +509,7 @@ async function verifyUnsupportedDiagnostic(harness, requests) {
   const session = harness.session;
   const configPath = join(harness.paths.agentDir, "bifrost.json");
   const config = JSON.parse(readFileSync(configPath, "utf8"));
-  config.classifier.piNative.model = "fixture-system/fixture-other";
+  config.classifier.piNative.model = "fixture-other/fixture-other";
   writeFileSync(configPath, JSON.stringify(config));
   await session.prompt("/bifrost reload");
   const before = requests.length;
@@ -662,28 +662,23 @@ async function promptOnlyFixtureClassifier(model, context, options) {
 }
 
 async function configureNativeSystemOne(runtime) {
-  const { classify } = await import("@earendil-works/pi-ai/api/typesafe-system-one");
   const otherModel = {
-    type: "classifier", provider: "fixture-system", id: "fixture-other", name: "Fixture other",
+    type: "classifier", provider: "fixture-other", id: "fixture-other", name: "Fixture other",
     api: "fixture-classify", baseUrl: "https://fixture.invalid/unused/v1", input: ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64_000,
   };
-  runtime.registerProvider("fixture-system", {
+  runtime.registerProvider("typesafe", {
     apiKey: "fixture-only", baseUrl: "https://fixture.invalid/unused/v1",
     models: [{
       type: "classifier", id: "fixture-jev", name: "Fixture Jev",
       api: "typesafe-system-one", input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64_000,
-    }, ...receiverOrigin ? [otherModel] : []],
-    classifiers: {
-      "typesafe-system-one": { classify },
-      "fixture-classify": { classify: promptOnlyFixtureClassifier },
-    },
+    }],
   });
   const getAuth = runtime.getAuth.bind(runtime);
   runtime.getAuth = async (model, options) => {
     const result = await getAuth(model, options);
-    if (typeof model === "string" || model.provider !== "fixture-system") return result;
+    if (typeof model === "string" || model.provider !== "typesafe") return result;
     const gate = authGate;
     if (gate?.armed && !gate.enteredAuth) {
       gate.enteredAuth = true;
@@ -692,8 +687,15 @@ async function configureNativeSystemOne(runtime) {
     }
     return result && { ...result, auth: { ...result.auth, baseUrl: nativeBaseUrl } };
   };
-  await runtime.setRuntimeApiKey("fixture-system", "fixture-only");
+  await runtime.setRuntimeApiKey("typesafe", "fixture-only");
   if (receiverOrigin) {
+    runtime.registerNativeProvider(createProvider({
+      id: "fixture-other",
+      auth: { apiKey: { name: "fixture", resolve: async () => ({ auth: {} }) } },
+      models: [otherModel],
+      classifiers: { "fixture-classify": { classify: promptOnlyFixtureClassifier } },
+    }));
+    await runtime.setRuntimeApiKey("fixture-other", "fixture-only");
     runtime.registerNativeProvider(createProvider({
       id: "fixture-opaque",
       auth: { apiKey: { name: "fixture", resolve: async () => ({ auth: {} }) } },

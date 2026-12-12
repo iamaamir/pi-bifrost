@@ -2471,7 +2471,7 @@ def main() -> int:
         if version != pinned:
             raise AssertionError(f"expected pinned Pi {pinned}, got {version}")
         d04_context_config = {"classifier": {"enabled": True, "backend": "pi-native",
-            "piNative": {"model": "fixture-system/fixture-jev", "timeoutMs": 10000},
+            "piNative": {"model": "typesafe/fixture-jev", "timeoutMs": 10000},
             "context": {"enabled": True}, "fallback": "regex", "criteria": {"general": "General work"}},
             "cache": {"enabled": False}, "reliability": {"enabled": False}}
         dimout_observe_config = {
