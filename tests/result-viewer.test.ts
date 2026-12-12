@@ -91,6 +91,16 @@ describe("result viewer", () => {
     ]);
   });
 
+  it("suppresses the first report-bearing render when authority was revoked", async () => {
+    let viewer: { render(width: number): string[] } | undefined;
+    const ctx = { hasUI: true, mode: "tui", ui: { custom: async (factory: Function) => {
+      viewer = factory({ terminal: { rows: 24 }, requestRender() {} }, { fg: (_color: string, text: string) => text }, {}, () => {});
+    } } };
+    await showBifrostResult(ctx as never, "Inspection", ["secret-free fact"], () => false);
+    assert(viewer);
+    assert.deepEqual(viewer.render(40), []);
+  });
+
   it("recognizes terminal escape encodings", () => {
     assert.equal(isEscapeKey("\x1b"), true);
     assert.equal(isEscapeKey("\x1b[27u"), true);

@@ -199,6 +199,29 @@ export function createPiClassifierContext(deps: Dependencies) {
       && (deps.getState().configGeneration ?? 0) === boundary.configGeneration && enabled(ctx);
   }
 
+  /**
+   * Read-only diagnostic authority snapshot. Reuses the scope and epoch
+   * owners; creates no witness, active route or observation.
+   */
+  function diagnosticAuthority(ctx: ExtensionContext): { readonly admitted: boolean; readonly isCurrent: () => boolean } {
+    const sessionId = ctx.sessionManager.getHeader?.()?.id;
+    if (!sessionId) return { admitted: false, isCurrent: () => false };
+    const epochs = deps.getEpochs(ctx.sessionManager);
+    const boundary: Authority = {
+      ...epochs,
+      sessionId,
+      configGeneration: deps.getState().configGeneration ?? 0,
+    };
+    const identityCurrent = (): boolean => {
+      const now = deps.getEpochs(ctx.sessionManager);
+      return ctx.sessionManager.getHeader()?.id === boundary.sessionId
+        && now.branchEpoch === boundary.branchEpoch && now.manualGeneration === boundary.manualGeneration
+        && (deps.getState().configGeneration ?? 0) === boundary.configGeneration
+        && !ctx.signal?.aborted;
+    };
+    return { admitted: enabled(ctx) && identityCurrent(), isCurrent: identityCurrent };
+  }
+
   function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
     invalidate(ctx.sessionManager, "next_settlement");
     if (!enabled(ctx) || !completed(event, ctx)) return;
@@ -392,5 +415,5 @@ export function createPiClassifierContext(deps: Dependencies) {
     };
   }
 
-  return { invalidate, remember, settle, forRoute, releaseRoute, eligibleForDecision, evidence, resultObserver };
+  return { invalidate, remember, settle, forRoute, releaseRoute, eligibleForDecision, evidence, resultObserver, diagnosticAuthority };
 }

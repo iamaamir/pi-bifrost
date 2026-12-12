@@ -63,6 +63,8 @@ class ResultViewer {
   private readonly done: () => void;
   private readonly requestRender: () => void;
   private readonly terminalRows: () => number;
+  private readonly isCurrent?: () => boolean;
+  private presented = false;
 
   constructor(
     title: string,
@@ -71,6 +73,7 @@ class ResultViewer {
     done: () => void,
     requestRender: () => void,
     terminalRows: () => number,
+    isCurrent?: () => boolean,
   ) {
     this.title = title;
     this.lines = lines;
@@ -78,6 +81,7 @@ class ResultViewer {
     this.done = done;
     this.requestRender = requestRender;
     this.terminalRows = terminalRows;
+    this.isCurrent = isCurrent;
   }
 
   handleInput(data: string): void {
@@ -96,6 +100,11 @@ class ResultViewer {
   }
 
   render(width: number): string[] {
+    if (!this.presented) {
+      // First report-bearing render is the publication effect.
+      if (this.isCurrent && !this.isCurrent()) return [];
+      this.presented = true;
+    }
     const { height, framed, header, contentWidth, visibleLines } = resultLayout(width, this.terminalRows());
     this.visibleLines = visibleLines;
     if (contentWidth === 1) return Array.from("Resize wider", (character) => this.theme.fg("dim", character)).slice(0, height);
@@ -130,11 +139,12 @@ export async function showBifrostResult(
   ctx: ExtensionContext,
   title: string,
   lines: readonly string[],
+  isCurrent?: () => boolean,
 ): Promise<boolean> {
   if (!ctx.hasUI || ctx.mode !== "tui") return false;
 
   await ctx.ui.custom<void>(
-    (tui, theme, _keybindings, done) => new ResultViewer(title, lines, theme, done, () => tui.requestRender(), () => tui.terminal.rows),
+    (tui, theme, _keybindings, done) => new ResultViewer(title, lines, theme, done, () => tui.requestRender(), () => tui.terminal.rows, isCurrent),
     {
       overlay: true,
       overlayOptions: {
