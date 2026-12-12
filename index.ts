@@ -1191,6 +1191,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       }
       return conversationContext.evidence(ctx);
     },
+    getClassifierDiagnosticAuthority: (ctx) => conversationContext.diagnosticAuthority(ctx),
     pinned: runtimeState.pinned,
     cacheEntries,
     reliabilityStore,

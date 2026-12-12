@@ -87,6 +87,8 @@ export interface BifrostState {
   getSignInExclusions?: (ctx: ExtensionContext) => ReadonlySet<string> | undefined;
   /** Passive context-owner evidence for inspect and the agent tool. */
   getClassifierContextEvidence?: (ctx: ExtensionContext) => readonly Evidence[];
+  /** Read-only diagnostic authority snapshot from the classifier-context owner. */
+  getClassifierDiagnosticAuthority?: (ctx: ExtensionContext) => { readonly admitted: boolean; readonly isCurrent: () => boolean };
   classifierMetricsStore: ClassifierMetricsStore;
   extensionDir: string;
   /** Uses the extension instance's sticky detector without locking on context-free facts. */

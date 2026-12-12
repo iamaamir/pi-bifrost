@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import type { BifrostState } from "../state.ts";
-import type { ClassifyOptions } from "../../../classification-pipeline.ts";
+import type { ClassificationResult, ClassifyOptions } from "../../../classification-pipeline.ts";
 import type { TypeSafeContext } from "../../../typesafe-classifier.ts";
 import type { ClassifierHistory } from "../../conversation-context/capture.ts";
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, type ClassifierBackend } from "../../../classifier-backends.ts";
@@ -39,10 +39,15 @@ const SYNTHETIC_HISTORY: ClassifierHistory = Object.freeze({
   assistant: "Synthetic prior answer: verify the classifier transport only.",
 });
 
-function syntheticContext(ctx: ExtensionContext, state: BifrostState): TypeSafeContext {
+function syntheticContext(
+  ctx: ExtensionContext,
+  state: BifrostState,
+  authority?: { readonly admitted: boolean; readonly isCurrent: () => boolean },
+): TypeSafeContext {
   const config = state.config;
   return Object.freeze({
-    isCurrent: () => !ctx.signal?.aborted && state.config === config,
+    isCurrent: () => !ctx.signal?.aborted && state.config === config
+      && (authority === undefined || (authority.admitted && authority.isCurrent())),
     capture: () => SYNTHETIC_HISTORY,
   });
 }
@@ -79,12 +84,19 @@ export async function handleClassifierTest(
   const prompt = mode === "context"
     ? `Assess this synthetic follow-up for tier selection. Verification nonce ${requestId}.`
     : `Assess this small bounded request for tier selection. Verification nonce ${requestId}.`;
+  const configSnapshot = state.config;
+  const authority = state.getClassifierDiagnosticAuthority?.(ctx);
+  const contextDenied = mode === "context" && authority !== undefined && !authority.admitted;
+  const publishCurrent = (): boolean => !ctx.signal?.aborted && state.config === configSnapshot
+    && (authority === undefined || (mode === "context" ? authority.admitted && authority.isCurrent() : authority.isCurrent()));
   const options: ClassifyOptions<TypeSafeContext> = mode === "context"
-    ? { purpose: "diagnostic-context", requestId, cacheEligible: false, directContext: syntheticContext(ctx, state) }
+    ? { purpose: "diagnostic-context", requestId, cacheEligible: false, directContext: syntheticContext(ctx, state, authority) }
     : { purpose: "diagnostic-prompt", requestId, cacheEligible: false };
-  let result;
+  let result: ClassificationResult;
   try {
-    result = await state.classifyForSession(ctx, prompt, ctx.signal, options);
+    result = contextDenied
+      ? { kind: "unclassified", diagnosticTermination: { reason: "context_denied", sends: 0 } }
+      : await state.classifyForSession(ctx, prompt, ctx.signal, options);
   } finally {
     uiDone(ctx);
     syncBifrostModeStatus(ctx, state);
@@ -105,6 +117,7 @@ export async function handleClassifierTest(
       credential,
       effectiveBackend: effective,
     }),
+    publishCurrent,
   );
 }
 
