@@ -41,7 +41,7 @@ flowchart TD
 
 A fallback policy controls what happens when a tier has no eligible model. Legacy configuration can fall back to the configured default tier. Schema version 2 can set an ordered `tierPolicies.<tier>.fallbackTiers` list. An empty list makes that tier a boundary and stops fallback there. Version 2 alone keeps legacy fallback behavior. See [fallback boundaries](configuration.md#explicit-fallback-boundaries-schema-version-2).
 
-An explicit fallback boundary, active provider pause, or configured `mode: "policy"` reserve admission prevents reuse of the last dispatched model. A reserve observation alone does not create a hard boundary. Without one of these guards, permissive fallback can warn and reuse the last dispatched model, including a model on an ordinary failure cooldown.
+An explicit fallback boundary, active provider pause, or configured `mode: "policy"` reserve admission prevents reuse of the last dispatched model. A reserve observation alone doesn't create a hard boundary. Without one of these guards, permissive fallback can warn and reuse the last dispatched model, including a model on an ordinary failure cooldown.
 
 This selection diagram shows tier-based routing. A direct model binding skips tier selection and its strategy. Bifrost still applies normal model eligibility and reliability checks.
 
@@ -53,7 +53,7 @@ Before classification, Bifrost completes required routing checks. If a check fai
 
 An explicit tier prefix takes precedence and chooses one tier for one turn. Bifrost removes the prefix before it sends the prompt. A direct model rule selects an exact `provider/id` and skips tier selection and its strategy.
 
-For other prompts, Bifrost checks its local classification cache first. The cache maps normalized prompt terms to selected tiers. A cache hit skips classifier calls. On a miss, Bifrost tries a configured direct classifier, then a configured prompt classifier or prompt fallback, then remaining regex rules, then the default tier.
+For other prompts, Bifrost checks its local classification cache first. The cache maps normalized prompt terms to selected tiers. A cache hit skips classifier calls. On a miss, Bifrost tries a configured direct classifier, then a configured prompt classifier or prompt fallback, then remaining regular expression rules, then the default tier.
 
 ```mermaid
 flowchart TD
