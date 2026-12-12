@@ -82,17 +82,23 @@ function commandProblems({ documents, scripts, read = (file) => readFileSync(joi
   const problems = [];
   for (const document of documents) {
     for (const command of documentCommands(document.text)) {
-      const npm = /npm run ([\w:-]+)/u.exec(command);
+      // npm accepts its own flags between `run` and the script name, as in
+      // `npm run --silent <script>`. They belong to npm, not to the script.
+      const npm = /npm run (?:--?[\w-]+\s+)*([\w:-]+)/u.exec(command);
       const direct = /node\s+(?:--[\w-]+\s+)*(scripts\/[\w.-]+)/u.exec(command);
       let target = null;
+      // The name the document actually invokes, which is the npm script name for
+      // `npm run`, and the path itself for a direct script.
+      let invoked = null;
       if (npm) {
         if (!Object.hasOwn(scripts, npm[1])) {
           problems.push(`${document.file}: documents an unknown npm script, ${npm[1]}`);
           continue;
         }
+        invoked = npm[1];
         target = /scripts\/[\w.-]+/u.exec(scripts[npm[1]])?.[0] ?? null;
       } else if (direct) {
-        target = direct[1];
+        invoked = target = direct[1];
       }
       if (target === null) continue;
       if (!exists(target)) {
@@ -100,9 +106,10 @@ function commandProblems({ documents, scripts, read = (file) => readFileSync(joi
         continue;
       }
       const source = read(target);
-      // Flags before a direct script path are node's own. Only the tail after
-      // the path belongs to the script's argument parser.
-      const argumentsTail = npm ? command : command.slice(command.indexOf(target) + target.length);
+      // Flags before a direct script path are node's own, and flags before an
+      // npm script's name are npm's own. Only the tail after the invoked name
+      // belongs to the script's argument parser.
+      const argumentsTail = command.slice(command.indexOf(invoked) + invoked.length);
       for (const flag of commandFlags(argumentsTail)) {
         if (!source.includes(flag)) {
           problems.push(`${document.file}: ${target} does not accept ${flag}`);
@@ -148,6 +155,16 @@ test("fault control: a renamed script, a removed flag, and a missing file are re
     "guide.md: scripts/demo.mjs does not accept --removed-flag",
   ]);
   assert.deepEqual(inlineCommands("plain `code` and `npm test` are not script references"), []);
+
+  // npm's own flags sit between `run` and the script name and must not be read
+  // as the script, nor attributed to the script's parser. A removed script flag
+  // after `--` is still reported.
+  const npmFlags = [{ file: "guide.md", text: "Run `npm run --silent check:demo -- --json` for clean output.\n" }];
+  assert.deepEqual(commandProblems({ documents: npmFlags, scripts, read, exists }), []);
+  const npmRemovedFlag = [{ file: "guide.md", text: "Run `npm run --silent check:demo -- --base-line`.\n" }];
+  assert.deepEqual(commandProblems({ documents: npmRemovedFlag, scripts, read, exists }), [
+    "guide.md: scripts/demo.mjs does not accept --base-line",
+  ]);
 
   assert.deepEqual(shellCommands("```bash\nnpm run check:demo \\\n  --json\n```\n"), ["npm run check:demo --json"]);
   assert.deepEqual(commandFlags("npm run check:demo -- --json --root tree"), ["--json", "--root"]);

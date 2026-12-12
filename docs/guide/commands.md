@@ -33,6 +33,8 @@
 | `/bifrost providers` | List providers available through Pi |
 | `/bifrost benchmark <prompt>` | Classify a prompt and show the outcome without generating |
 
+Run `npm run command-surface` to print every command in the order the `/bifrost` dashboard presents it. Add `--json` for machine-readable output; use `npm run --silent command-surface -- --json` so npm's banner does not precede the JSON.
+
 ## Preview output
 
 This section is the canonical reference for `bifrost preview` machine-readable and trace output. Step-by-step examples are in [Common workflows](workflows.md).
