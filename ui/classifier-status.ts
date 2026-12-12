@@ -94,14 +94,18 @@ const historyReasons: Readonly<Record<string, string>> = {
   session_not_observed: "start an Auto user turn",
 };
 
+function unavailableHistory(current: Evidence | undefined): string {
+  const reason = historyReasons[current?.reason ?? "session_not_observed"] ?? "check classifier settings";
+  if (current?.facts?.availability === "inactive") return "Configured on; inactive: " + reason;
+  return (current?.facts?.configured === true ? "Configured on; unknown: " : "Unknown: ") + reason;
+}
+
 export function historySummary(current: Evidence | undefined): string {
   const availability = current?.facts?.availability;
   if (availability === "off") return "Off (prompt only)";
   if (availability === "eligible") return current?.reason === "native_api_last_observed"
     ? "Eligible on Auto (last observed adapter)" : "Eligible on Auto (up to one settled exchange)";
-  const reason = historyReasons[current?.reason ?? "session_not_observed"] ?? "check classifier settings";
-  if (availability === "inactive") return "Configured on; inactive: " + reason;
-  return (current?.facts?.configured === true ? "Configured on; unknown: " : "Unknown: ") + reason;
+  return unavailableHistory(current);
 }
 
 function blockedHistory(facts: NonNullable<Evidence["facts"]>): string {

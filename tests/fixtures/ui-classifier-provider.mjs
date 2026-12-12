@@ -57,6 +57,6 @@ function pickerProviders(pi) {
 }
 
 export default function (pi) {
-  if (process.env.BIFROST_UI_CONTEXT === "1") contextProviders(pi);
-  else pickerProviders(pi);
+  if (process.env.BIFROST_UI_CONTEXT === "1") return contextProviders(pi);
+  pickerProviders(pi);
 }
