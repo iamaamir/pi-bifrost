@@ -352,7 +352,7 @@ export function hasClassifierConfigErrors(
   return classifierConfigErrors(config, effectiveBackend, classifierEnabled).length > 0;
 }
 
-export function validateTierPolicyConfigInternal(config: BifrostConfig, maxIssues = Number.POSITIVE_INFINITY): ConfigIssue[] {
+export function validateTierPolicyConfigInternal(config: BifrostConfig, maxIssues = Number.POSITIVE_INFINITY, tierPolicies: unknown = config.tierPolicies): ConfigIssue[] {
   const issues: ConfigIssue[] = [];
   const policyIssue = (code: string, path: string, message: string): void => {
     if (issues.length < maxIssues) issues.push({ severity: "error", code, path, message });
@@ -363,7 +363,6 @@ export function validateTierPolicyConfigInternal(config: BifrostConfig, maxIssue
   if (schemaVersion !== undefined && !SUPPORTED_SCHEMA_VERSIONS.some((version) => version === schemaVersion)) {
     policyIssue("config.schema_version_unsupported", "schemaVersion", `Unsupported schemaVersion "${String(schemaVersion)}"; supported versions are 1, 2, and 3.`);
   }
-  const tierPolicies: unknown = config.tierPolicies;
   if (tierPolicies !== undefined && !schemaVersionAtLeast(schemaVersion, 2)) {
     policyIssue("config.tier_policies_requires_v2", "tierPolicies", "tierPolicies requires schemaVersion 2 or later.");
   }
@@ -450,8 +449,7 @@ export function validateTierPolicyConfig(config: BifrostConfig): ConfigIssue[] {
   return validateTierPolicyConfigInternal(config);
 }
 
-export function validateEconomicConfig(config: BifrostConfig, boundary: "effective" | "source" = "effective"): ConfigIssue[] {
-  const raw: unknown = config.economics;
+export function validateEconomicConfig(config: BifrostConfig, boundary: "effective" | "source" = "effective", raw: unknown = config.economics): ConfigIssue[] {
   if (raw === undefined) return [];
   const issues: ConfigIssue[] = [];
   const add = (code: string, path: string, message: string): void => {
@@ -619,8 +617,7 @@ export function validateSignInEligibilityConfig(config: BifrostConfig): ConfigIs
  * Validate the hard provider allowlists. Restriction membership uses exact
  * configured provider ids; an empty array is a deliberate deny-all.
  */
-export function validateRoutingScopeConfig(config: BifrostConfig): ConfigIssue[] {
-  const raw: unknown = config.routingScope;
+export function validateRoutingScopeConfig(config: BifrostConfig, raw: unknown = config.routingScope): ConfigIssue[] {
   if (raw === undefined) return [];
   const issues: ConfigIssue[] = [];
   const add = (code: string, path: string, message: string): void => {
