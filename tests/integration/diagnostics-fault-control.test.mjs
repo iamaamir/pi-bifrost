@@ -75,9 +75,8 @@ describe("diagnostic fault-control matrix", { concurrency: 1, timeout: 180_000 }
       testFile: "tests/diagnostic-tool.test.ts",
       targetFile: "modules/pi/classifier-context.ts",
       testName: "missing or throwing session identity does not interrupt context routing or retain evidence",
-      expectedRed: "getSessionId",
-      mutation: source => mutateOnce(source, 'return manager.getSessionId?.();', 'return manager.getSessionId();').replace(
-        '  } catch {\n    return undefined;\n  }', '  } catch (error) {\n    throw error;\n  }'),
+      expectedRed: "missing session identity must not interrupt routing",
+      mutation: source => mutateOnce(source, '  try {\n    return manager.getSessionId?.();\n  } catch {\n    return undefined;\n  }', '  return manager.getSessionId();'),
     });
     console.error("D04 diagnostic session identity fault proof", JSON.stringify(result));
   });
