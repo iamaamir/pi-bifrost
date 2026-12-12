@@ -111,7 +111,7 @@ Do not add a one-off renderer to the repository for a single capture.
 
 ## Release feature map
 
-The requirement IDs come from [the PRD](../PRD.md). These rows name test boundaries, not percentages of coverage. More than one row can use the same user scenario.
+The requirement IDs are defined in the [acceptance coverage map](acceptance-coverage.md#requirement-index). These rows name test boundaries, not percentages of coverage. More than one row can use the same user scenario.
 
 | Requirement | Pi or consumer boundary | Deterministic support |
 | --- | --- | --- |

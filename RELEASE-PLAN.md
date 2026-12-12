@@ -19,7 +19,7 @@ Thirteen other P2 findings from the regression notebook have not been reassessed
 
 Before the next release, select a candidate SHA, decide which findings need reproduction or explicit deferral, and record any candidate-specific live-provider checks with their limits.
 
-Status: implementation authorized by the user on 7 October 2026. Scope is PRD.md and IMPLEMENTATION.md with image support excluded. This ledger records actual acceptance evidence; planned milestones are not completed features.
+Status: implementation authorized by the user on 7 October 2026, with image support excluded. The requirements and their acceptance boundaries are cataloged in [docs/acceptance-coverage.md](docs/acceptance-coverage.md). This ledger records actual acceptance evidence; planned milestones are not completed features.
 
 ## Release-audit repair (11 October)
 
