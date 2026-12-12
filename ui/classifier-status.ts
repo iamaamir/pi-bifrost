@@ -96,7 +96,7 @@ function lastContextBlocks(last: Evidence | undefined): SummaryBlock[] {
   const facts = last?.facts;
   if (!facts) return row("Last context", "unknown");
   return [
-    ...row("Last context", [facts.history, facts.historyReason, facts.currentGeneration === false ? "previous configuration" : undefined].filter(Boolean).join(" · ")),
+    ...row("Last context", [facts.history, facts.historyReason, facts.freshness === "current" ? undefined : facts.freshness].filter(Boolean).join(" · ")),
     ...row("Last recipient", [facts.model, facts.nativeApi].filter(Boolean).join(" · ")),
     ...row("Last transport", [facts.delegatedHistory ?? "unknown", facts.guard, facts.outcome].filter(Boolean).join(" · ")),
     ...row("Last classification", [facts.classification, facts.classificationBackend].filter(Boolean).join(" · ")),

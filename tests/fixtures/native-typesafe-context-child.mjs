@@ -255,12 +255,21 @@ async function verifyDirectContextInspection(session, requests) {
   const records = await inspectContext(session);
   const current = records.find(record => record.source === "classifier_context").facts;
   const last = records.find(record => record.source === "classifier_context_last").facts;
-  assert.equal(current.availability, "eligible");
-  assert.equal(last.historyReason, "bounded_exchange");
-  assert.equal(last.delegatedHistory, "included");
   const status = await captureCommand(session, "/bifrost classifier status");
-  assert.match(status, /Context availability\s+eligible/);
-  assert.match(status, /Last transport\s+included · success/);
+  if (enabled) {
+    assert.equal(current.availability, "eligible");
+    assert.equal(last.historyReason, "bounded_exchange");
+    assert.equal(last.delegatedHistory, "included");
+    assert.match(status, /Context availability\s+eligible/);
+    assert.match(status, /Last transport\s+included · success/);
+  } else {
+    assert.equal(current.availability, "off");
+    assert.equal(last.historyReason, "opt_in_off");
+    assert.equal(last.history, "omitted");
+    assert.notEqual(last.delegatedHistory, "included");
+    assert.match(status, /History\s+Off \(prompt only\)/);
+    assert.match(status, /Context availability\s+off/);
+  }
   assert.equal(requests.length, before);
   assert.doesNotMatch(status, /first assistant canary|prior native user canary|fixture-only/);
 }

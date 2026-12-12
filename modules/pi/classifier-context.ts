@@ -23,6 +23,7 @@ type DecisionObservation = {
   readonly classifierGeneration: number;
   readonly requestId?: string;
   at: number;
+  invalidatedBy?: string;
   history: "not_observed" | "captured" | "omitted";
   reason?: string;
   native?: Readonly<Record<string, Fact>>;
@@ -30,10 +31,27 @@ type DecisionObservation = {
   result?: Readonly<Record<string, Fact>>;
 };
 
-function decisionEvidence(decision: DecisionObservation, currentGeneration: number): Evidence {
+/** Missing or unreadable host identity cannot establish diagnostic authority. */
+export function observedClassifierSessionId(manager: Manager): string | undefined {
+  try {
+    return manager.getSessionId?.();
+  } catch {
+    return undefined;
+  }
+}
+
+function observationFreshness(decision: DecisionObservation, configGeneration: number, classifierGeneration: number): string {
+  if (decision.configGeneration !== configGeneration) return "previous_configuration";
+  if (decision.classifierGeneration !== classifierGeneration) return "previous_classifier_generation";
+  return decision.invalidatedBy ?? "current";
+}
+
+function decisionEvidence(decision: DecisionObservation, configGeneration: number, classifierGeneration: number): Evidence {
   const facts: Record<string, Fact> = {
     configGeneration: decision.configGeneration,
-    currentGeneration: decision.configGeneration === currentGeneration,
+    currentGeneration: decision.configGeneration === configGeneration,
+    classifierGeneration: decision.classifierGeneration,
+    freshness: observationFreshness(decision, configGeneration, classifierGeneration),
     history: decision.history,
   };
   if (identifier(decision.requestId)) facts.requestCorrelationId = decision.requestId;
@@ -65,7 +83,7 @@ function nativeEvidenceFacts(native: NativeContextObservation): Record<string, F
 
 function nativeAvailability(last: DecisionObservation | undefined, model: string | undefined, configGeneration: number, classifierGeneration: number): Pick<Evidence, "status" | "reason"> {
   if (!model) return { status: "unknown", reason: "native_recipient_floating" };
-  if (!last || last.configGeneration !== configGeneration || last.classifierGeneration !== classifierGeneration) {
+  if (!last || observationFreshness(last, configGeneration, classifierGeneration) !== "current") {
     return { status: "unknown", reason: "native_api_not_observed" };
   }
   if (last.native?.model !== model || typeof last.native.systemOneApi !== "boolean") {
@@ -125,7 +143,18 @@ export function createPiClassifierContext(deps: Dependencies) {
   const witnesses = new WeakMap<object, Witness>();
   const decisions = new WeakMap<object, DecisionObservation>();
 
+  function invalidateObservation(manager: object, reason: string): void {
+    if (reason === "next_settlement") return;
+    if (reason === "session_start" || reason === "session_shutdown") {
+      decisions.delete(manager);
+      return;
+    }
+    const decision = decisions.get(manager);
+    if (decision) decision.invalidatedBy = reason;
+  }
+
   function invalidate(manager: object, reason: string): void {
+    invalidateObservation(manager, reason);
     const witness = witnesses.get(manager);
     witnesses.delete(manager);
     if (witness) deps.trace(manager, witness.proof.userMessage.deref(), "witness_invalidated", reason);
@@ -178,12 +207,14 @@ export function createPiClassifierContext(deps: Dependencies) {
 
   function beginObservation(ctx: ExtensionContext, requestId?: string): DecisionObservation {
     const decision: DecisionObservation = {
-      sessionId: ctx.sessionManager.getSessionId(),
+      sessionId: observedClassifierSessionId(ctx.sessionManager),
       configGeneration: deps.getState().configGeneration ?? 0,
       classifierGeneration: deps.classifierGeneration(ctx.sessionManager),
       requestId, at: Date.now(), history: "not_observed",
     };
-    decisions.set(ctx.sessionManager, decision);
+    // Unobserved identity must not retain a record or affect routing.
+    if (decision.sessionId) decisions.set(ctx.sessionManager, decision);
+    else decisions.delete(ctx.sessionManager);
     return decision;
   }
 
@@ -282,12 +313,17 @@ export function createPiClassifierContext(deps: Dependencies) {
   function evidence(ctx: ExtensionContext): Evidence[] {
     const state = deps.getState();
     const scope = inactiveScope(state, ctx, deps.classifierEnabled(ctx));
-    const observed = decisions.get(ctx.sessionManager);
-    const last = observed?.sessionId === ctx.sessionManager.getSessionId() ? observed : undefined;
+    const last = currentObservation(ctx);
     const current = currentEvidence(ctx, scope, last);
-    const historical = last ? decisionEvidence(last, state.configGeneration ?? 0)
+    const historical = last ? decisionEvidence(last, state.configGeneration ?? 0, deps.classifierGeneration(ctx.sessionManager))
       : { source: "classifier_context_last", status: "unknown" as const, reason: "decision_not_observed" };
     return [current, historical];
+  }
+
+  function currentObservation(ctx: ExtensionContext): DecisionObservation | undefined {
+    const observed = decisions.get(ctx.sessionManager);
+    const sessionId = observedClassifierSessionId(ctx.sessionManager);
+    return sessionId && observed?.sessionId === sessionId ? observed : undefined;
   }
 
   function currentEvidence(ctx: ExtensionContext, scope: string | undefined, last: DecisionObservation | undefined): Evidence {
@@ -307,7 +343,7 @@ export function createPiClassifierContext(deps: Dependencies) {
   }
 
   function resultObserver(ctx: ExtensionContext): (result: ClassificationResult) => void {
-    const decision = decisions.get(ctx.sessionManager);
+    const decision = currentObservation(ctx);
     return result => {
       if (!decision) return;
       decision.result = {
