@@ -198,6 +198,9 @@ function historyScope(state: BifrostState, ctx: ExtensionContext, runtime: Class
   if (state.config.classifier?.context?.enabled !== true) return "Off (prompt only)";
   if (!classifierHistoryEligible(state, ctx, runtime.enabled) || errors.length > 0
       || directTypeSafeCredentialMissing(state)) return "Configured on; inactive";
+  if (state.config.classifier?.backend === CLASSIFIER_BACKEND_IDS.piNative) {
+    return "On for supported native APIs (up to one settled exchange on Auto user turns)";
+  }
   return "On (up to one settled exchange on Auto user turns)";
 }
 

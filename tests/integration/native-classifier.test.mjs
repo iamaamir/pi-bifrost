@@ -594,7 +594,7 @@ it("qualifies native System One retries, revocation and redirect faults at the H
       assert.equal(result.status, 0, result.stdout + result.stderr);
       receipts.push(transportReceipt(result.stdout));
     }
-    const scenarios = ["off", "missing", "retry-success", "exhausted", "redirect", "auth-revoked", "retry-revoked", "late-revoked", "admission-revoked", "deadline", "recovery"];
+    const scenarios = ["off", "missing", "retry-success", "exhausted", "redirect", "auth-revoked", "retry-revoked", "late-revoked", "admission-revoked", "deadline"];
     for (const scenario of scenarios) await green(root, scenario);
 
     const source = join(scratch, "fault-source");

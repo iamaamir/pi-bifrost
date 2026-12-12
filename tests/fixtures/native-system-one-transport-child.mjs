@@ -30,7 +30,6 @@ const expected = {
   "late-revoked": { calls: 1, sends: 1, outcome: "aborted", claim: "abandoned", errors: 0 },
   "admission-revoked": { calls: 0, sends: 0, outcome: "aborted", errors: 0 },
   deadline: { calls: 1, sends: 1, outcome: "timeout", claim: "failure", errors: 0 },
-  recovery: { calls: 1, sends: 1, outcome: "success", claim: "success", errors: 0 },
 }[scenario];
 assert.ok(expected);
 
@@ -42,7 +41,7 @@ async function createRuntime(authority) {
     auth: { apiKey: {
       name: "fixture",
       resolve: async () => {
-        if (authority.armed && scenario === "auth-revoked") authority.current = false;
+        if (authority.armed && authority.revokeOnAuth) authority.current = false;
         return { auth: { apiKey: "fixture-only", baseUrl: origin + "/native/v1" } };
       },
     } },
@@ -119,7 +118,7 @@ function assertReceipt(observed, records) {
 }
 
 it("proves actual native System One transport: " + scenario, async () => {
-  const authority = { current: true, armed: false };
+  const authority = { current: true, armed: false, revokeOnAuth: scenario === "auth-revoked" };
   const runtime = await createRuntime(authority);
   const observed = observeRegistry(runtime, authority);
   const claims = [];
@@ -158,10 +157,23 @@ it("proves actual native System One transport: " + scenario, async () => {
     assert.deepEqual(claims, expected.claim ? ["claim", expected.claim] : [], "exact trial disposition");
     assert.equal(outcomes.length, 1);
     if (expected.outcome) assert.equal(outcomes[0].outcome, expected.outcome);
-    console.log("D04_TRANSPORT " + JSON.stringify({
+    const receipt = {
       scenario, registryCalls: observed.calls.length, httpSends: records.length,
-      outcome: outcomes[0].outcome, errors, claims, elapsedMs,
-    }));
+      outcome: outcomes[0].outcome, errors, claims: [...claims], elapsedMs,
+    };
+    if (scenario === "auth-revoked") {
+      authority.current = true;
+      authority.revokeOnAuth = false;
+      const next = await classify({ prompt: "recovery", tiers: ["quick", "general"],
+        criteria: { quick: "Small task", general: "Ordinary task" } }, undefined, undefined, context);
+      assert.equal(next?.tier, "general", "next authorized request must recover");
+      assert.equal(receiverRecords().length, 1, "only the recovered request may reach the receiver");
+      assert.equal(observed.calls.length, 2);
+      assert.deepEqual(claims, ["claim", "abandoned", "claim", "success"]);
+      assert.equal(outcomes[1]?.outcome, "success");
+      receipt.recovered = true;
+    }
+    console.log("D04_TRANSPORT " + JSON.stringify(receipt));
   } finally {
     runtime.unregisterProvider(providerId);
   }
