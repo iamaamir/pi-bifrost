@@ -46,7 +46,7 @@ export function reportRows(
   rows: ReadonlyArray<readonly [label: string, value: string]>,
   options: { readonly align?: boolean } = {},
 ): string[] {
-  if (!options.align) return rows.map(([label, value]) => reportRow(label, value));
+  if (options.align !== true) return rows.map(([label, value]) => reportRow(label, value));
   const labelled = rows.map(([label, value]) => [`${label}:`, value] as const);
   const width = Math.max(0, ...labelled.map(([label]) => label.length));
   return labelled.map(([label, value]) => `${label.padEnd(width)} ${value}`);
