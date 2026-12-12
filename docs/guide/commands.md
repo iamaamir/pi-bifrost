@@ -33,6 +33,8 @@
 | `/bifrost providers` | List providers available through Pi |
 | `/bifrost benchmark <prompt>` | Classify a prompt and show the outcome without generating |
 
+To print this command list from the repository, run `npm run command-surface`. For machine-readable output, run `node --experimental-strip-types scripts/command-surface.ts --json` (or pass `--silent` to `npm run` so the npm banner does not mix with JSON on stdout).
+
 ## Preview output
 
 This section is the canonical reference for `bifrost preview` machine-readable and trace output. Step-by-step examples are in [Common workflows](workflows.md).

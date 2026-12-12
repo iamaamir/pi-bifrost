@@ -98,6 +98,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "oxlint",
     "benchmark:jev": "node --experimental-strip-types scripts/jev-benchmark.ts",
+    "command-surface": "node --experimental-strip-types scripts/command-surface.ts",
     "release": "node --experimental-strip-types scripts/release.mjs",
     "acceptance": "node scripts/acceptance.mjs",
     "acceptance:deterministic": "node scripts/acceptance-deterministic.mjs",
