@@ -262,8 +262,8 @@ async function verifyDirectContextInspection(session, requests) {
     assert.equal(current.availability, "eligible");
     assert.equal(last.historyReason, "bounded_exchange");
     assert.equal(last.delegatedHistory, "included");
-    assert.match(status, /Context availability\s+eligible/);
-    assert.match(status, /Last transport\s+included · success/);
+    assert.match(status, /History\s+Eligible on Auto/);
+    assert.match(status, /Last decision\s+History delegated; classifier success/);
     await verifyMissingDirectCredential(session, requests);
   } else {
     assert.equal(current.availability, "off");
@@ -271,7 +271,6 @@ async function verifyDirectContextInspection(session, requests) {
     assert.equal(last.history, "omitted");
     assert.notEqual(last.delegatedHistory, "included");
     assert.match(status, /History\s+Off \(prompt only\)/);
-    assert.match(status, /Context availability\s+off/);
   }
   assert.equal(requests.length, before);
   assert.doesNotMatch(status, /first assistant canary|prior native user canary|fixture-only/);
@@ -287,8 +286,7 @@ async function verifyMissingDirectCredential(session, requests) {
     assert.equal(current.facts.availability, "inactive", "inspect must report missing direct credentials");
     assert.equal(current.reason, "typesafe_credential_missing");
     const status = await captureCommand(session, "/bifrost classifier status");
-    assert.match(status, /History\s+Configured on; inactive \(typesafe_credential_missing\)/);
-    assert.match(status, /Context availability\s+inactive · typesafe_credential_missing/);
+    assert.match(status, /History\s+Configured on; inactive: sign in to TypeSafe/);
   } finally {
     process.env.TYPESAFE_API_KEY = key;
   }
@@ -304,8 +302,7 @@ async function verifyUnknownRecipient(session, requests) {
   assert.equal(current.facts.availability, "unknown");
   assert.equal(current.reason, "native_api_not_observed");
   const status = await captureCommand(session, "/bifrost classifier status");
-  assert.match(status, /History\s+Configured on; unknown/);
-  assert.match(status, /Context availability\s+unknown/);
+  assert.match(status, /History\s+Unknown: complete an Auto user turn/);
   assert.equal(requests.length, before);
 }
 
@@ -319,7 +316,7 @@ async function verifyContextInspection(session, requests, cachePath) {
   const status = await captureCommand(session, "/bifrost classifier status");
   assert.match(status, /History\s+Eligible/);
   assert.match(status, /Last recipient\s+fixture-system\/fixture-jev · typesafe-system-one/);
-  assert.match(status, /Last transport\s+included · delegated · success/);
+  assert.match(status, /Last decision\s+History delegated; classifier success/);
   assert.doesNotMatch(status, /first assistant canary|prior native user canary|continue native request|fixture-only/);
   const last = records.find(record => record.source === "classifier_context_last").facts;
   assert.equal(last.nativeApi, "typesafe-system-one");
@@ -532,8 +529,8 @@ async function verifyUnsupportedDiagnostic(harness, requests) {
   assert.equal(last.historyReason, "native_api_unsupported");
   assert.equal(records.find(record => record.source === "classifier_context").facts.availability, "inactive");
   const status = await captureCommand(session, "/bifrost classifier status");
-  assert.match(status, /History\s+Configured on; inactive \(native_api_unsupported\)/);
-  assert.match(status, /Last context\s+omitted · native_api_unsupported/);
+  assert.match(status, /History\s+Configured on; inactive: select a System One classifier/);
+  assert.match(status, /Last decision\s+History omitted; send unobserved; classifier success/);
   assert.equal(last.guard, "not_used");
   assert.equal(last.delegatedHistory, "not_observed");
   assert.equal(last.outcome, "success");

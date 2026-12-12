@@ -207,7 +207,7 @@ async function checkSessionControls(session, requests, output) {
   await session.prompt("session disabled distinct");
   assert.equal(requests.length, before);
   const on = await captureOutput(session, "/bifrost classifier on");
-  assert.match(on, /Classifier history: On \(up to one settled exchange on Auto user turns\)/, "enable notice must report history scope");
+  assert.match(on, /Classifier history: Eligible on Auto \(up to one settled exchange\)/, "enable notice must report history scope");
   output.push(on);
   await session.prompt("session enabled fresh");
   assert.equal(requests.at(-1), "session enabled fresh");
@@ -260,7 +260,7 @@ it("qualifies disclosure notices, cache scope and rejected activation", async ()
     }));
     await session.setModel(harness.getModel("bifrost/auto"));
     const status = await captureOutput(session, "/bifrost classifier status");
-    assertStatus(status, /History\s+On \(up to one settled exchange on Auto user turns\)/);
+    assertStatus(status, /History\s+Eligible on Auto \(up to one settled exchange\)/);
     assert.match(status, /https:\/\/api.typesafe.ai\/v1\/systemone/);
     output.push(status);
     output.push(await checkCache(session, requests, dispatches, cachePath, seed));

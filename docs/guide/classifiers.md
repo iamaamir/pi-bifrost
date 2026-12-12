@@ -216,8 +216,8 @@ Bifrost uses Pi's routing-time messages, before later generation-context transfo
 
 ### Verify native context in a running session
 
-Use `/bifrost classifier status` to check the configured setting, current
-availability, settled witness and last context observation. For a fixed native
+Use `/bifrost classifier status` to check history availability, the previous
+exchange and the last context decision. For a fixed native
 model, eligibility is based on the last observed API in the current classifier
 and configuration generation. It is not a guarantee that the next request
 will use that API. A floating or unobserved recipient remains unknown. The classifier

@@ -12,6 +12,7 @@ import type { ExpandableRow } from "./expandable-rows.ts";
 import { jsonTreeRow } from "./json-tree.ts";
 import { dimoutRuleLine } from "./dimout-diagnostics.ts";
 import { diagnosticSection } from "./diagnostic-section.ts";
+import { historySummary, lastHistorySummary } from "./classifier-status.ts";
 
 export type { InspectReport } from "../diagnostics.ts";
 
@@ -103,7 +104,9 @@ function appendContextRows(row: ExpandableRow, report: InspectDiagnosticsReport)
   const contextRows = (report.classifierContext ?? []).map(evidence => diagnosticSection({
     row: {
       id: evidence.source,
-      label: evidence.source === "classifier_context" ? "Conversation context" : "Last context decision",
+      label: evidence.source === "classifier_context"
+        ? "Conversation context: " + historySummary(evidence)
+        : "Last context decision: " + lastHistorySummary(evidence),
       children: Object.entries(evidence.facts ?? {}).map(([key, value]) => ({ id: evidence.source + "-" + key, label: key + ": " + value })),
     },
     evidence, observedAt: report.observedAt,
