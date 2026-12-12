@@ -21,13 +21,13 @@ export function warningRows(report: InspectDiagnosticsReport): ExpandableRow[] {
     .map((d, i) => ({
       id: `warning-${i}`,
       warning: true,
-      label: `${d.severity === "error" ? "Error" : "Warning"}${d.tier ? ` · ${d.tier}` : ""}: ${d.repair}`,
+      label: `${d.severity === "error" ? "Error" : "Warning"}${d.tier !== undefined && d.tier !== "" ? ` · ${d.tier}` : ""}: ${d.repair}`,
       children: [
         jsonTreeRow(
           "Diagnostic details",
           {
             code: d.code,
-            ...(safeInteractiveDiagnosticPath(d.path) ? { path: d.path } : {}),
+            ...(Boolean(safeInteractiveDiagnosticPath(d.path)) ? { path: d.path } : {}),
             entryIndex: d.entryIndex,
             ruleIndex: d.ruleIndex,
             model: d.model,
@@ -240,7 +240,7 @@ export function diagnosticsRow(report: InspectReport): ExpandableRow {
                 ],
               },
               evidence: economicsSectionEvidence(report.economics.mode, report.economics.dimout, report.economics),
-              domainState: report.economics.dimout?.enabled ? report.economics.dimout.mode : report.economics.mode,
+              domainState: report.economics.dimout?.enabled === true ? report.economics.dimout.mode : report.economics.mode,
               observedAt: report.observedAt,
             }),
           ]
@@ -264,7 +264,7 @@ export function diagnosticsRow(report: InspectReport): ExpandableRow {
               "Diagnostic details",
               {
                 code: d.code,
-                ...(safeInteractiveDiagnosticPath(d.path) ? { path: d.path } : {}),
+                ...(Boolean(safeInteractiveDiagnosticPath(d.path)) ? { path: d.path } : {}),
                 tier: d.tier,
                 entryIndex: d.entryIndex,
                 ruleIndex: d.ruleIndex,
