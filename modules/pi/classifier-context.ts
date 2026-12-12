@@ -2,6 +2,7 @@ import type { AgentBeforeSettleEvent, ExtensionContext, ModelRouteRequest } from
 import type { BifrostState } from "./state.ts";
 import { CLASSIFIER_BACKEND_IDS } from "../../classifier-backends.ts";
 import { classifierContextEnabled } from "../../classifier-semantics.ts";
+import { hasClassifierConfigErrors } from "../../config.ts";
 import { isBifrostAuto } from "../../virtual-model.ts";
 import type { NativeContextObservation, TypeSafeContext } from "../../typesafe-classifier.ts";
 import type { Evidence, Fact } from "../diagnostics/contracts.ts";
@@ -104,6 +105,7 @@ interface Dependencies {
   readonly getState: () => Pick<BifrostState, "config" | "enabled" | "pinned" | "configGeneration">;
   readonly getEpochs: (manager: Manager) => Epochs;
   readonly classifierEnabled: (ctx: ExtensionContext) => boolean;
+  readonly typeSafeCredentialAvailable: () => boolean;
   readonly classifierGeneration: (manager: Manager) => number;
   readonly lastProof: (manager: Manager) => PriorProof | undefined;
   readonly trace: (manager: object, turn: object | undefined, event: string, reason: string, requestId?: string) => void;
@@ -326,13 +328,23 @@ export function createPiClassifierContext(deps: Dependencies) {
     return sessionId && observed?.sessionId === sessionId ? observed : undefined;
   }
 
+  function effectiveInactiveReason(state: HistoryScope): string | undefined {
+    // Context scope already requires an explicit direct backend and enabled classifier.
+    const backend = state.config.classifier?.backend;
+    if (hasClassifierConfigErrors(state.config, backend, true)) return "classifier_config_invalid";
+    if (backend === CLASSIFIER_BACKEND_IDS.typesafe && !deps.typeSafeCredentialAvailable()) return "typesafe_credential_missing";
+    return undefined;
+  }
+
   function currentEvidence(ctx: ExtensionContext, scope: string | undefined, last: DecisionObservation | undefined): Evidence {
     const state = deps.getState();
     const classifier = state.config.classifier;
     const configured = classifier?.context?.enabled === true;
     const native = classifier?.backend === CLASSIFIER_BACKEND_IDS.piNative;
     const model = classifier?.piNative?.model;
-    const availability = scope ? { status: "disabled" as const, reason: scope }
+    // Effective availability is diagnostic-only: keep routing/cache eligibility unchanged.
+    const inactive = scope ?? effectiveInactiveReason(state);
+    const availability = inactive ? { status: "disabled" as const, reason: inactive }
       : native ? nativeAvailability(last, model, state.configGeneration ?? 0, deps.classifierGeneration(ctx.sessionManager))
         : { status: "available" as const };
     return {

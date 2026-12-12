@@ -2008,6 +2008,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     getState: () => state,
     getEpochs: (manager) => v2Receipts.forSession(manager),
     classifierEnabled: (ctx) => classifierEnablementFor(ctx).enabled,
+    typeSafeCredentialAvailable: () => resolveTypeSafeApiKey().source !== "missing",
     classifierGeneration: (manager) => classifierSessionFor(manager).generation,
     lastProof: (manager) => autoRouteProofsBySession.get(manager)?.at(-1),
     trace: (manager, turn, event, reason, requestId) => debugLifecycle("classifier-context", event, manager, turn, { reason, request_correlation_id: requestId ?? null }),
