@@ -85,7 +85,7 @@ function diagnosticBlocks(facts: ClassifierStatusFacts): SummaryBlock[] {
     blocks.push({
       kind: "message",
       tone: "warning",
-      text: `Legacy saved classifierEnabled=${conflict.saved} conflicts with configured=${conflict.configured}${facts.conflictNote !== undefined && facts.conflictNote !== "" ? `; ${facts.conflictNote}` : ""}`,
+      text: `Legacy saved classifierEnabled=${conflict.saved} conflicts with configured=${conflict.configured}${Boolean(facts.conflictNote) ? `; ${facts.conflictNote}` : ""}`,
     });
   }
   if (facts.enablement.runtimeStateIssue) {
