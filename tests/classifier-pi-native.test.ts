@@ -663,6 +663,58 @@ it("does not capture history for an unqualified native API", async () => {
   assert.equal(observations[0]?.delegatedSends, 0);
 });
 
+it("denies strict diagnostic context before claim or capture on an unqualified API", async () => {
+  const target = { ...model(), api: "fixture-classify" } as unknown as ClassifierModel<ClassifierApi>;
+  const h = harness({ listed: [target], results: [answer()] });
+  const observations: TypeSafeObservation[] = [];
+  let captures = 0;
+  const result = await createPiNativeClassifier({ registry: h.registry, observe: (o) => observations.push(o) })(
+    { ...request, purpose: "diagnostic-context", requestId: "req-native-deny" },
+    undefined,
+    undefined,
+    { isCurrent: () => true, capture: () => { captures++; return { user: "u", assistant: "a" }; } },
+  );
+  assert.equal(result, undefined);
+  assert.equal(h.calls(), 0);
+  assert.equal(captures, 0);
+  assert.equal(observations[0]?.outcome, "context_denied");
+  assert.equal(observations[0]?.delegatedSends, undefined);
+  assert.equal(observations[0]?.credentialSource, "unknown");
+  assert.equal(observations[0]?.credentialAcquisition, "pi");
+  assert.equal(observations[0]?.requestId, "req-native-deny");
+});
+
+it("carries the validated rejected vector for a qualified diagnostic native call", async () => {
+  const target = { ...model(), api: "typesafe-system-one" } as ClassifierModel<ClassifierApi>;
+  const h = harness({ listed: [target], results: [answer("general", 0.34)] });
+  const observations: TypeSafeObservation[] = [];
+  const result = await createPiNativeClassifier({ registry: h.registry, observe: (o) => observations.push(o) })(
+    { ...request, purpose: "diagnostic-context", requestId: "req-native-low" },
+    undefined,
+    undefined,
+    { isCurrent: () => true, capture: () => ({ user: "u", assistant: "a" }) },
+  );
+  assert.equal(result, undefined);
+  assert.equal(h.calls(), 1);
+  assert.equal(observations[0]?.outcome, "low_confidence");
+  assert.deepEqual(observations[0]?.rejectedProbabilities, probabilities("general"));
+  assert.equal(observations[0]?.credentialSource, "unknown");
+  assert.equal(observations[0]?.credentialAcquisition, "pi");
+  assert.equal(observations[0]?.requestId, "req-native-low");
+});
+
+it("does not attest a send count for unguarded prompt-only native diagnostics", async () => {
+  const h = harness({ listed: [model()], results: [answer()] });
+  const observations: TypeSafeObservation[] = [];
+  const result = await createPiNativeClassifier({ registry: h.registry, observe: (o) => observations.push(o) })(
+    { ...request, purpose: "diagnostic-prompt", requestId: "req-native-prompt" },
+  );
+  assert.equal(result?.tier, "general");
+  assert.equal(observations[0]?.outcome, "success");
+  assert.equal(observations[0]?.delegatedSends, undefined);
+  assert.equal(observations[0]?.historyObservation, "not_observed");
+});
+
 it("cancels a native request when authority changes before its HTTP send", async (t) => {
   const target = { ...model(), api: "typesafe-system-one" } as ClassifierModel<ClassifierApi>;
   const h = harness({ listed: [target], results: [answer()] });

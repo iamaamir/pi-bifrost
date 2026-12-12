@@ -90,7 +90,7 @@ export type ClassificationResult =
 
 /** Terminal diagnostic disposition. Present only for diagnostic-purpose calls. */
 export type DiagnosticTermination = {
-  readonly reason: "direct_stage_absent" | "context_denied" | "capture_missing" | "adapter_unqualified" | "authority_revoked" | "no_attempt_regex" | "no_attempt_zero_tiers";
+  readonly reason: "direct_stage_absent" | "context_denied" | "authority_revoked" | "no_attempt_regex" | "no_attempt_zero_tiers";
   /** Observed sends. 0 is asserted only for initial denial; revocation reports the observed count when known. */
   readonly sends?: number;
 };
@@ -457,7 +457,10 @@ function strictDiagnosticResult(
   if (observation.outcome === "context_denied") {
     return {
       ...applyOutcome({ kind: "unclassified" }),
-      diagnosticTermination: { reason: "context_denied", sends: observation.delegatedSends ?? 0 },
+      diagnosticTermination: {
+        reason: "context_denied",
+        ...(observation.delegatedSends !== undefined ? { sends: observation.delegatedSends } : {}),
+      },
     };
   }
   if (observation.outcome === "aborted") {

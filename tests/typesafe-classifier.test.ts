@@ -266,6 +266,22 @@ describe("TypeSafe classifier", () => {
     assert.equal(observations[0]?.requestId, "req-1");
   });
 
+  it("omits diagnostic fields on ordinary routing calls", async () => {
+    const observations: TypeSafeObservation[] = [];
+    const classifier = createTypeSafeClassifier({
+      apiKey: "key",
+      observe: (observation) => observations.push(observation),
+      fetchImpl: async () => new Response(JSON.stringify(payload("general", 0.7)), { status: 200 }),
+    });
+    assert.equal(await classifier({ prompt: "x", tiers: ["quick", "general", "frontier"], criteria }), undefined);
+    assert.equal(observations[0]?.outcome, "low_confidence");
+    assert.equal(observations[0]?.rejectedProbabilities, undefined);
+    assert.equal(observations[0]?.credentialSource, undefined);
+    assert.equal(observations[0]?.credentialAcquisition, undefined);
+    assert.equal(observations[0]?.requestId, undefined);
+    assert.equal(observations[0]?.delegatedSends, undefined);
+  });
+
   it("denies strict context admission before any send when capture is missing", async () => {
     const observations: TypeSafeObservation[] = [];
     let fetches = 0;

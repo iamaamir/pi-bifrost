@@ -204,7 +204,7 @@ export function createPiClassifierContext(deps: Dependencies) {
    * owners; creates no witness, active route or observation.
    */
   function diagnosticAuthority(ctx: ExtensionContext, scoped = false): { readonly admitted: boolean; readonly isCurrent: () => boolean } {
-    const sessionId = ctx.sessionManager.getHeader?.()?.id;
+    const sessionId = observedClassifierSessionId(ctx.sessionManager);
     if (!sessionId) return { admitted: false, isCurrent: () => false };
     const epochs = deps.getEpochs(ctx.sessionManager);
     const boundary: Authority = {
@@ -214,13 +214,15 @@ export function createPiClassifierContext(deps: Dependencies) {
     };
     const identityCurrent = (): boolean => {
       const now = deps.getEpochs(ctx.sessionManager);
-      return ctx.sessionManager.getHeader()?.id === boundary.sessionId
+      return observedClassifierSessionId(ctx.sessionManager) === boundary.sessionId
         && now.branchEpoch === boundary.branchEpoch && now.manualGeneration === boundary.manualGeneration
         && (deps.getState().configGeneration ?? 0) === boundary.configGeneration
         && !ctx.signal?.aborted;
     };
     const admitted = enabled(ctx) && identityCurrent();
-    return { admitted, isCurrent: () => identityCurrent() && (!scoped || admitted) };
+    // Scoped currency recomputes the owner's scope decision on every check;
+    // identity currency (publication) never freezes it.
+    return { admitted, isCurrent: () => identityCurrent() && (!scoped || enabled(ctx)) };
   }
 
   function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
