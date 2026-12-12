@@ -35,15 +35,30 @@ Correct a clear violation directly when:
 
 Axiom may simplify control flow, state, names and structure. Prism may improve
 wording, labels and presentation. Do not fix optional preferences or unrelated code.
-Refer material defects, new behavior, uncertain impact and contract changes
-to the implementation owner. Crux remains read-only.
+Refer new behavior, material contract changes or uncertain impact to the
+implementation owner. Crux remains read-only.
+
+Reviewer corrections must not change governing instructions, review authority,
+protected verification inputs, test discovery, required assertions or oracles,
+gate behavior or acceptance criteria. Test cleanup may preserve assertions and
+coverage. Refer excluded changes to the owner under existing authorization.
 
 Review the original candidate first. Coordinate file ownership. Group eligible
-corrections in one batch; record findings, diff, rationale and fresh evidence.
+corrections in one batch. Keep three records:
+
+- Independent verdict on the original base/head, including original findings.
+- Correction record: corrected base/head, exact diff, findings and rationale.
+- Owner acceptance at the corrected base/head, with fresh required evidence.
+
 The implementation owner may accept bounded corrections after checking their diff and evidence.
-No second reviewer round is required solely for these corrections.
-The independent verdict covers the original work, not the reviewer's own edits.
-Record owner acceptance against the corrected head separately.
+Inspect the actual delta against eligibility and exclusions; CI success alone
+is insufficient. The combined record satisfies the required review at the
+corrected revision only when the original assessment is complete, every
+blocking finding is resolved and all required evidence is current.
+An original CHANGES REQUIRED verdict stays historical; the reviewer does not
+approve their own delta. No second reviewer round is required solely for these
+corrections. If the original review is incomplete, any blocker remains, or
+impact cannot be bounded, obtain the applicable independent recheck or hold.
 Material or uncertain changes require independent review. Never merge or waive gates.
 
 ## Rechecks and stopping
@@ -61,7 +76,7 @@ Missing required checks, target context or specialist evidence mean REVIEW INCOM
 
 Axiom checks each diff for material changes to the user experience, including user actions, decisions, settings, output, errors or recovery. It records REQUIRED or NOT REQUIRED with a reason. File paths alone do not trigger review.
 
-If required, the implementation owner requests independent [Prism](../.agents/prism.md) review of the same head. A user can request Prism directly. Prism assesses user value, clarity and simpler options; it returns APPROVED, CHANGES REQUIRED or REVIEW INCOMPLETE. Axiom cannot approve when a required review is missing or stale. After a candidate change, obtain a revision-bound Prism recheck of affected experience/evidence, or confirmation that it is unchanged. For Prism's own bounded corrections, use the correction acceptance rule above. The human owner decides scope changes. Prism does not approve code or merge.
+If required, the implementation owner requests independent [Prism](../.agents/prism.md) review of the same head. A user can request Prism directly. Prism assesses user value, clarity and simpler options; it returns APPROVED, CHANGES REQUIRED or REVIEW INCOMPLETE. Axiom cannot approve when a required review is missing or stale. After a candidate change, obtain a revision-bound Prism recheck of affected experience/evidence, or confirmation that it is unchanged. For Prism's own bounded corrections, Axiom may rely on the combined record above once the owner has accepted it at the current revision. Missing or incomplete records do not satisfy the specialist review. The human owner decides scope changes. Prism does not approve code or merge.
 
 ## Using the definitions
 

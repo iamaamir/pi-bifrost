@@ -84,7 +84,21 @@ test("bounded corrections preserve reviewer roles and independent acceptance", (
   assert.match(guide, /Crux remains read-only/);
   assert.match(guide, /implementation\s+owner may accept bounded corrections after checking their diff and evidence/);
   assert.match(guide, /Material or uncertain changes require independent review/);
+  assert.match(guide, /must not change governing instructions, review authority,/);
+  assert.match(guide, /protected verification inputs, test discovery, required assertions or oracles,/);
+  assert.match(guide, /gate behavior or acceptance criteria/);
+  assert.match(guide, /Inspect the actual delta against eligibility and exclusions/);
+  assert.match(guide, /Independent verdict on the original base\/head/);
+  assert.match(guide, /Correction record: corrected base\/head/);
+  assert.match(guide, /Owner acceptance at the corrected base\/head/);
+  assert.match(guide, /combined record satisfies the required review/);
+  assert.match(guide, /original assessment is complete, every\s+blocking finding is resolved/);
+  assert.match(guide, /original CHANGES REQUIRED verdict stays historical/);
+  assert.match(guide, /Axiom may rely on the combined record above once the owner has accepted it/);
   for (const role of ["axiom", "prism"]) {
-    assert.match(read(`.agents/${role}.md`), /Do not independently approve your own edits/);
+    const definition = read(`.agents/${role}.md`);
+    assert.match(definition, /Do not independently approve your own edits/);
+    assert.match(definition, /verdict on the independently reviewed base\/head/i);
+    assert.match(definition, /required owner acceptance separately/);
   }
 });
