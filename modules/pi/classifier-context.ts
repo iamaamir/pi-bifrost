@@ -27,6 +27,7 @@ type TransportEvidence = {
   model?: string;
   nativeApi?: string;
   systemOneApi?: boolean;
+  contextQualified?: boolean;
   outcome?: NativeContextObservation["outcome"];
 };
 
@@ -75,9 +76,9 @@ function decisionEvidence(decision: DecisionObservation, configGeneration: numbe
 function recordNativeObservation(decision: DecisionObservation, observation: NativeContextObservation): void {
   decision.transport = nativeEvidenceFacts(observation);
   decision.at = Date.now();
-  if (observation.api !== undefined && observation.api !== "typesafe-system-one") {
+  if (observation.contextQualified === false && decision.history !== "captured") {
     decision.history = "omitted";
-    decision.reason = "native_api_unsupported";
+    decision.reason = observation.api === "typesafe-system-one" ? "native_adapter_unqualified" : "native_api_unsupported";
   }
 }
 
@@ -89,6 +90,7 @@ function nativeEvidenceFacts(native: NativeContextObservation): TransportEvidenc
   if (identifier(native.model)) facts.model = native.model;
   if (identifier(native.api)) facts.nativeApi = native.api;
   if (native.api !== undefined) facts.systemOneApi = native.api === "typesafe-system-one";
+  if (native.contextQualified !== undefined) facts.contextQualified = native.contextQualified;
   if (native.outcome) facts.outcome = native.outcome;
   return facts;
 }
@@ -98,12 +100,11 @@ function nativeAvailability(last: DecisionObservation | undefined, model: string
   if (!last || observationFreshness(last, configGeneration, classifierGeneration) !== "current") {
     return { status: "unknown", reason: "native_api_not_observed" };
   }
-  if (last.transport?.model !== model || last.transport.systemOneApi === undefined) {
+  if (last.transport?.model !== model || last.transport.contextQualified === undefined) {
     return { status: "unknown", reason: "native_api_not_observed" };
   }
-  return last.transport.systemOneApi
-    ? { status: "available", reason: "native_api_last_observed" }
-    : { status: "disabled", reason: "native_api_unsupported" };
+  if (last.transport.contextQualified) return { status: "available", reason: "native_api_last_observed" };
+  return { status: "disabled", reason: last.transport.systemOneApi ? "native_adapter_unqualified" : "native_api_unsupported" };
 }
 
 function availabilityLabel(status: Evidence["status"], configured: boolean): string {

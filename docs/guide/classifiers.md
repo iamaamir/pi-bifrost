@@ -240,7 +240,12 @@ A last observation is current only for the same session, configuration and
 classifier generation without intervening invalidation. Branch changes and
 manual controls mark previous observations as historical; session replacement
 clears them. An unknown session identity cannot establish diagnostic authority.
-The native API identifier alone does not certify arbitrary custom adapters.
+Pi-native history requires a System One implementation established through
+Pi\x27s registration contract: a built-in System One classifier with no
+implementation override, or a declarative registration of the same native
+adapter. Opaque native provider replacements and unknown implementations
+receive only the current prompt, even when they reuse the System One API ID.
+Bifrost does not change Pi\x27s model, alias, authentication or endpoint.
 Native guard counts apply only to contextual calls that use the guard; an
 unobserved send is not proof of zero network traffic. The last decision
 records only the most recent Auto observation, not physical or test commands.

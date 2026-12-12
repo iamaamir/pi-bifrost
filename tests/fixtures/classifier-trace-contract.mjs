@@ -6,7 +6,7 @@ export const PI_NATIVE_TRACE_KEYS = new Set([
   "trace_id", "model", "tiers", "prompt_length", "timeout_ms", "max_attempts",
   "outcome", "attempts", "tier", "confidence", "elapsed_ms", "cause", "provider",
   "attempt", "remaining_ms", "valid", "min_confidence", "stop_reason", "retryable", "history",
-  "native_api", "stage", "guard", "delegated_sends", "status", "ok", "delay_ms",
+  "native_api", "context_qualified", "stage", "guard", "delegated_sends", "status", "ok", "delay_ms",
 ]);
 export const TYPESAFE_TRACE_KEYS = new Set([
   ...DEBUG_BASE_KEYS,
