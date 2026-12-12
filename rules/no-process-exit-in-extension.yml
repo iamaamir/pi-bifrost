@@ -6,10 +6,10 @@ message: >-
   outcome or throw a bounded error instead. Only repository scripts may exit.
 rule:
   any:
-    - pattern: process.exit($$ARGS)
-    - pattern: process.abort($$ARGS)
-    - pattern: process["exit"]($$ARGS)
-    - pattern: process["abort"]($$ARGS)
+    - pattern: process.exit($$$ARGS)
+    - pattern: process.abort($$$ARGS)
+    - pattern: process["exit"]($$$ARGS)
+    - pattern: process["abort"]($$$ARGS)
 files:
   - "*.ts"
 ignores:
