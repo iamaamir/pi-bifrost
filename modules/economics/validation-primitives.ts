@@ -1,15 +1,25 @@
 import type { EconomicDiagnostic } from "./contracts.ts";
-import type { EconomicScope } from "./scope.ts";
 
 export const MAX_SCOPE_ALIASES = 64;
 export const MAX_ID = 128;
 const MAX_PROVIDER_MODEL_ID = 256;
 const REPAIR_POLICY = "Check the local economic source, scope, and admission policy.";
 
+export type DiagnosticDetail = Partial<Record<"sourceId" | "scopeRef" | "windowId" | "ruleId", unknown>>;
+
+/** Read untrusted object properties without treating them as validated facts. */
+export function objectFields(value: unknown): Record<string, unknown> | undefined {
+  return scopeRecord(value) ? value : undefined;
+}
+
+export function arrayItems(value: unknown): readonly unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
 export function diagnostic(
   code: string,
   severity: EconomicDiagnostic["severity"] = "error",
-  detail: Partial<Pick<EconomicDiagnostic, "sourceId" | "scopeRef" | "windowId" | "ruleId">> = {},
+  detail: DiagnosticDetail = {},
   repair = REPAIR_POLICY,
 ): EconomicDiagnostic {
   const safeDetail: { sourceId?: string; scopeRef?: string; windowId?: string; ruleId?: string } = {};
@@ -44,12 +54,16 @@ export function safeEpoch(value: unknown): value is number {
   return Number.isSafeInteger(value) && typeof value === "number" && value >= 0 && value <= 8.64e15;
 }
 
-export function validScope(scope: EconomicScope): boolean {
-  if (!scope || typeof scope !== "object") return false;
-  if (scope.kind === "model") return canonicalModelId(scope.model);
-  if (scope.kind === "provider") return boundedId(scope.provider, MAX_ID);
-  return scope.kind === "account"
-    && boundedId(scope.provider, MAX_ID)
-    && boundedId(scope.accountRef, MAX_ID)
-    && boundedId(scope.epoch, MAX_ID);
+function scopeRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object";
+}
+
+export function validScope(scope: unknown): boolean {
+  if (!scopeRecord(scope)) return false;
+  if (scope["kind"] === "model") return canonicalModelId(scope["model"]);
+  if (scope["kind"] === "provider") return boundedId(scope["provider"], MAX_ID);
+  return scope["kind"] === "account"
+    && boundedId(scope["provider"], MAX_ID)
+    && boundedId(scope["accountRef"], MAX_ID)
+    && boundedId(scope["epoch"], MAX_ID);
 }

@@ -32,7 +32,7 @@ function inactiveScope(state: HistoryScope, ctx: ExtensionContext, classifierEna
   if (!classifierContextEnabled(state.config)) return state.config.classifier?.context?.enabled === true ? "recipient_inactive" : "opt_in_off";
   if (!state.enabled || state.pinned) return "routing_inactive";
   if (!isBifrostAuto(ctx.model)) return "physical_model";
-  if (process.env.PI_SUBAGENT_CHILD === "1") return "child_agent";
+  if (process.env["PI_SUBAGENT_CHILD"] === "1") return "child_agent";
   return classifierEnabled ? undefined : "classifier_inactive";
 }
 
@@ -41,9 +41,13 @@ export function classifierHistoryEligible(state: HistoryScope, ctx: ExtensionCon
   return inactiveScope(state, ctx, classifierEnabled) === undefined;
 }
 
+function nonemptyLeaf(leaf: string | null | undefined): leaf is string {
+  return typeof leaf === "string" && leaf.length > 0;
+}
+
 function completed(event: AgentBeforeSettleEvent, ctx: ExtensionContext): boolean {
   return event.outcome === "completed" && !event.continue && !event.context.canContinue
-    && event.context.pendingMessages.length === 0 && !ctx.signal?.aborted;
+    && event.context.pendingMessages.length === 0 && ctx.signal?.aborted !== true;
 }
 
 /** One content-free settlement witness per host session. Epochs belong to the existing dispatch owner. */
@@ -74,7 +78,7 @@ export function createPiClassifierContext(deps: Dependencies) {
     const proof = deps.lastProof(ctx.sessionManager);
     const assistant = event.context.llmMessages.at(-1);
     const leaf = ctx.sessionManager.getLeafId();
-    if (!proof || !leaf || assistant?.role !== "assistant" || assistant.stopReason !== "stop") return;
+    if (!proof || !nonemptyLeaf(leaf) || assistant?.role !== "assistant" || assistant.stopReason !== "stop") return;
     if (!authority(ctx, proof) || !proof.userMessage.deref() || !entryMatches(ctx, leaf, assistant)) return;
     witnesses.set(ctx.sessionManager, { proof, assistant: new WeakRef(assistant), leaf, settled: false,
       classifierGeneration: deps.classifierGeneration(ctx.sessionManager) });
@@ -108,10 +112,11 @@ export function createPiClassifierContext(deps: Dependencies) {
     };
     if (request.reason !== "user") return omit("non_user_request");
     const inactive = inactiveScope(deps.getState(), ctx, deps.classifierEnabled(ctx));
-    if (inactive) return omit(inactive);
+    if (inactive !== undefined) return omit(inactive);
     if (!boundary) return omit("boundary_unproved");
     const witness = witnesses.get(ctx.sessionManager);
-    if (!eligibleWitness(ctx, witness)) return omit(witness ? "witness_stale_or_unsettled" : "witness_missing");
+    if (!witness) return omit("witness_missing");
+    if (!eligibleWitness(ctx, witness)) return omit("witness_stale_or_unsettled");
     const user = witness.proof.userMessage.deref();
     const assistant = witness.assistant.deref();
     if (!user || !assistant) return omit("witness_collected");
@@ -125,7 +130,7 @@ export function createPiClassifierContext(deps: Dependencies) {
       && witnesses.get(ctx.sessionManager) === witness
       && deps.classifierGeneration(ctx.sessionManager) === witness.classifierGeneration
       && ctx.sessionManager.getLeafId() === boundary.entryId && entryMatches(ctx, boundary.entryId, boundary.message)
-      && !request.signal?.aborted && !ctx.signal?.aborted;
+      && request.signal?.aborted !== true && ctx.signal?.aborted !== true;
     const isCurrent = () => {
       if (!current() && !controller.signal.aborted) {
         controller.abort(new Error("Classifier context authority changed"));

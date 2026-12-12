@@ -2,8 +2,8 @@ const MAX_BODY_BYTES = 64 * 1024;
 
 export type UsageReadTrace = (event: string, fields: Record<string, unknown>) => void;
 
-export type UsageReadResult =
-  | { readonly kind: "ok"; readonly payload: unknown; readonly receivedAt: number }
+export type UsageReadResult<T = unknown> =
+  | { readonly kind: "ok"; readonly payload: T; readonly receivedAt: number }
   | { readonly kind: "denied" }
   | { readonly kind: "unsupported" }
   | { readonly kind: "throttled"; readonly retryAfterMs?: number }
@@ -11,7 +11,7 @@ export type UsageReadResult =
   | { readonly kind: "unavailable" };
 
 function retryAfter(value: string | null, now: number): number | undefined {
-  if (!value || value.length > 128) return;
+  if (value === null || value.length > 128) return;
   if (/^\d{1,10}$/.test(value)) return Number(value) * 1000;
   const date = Date.parse(value);
   return Number.isFinite(date) ? Math.max(0, date - now) : undefined;

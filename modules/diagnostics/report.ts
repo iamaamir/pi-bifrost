@@ -12,12 +12,13 @@ export function identifier(value: unknown): value is string {
 }
 
 function validScopeSource(request: unknown): boolean {
-  return !!request && typeof request === "object" && !Array.isArray(request);
+  return request !== null && typeof request === "object" && !Array.isArray(request);
 }
 
 function boundedScope<Scope extends Readonly<Record<string, string | undefined>>>(request: Scope): Partial<Scope> | undefined {
   if (!validScopeSource(request)) return undefined;
-  const fields: Record<string, string> = Object.create(null) as Record<string, string>;
+  const fields: Partial<Scope> = {};
+  Object.setPrototypeOf(fields, null);
   let count = 0;
   for (const key in request) {
     if (!Object.hasOwn(request, key)) continue;
@@ -25,9 +26,9 @@ function boundedScope<Scope extends Readonly<Record<string, string | undefined>>
     if (value === undefined) continue;
     if (++count > 3 || !identifier(key) || !identifier(value)) return undefined;
     if (["version", "observedAt", "generation", "evidence"].includes(key)) return undefined;
-    fields[key] = value;
+    Object.defineProperty(fields, key, { value, enumerable: true, configurable: true, writable: true });
   }
-  return fields as Partial<Scope>;
+  return fields;
 }
 
 function validTime(value: number): boolean {
@@ -46,17 +47,23 @@ export function diagnosticReport<Scope extends Readonly<Record<string, string | 
   return { ...report, evidence: projected ?? [unavailable("report", "output_limit")] };
 }
 
-function validEvidence(entry: Evidence): boolean {
-  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
-  if (!identifier(entry.source) || !statuses.includes(entry.status)) return false;
-  if (entry.reason !== undefined && !identifier(entry.reason)) return false;
-  if (entry.sourceObservedAt !== undefined && !validTime(entry.sourceObservedAt)) return false;
-  return validFacts(entry.facts);
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function validFacts(facts: Evidence["facts"]): boolean {
+function validEvidence(entry: unknown): entry is Evidence {
+  if (!record(entry) || !identifier(entry["source"])) return false;
+  if (!statuses.some((status) => status === entry["status"])) return false;
+  const reason = entry["reason"];
+  const observedAt = entry["sourceObservedAt"];
+  if (reason !== undefined && !identifier(reason)) return false;
+  if (observedAt !== undefined && (typeof observedAt !== "number" || !validTime(observedAt))) return false;
+  return validFacts(entry["facts"]);
+}
+
+function validFacts(facts: unknown): boolean {
   if (facts === undefined) return true;
-  if (!facts || typeof facts !== "object" || Array.isArray(facts)) return false;
+  if (!record(facts)) return false;
   let count = 0;
   for (const key in facts) {
     if (!Object.hasOwn(facts, key)) continue;
@@ -66,8 +73,10 @@ function validFacts(facts: Evidence["facts"]): boolean {
 }
 
 function projectEvidence(entry: Evidence): Evidence {
-  return { source: entry.source, status: entry.status, reason: entry.reason, sourceObservedAt: entry.sourceObservedAt,
-    facts: entry.facts ? { ...entry.facts } : undefined };
+  return { source: entry.source, status: entry.status,
+    ...(entry.reason === undefined ? {} : { reason: entry.reason }),
+    ...(entry.sourceObservedAt === undefined ? {} : { sourceObservedAt: entry.sourceObservedAt }),
+    ...(entry.facts === undefined ? {} : { facts: { ...entry.facts } }) };
 }
 
 function validFact(value: unknown): boolean {
@@ -82,8 +91,8 @@ function rejectedEvidence(entry: unknown): Evidence {
   let source = "unknown";
   let reason = "invalid_record";
   try {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return unavailable(source, "invalid_source");
-    const claimedSource = (entry as Evidence).source;
+    if (!record(entry)) return unavailable(source, "invalid_source");
+    const claimedSource = entry["source"];
     if (identifier(claimedSource)) source = claimedSource;
     else reason = "invalid_source";
   } catch { reason = "invalid_source"; }
@@ -96,7 +105,7 @@ function boundedEvidence(evidence: readonly Evidence[], bytes: number): Evidence
     let entry: unknown;
     try { entry = evidence[index]; } catch { entry = undefined; }
     let projected: Evidence;
-    try { projected = validEvidence(entry as Evidence) ? projectEvidence(entry as Evidence) : rejectedEvidence(entry); }
+    try { projected = validEvidence(entry) ? projectEvidence(entry) : rejectedEvidence(entry); }
     catch { projected = rejectedEvidence(entry); }
     bytes += byteLength(JSON.stringify(projected)) + (result.length ? 1 : 0);
     if (bytes > 16_384) return undefined;

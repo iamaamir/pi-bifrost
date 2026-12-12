@@ -30,8 +30,8 @@ let debugEnabled = false;
 let debugPath: string | null = null;
 const maxSizeBytes: number = DEFAULT_MAX_SIZE_MB * 1024 * 1024;
 let startupDone = false;
-const patternRunId = process.env.BIFROST_PATTERN_RUN_ID;
-const runCorrelation = patternRunId ? { pattern_run_id: patternRunId } : {};
+const patternRunId = process.env["BIFROST_PATTERN_RUN_ID"];
+const runCorrelation = hasPath(patternRunId) ? { pattern_run_id: patternRunId } : {};
 
 // ── Async write buffer ────────────────────────────────────────────
 
@@ -39,6 +39,10 @@ let buffer: string[] = [];
 let flushScheduled = false;
 let flushing = false;
 let activeFlush: Promise<void> | undefined;
+
+function hasPath(value: string | null | undefined): value is string {
+  return typeof value === "string" && value.length > 0;
+}
 
 function rotatedLogPath(path: string): string {
   return path.endsWith(".jsonl")
@@ -60,7 +64,7 @@ function startFlush(): Promise<void> {
   flushing = true;
   flushScheduled = false;
   activeFlush = (async () => {
-    while (buffer.length > 0 && debugPath) {
+    while (buffer.length > 0 && hasPath(debugPath)) {
       const destination = debugPath;
       const lines = buffer.join("\n") + "\n";
       buffer = [];
@@ -80,7 +84,7 @@ function startFlush(): Promise<void> {
 }
 
 function flushBuffer(): void {
-  void startFlush();
+  startFlush().catch(() => { /* Debug logging must not interrupt routing. */ });
 }
 
 function scheduleFlush(): void {
@@ -94,7 +98,7 @@ function scheduleFlush(): void {
 
 /** Synchronous flush for process.exit (must be sync). */
 function flushSync(): void {
-  if (buffer.length === 0 || !debugPath) return;
+  if (buffer.length === 0 || !hasPath(debugPath)) return;
   const lines = buffer.join("\n") + "\n";
   buffer = [];
   try {
@@ -112,17 +116,17 @@ export function debugLogInfo(): DebugLogInfo {
   return {
     enabled: debugEnabled,
     path: debugPath,
-    rotatedPath: debugPath ? rotatedLogPath(debugPath) : null,
+    rotatedPath: hasPath(debugPath) ? rotatedLogPath(debugPath) : null,
     maxBytes: maxSizeBytes,
   };
 }
 
 /** Best-effort bounded drain for awaited host shutdown hooks. */
 export async function flushDebug(timeoutMs = 250): Promise<void> {
-  if (!debugEnabled || !debugPath || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return;
+  if (!debugEnabled || !hasPath(debugPath) || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return;
   const deadline = performance.now() + Math.min(timeoutMs, 5_000);
-  while (debugEnabled && debugPath && (buffer.length > 0 || flushing || flushScheduled)) {
-    if (!activeFlush && buffer.length > 0) void startFlush();
+  while (isDebugEnabled() && hasPath(debugPath) && (buffer.length > 0 || flushing || flushScheduled)) {
+    if (!activeFlush && buffer.length > 0) startFlush().catch(() => { /* Debug logging must not interrupt routing. */ });
     const remaining = deadline - performance.now();
     if (remaining <= 0) return;
     const pending = activeFlush;
@@ -140,9 +144,9 @@ export async function flushDebug(timeoutMs = 250): Promise<void> {
 
 export function setupDebug(cfg: DebugConfig, cwd: string) {
   debugEnabled = cfg.enabled ?? false;
-  debugPath = cfg.path
+  debugPath = hasPath(cfg.path)
     ? cfg.path.startsWith("/") || cfg.path.startsWith("~")
-      ? cfg.path.replace(/^~/, process.env.HOME ?? "/tmp")
+      ? cfg.path.replace(/^~/, process.env["HOME"] ?? "/tmp")
       : `${cwd}/${cfg.path}`
     : `${cwd}/.pi/bifrost-debug.jsonl`;
 
@@ -160,7 +164,7 @@ export function setupDebug(cfg: DebugConfig, cwd: string) {
       startupDone = true;
       // Flush remaining on exit (sync — exit hook cannot do async I/O).
       process.on("exit", () => {
-        if (!debugEnabled || !debugPath) return;
+        if (!debugEnabled || !hasPath(debugPath)) return;
         buffer.push(JSON.stringify({ ts: new Date().toISOString(), module: "bifrost", event: "shutdown", entryType: "event", ...runCorrelation }));
         flushSync();
       });
@@ -174,13 +178,13 @@ let requestCorrelation: AsyncLocalStorage<string> | undefined;
 
 /** Propagate only an opaque host-generated request ID across classification awaits. */
 export function withDebugRequest<T>(id: string | undefined, run: () => T): T {
-  if (!id || !debugEnabled) return run();
+  if (!hasPath(id) || !debugEnabled) return run();
   return (requestCorrelation ??= new AsyncLocalStorage<string>()).run(id, run);
 }
 
 function requestDebugFields(): Record<string, string> {
   const id = requestCorrelation?.getStore();
-  return id ? { request_correlation_id: id } : {};
+  return hasPath(id) ? { request_correlation_id: id } : {};
 }
 
 /** Log a discrete event. Async — queued and flushed via setImmediate. */
@@ -223,13 +227,13 @@ export function debugMeasure(module: string, event: string) {
         buffer.push(JSON.stringify(data));
       } catch {
         buffer.push(JSON.stringify({
-          ts: data.ts,
+          ts: data["ts"],
           module,
           event,
           entryType: "measure",
           ...runCorrelation,
           ...correlation,
-          duration_ms: data.duration_ms,
+          duration_ms: data["duration_ms"],
           _meta_error: "unserializable",
         }));
       }

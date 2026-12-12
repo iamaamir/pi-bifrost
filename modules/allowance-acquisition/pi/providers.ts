@@ -34,14 +34,14 @@ function codexAccount(apiKey: string): string | undefined {
   if (!payload) return;
   const auth = payload["https://api.openai.com/auth"];
   if (!record(auth)) return;
-  const account = auth.chatgpt_account_id;
+  const account = auth["chatgpt_account_id"];
   return typeof account === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(account) ? account : undefined;
 }
 
 function decodeCodex(payload: unknown, observedAt: number, apiKey?: string): readonly ReportedAllowanceWindow[] | "denied" {
-  const account = apiKey && codexAccount(apiKey);
-  if (!account) return "denied";
-  if (record(payload) && typeof payload.account_id === "string" && payload.account_id !== account) return "denied";
+  const account = apiKey === undefined ? undefined : codexAccount(apiKey);
+  if (account === undefined) return "denied";
+  if (record(payload) && typeof payload["account_id"] === "string" && payload["account_id"] !== account) return "denied";
   return decodeCodexUsage(payload, observedAt, account);
 }
 
@@ -55,7 +55,7 @@ export const usageProviders: readonly UsageProvider[] = Object.freeze([
     windowIds: codexWindowIds,
     requestHeaders(apiKey) {
       const account = codexAccount(apiKey);
-      return account ? { authorization: `Bearer ${apiKey}`, "chatgpt-account-id": account } : undefined;
+      return account !== undefined ? { authorization: `Bearer ${apiKey}`, "chatgpt-account-id": account } : undefined;
     },
     decode: decodeCodex,
   },
@@ -90,7 +90,7 @@ export function configuredModelIds(provider: string, pools: readonly (readonly s
     for (const candidate of pool) {
       if (typeof candidate !== "string") continue;
       const id = configuredModelId(provider, candidate);
-      if (id) ids.add(id);
+      if (id !== undefined) ids.add(id);
     }
   }
   return ids.size <= 64 ? [...ids] : [];
@@ -106,6 +106,8 @@ function resolveSupportedModel(ctx: ExtensionContext, provider: UsageProvider, i
   return { kind: "supported", model } as const;
 }
 
+function isAborted(signal: AbortSignal): boolean { return signal.aborted; }
+
 async function modelApiKey(ctx: ExtensionContext, provider: UsageProvider, id: string, signal: AbortSignal): Promise<BindingResult> {
   if (signal.aborted) return { kind: "unavailable" };
   const supported = resolveSupportedModel(ctx, provider, id);
@@ -113,7 +115,7 @@ async function modelApiKey(ctx: ExtensionContext, provider: UsageProvider, id: s
   const { model } = supported;
   // The registry lookup accepts no abort signal; keep its slot until it settles, then stop.
   const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-  if (signal.aborted) return { kind: "unavailable" };
+  if (isAborted(signal)) return { kind: "unavailable" };
   if (!auth.ok || typeof auth.apiKey !== "string" || auth.apiKey.length === 0 || auth.apiKey.length > 8192) {
     return { kind: "denied", reason: "credential_unavailable", modelId: id };
   }
@@ -133,6 +135,6 @@ export async function resolveUsageBinding(ctx: ExtensionContext, provider: Usage
     if (apiKey !== undefined && auth.apiKey !== apiKey) return { kind: "unsupported", reason: "mixed_credentials", modelId: id };
     apiKey = auth.apiKey;
   }
-  if (!apiKey || !provider.requestHeaders(apiKey)) return { kind: "unsupported", reason: "credential_binding_invalid" };
+  if (apiKey === undefined || apiKey.length === 0 || !provider.requestHeaders(apiKey)) return { kind: "unsupported", reason: "credential_binding_invalid" };
   return { kind: "ok", provider, apiKey };
 }
