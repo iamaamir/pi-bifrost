@@ -145,6 +145,7 @@ function classifierOutcomeLabel(outcome: TypeSafeObservation["outcome"]): string
     case "unsupported": return "is unsupported in this environment";
     case "circuit_open": return "is temporarily disabled by its circuit breaker";
     case "aborted": return "was cancelled";
+    case "context_denied": return "was denied before sending";
     case "success": return "completed successfully";
   }
 }
@@ -539,6 +540,13 @@ function directClassifierAttempt(
         ...(model ? { model } : {}),
         ...(confidence !== undefined ? { confidence } : {}),
         ...(circuitOpenUntil !== undefined ? { circuitOpenUntil } : {}),
+        ...(boundedClassifierId(observation?.requestId) ? { requestId: boundedClassifierId(observation?.requestId) } : {}),
+        ...(boundedClassifierId(observation?.traceId) ? { traceId: boundedClassifierId(observation?.traceId) } : {}),
+        ...(observation?.credentialSource ? { credentialSource: observation.credentialSource } : {}),
+        ...(observation?.credentialAcquisition ? { credentialAcquisition: observation.credentialAcquisition } : {}),
+        ...(observation?.rejectedProbabilities ? { rejectedProbabilities: observation.rejectedProbabilities } : {}),
+        ...(typeof observation?.delegatedSends === "number" && Number.isSafeInteger(observation.delegatedSends) && observation.delegatedSends >= 0 ? { delegatedSends: observation.delegatedSends } : {}),
+        ...(observation?.historyObservation ? { historyObservation: observation.historyObservation } : {}),
       },
     } : {}),
   };
@@ -567,7 +575,7 @@ function buildPipeline(
   // Resolve classifier models once at pipeline construction.
   // If classifier is disabled, pass empty array — pipeline skips LLM stage.
   let classifierModels: ClassifierModelRef<Model<Api>>[] = [];
-  let classifyDirect: ((text: string, tiers: readonly string[], signal?: AbortSignal, context?: TypeSafeContext) => Promise<DirectClassifierAttempt>) | undefined;
+  let classifyDirect: ((text: string, tiers: readonly string[], signal?: AbortSignal, context?: TypeSafeContext, diagnostic?: { readonly purpose: "diagnostic-prompt" | "diagnostic-context"; readonly requestId: string }) => Promise<DirectClassifierAttempt>) | undefined;
   const directConfigOk = !hasClassifierConfigErrors(config, effective.backend, classifierEnabled);
   const plan = directStagePlan({
     backend: effective.backend,
@@ -593,10 +601,13 @@ function buildPipeline(
       reliability: reliabilityStore,
       observe: (observation) => classifierMetricsStore.record(observation),
     });
-    classifyDirect = async (text, availableTiers, signal, context) => {
+    classifyDirect = async (text, availableTiers, signal, context, diagnostic) => {
       let observation: TypeSafeObservation | undefined;
       const judgment = await classify(
-        { prompt: boundedClassifierPrompt(text), tiers: availableTiers, criteria: classifierConfig.criteria ?? DEFAULT_CLASSIFIER_CRITERIA },
+        {
+          prompt: boundedClassifierPrompt(text), tiers: availableTiers, criteria: classifierConfig.criteria ?? DEFAULT_CLASSIFIER_CRITERIA,
+          ...(diagnostic ? { purpose: diagnostic.purpose, requestId: diagnostic.requestId } : {}),
+        },
         signal,
         (value) => { observation = value; },
         context,
@@ -624,10 +635,13 @@ function buildPipeline(
       ),
       observe: (observation) => classifierMetricsStore.record(observation),
     });
-    classifyDirect = async (text, availableTiers, signal, context) => {
+    classifyDirect = async (text, availableTiers, signal, context, diagnostic) => {
       let observation: TypeSafeObservation | undefined;
       const judgment = await classify(
-        { prompt: boundedClassifierPrompt(text), tiers: availableTiers, criteria: config.classifier?.criteria ?? DEFAULT_CLASSIFIER_CRITERIA },
+        {
+          prompt: boundedClassifierPrompt(text), tiers: availableTiers, criteria: config.classifier?.criteria ?? DEFAULT_CLASSIFIER_CRITERIA,
+          ...(diagnostic ? { purpose: diagnostic.purpose, requestId: diagnostic.requestId } : {}),
+        },
         signal,
         (value) => { observation = value; },
         context,

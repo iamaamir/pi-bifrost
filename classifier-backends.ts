@@ -31,6 +31,8 @@ export interface ClassifierRequest {
   readonly prompt: string;
   readonly tiers: readonly string[];
   readonly criteria: Readonly<Record<string, TierCriterion>>;
+  readonly purpose?: "routing" | "diagnostic-prompt" | "diagnostic-context";
+  readonly requestId?: string;
 }
 
 /** Transport contract for direct classifier backends (typesafe, pi-native). */
