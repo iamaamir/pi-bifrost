@@ -46,7 +46,7 @@ export function reportRows(
   rows: ReadonlyArray<readonly [label: string, value: string]>,
   options: { readonly align?: boolean } = {},
 ): string[] {
-  if (!options.align) return rows.map(([label, value]) => reportRow(label, value));
+  if (options.align !== true) return rows.map(([label, value]) => reportRow(label, value));
   const labelled = rows.map(([label, value]) => [`${label}:`, value] as const);
   const width = Math.max(0, ...labelled.map(([label]) => label.length));
   return labelled.map(([label, value]) => `${label.padEnd(width)} ${value}`);
@@ -55,4 +55,9 @@ export function reportRows(
 /** Indent a line into a report body; `depth` counts two-space levels. */
 export function reportIndented(line: string, depth = 1): string {
   return `${INDENT.repeat(depth)}${line}`;
+}
+
+/** A display value is present only when it contains text; whitespace is retained. */
+export function hasText(value: string | undefined): value is string {
+  return typeof value === "string" && value.length > 0;
 }

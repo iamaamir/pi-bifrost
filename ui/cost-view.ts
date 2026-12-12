@@ -3,6 +3,7 @@ import { matchesKey, sliceByColumn } from "@earendil-works/pi-tui";
 import { ExpandableRows, type ExpandableRow } from "./expandable-rows.ts";
 import type { CostReportData, CostTotals } from "../cost-report.ts";
 import { wrapApprovalLines } from "../config-approval.ts";
+import { hasText } from "./report-format.ts";
 import { renderPanel } from "./panel.ts";
 
 type CostTheme = Pick<ExtensionContext["ui"]["theme"], "fg">;
@@ -61,7 +62,7 @@ export function formatCostText(data: CostReportData): string[] {
   const lines = ["Session usage · Pi-recorded estimates", `Current branch: ${summary(data.activeBranch.totals, data.activeBranch.malformed)}`, `All retained: ${summary(data.allRetained.totals)}`, "", "Requests (derived from user-message boundaries)"];
   const append = (rows: readonly ExpandableRow[], depth = 0) => {
     for (const row of rows) {
-      lines.push(`${"  ".repeat(depth)}${row.label}${row.detail ? ` · ${row.detail}` : ""}`);
+      lines.push(`${"  ".repeat(depth)}${row.label}${hasText(row.detail) ? ` · ${row.detail}` : ""}`);
       if (row.children) append(row.children, depth + 1);
     }
   };
@@ -118,7 +119,7 @@ export class CostView {
 
 export async function showCostView(ctx: ExtensionContext, data: CostReportData): Promise<boolean> {
   if (!ctx.hasUI || ctx.mode !== "tui") return false;
-  await ctx.ui.custom<void>((tui, theme, _keys, done) => new CostView(data, () => tui.terminal, theme, done, () => tui.requestRender()),
+  await ctx.ui.custom<undefined>((tui, theme, _keys, done) => new CostView(data, () => tui.terminal, theme, () => done(undefined), () => tui.requestRender()),
     { overlay: true, overlayOptions: { width: "90%", maxHeight: "80%", anchor: "top-center", margin: 1 } });
   return true;
 }

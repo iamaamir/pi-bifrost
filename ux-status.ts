@@ -21,7 +21,7 @@ export function shouldRefreshRegistry(
   now = Date.now(),
   ttlMs = REGISTRY_REFRESH_TTL_MS,
 ): boolean {
-  if (state.forceRegistryRefresh) return true;
+  if (state.forceRegistryRefresh === true) return true;
   if (state.lastRegistryRefreshAt === undefined) return true;
   return now - state.lastRegistryRefreshAt >= ttlMs;
 }
@@ -56,7 +56,7 @@ export function setBifrostStatus(
   tone: "dim" | "accent" | "success" | "warning" | "error" = "dim",
 ): void {
   if (!ctx.hasUI) return;
-  if (!message) {
+  if (message === undefined || message === "") {
     ctx.ui.setStatus("bifrost-state", undefined);
     return;
   }

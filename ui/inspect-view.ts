@@ -87,13 +87,13 @@ export async function showInspectView(
   config: unknown = {},
 ): Promise<boolean> {
   if (!ctx.hasUI || ctx.mode !== "tui") return false;
-  await ctx.ui.custom<void>(
+  await ctx.ui.custom<undefined>(
     (tui, theme, _keys, done) =>
       new InspectView(
         report,
         () => tui.terminal,
         theme,
-        done,
+        () => done(undefined),
         () => tui.requestRender(),
         config,
       ),
