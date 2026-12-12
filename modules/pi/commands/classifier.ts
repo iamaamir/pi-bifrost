@@ -76,6 +76,16 @@ function authorityPredicate(authority: DiagnosticAuthority | undefined): (() => 
   return authority?.isCurrent;
 }
 
+/** Publication uses identity currency only, so a denial report can still publish. */
+function publicationAuthority(
+  ctx: ExtensionContext,
+  state: BifrostState,
+  mode: "prompt" | "context",
+  authority: DiagnosticAuthority | undefined,
+): DiagnosticAuthority | undefined {
+  return mode === "context" && authority ? diagnosticAuthorityFor(ctx, state, "prompt") : authority;
+}
+
 function contextTestDenied(mode: "prompt" | "context", authority: DiagnosticAuthority | undefined): boolean {
   return mode === "context" && authority !== undefined && !authority.admitted;
 }
@@ -143,7 +153,8 @@ export async function handleClassifierTest(
   const prompt = testPrompt(mode, requestId);
   const configSnapshot = state.config;
   const authority = diagnosticAuthorityFor(ctx, state, mode);
-  const publishCurrent = (): boolean => testCurrent(ctx, state, configSnapshot, authorityPredicate(authority));
+  const publishAuthority = publicationAuthority(ctx, state, mode, authority);
+  const publishCurrent = (): boolean => testCurrent(ctx, state, configSnapshot, authorityPredicate(publishAuthority));
   const options = testOptions(mode, requestId, syntheticContext(ctx, state, authority));
   let result: ClassificationResult;
   const startedAt = Date.now();
