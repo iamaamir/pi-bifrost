@@ -459,6 +459,69 @@ function resolveDefaultRoute<M extends RoutingModelBase>(
   });
 }
 
+function affinityTargetPool<M extends RoutingModelBase>(resolution: RoutedModelResolution<M>): HealthyModelResolution<M> {
+  const attemptedTarget = resolution.attemptedTiers?.find((attempt) => attempt.resolution.selected !== undefined)
+    ?? resolution.attemptedTiers?.at(-1);
+  return attemptedTarget?.resolution
+    ?? (resolution.selected && resolution.selectedTier === resolution.requestedTier
+      ? resolution.primary
+      : resolution.fallback ?? resolution.primary);
+}
+
+function observeWithRetention<M extends RoutingModelBase>(
+  resolution: RoutedModelResolution<M>,
+  config: TierResolutionConfig,
+  affinity: AffinityRoutingContext,
+  affinityMode: AffinityMode,
+  routeNow: number,
+): void {
+  const targetPool = affinityTargetPool(resolution);
+  const targetOrigin = affinity.intrinsicOrigin ?? affinity.targetOrigin ?? "automatic";
+  const selectionCandidates = targetPool.selectionCandidates ?? targetPool.healthyCandidates;
+  const eligibleModelKeys = selectionCandidates.map(modelKey);
+  const strategyWinner = resolution.selected ? modelKey(resolution.selected) : undefined;
+  const hasStrategyWinner = hasText(strategyWinner);
+  let observation: ReturnType<typeof observeAffinity>;
+  try {
+    observation = observeAffinity({
+      targetOrigin,
+      eligibleModelKeys,
+      ...(hasStrategyWinner ? { baseStrategyWinner: strategyWinner } : {}),
+      ...(affinity.anchor !== undefined ? { anchor: affinity.anchor } : {}),
+      snapshotAsOf: routeNow,
+      ...(config.affinity?.providerAdvisory === true ? { includeSameProviderAdvisory: true } : {}),
+    });
+  } catch {
+    observation = Object.freeze({ version: 1, status: "not_applicable", snapshotAsOf: routeNow });
+  }
+  // Read the anchor only from validated observation facts. A rejected anchor
+  // must not be inspected again after the observation's error boundary.
+  const retentionAnchorModelKey = observation.status === "not_applicable" ? undefined : observation.anchor?.modelKey;
+  const retention = decideAffinityRetention({
+    mode: affinityMode,
+    observation,
+    ...(retentionAnchorModelKey !== undefined ? { anchorModelKey: retentionAnchorModelKey } : {}),
+    eligibleModelKeys,
+    ...(hasStrategyWinner ? { strategyWinner } : {}),
+  });
+  if (retention.retainedModelKey !== undefined) {
+    const retainedModel = selectionCandidates.find((candidate) => modelKey(candidate) === retention.retainedModelKey);
+    if (retainedModel) {
+      resolution.selected = retainedModel;
+      targetPool.selected = retainedModel;
+    }
+  }
+  resolution.affinityObservation = Object.freeze({
+    ...observation,
+    mode: affinityMode,
+    ...(affinity.modeSource !== undefined ? { modeSource: affinity.modeSource } : {}),
+    selection: retention.selection,
+    ...(hasStrategyWinner ? { strategyWinner } : {}),
+    ...(resolution.selected ? { selectedModel: modelKey(resolution.selected) } : {}),
+    ...(resolution.selectedTier !== undefined && resolution.selectedTier.length > 0 ? { selectedTier: resolution.selectedTier } : {}),
+  });
+}
+
 /** Resolve a configured tier and return the exact options used for explanation. */
 export function resolveConfiguredTier<M extends RoutingModelBase>(
   ctx: RoutingHostContext<M>,
@@ -484,67 +547,19 @@ export function resolveConfiguredTier<M extends RoutingModelBase>(
   const affinityMode = config.affinity?.mode ?? affinity?.effectiveMode;
   if (affinityMode !== undefined && affinity !== undefined) {
     if (!affinityObservationEnabled(affinityMode)) {
-      if (!affinity.modeSource) return { options, resolution };
+      const modeSource = affinity.modeSource;
+      if (modeSource === undefined) return { options, resolution };
       resolution.affinityObservation = Object.freeze({
         version: 1,
         status: "not_applicable",
         snapshotAsOf: routeNow,
         mode: affinityMode,
-        ...(affinity.modeSource !== undefined ? { modeSource: affinity.modeSource } : {}),
+        modeSource,
         selection: "not_applicable",
       });
       return { options, resolution };
     }
-    const attemptedTarget = resolution.attemptedTiers?.find((attempt) => attempt.resolution.selected !== undefined)
-      ?? resolution.attemptedTiers?.at(-1);
-    const targetPool = attemptedTarget?.resolution
-      ?? (resolution.selected && resolution.selectedTier === resolution.requestedTier
-        ? resolution.primary
-        : resolution.fallback ?? resolution.primary);
-    const targetOrigin = affinity.intrinsicOrigin ?? affinity.targetOrigin ?? "automatic";
-    const selectionCandidates = targetPool.selectionCandidates ?? targetPool.healthyCandidates;
-    const eligibleModelKeys = selectionCandidates.map(modelKey);
-    const strategyWinner = resolution.selected ? modelKey(resolution.selected) : undefined;
-    const hasStrategyWinner = hasText(strategyWinner);
-    let observation: ReturnType<typeof observeAffinity>;
-    try {
-      observation = observeAffinity({
-        targetOrigin,
-        eligibleModelKeys,
-        ...(hasStrategyWinner ? { baseStrategyWinner: strategyWinner } : {}),
-        ...(affinity.anchor !== undefined ? { anchor: affinity.anchor } : {}),
-        snapshotAsOf: routeNow,
-        ...(config.affinity?.providerAdvisory === true ? { includeSameProviderAdvisory: true } : {}),
-      });
-    } catch {
-      observation = Object.freeze({ version: 1, status: "not_applicable", snapshotAsOf: routeNow });
-    }
-    // Read the anchor only from validated observation facts. A rejected anchor
-    // must not be inspected again after the observation's error boundary.
-    const retentionAnchorModelKey = observation.status === "not_applicable" ? undefined : observation.anchor?.modelKey;
-    const retention = decideAffinityRetention({
-      mode: affinityMode,
-      observation,
-      ...(retentionAnchorModelKey !== undefined ? { anchorModelKey: retentionAnchorModelKey } : {}),
-      eligibleModelKeys,
-      ...(hasStrategyWinner ? { strategyWinner } : {}),
-    });
-    if (retention.retainedModelKey !== undefined) {
-      const retainedModel = selectionCandidates.find((candidate) => modelKey(candidate) === retention.retainedModelKey);
-      if (retainedModel) {
-        resolution.selected = retainedModel;
-        targetPool.selected = retainedModel;
-      }
-    }
-    resolution.affinityObservation = Object.freeze({
-      ...observation,
-      mode: affinityMode,
-      ...(affinity.modeSource ? { modeSource: affinity.modeSource } : {}),
-      selection: retention.selection,
-      ...(hasStrategyWinner ? { strategyWinner } : {}),
-      ...(resolution.selected ? { selectedModel: modelKey(resolution.selected) } : {}),
-      ...(resolution.selectedTier !== undefined && resolution.selectedTier.length > 0 ? { selectedTier: resolution.selectedTier } : {}),
-    });
+    observeWithRetention(resolution, config, affinity, affinityMode, routeNow);
   }
   return { options, resolution };
 }
