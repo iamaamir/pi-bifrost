@@ -288,7 +288,7 @@ function renderPool(label: string, pool: TracePool): string[] {
       ?.map(({ code, source }) => `${code} from ${source}`)
       .join(", ");
     lines.push(
-      `  ${candidate.status}: ${candidate.model}${candidate.exclusion ? ` (${candidate.exclusion})` : ""}${evidence !== undefined && evidence !== "" ? `; evidence: ${evidence}` : ""}`,
+      `  ${candidate.status}: ${candidate.model}${candidate.exclusion ? ` (${candidate.exclusion})` : ""}${Boolean(evidence) ? `; evidence: ${evidence}` : ""}`,
     );
   }
   for (const entry of pool.unresolvedPatterns ?? []) {
@@ -322,16 +322,16 @@ function renderAffinity(affinity: NonNullable<BifrostTracePreview["affinity"]>):
       `  anchor: ${affinity.anchor.modelKey} at ${formatDiagnosticTimestamp(affinity.anchor.lastSuccessfulDispatchAt)}`,
     );
   }
-  if (affinity.strategyWinner !== undefined && affinity.strategyWinner !== "") lines.push(`  strategy winner: ${affinity.strategyWinner}`);
-  if (affinity.selectedModel !== undefined && affinity.selectedModel !== "") lines.push(`  selected model: ${affinity.selectedModel}`);
-  if (affinity.selectedTier !== undefined && affinity.selectedTier !== "") lines.push(`  selected tier: ${affinity.selectedTier}`);
+  if (Boolean(affinity.strategyWinner)) lines.push(`  strategy winner: ${affinity.strategyWinner}`);
+  if (Boolean(affinity.selectedModel)) lines.push(`  selected model: ${affinity.selectedModel}`);
+  if (Boolean(affinity.selectedTier)) lines.push(`  selected tier: ${affinity.selectedTier}`);
   return lines;
 }
 
 function renderClassifierDisclosure(trace: BifrostTracePreview): string[] {
   const enabled = trace.classifierDisclosure.enabled;
   return [
-    `classification: ${trace.classification.source}${trace.classification.tier !== undefined && trace.classification.tier !== "" ? ` → ${trace.classification.tier}` : ""}`,
+    `classification: ${trace.classification.source}${Boolean(trace.classification.tier) ? ` → ${trace.classification.tier}` : ""}`,
     `classifier disclosure: ${
       enabled
         ? "enabled; the configured classifier may receive the preview prompt"
@@ -369,7 +369,7 @@ export function renderTracePreview(trace: BifrostTracePreview): string[] {
     ...(trace.fallbackReason ? [`fallback reason: ${trace.fallbackReason}`] : []),
     ...(trace.affinity ? renderAffinity(trace.affinity) : []),
     ...(trace.selectedStrategy ? [`selected strategy: ${trace.selectedStrategy}`] : []),
-    `selected: ${trace.selected !== undefined && trace.selected !== "" ? `${trace.selectedTier} → ${trace.selected}` : "none"}`,
+    `selected: ${Boolean(trace.selected) ? `${trace.selectedTier} → ${trace.selected}` : "none"}`,
     "----------------------",
   ];
   // Array-literal concatenation, never push(...rows): a valid tier can carry
@@ -421,11 +421,7 @@ export function renderPreviewReport(report: BifrostPreviewSuccess): string[] {
   const attempt = report.classifierAttempt;
   const showAttempt =
     attempt !== undefined &&
-    shouldRenderClassifierAttempt(attempt, {
-      ...(report.backend !== undefined ? { backend: report.backend } : {}),
-      ...(report.model !== undefined ? { model: report.model } : {}),
-      ...(report.confidence !== undefined ? { confidence: report.confidence } : {}),
-    });
+    shouldRenderClassifierAttempt(attempt, report);
 
   return [
     "--- preview ---",
@@ -436,8 +432,8 @@ export function renderPreviewReport(report: BifrostPreviewSuccess): string[] {
     `tier:      ${report.tier}`,
     `strategy:  ${report.strategy}`,
     `selected tier: ${report.selectedTier ?? PREVIEW_NONE}`,
-    ...(report.fallbackReason !== undefined && report.fallbackReason !== "" ? [`fallback:  ${report.fallbackReason}`] : []),
-    ...(report.signInNote !== undefined && report.signInNote !== "" ? [`sign-in:  ${report.signInNote}`] : []),
+    ...(Boolean(report.fallbackReason) ? [`fallback:  ${report.fallbackReason}`] : []),
+    ...(Boolean(report.signInNote) ? [`sign-in:  ${report.signInNote}`] : []),
     ...renderPreviewCandidates(report),
     ...renderPreviewBoundary(report),
     `selected:  ${report.selected ?? PREVIEW_NONE}`,
