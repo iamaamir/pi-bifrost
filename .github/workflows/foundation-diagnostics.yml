@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   diagnostics:
-    # Run on the integration PR and the four assigned child PRs only.
+    # Run on the integration PR and the assigned child PRs and Boolean enforcement PR only.
     # This is a candidate diagnostic job, not a protected verdict.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -18,7 +18,8 @@ jobs:
         (github.head_ref == 'quality/562-r1' ||
          github.head_ref == 'quality/562-r2' ||
          github.head_ref == 'quality/562-r3' ||
-         github.head_ref == 'quality/562-r4')))
+         github.head_ref == 'quality/562-r4' ||
+         github.head_ref == 'quality/562-boolean-enforcement')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
