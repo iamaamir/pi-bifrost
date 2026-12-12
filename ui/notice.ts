@@ -20,13 +20,31 @@ function isOptionalLines(value: unknown): value is string[] | undefined {
   return value === undefined || (Array.isArray(value) && value.every((line: unknown) => typeof line === "string"));
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isNoticeLevel(value: unknown): value is NoticeLevel {
+  return value === "info" || value === "success" || value === "warning" || value === "error";
+}
+
+function isNoticeMessage(value: unknown): boolean {
+  return value === undefined || value === null || typeof value === "string";
+}
+
 function isNoticeEntry(value: unknown): value is NoticeEntry {
-  if (value === null || typeof value !== "object" || !("title" in value) || !("level" in value)) return false;
-  return typeof value.title === "string"
-    && (value.level === "info" || value.level === "success" || value.level === "warning" || value.level === "error")
-    && (!("message" in value) || value.message === undefined || value.message === null || typeof value.message === "string")
-    && (!("details" in value) || isOptionalLines(value.details))
-    && (!("expandedDetails" in value) || isOptionalLines(value.expandedDetails));
+  return isRecord(value) && typeof value["title"] === "string"
+    && isNoticeLevel(value["level"]) && isNoticeMessage(value["message"])
+    && isOptionalLines(value["details"]) && isOptionalLines(value["expandedDetails"]);
+}
+
+function readNoticeEntry(value: unknown): NoticeEntry {
+  if (!isNoticeEntry(value)) throw new TypeError("Invalid Bifrost notice entry");
+  return value;
+}
+
+function flatNotice(message: string, details: string[] | undefined): string {
+  return details !== undefined && details.length > 0 ? `${message}\n${details.join("\n")}` : message;
 }
 
 let entryApi: ExtensionAPI | undefined;
@@ -36,8 +54,7 @@ export function registerBifrostNotices(pi: ExtensionAPI) {
   entryApi = pi;
 
   pi.registerEntryRenderer("bifrost-notice", (entry, options, theme) => {
-    const data: unknown = entry.data;
-    if (!isNoticeEntry(data)) throw new TypeError("Invalid Bifrost notice entry");
+    const data = readNoticeEntry(entry.data);
     const expanded = options.expanded === true;
 
     const styles = {
@@ -73,8 +90,8 @@ export function registerBifrostNotices(pi: ExtensionAPI) {
     const bodyLines =
       data.expandedDetails !== undefined && expanded ? data.expandedDetails : data.details;
 
-    const message = data.message?.trim();
-    if (message !== undefined && message !== "") {
+    const message = (data.message ?? "").trim();
+    if (message.length > 0) {
       lines.push(theme.fg("muted", message));
     }
     for (const detail of bodyLines ?? []) {
@@ -114,7 +131,7 @@ export function log(
   }
   // Fallbacks stay compact: notify is a toast and headless already prints the
   // full per-model table via uiOutput.
-  const flat = (details?.length ?? 0) > 0 ? `${message}\n${details?.join("\n") ?? ""}` : message;
+  const flat = flatNotice(message, details);
   if (ctx.hasUI) {
     ctx.ui.notify(`${title}: ${flat}`, level === "success" ? "info" : level);
     return;
