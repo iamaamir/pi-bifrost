@@ -24,6 +24,14 @@ import {
 
 import { PROBE_RESOURCE_DISCLOSURE } from "./probe-workload.ts";
 
+function hasText(value: string | null | undefined): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function stringifyReportValue(value: unknown): string | undefined {
+  return JSON.stringify(value);
+}
+
 const MAX_REPORT_LINES = 120;
 /** Changes get their own budget: a long proposal must not push warnings, probe
  * scope, write eligibility, or the apply digests out of the report. */
@@ -100,7 +108,7 @@ function renderInspect(result: ConfigAgentInspectResult): string {
     ...economicModeLines(result.loadedEconomics, result.routing.economics, "Loaded", "Effective disk"),
     ...dimoutObservationLines(result.dimoutObservation),
     "layers (lowest to highest precedence):",
-    ...result.layers.map((layer) => `  ${layer.layer}${layer.editable ? "" : " (read-only)"}: ${layer.path}${layer.exists ? ` [${layer.bytes} bytes, ${layer.fields.length} field(s)]` : " [absent]"}${layer.readError ? ` -- ${layer.readError}` : ""}`),
+    ...result.layers.map((layer) => `  ${layer.layer}${layer.editable ? "" : " (read-only)"}: ${layer.path}${layer.exists ? ` [${layer.bytes} bytes, ${layer.fields.length} field(s)]` : " [absent]"}${hasText(layer.readError) ? ` -- ${layer.readError}` : ""}`),
     "tiers:",
     ...result.routing.tiers.map((tier) => `  ${tier.tier} (${tier.strategy})${tier.fallbackTiers ? ` fallback: [${tier.fallbackTiers.join(", ")}]` : ""}: ${tier.pool.join(", ") || "empty"}`),
     `classifier runtime (loaded${result.routing.classifier.configGeneration === undefined ? "" : ` generation ${result.routing.classifier.configGeneration}`}): ${result.routing.classifier.enabled ? "enabled" : "disabled"} (${result.routing.classifier.source}); configured=${result.routing.classifier.configuredEnabled ? "on" : "off"}; backend=${result.routing.classifier.backend ?? "auto backend"}${result.routing.classifier.legacyConflict ? `; legacy saved=${result.routing.classifier.legacyConflict.saved} conflicts with configured=${result.routing.classifier.legacyConflict.configured}` : ""}`,
@@ -109,7 +117,7 @@ function renderInspect(result: ConfigAgentInspectResult): string {
     ...(result.routing.classifier.runtimeStateIssue ? [`classifier runtime state invalid (${result.routing.classifier.runtimeStateIssue}); repair .pi/bifrost-state.json as a JSON object with boolean enabled and classifierEnabled fields if present, then run /bifrost reload`] : []),
     `affinity: ${result.routing.affinity.mode}`,
     `reliability: v${result.routing.reliability.stateVersion}${result.routing.reliability.enabled ? "" : " (disabled)"}`,
-    `available models: ${result.inventory.length}${result.inventoryProvider ? ` of ${result.availableModelCount} (provider "${result.inventoryProvider}")` : ""}`,
+    `available models: ${result.inventory.length}${hasText(result.inventoryProvider) ? ` of ${result.availableModelCount} (provider "${result.inventoryProvider}")` : ""}`,
     `known but unavailable models: ${result.knownUnavailableCount}`,
   ];
   const authProblems = result.providerAuth.filter((auth) => auth.state === "invalid" || auth.state === "not_configured");
@@ -125,7 +133,7 @@ function renderInspect(result: ConfigAgentInspectResult): string {
   for (const model of result.inventory.slice(0, 40)) lines.push(`  ${modelLine(model)}`);
   if (result.inventory.length > 40) {
     const nextOffset = (result.inventoryOffset ?? 0) + 40;
-    lines.push(`  ... ${result.inventory.length - 40} more; repeat inspect with${result.inventoryProvider ? ` "provider": "${result.inventoryProvider}" and` : ""} "offset": ${nextOffset} to list the rest`);
+    lines.push(`  ... ${result.inventory.length - 40} more; repeat inspect with${hasText(result.inventoryProvider) ? ` "provider": "${result.inventoryProvider}" and` : ""} "offset": ${nextOffset} to list the rest`);
   }
   if (result.issues.length > 0) {
     lines.push("issues:");
@@ -215,7 +223,7 @@ function probeLines(result: ConfigAgentCheckResult): string[] {
 /** Failed probes only; their count is capped so the protected tail cannot grow
  * past the report budget, and the omission stays visible. */
 function failedProbeLines(failed: readonly ConfigAgentProbeResult[]): string[] {
-  const lines = failed.slice(0, MAX_PROBE_FAILURE_LINES).map((entry) => `  ${entry.model}: ${entry.status}${entry.reason ? ` -- ${entry.reason}` : ""}`);
+  const lines = failed.slice(0, MAX_PROBE_FAILURE_LINES).map((entry) => `  ${entry.model}: ${entry.status}${hasText(entry.reason) ? ` -- ${entry.reason}` : ""}`);
   const omitted = failed.length - MAX_PROBE_FAILURE_LINES;
   if (omitted > 0) lines.push(`  ... ${omitted} more failed probe(s) omitted; the tool result's liveProbe list carries every outcome`);
   return lines;
@@ -225,7 +233,7 @@ const MAX_VALUE_CHARS = 100;
 
 function compactValue(value: unknown): string {
   if (value === undefined) return "";
-  const text = JSON.stringify(value) ?? "";
+  const text = stringifyReportValue(value) ?? "";
   return text.length <= MAX_VALUE_CHARS ? text : `${text.slice(0, MAX_VALUE_CHARS - 3)}...`;
 }
 
@@ -234,14 +242,14 @@ function compactValue(value: unknown): string {
  * carries them in full even though the summary lines stay abbreviated.
  */
 function digestLines(proposalDigest: string | null, guards: ConfigAgentGuards | null): string[] {
-  if (!proposalDigest || !guards) return [];
+  if (!hasText(proposalDigest) || !guards) return [];
   return [
     "apply digests (pass these back unchanged):",
     `  proposalDigest: ${proposalDigest}`,
     `  sourceDigest: ${guards.sourceDigest ?? "absent"}`,
     `  effectiveDigest: ${guards.effectiveDigest}`,
     `  catalogDigest: ${guards.catalogDigest}`,
-    ...(guards.classifierRuntimeDigest ? [`  classifierRuntimeDigest: ${guards.classifierRuntimeDigest}`] : []),
+    ...(hasText(guards.classifierRuntimeDigest) ? [`  classifierRuntimeDigest: ${guards.classifierRuntimeDigest}`] : []),
   ];
 }
 
@@ -256,7 +264,7 @@ function renderCheck(result: ConfigAgentCheckResult): string {
     const before = result.routingBefore?.classifier;
     const after = result.routingAfter?.classifier;
     const projected = after?.projected;
-    lines.push(`classifier runtime now: ${before?.enabled ? "enabled" : "disabled"} (${before?.source ?? "unknown"}); configured=${before?.configuredEnabled ? "on" : "off"}; backend=${before?.backend ?? "auto"}; loaded generation=${before?.configGeneration ?? "unknown"}`);
+    lines.push(`classifier runtime now: ${before?.enabled === true ? "enabled" : "disabled"} (${before?.source ?? "unknown"}); configured=${before?.configuredEnabled === true ? "on" : "off"}; backend=${before?.backend ?? "auto"}; loaded generation=${before?.configGeneration ?? "unknown"}`);
     if (projected) lines.push(`classifier runtime projection after candidate: ${projected.enabled ? "enabled" : "disabled"} (${projected.source}); configured=${projected.configuredEnabled ? "on" : "off"}; backend=${projected.backend ?? "auto"}`);
     if (before?.loadedConfigMatches === false) lines.push("current loaded config differs from effective disk layers; reload required to activate disk changes");
     if (before?.runtimeStateIssue) lines.push(`runtime state invalid (${before.runtimeStateIssue}); classification stays paused despite session overrides until repair and reload`);
@@ -320,16 +328,16 @@ function renderPreview(result: ConfigAgentPreviewResult): string {
   for (const tier of result.tiers) {
     lines.push(`  requested ${tier.requestedTier ?? tier.tier} (${tier.strategy}) -> ${tier.selectedTier ?? tier.tier}: ${tier.selected ?? "nothing resolved"}`);
     lines.push(...dimoutPreviewLines(tier.dimout, true));
-    if (tier.fallbackReason) lines.push(`    fallback: ${tier.fallbackReason}`);
+    if (hasText(tier.fallbackReason)) lines.push(`    fallback: ${tier.fallbackReason}`);
     for (const excluded of tier.excluded) lines.push(`    excluded: ${excluded.model} (${excluded.exclusion})`);
     if (tier.unknownUnavailable.length > 0) lines.push(`    known but unavailable: ${tier.unknownUnavailable.join(", ")}`);
   }
   if (result.cases.length > 0) {
     lines.push("representative prompts:");
     for (const entry of result.cases) {
-      lines.push(`  "${entry.prompt.slice(0, 80)}" -> ${entry.decidedBy} / ${entry.confidence}: requested=${entry.tier ?? "none"}; selected=${entry.selected ? `${entry.selectedTier ?? "unknown"} => ${entry.selected}` : "none"}`);
+      lines.push(`  "${entry.prompt.slice(0, 80)}" -> ${entry.decidedBy} / ${entry.confidence}: requested=${entry.tier ?? "none"}; selected=${hasText(entry.selected) ? `${entry.selectedTier ?? "unknown"} => ${entry.selected}` : "none"}`);
       lines.push(...dimoutPreviewLines(entry.dimout));
-      if (entry.fallbackReason) lines.push(`    fallback: ${entry.fallbackReason}`);
+      if (hasText(entry.fallbackReason)) lines.push(`    fallback: ${entry.fallbackReason}`);
       for (const excluded of entry.excluded) lines.push(`    excluded: ${excluded.model} (${excluded.exclusion})`);
       if (entry.unavailable.length > 0) lines.push(`    known but unavailable: ${entry.unavailable.join(", ")}`);
     }
@@ -358,7 +366,7 @@ function renderApply(result: ConfigAgentApplyResult): string {
     ...(result.sourcePath ? [`source: ${result.source} (${result.sourcePath})`] : []),
     `applied: ${result.applied}; reloaded: ${result.reloaded}; verified: ${result.verified}`,
   ];
-  if (result.reason) lines.push(`reason: ${result.reason}`);
+  if (hasText(result.reason)) lines.push(`reason: ${result.reason}`);
   lines.push(...changeLines(result.nestedChanges));
   if (result.routing) {
     const classifier = result.routing.classifier;

@@ -85,6 +85,10 @@ function parseDiagnosticJsonFlag(
   return undefined;
 }
 
+function hasText(value: string | undefined): value is string {
+  return (value ?? "") !== "";
+}
+
 function inspectReliabilityV2(state: DiagnosticsState): ReliabilityV2InspectEvidence | undefined {
   if (state.config.reliability?.stateVersion !== 2) return undefined;
   const observationsEnabled = state.config.reliability.observations?.enabled === true;
@@ -95,7 +99,7 @@ function inspectReliabilityV2(state: DiagnosticsState): ReliabilityV2InspectEvid
     return inspectReliabilityV2Facts(
       snapshot,
       observationsEnabled,
-      state.config.reliability?.cooldownOnAllowanceExhausted ?? true,
+      state.config.reliability.cooldownOnAllowanceExhausted ?? true,
     );
   } catch (error) {
     const code = error instanceof ReliabilityV2StoreError ? error.code : "state_unavailable";
@@ -103,7 +107,7 @@ function inspectReliabilityV2(state: DiagnosticsState): ReliabilityV2InspectEvid
       version: 2,
       status: "unavailable",
       observationsEnabled,
-      cooldownOnAllowanceExhausted: state.config.reliability?.cooldownOnAllowanceExhausted ?? true,
+      cooldownOnAllowanceExhausted: state.config.reliability.cooldownOnAllowanceExhausted ?? true,
       reasonCode: code,
     };
   }
@@ -192,8 +196,8 @@ function inspectEconomicEvidence(state: DiagnosticsState, now = Date.now()): Eco
     diagnostics: diagnostics.map((item) => ({
       code: item.code,
       severity: item.severity,
-      ...(item.sourceId ? { source: item.sourceId } : {}),
-      ...(item.scopeRef ? { scope: item.scopeRef } : {}),
+      ...(hasText(item.sourceId) ? { source: item.sourceId } : {}),
+      ...(hasText(item.scopeRef) ? { scope: item.scopeRef } : {}),
     })),
   };
 }
@@ -201,13 +205,13 @@ function inspectEconomicEvidence(state: DiagnosticsState, now = Date.now()): Eco
 // -- Text rendering ---------------------------------------------------------------
 
 function renderDiagnostic(item: BifrostDiagnostic): string {
-  const fieldPath = safeInteractiveDiagnosticPath(item.path) ? `path=${item.path}` : "";
+  const fieldPath = hasText(safeInteractiveDiagnosticPath(item.path)) ? `path=${item.path}` : "";
   const location = [
     fieldPath,
-    item.tier ? `tier=${item.tier}` : "",
+    hasText(item.tier) ? `tier=${item.tier}` : "",
     item.entryIndex !== undefined ? `entry=${item.entryIndex}` : "",
     item.ruleIndex !== undefined ? `rule=${item.ruleIndex}` : "",
-    item.model ? `model=${item.model}` : "",
+    hasText(item.model) ? `model=${item.model}` : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -297,8 +301,8 @@ function economicsReportLines(report: InspectReport): string[] {
     }
     for (const diagnostic of report.economics.diagnostics) {
       const origin =
-        (diagnostic.source ? ` source=${diagnostic.source}` : "") +
-        (diagnostic.scope ? ` scope=${diagnostic.scope}` : "");
+        (hasText(diagnostic.source) ? ` source=${diagnostic.source}` : "") +
+        (hasText(diagnostic.scope) ? ` scope=${diagnostic.scope}` : "");
       lines.push(`  ${diagnostic.severity} ${diagnostic.code}${origin}`);
     }
   }
@@ -310,7 +314,7 @@ const RELIABILITY_V2_OBSERVATION_DISPLAY_LIMIT = 200;
 
 function reliabilityV2ScopeLines(reliability: NonNullable<InspectReport["reliabilityV2"]>): string[] {
   const lines: string[] = [];
-  if (reliability.reasonCode) lines.push(`  reason=${reliability.reasonCode}`);
+  if (hasText(reliability.reasonCode)) lines.push(`  reason=${reliability.reasonCode}`);
   for (const scope of reliability.scopes ?? []) {
     const openUntil =
       scope.openUntil === undefined ? "" : ` openUntil=${formatDiagnosticTimestamp(scope.openUntil)}`;
@@ -472,6 +476,15 @@ function projectedReliabilityState(
   return reliabilityState;
 }
 
+function inspectOptionalFields(state: DiagnosticsState) {
+  const { reliability } = state.config;
+  const { lastRegistryRefreshAt } = state;
+  return {
+    ...(reliability !== undefined ? { reliabilityConfig: reliability } : {}),
+    ...(lastRegistryRefreshAt !== undefined ? { lastRegistryRefreshAt } : {}),
+  };
+}
+
 function buildDiagnosticsReport(
   command: "validate" | "inspect",
   ctx: ExtensionContext,
@@ -503,8 +516,7 @@ function buildDiagnosticsReport(
           config: state.config,
           registry: ctx.modelRegistry,
           reliabilityState,
-          reliabilityConfig: state.config.reliability,
-          lastRegistryRefreshAt: state.lastRegistryRefreshAt,
+          ...inspectOptionalFields(state),
           forceRegistryRefresh: state.forceRegistryRefresh === true,
           effectiveClassifierBackend: state.effectiveClassifierBackend(state.config, ctx).backend,
           ...classifierFields,
@@ -512,7 +524,7 @@ function buildDiagnosticsReport(
         economics: inspectEconomicEvidence(state),
         ...(affinityEvidence ? { affinity: affinityEvidence } : {}),
         ...(v2Evidence ? { reliabilityV2: v2Evidence } : {}),
-        modelPoolSource: state.bootstrapModelsInMemory
+        modelPoolSource: state.bootstrapModelsInMemory === true
           ? "session_catalog_in_memory" as const
           : "configured" as const,
       };
@@ -551,7 +563,7 @@ export async function handleDiagnosticsCommand(
     lines.splice(
       -1,
       0,
-      `model pool source: ${state.bootstrapModelsInMemory
+      `model pool source: ${state.bootstrapModelsInMemory === true
         ? "Pi catalog (in memory; run /bifrost init to refresh and save)"
         : "configuration"}`,
     );

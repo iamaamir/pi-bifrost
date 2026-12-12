@@ -193,10 +193,10 @@ export function assertPlainJsonObject(bytes: Uint8Array): Record<string, unknown
   } catch {
     throw new ReconciliationStoreError("invalid_input");
   }
-  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new ReconciliationStoreError("invalid_input");
-  const object = value as Record<string, unknown>;
+  if (!isPlainRecord(value)) throw new ReconciliationStoreError("invalid_input");
+  const object = value;
   if (Object.hasOwn(object, "models")) {
-    const models = object.models;
+    const models = object["models"];
     if (!isPlainRecord(models) || Object.keys(models).length > 100) throw new ReconciliationStoreError("invalid_input");
     for (const [tier, pool] of Object.entries(models)) {
       if (!validText(tier, 128)) throw new ReconciliationStoreError("invalid_input");
@@ -211,19 +211,19 @@ export function assertPlainJsonObject(bytes: Uint8Array): Record<string, unknown
 
 export function assertOwnershipPayload(bytes: Uint8Array): void {
   const value = assertPlainJsonObject(bytes);
-  if (!hasExactKeys(value, ["version", "sources"]) || value.version !== 1
-    || !isPlainRecord(value.sources) || Object.keys(value.sources).length > MAX_RECORDS) {
+  if (!hasExactKeys(value, ["version", "sources"]) || value["version"] !== 1
+    || !isPlainRecord(value["sources"]) || Object.keys(value["sources"]).length > MAX_RECORDS) {
     throw new ReconciliationStoreError("invalid_input");
   }
   let membershipCount = 0;
   const generatedClaims = new Set<string>();
-  for (const [sourceId, source] of Object.entries(value.sources)) {
+  for (const [sourceId, source] of Object.entries(value["sources"])) {
     if (!validText(sourceId, 256)) throw new ReconciliationStoreError("invalid_input");
-    if (!isPlainRecord(source) || !isPlainRecord(source.generated) || !isPlainRecord(source.tombstones)) {
+    if (!isPlainRecord(source) || !isPlainRecord(source["generated"]) || !isPlainRecord(source["tombstones"])) {
       throw new ReconciliationStoreError("invalid_input");
     }
     if (!hasExactKeys(source, ["generated", "tombstones"])) throw new ReconciliationStoreError("invalid_input");
-    for (const membershipMap of [source.generated, source.tombstones]) {
+    for (const membershipMap of [source["generated"], source["tombstones"]]) {
       if (Object.keys(membershipMap).length > 100) throw new ReconciliationStoreError("invalid_input");
       for (const [tier, memberships] of Object.entries(membershipMap)) {
         if (!validText(tier, 128) || !Array.isArray(memberships) || memberships.length > 5_000
@@ -235,7 +235,7 @@ export function assertOwnershipPayload(bytes: Uint8Array): void {
         if (membershipCount > MAX_RECORDS * 100) throw new ReconciliationStoreError("invalid_input");
       }
     }
-    for (const [tier, rawMemberships] of Object.entries(source.generated as Record<string, unknown>)) {
+    for (const [tier, rawMemberships] of Object.entries(source["generated"])) {
       if (!Array.isArray(rawMemberships)) throw new ReconciliationStoreError("invalid_input");
       const memberships = rawMemberships;
       for (const modelKey of memberships) {
@@ -270,7 +270,7 @@ function checkPayloadBounds(configBytes: Uint8Array, ownershipBytes: Uint8Array)
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
+  const prototype: unknown = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }
 
@@ -296,6 +296,14 @@ function readDescriptor(fd: number, maximum: number, operations: ReconciliationS
   return Buffer.concat(chunks, total);
 }
 
+function noFollowFlag(flags: { readonly O_NOFOLLOW?: number }): number {
+  return flags.O_NOFOLLOW ?? 0;
+}
+
+function hasText(value: string | undefined): value is string {
+  return (value ?? "") !== "";
+}
+
 function readSnapshot(path: string, operations: ReconciliationStoreOperations): FileSnapshot | undefined {
   let before: fs.Stats;
   try {
@@ -311,7 +319,7 @@ function readSnapshot(path: string, operations: ReconciliationStoreOperations): 
   }
   let fd: number | undefined;
   try {
-    const noFollow = constants.O_NOFOLLOW ?? 0;
+    const noFollow = noFollowFlag(constants);
     fd = operations.openSync(path, constants.O_RDONLY | noFollow);
     const opened = operations.fstatSync(fd);
     if (!opened.isFile() || !sameIdentity(identity(before), identity(opened))
@@ -580,14 +588,14 @@ function readJournal(path: string, operations: ReconciliationStoreOperations): {
 }
 
 function validateJournalRecord(value: unknown): value is JournalRecord {
-  if (!isPlainRecord(value) || value.version !== 1 || typeof value.transactionId !== "string"
-    || !SAFE_TRANSACTION_ID.test(value.transactionId)
+  if (!isPlainRecord(value) || value["version"] !== 1 || typeof value["transactionId"] !== "string"
+    || !SAFE_TRANSACTION_ID.test(value["transactionId"])
     || !hasExactKeys(value, ["version", "transactionId", "phase", "config", "ownership"])
-    || !["preparing", "ready", "config_installed", "ownership_installed", "committed"].includes(String(value.phase))) return false;
-  if (!validateJournalTarget(value.config, value.transactionId, "config")
-    || !validateJournalTarget(value.ownership, value.transactionId, "ownership")) return false;
-  if (value.phase !== "preparing") {
-    for (const target of [value.config, value.ownership]) {
+    || !["preparing", "ready", "config_installed", "ownership_installed", "committed"].includes(String(value["phase"]))) return false;
+  if (!validateJournalTarget(value["config"], value["transactionId"], "config")
+    || !validateJournalTarget(value["ownership"], value["transactionId"], "ownership")) return false;
+  if (value["phase"] !== "preparing") {
+    for (const target of [value["config"], value["ownership"]]) {
       if (!target.stageIdentity || target.oldDigest !== null && !target.backupIdentity) return false;
     }
   }
@@ -595,28 +603,28 @@ function validateJournalRecord(value: unknown): value is JournalRecord {
 }
 
 function validateJournalTarget(value: unknown, transactionId: string, role: "config" | "ownership"): value is JournalTarget {
-  if (!isPlainRecord(value) || typeof value.path !== "string" || !fsPathAbsolute(value.path)
-    || !(value.oldDigest === null || typeof value.oldDigest === "string" && SHA256.test(value.oldDigest))
-    || typeof value.nextDigest !== "string" || !SHA256.test(value.nextDigest)
-    || typeof value.stageName !== "string" || typeof value.mode !== "number"
-    || !Number.isInteger(value.mode) || value.mode < 0 || value.mode > 0o777) return false;
+  if (!isPlainRecord(value) || typeof value["path"] !== "string" || !fsPathAbsolute(value["path"])
+    || !(value["oldDigest"] === null || typeof value["oldDigest"] === "string" && SHA256.test(value["oldDigest"]))
+    || typeof value["nextDigest"] !== "string" || !SHA256.test(value["nextDigest"])
+    || typeof value["stageName"] !== "string" || typeof value["mode"] !== "number"
+    || !Number.isInteger(value["mode"]) || value["mode"] < 0 || value["mode"] > 0o777) return false;
   const allowed = ["path", "oldDigest", "nextDigest", "stageName", "stageIdentity", "backupName", "backupDigest", "backupIdentity", "mode"];
   if (Object.keys(value).some((key) => !allowed.includes(key))) return false;
-  const expectedStage = `.${basename(value.path)}.${transactionId}.${role}.stage`;
-  const expectedBackup = `.${basename(value.path)}.${transactionId}.${role}.backup`;
-  if (value.stageName !== expectedStage) return false;
-  if (value.oldDigest === null) {
-    if (value.backupName !== undefined || value.backupDigest !== undefined || value.backupIdentity !== undefined) return false;
-  } else if (value.backupName !== expectedBackup || value.backupDigest !== value.oldDigest
-    || value.backupIdentity !== undefined && !validIdentity(value.backupIdentity)) return false;
-  if (value.stageIdentity !== undefined && !validIdentity(value.stageIdentity)) return false;
+  const expectedStage = `.${basename(value["path"])}.${transactionId}.${role}.stage`;
+  const expectedBackup = `.${basename(value["path"])}.${transactionId}.${role}.backup`;
+  if (value["stageName"] !== expectedStage) return false;
+  if (value["oldDigest"] === null) {
+    if (value["backupName"] !== undefined || value["backupDigest"] !== undefined || value["backupIdentity"] !== undefined) return false;
+  } else if (value["backupName"] !== expectedBackup || value["backupDigest"] !== value["oldDigest"]
+    || value["backupIdentity"] !== undefined && !validIdentity(value["backupIdentity"])) return false;
+  if (value["stageIdentity"] !== undefined && !validIdentity(value["stageIdentity"])) return false;
   return true;
 }
 
 function validIdentity(value: unknown): value is FileIdentity {
   return isPlainRecord(value) && hasExactKeys(value, ["dev", "ino"])
-    && typeof value.dev === "number" && Number.isSafeInteger(value.dev)
-    && typeof value.ino === "number" && Number.isSafeInteger(value.ino);
+    && typeof value["dev"] === "number" && Number.isSafeInteger(value["dev"])
+    && typeof value["ino"] === "number" && Number.isSafeInteger(value["ino"]);
 }
 
 function verifyNewPayloads(configBytes: Buffer, ownershipBytes: Buffer): void {
@@ -629,7 +637,7 @@ function targetStagePath(target: JournalTarget): string {
 }
 
 function targetBackupPath(target: JournalTarget): string | undefined {
-  return target.backupName ? join(dirname(target.path), target.backupName) : undefined;
+  return hasText(target.backupName) ? join(dirname(target.path), target.backupName) : undefined;
 }
 
 function fileMatches(
@@ -647,7 +655,7 @@ function backupsMatch(record: JournalRecord, operations: ReconciliationStoreOper
   for (const target of [record.config, record.ownership]) {
     if (target.oldDigest === null) continue;
     const path = targetBackupPath(target);
-    if (!path || !target.backupIdentity
+    if (!hasText(path) || !target.backupIdentity
       || !fileMatches(path, target.backupIdentity, target.backupDigest ?? null, operations)) return false;
   }
   return true;
@@ -659,7 +667,7 @@ function removeRecordedFile(
   expectedDigest: string | null,
   operations: ReconciliationStoreOperations,
 ): boolean {
-  if (!path || !expectedIdentity) return true;
+  if (!hasText(path) || !expectedIdentity) return true;
   let snapshot: FileSnapshot | undefined;
   try {
     snapshot = readSnapshot(path, operations);
@@ -912,12 +920,12 @@ export function applyReconciliationTransaction(
     const configBackupPath = targetBackupPath(record.config);
     const ownerBackupPath = targetBackupPath(record.ownership);
 
-    if (oldConfig && configBackupPath) {
+    if (oldConfig && hasText(configBackupPath)) {
       const backupIdentity = writeExclusive(configBackupPath, oldConfig.bytes, 0o600, operations);
       record = { ...record, config: updateTarget(record.config, { backupIdentity }) };
       journalIdentity = writeJournal(paths.journalPath, record, journalIdentity, held, operations);
     }
-    if (oldOwnership && ownerBackupPath) {
+    if (oldOwnership && hasText(ownerBackupPath)) {
       const backupIdentity = writeExclusive(ownerBackupPath, oldOwnership.bytes, 0o600, operations);
       record = { ...record, ownership: updateTarget(record.ownership, { backupIdentity }) };
       journalIdentity = writeJournal(paths.journalPath, record, journalIdentity, held, operations);
@@ -964,8 +972,8 @@ export function applyReconciliationTransaction(
     return Object.freeze({
       status: "committed",
       transactionId,
-      ...(configBackupPath ? { configBackupPath } : {}),
-      ...(ownerBackupPath ? { ownershipBackupPath: ownerBackupPath } : {}),
+      ...(hasText(configBackupPath) ? { configBackupPath } : {}),
+      ...(hasText(ownerBackupPath) ? { ownershipBackupPath: ownerBackupPath } : {}),
     });
   } catch (error) {
     if (error instanceof ReconciliationStoreError) throw error;
