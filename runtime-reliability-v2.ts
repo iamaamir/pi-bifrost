@@ -76,16 +76,16 @@ export interface AutoDispatchReceipt {
   readonly admittedAt: number;
   proofUntil: number;
   leases: ReliabilityV2LeaseReference[];
-  providerTrialClaim?: import("./provider-cooldowns.ts").ProviderTrialClaim;
+  providerTrialClaim?: import("./provider-cooldowns.ts").ProviderTrialClaim | undefined;
   outcome: V2ReceiptOutcome;
-  failureObservation?: FailureObservation;
-  allowanceEvidence?: FailureObservation;
-  assistantEntryId?: string;
-  successObservedAt?: number;
+  failureObservation?: FailureObservation | undefined;
+  allowanceEvidence?: FailureObservation | undefined;
+  assistantEntryId?: string | undefined;
+  successObservedAt?: number | undefined;
   renewalFailed: boolean;
   finalizing: boolean;
   finalized: boolean;
-  timer?: ReturnType<typeof setInterval>;
+  timer?: ReturnType<typeof setInterval> | undefined;
   operation: Promise<unknown>;
 }
 

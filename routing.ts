@@ -272,9 +272,9 @@ export interface EconomicRouteContext {
   readonly requestedTier: string;
   readonly now: number;
   /** Direct model/utility requests retain host semantics and bypass soft preference. */
-  readonly preferenceBypassed?: boolean;
-  readonly dimout?: DimoutPolicy;
-  readonly dimoutIntent?: DimoutIntent;
+  readonly preferenceBypassed?: boolean | undefined;
+  readonly dimout?: DimoutPolicy | undefined;
+  readonly dimoutIntent?: DimoutIntent | undefined;
 }
 
 function billingPool<M extends RoutingModelBase>(

@@ -283,7 +283,7 @@ function normalizeData(value: unknown, schema: DataSchema): unknown {
   }
   const source = ownRecord(value);
   if (!isRecordValue(schema)) return invalidSnapshot();
-  const allowed = schema;
+  const allowed: Record<string, unknown> = schema;
   for (const key of Object.keys(source)) if (!Object.hasOwn(allowed, key)) return invalidSnapshot();
   const result: Record<string, unknown> = nullRecord();
   for (const key of Object.keys(source)) {
