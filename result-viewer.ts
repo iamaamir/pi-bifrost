@@ -130,8 +130,8 @@ export async function showBifrostResult(
 ): Promise<boolean> {
   if (!ctx.hasUI || ctx.mode !== "tui") return false;
 
-  await ctx.ui.custom<void>(
-    (tui, theme, _keybindings, done) => new ResultViewer(title, lines, theme, done, () => tui.requestRender(), () => tui.terminal.rows),
+  await ctx.ui.custom<undefined>(
+    (tui, theme, _keybindings, done) => new ResultViewer(title, lines, theme, () => done(undefined), () => tui.requestRender(), () => tui.terminal.rows),
     {
       overlay: true,
       overlayOptions: {
