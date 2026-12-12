@@ -4,9 +4,8 @@ import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, type Class
 import type { ClassifierConfig } from "../../../config.ts";
 import type { EffectiveBackend } from "../../../classifier-detection.ts";
 import { classifierReadiness, type ClassifierEnablement } from "../../../runtime-state.ts";
-import { classifierStatusPanel, type ClassifierActivityFacts, type ClassifierBackendFacts, type ClassifierStatusFacts } from "../../../ui/classifier-status.ts";
+import { classifierStatusPanel, historySummary, type ClassifierActivityFacts, type ClassifierBackendFacts, type ClassifierStatusFacts } from "../../../ui/classifier-status.ts";
 import { debug } from "../../../debug.ts";
-import type { Evidence } from "../../diagnostics/contracts.ts";
 import { classifierConfigErrors } from "../../../config.ts";
 import { resolveTypeSafeApiKey } from "../../../typesafe-classifier.ts";
 import { buildClassifierTestReport } from "../../../ui/classifier-test-report.ts";
@@ -190,29 +189,9 @@ function classifierActivityFact(state: BifrostState, backend: ClassifierBackend)
   return { activity };
 }
 
-function eligibleHistoryLabel(reason: string | undefined): string {
-  return reason === "native_api_last_observed"
-    ? "Eligible (last observed native API; up to one settled exchange)"
-    : "On (up to one settled exchange on Auto user turns)";
-}
-
-function unknownHistoryLabel(current: Evidence | undefined): string {
-  const label = current?.facts?.configured === true ? "Configured on; unknown" : "Unknown";
-  return label + " (" + (current?.reason ?? "session_not_observed") + ")";
-}
-
-function historyScope(evidence: readonly Evidence[] | undefined): string {
-  const current = evidence?.find(item => item.source === "classifier_context");
-  const availability = current?.facts?.availability;
-  if (availability === "off") return "Off (prompt only)";
-  if (availability === "eligible") return eligibleHistoryLabel(current?.reason);
-  if (availability === "inactive") return "Configured on; inactive (" + current?.reason + ")";
-  return unknownHistoryLabel(current);
-}
-
 export function classifierHistoryNotice(state: BifrostState, ctx: ExtensionContext): string {
   const effective = state.effectiveClassifierBackend(state.config, ctx);
-  const scope = historyScope(state.getClassifierContextEvidence?.(ctx));
+  const scope = historySummary(state.getClassifierContextEvidence?.(ctx).find(item => item.source === "classifier_context"));
   return `Classifier history: ${scope}.${effective.backend === CLASSIFIER_BACKEND_IDS.typesafe ? ` Recipient: ${TYPE_SAFE_ENDPOINT}.` : ""}`;
 }
 
@@ -229,7 +208,6 @@ function classifierStatusFacts(state: BifrostState, ctx: ExtensionContext): Clas
     configured: classifier?.enabled !== false,
     readiness: classifierReadiness(runtime, errors),
     backend: classifierBackendFacts(effective, classifier),
-    history: historyScope(contextEvidence),
     contextEvidence,
     ...classifierErrorsFact(errors),
     ...classifierActivityFact(state, effective.backend),
