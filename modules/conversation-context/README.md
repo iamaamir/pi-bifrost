@@ -56,12 +56,12 @@ flowchart TD
     K --> L["Completed exchange can help classify your next prompt"]
 ```
 
-Conversation history is off by default. When enabled, only TypeSafe can
+Conversation history is off by default. When enabled, only the direct TypeSafe backend and Pi's native TypeSafe System One path can
 receive up to one previous completed exchange for Auto user prompts.
 Sensitive text can remain after filtering. Bifrost does not save or reuse
 classification results for these history-enabled decisions, even if no
-previous exchange is available. Other classifiers receive only the current
-prompt. If permission changes during classification, Bifrost stops the
+previous exchange is available. Other classifier APIs receive only the current prompt. Pi selects the native
+model and endpoint. If permission changes during classification, Bifrost stops the
 affected request.
 
 Explicit model or tier choices can bypass classification. Rules that select

@@ -233,8 +233,8 @@ function classifierContextSourceIssues(layer: ConfigSourceLayer, semantic: Recor
   if (!criterionObject(classifier) || classifier.context === undefined) return [];
   if (!validClassifierContext(classifier.context)) return ["classifier.context must contain only an optional boolean enabled field."];
   if ((classifier.context as { enabled?: boolean }).enabled !== true) return [];
-  return layer === "global" && classifier.backend === "typesafe" ? []
-    : ["classifier.context.enabled can only be true in global config with explicit classifier.backend typesafe."];
+  return layer === "global" && (classifier.backend === "typesafe" || classifier.backend === "pi-native") ? []
+    : ["classifier.context.enabled can only be true in global config with explicit classifier.backend typesafe or pi-native."];
 }
 
 function loadConfigLayers(

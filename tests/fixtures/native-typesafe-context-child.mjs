@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
-import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
+import { createProvider, fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { assertCredentialsAbsent, startFauxHarness } from "./faux-harness.mjs";
 import { classifierCacheKey } from "../../classifier-semantics.ts";
 import { normalize } from "../../cache.ts";
@@ -13,6 +13,8 @@ const violations = process.env.BIFROST_TEST_NETWORK_VIOLATIONS;
 const enabled = process.env.BIFROST_CONTEXT_ENABLED === "1";
 const branchScenario = process.env.BIFROST_CONTEXT_BRANCH === "1";
 const privacyScenario = process.env.BIFROST_CONTEXT_PRIVACY === "1";
+const nativeSystemOne = process.env.BIFROST_NATIVE_SYSTEM_ONE === "1";
+const nativeEndpoint = "https://fixture.invalid/native/v1/systemone";
 const timingScenario = process.env.BIFROST_CONTEXT_TIMING === "1";
 const debugTiming = process.env.BIFROST_DEBUG_TIMING === "1";
 const debugEnabled = process.env.BIFROST_DEBUG_ENABLED === "1";
@@ -36,7 +38,8 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     default: "quick",
     models: { quick: ["faux/fast"], general: ["faux/capable"] },
     classifier: {
-      enabled: true, backend: "typesafe", fallback: "regex",
+      enabled: true, backend: nativeSystemOne ? "pi-native" : "typesafe", fallback: "regex",
+      ...(nativeSystemOne ? { piNative: { model: "fixture-system/fixture-jev" } } : {}),
       ...(debugTiming ? { typesafe: { debug: debugEnabled } } : {}),
       minConfidence: 0.8, criteria: { quick: "Small task", general: "Ordinary task" },
       ...(enabled ? { context: { enabled: true } } : {}),
@@ -48,13 +51,13 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
   };
   writeFileSync(join(agentDir, "bifrost.json"), JSON.stringify(config));
   const seed = JSON.stringify({ normalized: normalize("continue native request"), category: timingScenario ? "general" : "quick", lastUsed: Date.now(), hits: 0,
-    semanticKey: classifierCacheKey(config, ["quick", "general"], { effectiveBackend: "typesafe", typesafeCredentialAvailable: true }) }) + "\n";
+    semanticKey: classifierCacheKey(config, ["quick", "general"], { effectiveBackend: nativeSystemOne ? "pi-native" : "typesafe", typesafeCredentialAvailable: true, ...(nativeSystemOne ? { piNativeModel: "fixture-system/fixture-jev" } : {}) }) }) + "\n";
   writeFileSync(cachePath, seed);
   const originalFetch = globalThis.fetch;
   const requests = [];
   const generation = [];
   globalThis.fetch = async (input, init) => {
-    if (String(input) !== "https://api.typesafe.ai/v1/systemone") return originalFetch(input, init);
+    if (String(input) !== (nativeSystemOne ? nativeEndpoint : "https://api.typesafe.ai/v1/systemone")) return originalFetch(input, init);
     requests.push({ method: init?.method, redirect: init?.redirect, body: init?.body });
     return Response.json({ model: "jev-1.13.0", answers: { tier: {
       type: "choice", choice: "general", confidence: 0.85,
@@ -68,6 +71,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       providers: [{ provider: "faux", models: [{ id: "fast", reasoning: false }, { id: "capable", reasoning: false }], response: "unused" }],
       extensionFactories: privacyScenario ? [omitFromGeneration] : [],
       startModel: "faux/fast",
+      configureRuntime: nativeSystemOne ? configureNativeSystemOne : undefined,
     });
     process.env.TYPESAFE_API_KEY = "fixture-only";
     const auto = harness.getModel("bifrost/auto");
@@ -101,6 +105,11 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
         const body = JSON.parse(requests[index].body);
         assert.deepEqual(body.state, { prompt, previous_exchange: { user: prompts[0], assistant: "first assistant canary" } }, "settled host exchange must reach TypeSafe only on the next turn");
         assert.equal(requests[index].redirect, "error");
+        continue;
+      }
+      if (nativeSystemOne) {
+        assert.deepEqual(requestState(requests[index]), { prompt }, "native prompt-only shape");
+        if (enabled) assert.equal(requests[index].redirect, "error", "missing history still uses native guard");
         continue;
       }
       assert.deepEqual(requests[index], {
@@ -201,7 +210,7 @@ async function measureNativeTurns(harness, requests, generation) {
   assert.equal(generation.length, timingSamples + 1);
   assert.ok(generation.every(({ model }) => model === "capable"));
   assert.equal(requests.length, enabled ? timingSamples + 1 : 0, "native timing must measure real classifier cache bypass");
-  if (enabled) assert.equal(requests.filter(request => typeof requestState(request) === "object").length, timingSamples, "each timed context-enabled turn must send the previous exchange");
+  if (enabled) assert.equal(requests.filter(request => typeof requestState(request) === "object" && Object.hasOwn(requestState(request), "previous_exchange")).length, timingSamples, "each timed context-enabled turn must send the previous exchange");
   console.log("D03_NATIVE_TIMING " + JSON.stringify({ enabled, debugEnabled, samplesMs, classifierCalls: requests.length, generationCalls: generation.length }));
 }
 
@@ -217,7 +226,23 @@ async function recordDebugTiming(path) {
   const raw = readFileSync(path, "utf8");
   const rows = raw.trim().split("\n").map(line => JSON.parse(line));
   assert.ok(rows.some(row => row.module === "classifier-context" && row.event === "history_captured"));
-  assert.ok(rows.some(row => row.module === "typesafe" && row.event === "request" && row.history === "included"));
+  assert.ok(rows.some(row => row.module === (nativeSystemOne ? "pi-native" : "typesafe") && row.event === "request" && row.history === "included"));
   assert.ok(rows.some(row => row.module === "pipeline" && row.event === "cache" && row.bypassed === true));
   console.log("D03_DEBUG_TIMING " + JSON.stringify({ debugEnabled, drainMs, bytes: Buffer.byteLength(raw), events: rows.length }));
+}
+
+async function configureNativeSystemOne(runtime) {
+  const { classify } = await import("@earendil-works/pi-ai/api/typesafe-system-one");
+  const provider = createProvider({
+    id: "fixture-system",
+    auth: { apiKey: { name: "fixture", resolve: async () => ({ auth: { apiKey: "fixture-only" }, baseUrl: "https://fixture.invalid/native/v1" }) } },
+    models: [{
+      type: "classifier", provider: "fixture-system", id: "fixture-jev", name: "Fixture Jev",
+      api: "typesafe-system-one", baseUrl: "https://fixture.invalid/unused/v1", input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64_000,
+    }],
+    classifiers: { "typesafe-system-one": { classify } },
+  });
+  runtime.registerNativeProvider(provider);
+  await runtime.setRuntimeApiKey("fixture-system", "fixture-only");
 }

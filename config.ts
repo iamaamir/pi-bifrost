@@ -107,7 +107,7 @@ export interface PiNativeConfig {
 export interface ClassifierConfig {
   enabled?: boolean;
   backend?: ClassifierBackend;
-  /** Global opt-in for bounded history sent to the fixed TypeSafe recipient. */
+  /** Global opt-in for bounded history on supported direct classifiers. */
   context?: { enabled?: boolean };
   /** Optional total external classification budget. Absent preserves backend-specific timeouts. */
   totalTimeoutMs?: number;
