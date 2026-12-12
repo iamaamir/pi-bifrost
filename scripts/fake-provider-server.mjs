@@ -253,10 +253,12 @@ function codexAllowanceFixture(request, response) {
   });
 }
 
-function parseSystemOneRequest(body) {
+function parseSystemOneRequest(body, path) {
   let payload;
   try {
     payload = JSON.parse(body);
+    if (path === "/v1/run") payload = { model: payload.model, state: payload.input?.state };
+    if (path === "/v1/decisions") payload = { model: payload.model, state: JSON.parse(payload.input) };
   } catch {
     return undefined;
   }
@@ -273,7 +275,7 @@ function systemOneFixture(request, response) {
   let body = "";
   request.on("data", chunk => { body += chunk; });
   request.on("end", () => {
-    const payload = parseSystemOneRequest(body);
+    const payload = parseSystemOneRequest(body, request.url);
     if (!payload) return json(response, 400, { error: "Invalid System One request" });
     const model = payload.model;
     const attempt = (attempts.get(model) ?? 0) + 1;
@@ -284,10 +286,21 @@ function systemOneFixture(request, response) {
     response.on("finish", () => { stat.completed = true; });
     response.on("close", () => { if (!response.writableFinished) stat.clientClosed = true; });
     if (payload.state.prompt === "d04 hold") return;
-    return json(response, 200, { answers: { tier: {
-      type: "choice", choice: "general", confidence: 1, probabilities: { general: 1 },
-    } } });
+    return nativeFixtureResponse(request, response, payload.state.prompt);
   });
+}
+
+function nativeFixtureResponse(request, response, prompt) {
+  const answer = { type: "choice", choice: "general", confidence: 1, probabilities: { general: 1 } };
+  if (request.url === "/v1/decisions") {
+    if (prompt === "d05 gateway failure") {
+      response.writeHead(504, { "content-type": "text/html" }).end("fixture gateway timeout");
+      return;
+    }
+    return json(response, 200, { answers: [{ ...answer, name: "tier", probabilities: [{ value: "general", probability: 1 }] }] });
+  }
+  const result = { answers: { tier: answer } };
+  return json(response, 200, request.url === "/v1/run" ? { success: true, result } : result);
 }
 
 function handleFixtureRequest(request, response) {
@@ -440,7 +453,7 @@ function handleFixtureRequest(request, response) {
 }
 
 const server = http.createServer((request, response) => {
-  if (request.method === "POST" && request.url === "/v1/systemone") return systemOneFixture(request, response);
+  if (request.method === "POST" && ["/v1/systemone", "/v1/run", "/v1/decisions"].includes(request.url)) return systemOneFixture(request, response);
   if (request.method === "POST" && request.url?.startsWith("/_allowance?")) {
     const value = new URL(request.url, "http://127.0.0.1").searchParams.get("usedPercent");
     const used = Number(value);

@@ -12,6 +12,13 @@ function contextProviders(pi) {
   pi.registerProvider("typesafe", {
     apiKey: "fixture-only", baseUrl, models: [model],
   });
+  process.env.CLOUDFLARE_ACCOUNT_ID = "fixture-account";
+  pi.registerProvider("cloudflare-workers-ai", {
+    apiKey: "fixture-only", baseUrl, models: [{ ...model, api: "cloudflare-workers-ai-system-one" }],
+  });
+  pi.registerProvider("openai", {
+    apiKey: "fixture-only", baseUrl, models: [{ ...model, api: "openai-decisions" }],
+  });
   pi.registerProvider(createProvider({
     id: "fixture-opaque",
     auth: { apiKey: { name: "fixture", resolve: async () => ({ auth: {} }) } },
