@@ -1859,6 +1859,34 @@ describe("preview is offline, deterministic, and non-mutating", () => {
     }
   });
 
+  it("previews a candidate offline when the effective classifier context is enabled", async () => {
+    const harness = freshHarness();
+    try {
+      harness.writeFile("agent/bifrost.json", { schemaVersion: 2, classifier: { backend: "typesafe", context: { enabled: true } } });
+      harness.writeFile(".pi/bifrost.json", { schemaVersion: 2, default: "general", models: { general: ["alpha/strong"] } });
+      const before = harness.readFile(".pi/bifrost.json");
+      const disabled = detailsOf<ConfigAgentPreviewResult>(await harness.run({
+        operation: "preview", source: "user",
+        candidate: { schemaVersion: 2, classifier: { backend: "typesafe", context: { enabled: false } } },
+        prompts: ["make the change"],
+      }));
+      assert.equal(disabled.status, "ok", disabled.notes.join("; "));
+      assert.equal(disabled.network, "disabled");
+      assert.equal(disabled.promptExecution, "none");
+      assert.equal(harness.classifyCalls(), 0);
+      assert.equal(harness.readFile(".pi/bifrost.json"), before);
+
+      const unrelated = detailsOf<ConfigAgentPreviewResult>(await harness.run({
+        operation: "preview", patch: { default: "general" }, prompts: ["make the change"],
+      }));
+      assert.equal(unrelated.status, "ok", unrelated.notes.join("; "));
+      assert.equal(unrelated.network, "disabled");
+      assert.equal(harness.classifyCalls(), 0);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
   it("marks a rule that binds a physical model deterministic even with the classifier enabled", async () => {
     const harness = freshHarness();
     try {
