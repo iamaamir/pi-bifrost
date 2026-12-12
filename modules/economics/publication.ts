@@ -75,9 +75,10 @@ function priorSignalFailure(
 
 function stableValue(value: unknown): string | undefined {
   if (Array.isArray(value)) return `[${value.map(stableValue).join(",")}]`;
-  if (value && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${stableValue(record[key])}`).join(",")}}`;
+  if (value !== null && typeof value === "object") {
+    const entries: [string, unknown][] = Object.entries(value);
+    entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableValue(item)}`).join(",")}}`;
   }
   return JSON.stringify(value);
 }
@@ -222,7 +223,7 @@ function sparseSignal(prior: EconomicSignal | undefined, observation: EconomicSi
       ...observation.windows.map((window) => ({ ...window,
         stamp: { observedAt: observation.observedAt, expiresAt: Math.min(observation.expiresAt, window.resetsAt ?? observation.expiresAt), revision: observation.revision } })),
     ],
-  } as AcceptedEconomicSignal);
+  });
 }
 
 function retainedWindows(prior: EconomicSignal | undefined, observation: EconomicSignal, withdraw: readonly string[]) {
@@ -253,7 +254,7 @@ export function publishSparseEconomicEvidence(
     if (window.resetsAt !== undefined && window.resetsAt <= observation.observedAt) return false;
     const previous = prior?.windows.find((item) => item.id === window.id);
     const watermark = snapshot.watermarks.find((item) => item.sourceId === observation.sourceId
-      && item.scopeRef === observation.scopeRef && item.windowId === window.id) as AcceptedEconomicWindowWatermark | undefined;
+      && item.scopeRef === observation.scopeRef && item.windowId === window.id);
     if (conflictStillLatched(watermark, window, observation.observedAt)) return false;
     if (previous?.resetsAt !== undefined && observation.observedAt < previous.resetsAt
       && window.resetsAt !== undefined && window.resetsAt !== previous.resetsAt) {

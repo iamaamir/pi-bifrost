@@ -40,9 +40,9 @@ function decodedWindowSummary(windows: readonly ReportedAllowanceWindow[] | "den
 
 /** Pi owns auth and lifecycle; this module owns one bounded read per provider. */
 export function createActiveAllowanceAcquisition(providers: readonly UsageProvider[]) {
-  const refresh = createAllowanceRefresh(() => performance.now(), providers.map((item) => item.provider));
+  const refresh = createAllowanceRefresh<readonly ReportedAllowanceWindow[]>(() => performance.now(), providers.map((item) => item.provider));
 
-  async function read(ctx: ExtensionContext, binding: ActiveAllowanceBinding, signal: AbortSignal): Promise<UsageReadResult> {
+  async function read(ctx: ExtensionContext, binding: ActiveAllowanceBinding, signal: AbortSignal): Promise<UsageReadResult<readonly ReportedAllowanceWindow[]>> {
     const requestSignal = ctx.signal ? AbortSignal.any([signal, ctx.signal]) : signal;
     debug("allowance", "credential_binding_started", { provider: binding.provider.provider, modelIds: binding.modelIds });
     const auth = await resolveUsageBinding(ctx, binding.provider, binding.modelIds, requestSignal);
@@ -77,7 +77,7 @@ export function createActiveAllowanceAcquisition(providers: readonly UsageProvid
         }
         if (result.kind === "ok") {
           commit({ kind: "ok", provider: binding.provider.provider,
-            windows: result.payload as readonly ReportedAllowanceWindow[], observedAt: result.receivedAt });
+            windows: result.payload, observedAt: result.receivedAt });
           return;
         }
         commit({ kind: result.kind, provider: binding.provider.provider,
@@ -89,7 +89,11 @@ export function createActiveAllowanceAcquisition(providers: readonly UsageProvid
       return;
     }
     debug("allowance", "demand_started", { provider: binding.provider.provider, activeReads: refresh.active });
-    void pending.then((succeeded) => debug("allowance", "demand_settled", { provider: binding.provider.provider, succeeded }));
+    // The refresh owner classifies request failures and releases its slot on settlement.
+    void pending.then(
+      (succeeded) => debug("allowance", "demand_settled", { provider: binding.provider.provider, succeeded }),
+      () => debug("allowance", "demand_settled", { provider: binding.provider.provider, succeeded: false }),
+    );
   }
 
   return { demand, retire: refresh.retire, get active() { return refresh.active; } };

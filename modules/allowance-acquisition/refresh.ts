@@ -8,8 +8,8 @@ const MAX_BACKOFF_MS = 120_000;
 
 type ProviderState = { nextAt: number; failures: number; slot?: Slot | undefined };
 type Slot = { controller: AbortController; startedAt: number; retired: boolean; completed: boolean; timer: ReturnType<typeof setTimeout> };
-type Read = (signal: AbortSignal) => Promise<UsageReadResult>;
-type Commit = (result: UsageReadResult) => void;
+type Read<T> = (signal: AbortSignal) => Promise<UsageReadResult<T>>;
+type Commit<T> = (result: UsageReadResult<T>) => void;
 
 function delayAfter(state: ProviderState, result: UsageReadResult): number {
   if (result.kind === "ok") {
@@ -32,14 +32,14 @@ function retireState(state: ProviderState): void {
 }
 
 /** One demand-driven owner for bounded provider I/O; no polling or internal retry. */
-export function createAllowanceRefresh(now: () => number = () => performance.now(), providers: readonly string[]) {
+export function createAllowanceRefresh<T = unknown>(now: () => number = () => performance.now(), providers: readonly string[]) {
   const states = new Map<string, ProviderState>(providers.map((provider) => [provider, { nextAt: -Infinity, failures: 0 }]));
   if (states.size !== providers.length || states.size > MAX_PROVIDERS || providers.some((provider) => !provider)) {
     throw new Error("Invalid allowance provider inventory");
   }
   let active = 0;
 
-  function commit(state: ProviderState, slot: Slot, result: UsageReadResult, publish: Commit): boolean {
+  function commit(state: ProviderState, slot: Slot, result: UsageReadResult<T>, publish: Commit<T>): boolean {
     if (slot.retired || slot.completed) return false;
     slot.completed = true;
     state.nextAt = now() + delayAfter(state, result);
@@ -47,12 +47,12 @@ export function createAllowanceRefresh(now: () => number = () => performance.now
     return result.kind === "ok";
   }
 
-  function expire(state: ProviderState, slot: Slot, publish: Commit): void {
+  function expire(state: ProviderState, slot: Slot, publish: Commit<T>): void {
     slot.controller.abort();
     commit(state, slot, { kind: "unavailable" }, publish);
   }
 
-  async function settle(state: ProviderState, slot: Slot, read: Read, publish: Commit): Promise<boolean> {
+  async function settle(state: ProviderState, slot: Slot, read: Read<T>, publish: Commit<T>): Promise<boolean> {
     try {
       const result = await read(slot.controller.signal);
       const elapsed = now() - slot.startedAt;
@@ -70,7 +70,7 @@ export function createAllowanceRefresh(now: () => number = () => performance.now
     }
   }
 
-  function demand(provider: string, needed: boolean, read: Read, publish: Commit): Promise<boolean> | undefined {
+  function demand(provider: string, needed: boolean, read: Read<T>, publish: Commit<T>): Promise<boolean> | undefined {
     const state = states.get(provider);
     if (!state || !needed || state.slot || active >= MAX_ACTIVE || now() < state.nextAt) return;
     const slot: Slot = { controller: new AbortController(), startedAt: now(), retired: false, completed: false,

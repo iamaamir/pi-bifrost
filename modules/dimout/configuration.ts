@@ -7,12 +7,12 @@ export const MAX_DIMOUT_ALTERNATIVES = 64;
 
 interface DimoutRule {
   readonly scopeRef: string;
-  readonly windowId?: string;
+  readonly windowId?: string | undefined;
   readonly alternatives: readonly string[];
-  readonly allowSameScope?: boolean;
+  readonly allowSameScope?: boolean | undefined;
   readonly remainingRatioAtOrBelow?: number;
   readonly minimumAuthority?: EconomicSource["authority"];
-  readonly maxAgeMs?: number;
+  readonly maxAgeMs?: number | undefined;
 }
 
 export interface DimoutConfig {
@@ -33,12 +33,12 @@ type Inspection = { readonly valid: false; readonly field?: string }
   | { readonly valid: true; readonly policy: DimoutPolicy; readonly hasRules: boolean };
 
 function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function normalizeAlternatives(raw: unknown): readonly string[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_DIMOUT_ALTERNATIVES) return;
-  const keys = [...raw];
+  const keys: unknown[] = [...raw];
   return keys.every(canonicalModelId) && new Set(keys).size === keys.length ? Object.freeze(keys) : undefined;
 }
 
@@ -54,8 +54,8 @@ function validAuthority(value: unknown): value is EconomicSource["authority"] {
   return value === "estimated" || value === "declared" || value === "authoritative";
 }
 
-function ruleRecord(raw: unknown): raw is Record<string, unknown> & { allowSameScope?: boolean } {
-  return record(raw) && (raw.allowSameScope === undefined || typeof raw.allowSameScope === "boolean") && Object.keys(raw).every((key) => [
+function ruleRecord(raw: unknown): raw is Record<string, unknown> & { allowSameScope?: boolean | undefined } {
+  return record(raw) && (raw["allowSameScope"] === undefined || typeof raw["allowSameScope"] === "boolean") && Object.keys(raw).every((key) => [
     "scopeRef", "windowId", "alternatives", "allowSameScope", "remainingRatioAtOrBelow", "minimumAuthority", "maxAgeMs",
   ].includes(key));
 }
@@ -67,7 +67,7 @@ function validWindowId(value: unknown): value is string | undefined {
 function normalizeRule(raw: unknown, scopes: EconomicEvidencePolicy["scopes"]): NormalizedRule | undefined {
   if (!ruleRecord(raw)) return;
   const { scopeRef, windowId, alternatives, allowSameScope, remainingRatioAtOrBelow = 0.25, minimumAuthority = "declared", maxAgeMs } = raw;
-  if (!boundedId(scopeRef, MAX_SCOPE_ALIASES) || !Object.hasOwn(scopes ?? {}, scopeRef) || !validWindowId(windowId)) return;
+  if (!boundedId(scopeRef, MAX_SCOPE_ALIASES) || !Object.hasOwn(scopes, scopeRef) || !validWindowId(windowId)) return;
   const keys = normalizeAlternatives(alternatives);
   if (!keys || !validThreshold(remainingRatioAtOrBelow) || !validAuthority(minimumAuthority) || !validMaxAge(maxAgeMs)) return;
   return Object.freeze({ scopeRef, windowId, alternatives: keys, allowSameScope, remainingRatioAtOrBelow, minimumAuthority, maxAgeMs });
@@ -83,19 +83,25 @@ export function inspectDimoutConfig(raw: unknown, policy: Pick<ReservePolicy, "m
   if (!record(raw) || !Object.keys(raw).every((key) => ["enabled", "mode", "tiers"].includes(key))) return { valid: false };
   const activation = normalizeActivation(raw, policy.mode);
   if (!activation) return { valid: false, field: "enabled/mode" };
-  const rules = raw.tiers;
+  const rules = raw["tiers"];
   if (!activation.enabled && rules === undefined) {
-    return { valid: true, hasRules: false, policy: Object.freeze({ ...activation, tiers: Object.freeze(Object.create(null)) }) };
+    return { valid: true, hasRules: false, policy: Object.freeze({ ...activation, tiers: Object.freeze(emptyRuleMap()) }) };
   }
   const normalized = normalizeRules(rules, policy.scopes, tiers);
   return typeof normalized === "string" ? { valid: false, field: normalized }
     : { valid: true, hasRules: Object.keys(normalized).length > 0, policy: Object.freeze({ ...activation, tiers: normalized }) };
 }
 
+function emptyRuleMap(): Record<string, NormalizedRule> {
+  const rules: Record<string, NormalizedRule> = {};
+  Object.setPrototypeOf(rules, null);
+  return rules;
+}
+
 function normalizeRules(raw: unknown, scopes: EconomicEvidencePolicy["scopes"], tiers?: Readonly<Record<string, unknown>>) {
   if (!record(raw)) return "tiers";
   const rules = raw;
-  const normalized: Record<string, NormalizedRule> = Object.create(null);
+  const normalized = emptyRuleMap();
   const names = Object.keys(rules);
   if (!names.length || names.length > MAX_DIMOUT_RULES) return "tiers";
   for (const name of names) {

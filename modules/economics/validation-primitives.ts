@@ -1,5 +1,4 @@
 import type { EconomicDiagnostic } from "./contracts.ts";
-import type { EconomicScope } from "./scope.ts";
 
 export const MAX_SCOPE_ALIASES = 64;
 export const MAX_ID = 128;
@@ -44,12 +43,12 @@ export function safeEpoch(value: unknown): value is number {
   return Number.isSafeInteger(value) && typeof value === "number" && value >= 0 && value <= 8.64e15;
 }
 
-export function validScope(scope: EconomicScope): boolean {
-  if (!scope || typeof scope !== "object") return false;
-  if (scope.kind === "model") return canonicalModelId(scope.model);
-  if (scope.kind === "provider") return boundedId(scope.provider, MAX_ID);
+export function validScope(scope: unknown): boolean {
+  if (scope === null || typeof scope !== "object" || !("kind" in scope)) return false;
+  if (scope.kind === "model") return "model" in scope && canonicalModelId(scope.model);
+  if (scope.kind === "provider") return "provider" in scope && boundedId(scope.provider, MAX_ID);
   return scope.kind === "account"
-    && boundedId(scope.provider, MAX_ID)
-    && boundedId(scope.accountRef, MAX_ID)
-    && boundedId(scope.epoch, MAX_ID);
+    && "provider" in scope && boundedId(scope.provider, MAX_ID)
+    && "accountRef" in scope && boundedId(scope.accountRef, MAX_ID)
+    && "epoch" in scope && boundedId(scope.epoch, MAX_ID);
 }

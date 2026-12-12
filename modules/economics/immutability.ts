@@ -30,18 +30,20 @@ export function acceptRuntimeEconomicSignal(signal: AcceptedEconomicSignal): Acc
   return signal;
 }
 export function effectiveWindowStamp(signal: EconomicSignal, window: AllowanceWindow): Pick<EconomicSignal, "observedAt" | "expiresAt" | "revision"> {
-  return isRuntimeEconomicSignal(signal) ? (window as AcceptedEconomicSignal["windows"][number]).stamp : signal;
+  if (!isRuntimeEconomicSignal(signal)) return signal;
+  const accepted = signal.windows.find((item) => item === window);
+  if (accepted === undefined) throw new Error("Window does not belong to accepted signal");
+  return accepted.stamp;
 }
 
 /** Copy a signal and its mutable nested window records. */
 export function cloneEconomicSignal(signal: EconomicSignal): EconomicSignal {
-  const copy = {
-    ...signal,
-    windows: signal.windows.map((window) => ({ ...window, period: { ...window.period },
-      ...(isRuntimeEconomicSignal(signal) ? { stamp: { ...effectiveWindowStamp(signal, window) } } : {}),
-    })),
-  };
-  return isRuntimeEconomicSignal(signal) ? acceptRuntimeEconomicSignal({ ...copy, runtime: true } as AcceptedEconomicSignal) : copy;
+  if (isRuntimeEconomicSignal(signal)) {
+    return acceptRuntimeEconomicSignal({ ...signal,
+      windows: signal.windows.map((window) => ({ ...window, period: { ...window.period }, stamp: { ...window.stamp } })),
+    });
+  }
+  return { ...signal, windows: signal.windows.map((window) => ({ ...window, period: { ...window.period } })) };
 }
 
 /**
@@ -49,9 +51,10 @@ export function cloneEconomicSignal(signal: EconomicSignal): EconomicSignal {
  * Publication, normalization and reconciliation use this shared copy discipline.
  */
 export function deepFreeze<T>(value: T): T {
-  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
     Object.freeze(value);
-    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+    const children: unknown[] = Object.values(value);
+    for (const child of children) deepFreeze(child);
   }
   return value;
 }
