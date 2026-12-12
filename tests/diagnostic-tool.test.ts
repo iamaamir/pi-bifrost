@@ -310,10 +310,11 @@ async function assertContextAvailability(config: BifrostConfig, credential: () =
 }
 
 test("context evidence rejects invalid classifier configuration", async () => {
-  for (const backend of ["typesafe", "pi-native"] as const) {
-    await assertContextAvailability({ classifier: { backend, context: { enabled: true }, minConfidence: 2 } },
-      () => true, "classifier_config_invalid", "invalid classifier configuration must make context inactive");
-  }
+  const check = (backend: "typesafe" | "pi-native") => assertContextAvailability(
+    { classifier: { backend, context: { enabled: true }, minConfidence: 2 } },
+    () => true, "classifier_config_invalid", "invalid classifier configuration must make context inactive");
+  await check("typesafe");
+  await check("pi-native");
 });
 
 test("context evidence rejects missing direct credentials and recovers", async () => {
