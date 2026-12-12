@@ -728,7 +728,7 @@ export function validateConfig(
   const modelKeys = Object.keys(config.models ?? {});
   const rawClassifier = config.classifier;
   let classifier: (Omit<ClassifierConfig, "backend"> & { backend?: string }) | undefined = rawClassifier;
-  if (options.effectiveClassifierBackend && rawClassifier?.backend === undefined) {
+  if (hasText(options.effectiveClassifierBackend) && rawClassifier?.backend === undefined) {
     const resolved = { ...rawClassifier, backend: options.effectiveClassifierBackend };
     if (options.effectiveClassifierBackend !== CLASSIFIER_BACKEND_IDS.prompt) {
       for (const field of PROMPT_ONLY_FIELDS) delete resolved[field];
@@ -742,7 +742,7 @@ export function validateConfig(
   if (classifierEnabled) {
     const totalTimeoutIssue = classifierTotalTimeoutIssue(config);
     if (totalTimeoutIssue) issues.push(totalTimeoutIssue);
-    if (classifier?.backend && !isClassifierBackend(classifier.backend)) {
+    if (hasText(classifier?.backend) && !isClassifierBackend(classifier.backend)) {
       issues.push({ severity: "error", message: `Unknown classifier backend "${classifier.backend}".` });
     }
     if (classifier?.backend === CLASSIFIER_BACKEND_IDS.typesafe) {
