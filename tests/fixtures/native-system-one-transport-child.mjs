@@ -16,13 +16,15 @@ const origin = process.env.BIFROST_NATIVE_RECEIVER_ORIGIN;
 const wirePath = process.env.BIFROST_NATIVE_WIRE;
 const scenario = process.env.BIFROST_NATIVE_TRANSPORT_CASE;
 const api = process.env.BIFROST_NATIVE_TRANSPORT_API ?? "typesafe-system-one";
-const providerId = { "typesafe-system-one": "typesafe", "cloudflare-workers-ai-system-one": "cloudflare", "openai-decisions": "openai", "pi-decision": "fixture-decision" }[api];
+const providerId = { "typesafe-system-one": "typesafe", "cloudflare-workers-ai-system-one": "cloudflare-workers-ai", "openai-decisions": "openai", "pi-decision": "radius" }[api];
 const endpoint = { "typesafe-system-one": "systemone", "cloudflare-workers-ai-system-one": "run", "openai-decisions": "decisions", "pi-decision": "decision" }[api];
 assert.ok(endpoint);
 const modelId = "fixture-jev";
 const key = "classifier/pi-native/" + providerId + "/" + modelId;
 assert.ok(scratch && origin && wirePath && scenario);
 assertCredentialsAbsent("system-one-transport");
+// The real Workers AI provider requires an account ID in addition to its key.
+if (api === "cloudflare-workers-ai-system-one") process.env.CLOUDFLARE_ACCOUNT_ID = "fixture-account";
 process.env.PI_OFFLINE = "1";
 
 const promptOnly = ["off", "paired-off", "off-504"].includes(scenario);

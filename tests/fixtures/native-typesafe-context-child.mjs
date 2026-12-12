@@ -17,7 +17,7 @@ const privacyScenario = process.env.BIFROST_CONTEXT_PRIVACY === "1";
 const nativeSystemOne = process.env.BIFROST_NATIVE_SYSTEM_ONE === "1";
 const backend = nativeSystemOne ? "pi-native" : "typesafe";
 const nativeApi = process.env.BIFROST_NATIVE_TRANSPORT_API ?? "typesafe-system-one";
-const nativeProvider = { "typesafe-system-one": "typesafe", "cloudflare-workers-ai-system-one": "cloudflare", "openai-decisions": "openai", "pi-decision": "fixture-decision" }[nativeApi];
+const nativeProvider = { "typesafe-system-one": "typesafe", "cloudflare-workers-ai-system-one": "cloudflare-workers-ai", "openai-decisions": "openai", "pi-decision": "radius" }[nativeApi];
 const nativeEndpoint = { "typesafe-system-one": "systemone", "cloudflare-workers-ai-system-one": "run", "openai-decisions": "decisions", "pi-decision": "decision" }[nativeApi];
 const nativeModel = nativeProvider + "/fixture-jev";
 assert.ok(nativeProvider && nativeEndpoint);
@@ -36,6 +36,8 @@ const timingSamples = 5;
 assert.ok(scratch);
 assert.ok(violations);
 assertCredentialsAbsent("typesafe-context");
+// The real Workers AI provider requires an account ID in addition to its key.
+if (nativeApi === "cloudflare-workers-ai-system-one") process.env.CLOUDFLARE_ACCOUNT_ID = "fixture-account";
 // Pi captures network policy when it constructs ModelRuntime. Retain the
 // deny-all fence; disable native catalog refresh rather than allow it.
 process.env.PI_OFFLINE = "1";
