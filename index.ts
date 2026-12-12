@@ -101,7 +101,7 @@ import { createVirtualRoute, noModelError, poolProblem } from "./virtual-routing
 import { provesNativeRetryLineage, type RetryLineageFact } from "./failover.ts";
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_API_KEY_ENV } from "./classifier-backends.ts";
 import { createTypeSafeClassifier, resolveTypeSafeApiKey, type TypeSafeContext } from "./typesafe-classifier.ts";
-import { createPiClassifierContext } from "./modules/pi/classifier-context.ts";
+import { createPiClassifierContext, observedClassifierSessionId } from "./modules/pi/classifier-context.ts";
 import { createPiNativeClassifier, piClassificationSupported } from "./classifier-pi-native.ts";
 import { collectDetectionFacts, createDetectionEngine, createDetectionNoticeGate, effectiveBackendOf, piNativeCredentialMissing, selectEffectiveBackend, type EffectiveBackend } from "./classifier-detection.ts";
 import {
@@ -963,9 +963,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   const shouldNotifyDetection = createDetectionNoticeGate();
 
   function classifierSessionFor(manager: ExtensionContext["sessionManager"]): ClassifierSessionRuntime {
-    let sessionId: string | undefined;
-    try { sessionId = typeof manager.getSessionId === "function" ? manager.getSessionId() : undefined; }
-    catch { sessionId = undefined; }
+    const sessionId = observedClassifierSessionId(manager);
     let session = classifierSessions.get(manager);
     if (!session || session.sessionId !== sessionId) {
       session?.controller.abort(new Error("Classifier session changed"));
@@ -1168,7 +1166,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     classifyForSession,
     getClassifierContextEvidence: (ctx) => {
       const session = classifierSessions.get(ctx.sessionManager);
-      if (!session || session.sessionId !== ctx.sessionManager.getSessionId() || session.controller.signal.aborted) {
+      const sessionId = observedClassifierSessionId(ctx.sessionManager);
+      if (!session || !sessionId || session.sessionId !== sessionId || session.controller.signal.aborted) {
         return [{ source: "classifier_context", status: "unknown", reason: "session_not_observed" }];
       }
       return conversationContext.evidence(ctx);

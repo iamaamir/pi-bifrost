@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { authorityEvidence } from "../../../runtime-state.ts";
 import { cachedExclusionEvidence, currentClassifierEvidence } from "../diagnostic-peeks.ts";
+import { observedClassifierSessionId } from "../classifier-context.ts";
 import { Type } from "typebox";
 import type { BifrostState } from "../state.ts";
 import { isBifrostAuto } from "../../../virtual-model.ts";
@@ -33,7 +34,7 @@ function exclusion(state: DiagnosticState, ctx: ExtensionContext, provider: stri
 
 function classifier(state: DiagnosticState, ctx: ExtensionContext, peeks: Peeks): Evidence {
   const session = peeks.classifierSession(ctx);
-  return currentClassifierEvidence(session, session ? ctx.sessionManager.getSessionId() : undefined,
+  return currentClassifierEvidence(session, session ? observedClassifierSessionId(ctx.sessionManager) : undefined,
     state.configGeneration, state.config.classifier?.enabled !== false,
     state.legacyClassifierEnabled, state.classifierRuntimeStateIssue);
 }
