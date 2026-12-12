@@ -93,6 +93,7 @@ export async function handleClassifierTest(
     ? { purpose: "diagnostic-context", requestId, cacheEligible: false, directContext: syntheticContext(ctx, state, authority) }
     : { purpose: "diagnostic-prompt", requestId, cacheEligible: false };
   let result: ClassificationResult;
+  const startedAt = Date.now();
   try {
     result = contextDenied
       ? { kind: "unclassified", diagnosticTermination: { reason: "context_denied", sends: 0 } }
@@ -116,6 +117,10 @@ export async function handleClassifierTest(
       after,
       credential,
       effectiveBackend: effective,
+      mode,
+      requestId,
+      elapsedMs: Date.now() - startedAt,
+      tiers: Object.keys(state.config.models ?? {}),
     }),
     publishCurrent,
   );

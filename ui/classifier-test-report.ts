@@ -20,7 +20,27 @@ export type ClassifierTestReportInput = {
   after: ClassifierMetricsState;
   credential?: TypeSafeCredentialSource;
   effectiveBackend?: EffectiveBackend;
+  mode?: "prompt" | "context";
+  requestId?: string;
+  elapsedMs?: number;
+  tiers?: readonly string[];
 };
+
+function formatProbability(value: number): string {
+  return String(Number(value.toFixed(4)));
+}
+
+function probabilitiesOf(input: ClassifierTestReportInput, backend: string): string {
+  const judgment = judgmentOf(input);
+  const accepted = judgment?.backend === backend ? judgment.probabilities : undefined;
+  const attempt = input.result.classifierAttempt;
+  const rejected = attempt?.backend === backend ? attempt.rejectedProbabilities : undefined;
+  const vector = accepted ?? rejected;
+  if (!vector) return "unknown";
+  const tiers = input.tiers ?? Object.keys(vector);
+  const parts = tiers.filter((tier) => typeof vector[tier] === "number").map((tier) => `${tier}=${formatProbability(vector[tier])}`);
+  return parts.length ? parts.join(" ") : "unknown";
+}
 
 function increasedMetric(
   after: Readonly<Record<string, number>>,
@@ -89,7 +109,7 @@ function conditionalLines(backend: string, input: ClassifierTestReportInput): st
   const { credential, before, after } = input;
   const lines: string[] = [];
   if (backend === CLASSIFIER_BACKEND_IDS.typesafe) {
-    lines.push(`credential: ${credential ?? "missing"}`);
+    lines.push(`credential: ${input.result.classifierAttempt?.credentialSource ?? credential ?? "missing"}`);
   }
   if (backend !== CLASSIFIER_BACKEND_IDS.prompt && after.total > before.total) {
     lines.push(`outcome: ${increasedMetric(after.outcomes, before.outcomes) ?? "recorded"}`);
@@ -102,17 +122,41 @@ export function buildClassifierTestReport(input: ClassifierTestReportInput): str
   const backend = backendOf(input);
   const judgment = judgmentOf(input);
   const accepted = result.kind === "classified" && judgment?.backend === backend;
+  const attempt = result.classifierAttempt;
+  const threshold = input.classifier?.minConfidence ?? 0.8;
+  const reason = accepted
+    ? "accepted"
+    : result.diagnosticTermination
+      ? result.diagnosticTermination.reason
+      : attempt && attempt.backend === backend
+        ? attempt.outcome
+        : result.classificationOutcome ?? "unknown";
+  const sends = attempt?.delegatedSends ?? result.diagnosticTermination?.sends;
+  const correlation = attempt?.requestId ?? attempt?.traceId ?? input.requestId;
   return [
     "--- classifier test ---",
+    ...(input.mode ? [`mode: ${input.mode === "context" ? "synthetic context" : "synthetic prompt only"}`] : []),
     `backend: ${backendLabelOf(input, backend)}`,
     `model: ${modelOf(input, backend) ?? "none"}`,
     `backend result: ${observedTierOf(input, backend) ?? "none"}`,
     `confidence: ${observedConfidenceOf(input, backend)}`,
+    `threshold: ${threshold}`,
+    `probabilities: ${probabilitiesOf(input, backend)}`,
     `accepted: ${accepted ? "yes" : "no"}`,
+    `reason: ${reason}`,
     `final result: ${result.kind === "unclassified" ? "unclassified" : result.tier}`,
     `final source: ${result.kind === "classified" ? result.source : result.kind}`,
     `final backend: ${judgment?.backend ?? "none"}`,
     `final model: ${judgment?.model ?? "none"}`,
+    ...(input.mode ? [
+      `input: ${input.mode === "context" ? "fixed synthetic exchange" : "synthetic prompt only"}`,
+      `history: ${attempt?.historyObservation ?? "unknown (not observed)"}`,
+      `delegated sends: ${sends ?? "unknown"}`,
+      `elapsed: ${input.elapsedMs !== undefined ? `${Math.round(input.elapsedMs)} ms` : "unknown"}`,
+      `correlation: ${correlation ?? "unknown"}`,
+      "cache: bypassed (diagnostic)",
+      ...(result.diagnosticTermination ? [`diagnostic: ${result.diagnosticTermination.reason}`] : []),
+    ] : []),
     `metric delta: +${Math.max(0, after.total - before.total)} observation(s)`,
     `classifier fallback: ${result.classifierAttempt?.fallbackKind ?? "none"}`,
     ...conditionalLines(backend, input),
