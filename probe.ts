@@ -37,7 +37,7 @@ function hasText(value: string | undefined): value is string {
   return value !== undefined && value.length > 0;
 }
 
-function hasHttpStatus(value: number | undefined): boolean {
+function hasHttpStatus(value: number | undefined): value is number {
   return value !== undefined && value !== 0;
 }
 

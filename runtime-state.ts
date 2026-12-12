@@ -113,7 +113,7 @@ export function runtimeStatePath(cwd: string): string {
   return resolveStoragePath(cwd, undefined, ".pi/bifrost-state.json");
 }
 
-function hasText(value: string | undefined): boolean {
+function hasText(value: string | undefined): value is string {
   return value !== undefined && value.length > 0;
 }
 
