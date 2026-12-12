@@ -23,7 +23,7 @@ export function cachedExclusionEvidence(entry: CachedExclusion | undefined, prov
 /** No initialization, pipeline creation, detection or stale-cache cleanup. */
 export function currentClassifierEvidence(session: ObservedClassifier | undefined, sessionId: string | undefined,
   generation: number | undefined, configured: boolean, legacy?: boolean, issue?: RuntimeStateIssue): Evidence {
-  if (!session || !sessionId || session.sessionId !== sessionId || session.controller.signal.aborted) return classifierEvidence(configured);
+  if (!session || sessionId === undefined || sessionId === "" || session.sessionId !== sessionId || session.controller.signal.aborted) return classifierEvidence(configured);
   const effective = resolveClassifierEnablement(configured, legacy, session.override, issue);
   const backend = session.pipelineConfigGeneration === generation && session.pipelineEnabled === effective.enabled
     ? session.pipelineBackend : undefined;

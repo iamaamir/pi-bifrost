@@ -6,7 +6,7 @@ const DEADLINE_MS = 15_000;
 const MIN_ATTEMPT_MS = 30_000;
 const MAX_BACKOFF_MS = 120_000;
 
-type ProviderState = { nextAt: number; failures: number; slot?: Slot };
+type ProviderState = { nextAt: number; failures: number; slot?: Slot | undefined };
 type Slot = { controller: AbortController; startedAt: number; retired: boolean; completed: boolean; timer: ReturnType<typeof setTimeout> };
 type Read = (signal: AbortSignal) => Promise<UsageReadResult>;
 type Commit = (result: UsageReadResult) => void;
@@ -75,7 +75,7 @@ export function createAllowanceRefresh(now: () => number = () => performance.now
     if (!state || !needed || state.slot || active >= MAX_ACTIVE || now() < state.nextAt) return;
     const slot: Slot = { controller: new AbortController(), startedAt: now(), retired: false, completed: false,
       timer: setTimeout(() => expire(state, slot, publish), DEADLINE_MS) };
-    slot.timer.unref?.();
+    slot.timer.unref();
     state.slot = slot;
     active++;
     return settle(state, slot, read, publish);

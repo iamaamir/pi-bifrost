@@ -86,8 +86,10 @@ function selectHighestAuthority(usable: readonly RankedWindow[]): WinningWindow 
   const highest = Math.max(...usable.map((entry) => AUTHORITY_RANK[entry.authority]));
   const top = usable.filter((entry) => AUTHORITY_RANK[entry.authority] === highest);
   const [chosen, ...rest] = top;
-  if (rest.some((entry) => !sameComparableFact(chosen.window, entry.window))) {
-    return chosen.window.period.id !== rest[0]?.window.period.id || chosen.window.period.sequence !== rest[0]?.window.period.sequence
+  if (chosen === undefined) return "invalid_fact";
+  const [peer] = rest;
+  if (peer !== undefined && rest.some((entry) => !sameComparableFact(chosen.window, entry.window))) {
+    return chosen.window.period.id !== peer.window.period.id || chosen.window.period.sequence !== peer.window.period.sequence
       ? "period_conflict"
       : "source_conflict";
   }
