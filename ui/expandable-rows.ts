@@ -1,6 +1,8 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
+import { hasText } from "./report-format.ts";
+
 export interface ExpandableRow {
   readonly id: string;
   readonly label: string;
@@ -68,7 +70,7 @@ export class ExpandableRows {
       const marker = hasChildren(row) ? (this.expanded.has(row.id) ? "▾ " : "▸ ") : "  ";
       const indent = Math.min(depth, Math.floor(Math.max(0, width - 14) / 2));
       const prefix = `${"  ".repeat(indent)}${marker}`;
-      const text = `${row.label}${Boolean(row.detail) ? `  ${row.detail}` : ""}`;
+      const text = `${row.label}${hasText(row.detail) ? `  ${row.detail}` : ""}`;
       const available = Math.max(1, width - visibleWidth(prefix) - 2);
       const wrapped = wrapCells(text, available);
       this.wrappedLineCounts[index] = wrapped.length;
