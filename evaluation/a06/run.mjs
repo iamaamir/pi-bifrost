@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, realpathSync, lstatSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -76,6 +76,36 @@ if (mode === "selftest") {
     base: corpus.base, records, status: "PREPARED_NOT_QUALIFIED",
   }, null, 2), { flag: "wx" });
   console.log(JSON.stringify({ mode, records: records.length, status: "PREPARED" }));
+} else if (mode === "apply") {
+  // Apply exactly one prepared variant to a clean, detached scratch worktree.
+  if (!rootArg || !outputArg) throw Error("apply requires scratch root and payload JSON");
+  const root = realpathSync(rootArg);
+  if (git(root, ["rev-parse", "--show-toplevel"]).trim() !== root ||
+      git(root, ["rev-parse", "HEAD"]).trim() !== corpus.base ||
+      git(root, ["status", "--porcelain"]).trim() !== "") {
+    throw Error("scratch worktree must be clean at the recorded base");
+  }
+  if (git(root, ["rev-parse", "--abbrev-ref", "HEAD"]).trim() !== "HEAD") {
+    throw Error("use a detached disposable worktree, never a branch");
+  }
+  const payload = JSON.parse(readFileSync(outputArg, "utf8"));
+  const path = join(root, payload.path);
+  if (!corpus.tasks.some(task => task.path === payload.path && task.id !== "Q13") ||
+      !lstatSync(path).isFile() || realpathSync(path) !== path) {
+    throw Error("unexpected or non-regular target");
+  }
+  const source = readFileSync(path, "utf8");
+  const permitted = corpus.tasks.filter(task => task.path === payload.path)
+    .some(task => ["reference", "fault"].some(variant =>
+      replaceOnce(source, task.anchor, task[variant]) === payload.replacement));
+  if (!permitted || digest(source) !== payload.originalSha256 ||
+      digest(payload.replacement) !== payload.replacementSha256) {
+    throw Error("payload is not an exact corpus variant");
+  }
+  writeFileSync(path, payload.replacement);
+  assert.equal(digest(readFileSync(path, "utf8")), payload.replacementSha256);
+  console.log(JSON.stringify({ mode, path: payload.path,
+    digest: payload.replacementSha256, status: "APPLIED_NOT_QUALIFIED" }));
 } else if (mode === "score") {
   // Score external custodian-owned records; never infer a pass from missing evidence.
   if (!rootArg) throw Error("score requires JSON records");
@@ -102,5 +132,5 @@ if (mode === "selftest") {
     limitation: "Not qualification: independent provenance and completeness required",
   }, null, 2));
 } else {
-  throw Error("Use selftest | prepare <repo> <new-output-dir> | score <records.json>");
+  throw Error("Use selftest | prepare <repo> <new-output-dir> | apply <scratch> <payload> | score <records.json>");
 }

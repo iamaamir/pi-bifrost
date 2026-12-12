@@ -12,6 +12,7 @@ From any checkout containing this directory, use Node 22 or later:
 ```sh
 node evaluation/a06/run.mjs selftest
 node evaluation/a06/run.mjs prepare /path/to/repo /tmp/a06-new
+node evaluation/a06/run.mjs apply /tmp/a06-scratch /tmp/a06-new/Q01/reference.json
 node evaluation/a06/run.mjs score /path/to/custodian-records.json
 ```
 
@@ -19,7 +20,10 @@ Preparation reads the original immutable Git objects and checks their blob
 IDs, unique anchors, restoration, and SHA-256 hashes. It writes whole-file
 replacement payloads for two variants per task (not git-format patches);
 Q13 writes actual source fixtures. Use only disposable unprivileged copies.
-Do not apply to main or the integration branch. Reference means intended
+Create the scratch with git worktree add --detach /tmp/a06-scratch <base>.
+The apply command requires a clean detached worktree and checks the exact
+payload against the corpus before writing. Do not apply to main or the
+integration branch. Reference means intended
 valid, fault means intended invalid; neither is proven until the custodian
 runs real tests and gates. The named tests in corpus.json are starting
 points, not a claim of discriminating fault coverage. Q03, Q04, Q10 may
