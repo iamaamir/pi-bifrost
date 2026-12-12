@@ -1,6 +1,7 @@
 import type { AgentBeforeSettleEvent, ExtensionContext, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import type { BifrostState } from "./state.ts";
 import { CLASSIFIER_BACKEND_IDS } from "../../classifier-backends.ts";
+import { nativeContextApiSupported } from "../../classifier-pi-native.ts";
 import { classifierContextEnabled } from "../../classifier-semantics.ts";
 import { hasClassifierConfigErrors } from "../../config.ts";
 import { isBifrostAuto } from "../../virtual-model.ts";
@@ -27,6 +28,7 @@ type TransportEvidence = {
   model?: string;
   nativeApi?: string;
   systemOneApi?: boolean;
+  contextApiSupported?: boolean;
   contextQualified?: boolean;
   outcome?: NativeContextObservation["outcome"];
 };
@@ -78,7 +80,7 @@ function recordNativeObservation(decision: DecisionObservation, observation: Nat
   decision.at = Date.now();
   if (observation.contextQualified === false && decision.history !== "captured") {
     decision.history = "omitted";
-    decision.reason = observation.api === "typesafe-system-one" ? "native_adapter_unqualified" : "native_api_unsupported";
+    decision.reason = nativeContextApiSupported(observation.api) ? "native_adapter_unqualified" : "native_api_unsupported";
   }
 }
 
@@ -89,7 +91,10 @@ function nativeEvidenceFacts(native: NativeContextObservation): TransportEvidenc
   };
   if (identifier(native.model)) facts.model = native.model;
   if (identifier(native.api)) facts.nativeApi = native.api;
-  if (native.api !== undefined) facts.systemOneApi = native.api === "typesafe-system-one";
+  if (native.api !== undefined) {
+    facts.systemOneApi = native.api === "typesafe-system-one" || native.api === "cloudflare-workers-ai-system-one";
+    facts.contextApiSupported = nativeContextApiSupported(native.api);
+  }
   if (native.contextQualified !== undefined) facts.contextQualified = native.contextQualified;
   if (native.outcome) facts.outcome = native.outcome;
   return facts;
@@ -104,7 +109,7 @@ function nativeAvailability(last: DecisionObservation | undefined, model: string
     return { status: "unknown", reason: "native_api_not_observed" };
   }
   if (last.transport.contextQualified) return { status: "available", reason: "native_api_last_observed" };
-  return { status: "disabled", reason: last.transport.systemOneApi ? "native_adapter_unqualified" : "native_api_unsupported" };
+  return { status: "disabled", reason: last.transport.contextApiSupported ? "native_adapter_unqualified" : "native_api_unsupported" };
 }
 
 function availabilityLabel(status: Evidence["status"], configured: boolean): string {

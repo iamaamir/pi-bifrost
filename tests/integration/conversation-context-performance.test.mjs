@@ -42,7 +42,8 @@ it("records paired D03 extraction and native cache-bypass performance samples", 
     const nativeContext = await measureContextPairs(execute, scratch, "pi-native");
     const directDebug = await measureDebugPairs(execute, scratch, "typesafe");
     const nativeDebug = await measureDebugPairs(execute, scratch, "pi-native");
-    retainPerformance({ capture: measured, directContext, nativeContext, directDebug, nativeDebug });
+    const adapters = await measureAdapterPairs(execute, scratch);
+    retainPerformance({ capture: measured, directContext, nativeContext, directDebug, nativeDebug, adapters });
     // Timing targets are reported independently of functional correctness:
     // noisy CI measurements outside the target remain unqualified, never a pass.
   } finally {
@@ -139,4 +140,52 @@ function debugTimingEnvironment(scratch, block, backend, debugEnabled) {
     BIFROST_DEBUG_TIMING: "1", BIFROST_DEBUG_ENABLED: debugEnabled ? "1" : "0",
     BIFROST_NATIVE_SYSTEM_ONE: backend === "pi-native" ? "1" : "0",
   };
+}
+
+// Two matched blocks in reverse order retain 30 observations per condition.
+// The uncached arm isolates wire/capture cost from additional cache-bypass sends.
+async function measureAdapterPairs(execute, scratch) {
+  const results = {};
+  for (const api of ["cloudflare-workers-ai-system-one", "openai-decisions", "pi-decision"]) {
+    results[api] = await measureAdapter(execute, scratch, api);
+  }
+  return results;
+}
+
+async function measureAdapter(execute, scratch, api) {
+  const pairs = [];
+  for (const block of [0, 1]) {
+    const order = block === 0 ? ["cached", "uncached", "context"] : ["context", "uncached", "cached"];
+    const runs = {};
+    for (const condition of order) {
+      runs[condition] = await measureAdapterArm(execute, scratch, api, block, condition);
+    }
+    pairs.push({ block, order, ...runs,
+      deltasMs: runs.context.samplesMs.map((value, index) => value - runs.uncached.samplesMs[index]) });
+  }
+  const bypass = pairs.map(pair => ({ deltasMs: pair.uncached.samplesMs.map((value, index) => value - pair.cached.samplesMs[index]) }));
+  return { pairs, matchedTransport: summarizePairs(pairs), cacheBypass: summarizePairs(bypass) };
+}
+
+async function measureAdapterArm(execute, scratch, api, block, condition) {
+  const enabled = condition === "context";
+  const uncached = condition === "uncached";
+  const stdout = await execute(["--expose-gc", "--test", "--experimental-strip-types", "tests/fixtures/native-typesafe-context-child.mjs"], {
+    BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, `adapter-${api}-${block}-${condition}`),
+    BIFROST_CONTEXT_TIMING: "1", BIFROST_CONTEXT_TIMING_SAMPLES: "15",
+    BIFROST_CONTEXT_ENABLED: String(Number(enabled)), BIFROST_CONTEXT_TIMING_UNCACHED: String(Number(uncached)),
+    BIFROST_NATIVE_SYSTEM_ONE: "1", BIFROST_NATIVE_TRANSPORT_API: api,
+  });
+  const value = receipt(stdout, "D05_ADAPTER_TIMING ");
+  assert.equal(value.api, api);
+  assert.equal(value.enabled, enabled);
+  assert.equal(value.uncachedTiming, uncached);
+  assert.equal(value.samplesMs.length, 15);
+  assert.equal(value.heapDeltas.length, 15);
+  assert.equal(value.sends, condition === "cached" ? 0 : 16);
+  assert.equal(value.historySends, enabled ? 15 : 0);
+  assert.equal(value.wireBytes.length, value.sends);
+  assert.ok(value.wireBytes.every(bytes => bytes > 0));
+  assert.ok([...value.samplesMs, ...value.heapDeltas, value.retainedHeapDelta].every(Number.isFinite));
+  return value;
 }

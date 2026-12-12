@@ -16,22 +16,30 @@ const branchScenario = process.env.BIFROST_CONTEXT_BRANCH === "1";
 const privacyScenario = process.env.BIFROST_CONTEXT_PRIVACY === "1";
 const nativeSystemOne = process.env.BIFROST_NATIVE_SYSTEM_ONE === "1";
 const backend = nativeSystemOne ? "pi-native" : "typesafe";
-const nativeModel = "typesafe/fixture-jev";
+const nativeApi = process.env.BIFROST_NATIVE_TRANSPORT_API ?? "typesafe-system-one";
+const nativeProvider = { "typesafe-system-one": "typesafe", "cloudflare-workers-ai-system-one": "cloudflare-workers-ai", "openai-decisions": "openai", "pi-decision": "radius" }[nativeApi];
+const nativeEndpoint = { "typesafe-system-one": "systemone", "cloudflare-workers-ai-system-one": "run", "openai-decisions": "decisions", "pi-decision": "decision" }[nativeApi];
+const nativeModel = nativeProvider + "/fixture-jev";
+assert.ok(nativeProvider && nativeEndpoint);
 const unsupportedRequests = [];
 let authGate;
 let responseGate;
 const receiverOrigin = process.env.BIFROST_NATIVE_RECEIVER_ORIGIN;
 const nativeBaseUrl = receiverOrigin ? receiverOrigin + "/native/v1" : "https://fixture.invalid/native/v1";
 const endpoint = nativeSystemOne
-  ? nativeBaseUrl + "/systemone"
+  ? nativeBaseUrl + "/" + nativeEndpoint
   : "https://api.typesafe.ai/v1/systemone";
 const timingScenario = process.env.BIFROST_CONTEXT_TIMING === "1";
 const debugTiming = process.env.BIFROST_DEBUG_TIMING === "1";
 const debugEnabled = process.env.BIFROST_DEBUG_ENABLED === "1";
-const timingSamples = 5;
+const timingSamples = Number(process.env.BIFROST_CONTEXT_TIMING_SAMPLES ?? "5");
+const uncachedTiming = process.env.BIFROST_CONTEXT_TIMING_UNCACHED === "1";
+const adapterTiming = process.env.BIFROST_CONTEXT_TIMING_SAMPLES !== undefined;
 assert.ok(scratch);
 assert.ok(violations);
 assertCredentialsAbsent("typesafe-context");
+// The real Workers AI provider requires an account ID in addition to its key.
+if (nativeApi === "cloudflare-workers-ai-system-one") process.env.CLOUDFLARE_ACCOUNT_ID = "fixture-account";
 // Pi captures network policy when it constructs ModelRuntime. Retain the
 // deny-all fence; disable native catalog refresh rather than allow it.
 process.env.PI_OFFLINE = "1";
@@ -54,13 +62,10 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     requests.push({ method: init?.method, redirect: init?.redirect, body: init?.body });
     if (receiverOrigin) {
       const response = await originalFetch(input, init);
-      if (responseGate && responseGate.prompt === JSON.parse(init.body).state.prompt) responseGate.entered.resolve(init.signal);
+      if (responseGate && responseGate.prompt === requestState({ body: init.body }).prompt) responseGate.entered.resolve(init.signal);
       return response;
     }
-    return Response.json({ model: "jev-1.13.0", answers: { tier: {
-      type: "choice", choice: "general", confidence: 0.85,
-      probabilities: { quick: 0.15, general: 0.85 },
-    } } });
+    return Response.json(fixtureNativeAnswer());
   };
   let harness;
   try {
@@ -125,6 +130,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       await verifyModelSelectionCancellation(harness, requests, cachePath);
       await verifyUnsupportedDiagnostic(harness, requests);
       await verifyOpaqueDiagnostic(harness, requests);
+      await verifyPreviewAndChild(harness, requests, cachePath);
     }
     if (privacyScenario) await verifyPersistedOmission(harness, requests, generation, secondLeaf);
     assert.equal(readFileSync(violations, "utf8"), "");
@@ -157,7 +163,7 @@ function seedConfiguration(agentDir, cachePath, debugPath) {
     },
     affinity: { mode: "off" },
     reliability: { enabled: false },
-    cache: { enabled: enabled || timingScenario, path: cachePath, ...(receiverOrigin ? { threshold: 1 } : {}) },
+    cache: { enabled: !uncachedTiming && (enabled || timingScenario), path: cachePath, ...(receiverOrigin ? { threshold: 1 } : {}) },
     rules: [],
   };
   writeFileSync(join(agentDir, "bifrost.json"), JSON.stringify(config));
@@ -180,8 +186,7 @@ function seedConfiguration(agentDir, cachePath, debugPath) {
 function assertWireRequests(requests, prompts) {
   for (const [index, prompt] of prompts.entries()) {
     if (enabled && index === 1) {
-      const body = JSON.parse(requests[index].body);
-      assert.deepEqual(body.state, { prompt, previous_exchange: { user: prompts[0], assistant: "first assistant canary" } }, "settled host exchange must reach TypeSafe only on the next turn");
+      assert.deepEqual(requestState(requests[index]), { prompt, previous_exchange: { user: prompts[0], assistant: "first assistant canary" } }, "settled host exchange must reach TypeSafe only on the next turn");
       assert.equal(requests[index].redirect, "error");
       continue;
     }
@@ -202,12 +207,24 @@ function assertWireRequests(requests, prompts) {
   }
 }
 
+function fixtureNativeAnswer() {
+  const answer = { type: "choice", choice: "general", confidence: 0.85,
+    probabilities: { quick: 0.15, general: 0.85 } };
+  const result = { model: "jev-1.13.0", answers: { tier: answer } };
+  if (nativeApi === "cloudflare-workers-ai-system-one") return { success: true, result };
+  if (nativeApi === "openai-decisions") return { answers: [{ ...answer, name: "tier",
+    probabilities: Object.entries(answer.probabilities).map(([value, probability]) => ({ value, probability })) }] };
+  return result;
+}
+
 function promptState(prompt) {
   return nativeSystemOne ? { prompt } : prompt;
 }
 
 function requestState(request) {
-  return JSON.parse(request.body).state;
+  const body = JSON.parse(request.body);
+  if (typeof body.input === "string") return JSON.parse(body.input);
+  return body.input?.state ?? body.context?.state ?? body.state;
 }
 
 async function navigate(session, id) {
@@ -340,11 +357,11 @@ async function verifyContextInspection(session, requests, cachePath) {
   assert.equal(current.facts.availability, "eligible");
   const status = await captureCommand(session, "/bifrost classifier status");
   assert.match(status, /History\s+Eligible/);
-  assert.match(status, /Last recipient\s+typesafe\/fixture-jev · typesafe-system-one/);
+  assert.ok(status.includes(nativeModel + " · " + nativeApi), "status must report the observed native recipient");
   assert.match(status, /Last decision\s+History delegated; classifier success/);
   assert.doesNotMatch(status, /first assistant canary|prior native user canary|continue native request|fixture-only/);
   const last = records.find(record => record.source === "classifier_context_last").facts;
-  assert.equal(last.nativeApi, "typesafe-system-one");
+  assert.equal(last.nativeApi, nativeApi);
   assert.equal(last.historyReason, "bounded_exchange");
   assert.equal(last.delegatedHistory, "included");
   assert.equal(last.guard, "delegated");
@@ -401,6 +418,55 @@ async function verifyFallbackAndPhysical(harness, { requests, generation, cacheP
   console.log("D04 host receipt " + JSON.stringify({ contextualSends: 8, physicalSends: 1, physicalCacheHit: true, fallbackCalls: 1, dispatches: generation.map(item => item.model) }));
 }
 
+async function previewSource(session, prompt, offline = "") {
+  const output = await captureCommand(session, "/bifrost preview " + offline + "--json " + prompt);
+  const report = output.split("\n").find(line => line.startsWith("[bifrost-json] "));
+  assert.ok(report, output);
+  return JSON.parse(report.slice("[bifrost-json] ".length)).source;
+}
+
+async function verifyPreviewAndChild(harness, requests, cachePath) {
+  const session = harness.session;
+  const path = join(harness.paths.agentDir, "bifrost.json");
+  const config = JSON.parse(readFileSync(path, "utf8"));
+  config.classifier.piNative.model = nativeModel;
+  writeFileSync(path, JSON.stringify(config));
+  await captureCommand(session, "/bifrost reload");
+  const before = requests.length;
+  const dispatches = [];
+  harness.providers.get("faux").setResponses(Array.from({ length: 3 }, () =>
+    (_context, _options, _state, model) => {
+      dispatches.push(model.id);
+      return fauxAssistantMessage(fauxText("scope witness"));
+    }));
+  await session.prompt("establish preview and child witness");
+  assert.deepEqual(requestState(requests.at(-1)), { prompt: "establish preview and child witness" });
+  assert.equal((await inspectContext(session))[0].facts.witness, "settled");
+  assert.equal(await previewSource(session, "continue native request", "--offline "), "cache");
+  assert.equal(requests.length, before + 1);
+  assert.equal(await previewSource(session, "preview scope miss"), "classifier");
+  assert.deepEqual(requestState(requests.at(-1)), { prompt: "preview scope miss" });
+  assert.equal(requests.length, before + 2);
+  assert.deepEqual(dispatches, ["capable"], "preview must not dispatch generation");
+  process.env.PI_SUBAGENT_CHILD = "1";
+  try {
+    await session.prompt("child scope miss");
+    assert.deepEqual(requestState(requests.at(-1)), { prompt: "child scope miss" });
+    assert.equal(requests.length, before + 3);
+    const bytes = readFileSync(cachePath, "utf8");
+    const entry = bytes.trim().split("\n").map(line => JSON.parse(line)).find(row => row.normalized === normalize("child scope miss"));
+    assert.equal(entry?.category, "general", "child prompt-only miss must persist the decision");
+    await session.prompt("child scope miss");
+    assert.equal(requests.length, before + 3, "child cache hit must not send");
+    assert.deepEqual(dispatches, ["capable", "capable", "capable"]);
+    assert.equal((await inspectContext(session))[0].reason, "child_agent");
+  } finally {
+    delete process.env.PI_SUBAGENT_CHILD;
+  }
+  console.log("D05 scope receipt " + JSON.stringify({ api: nativeApi, witnessSends: 1,
+    previewSends: 1, previewCacheHit: true, childSends: 1, childCacheHit: true, dispatches }));
+}
+
 async function verifyAgentDiagnostic(harness, requests, cachePath) {
   const session = harness.session;
   await session.setModel(harness.getModel("bifrost/auto"));
@@ -426,7 +492,7 @@ async function verifyAgentDiagnostic(harness, requests, cachePath) {
   assert.equal(session.getLastAssistantText(), "diagnostic verified");
   assert.ok(diagnostic);
   const last = diagnostic.evidence.find(record => record.source === "classifier_context_last").facts;
-  assert.equal(last.nativeApi, "typesafe-system-one");
+  assert.equal(last.nativeApi, nativeApi);
   assert.equal(last.delegatedHistory, "included");
   assert.equal(last.guard, "delegated");
   assert.equal(last.outcome, "success");
@@ -589,10 +655,11 @@ async function verifyUnsupportedDiagnostic(harness, requests) {
   const last = records.find(record => record.source === "classifier_context_last").facts;
   assert.equal(last.nativeApi, "fixture-classify");
   assert.equal(last.systemOneApi, false);
+  assert.equal(last.contextApiSupported, false);
   assert.equal(last.historyReason, "native_api_unsupported");
   assert.equal(records.find(record => record.source === "classifier_context").facts.availability, "inactive");
   const status = await captureCommand(session, "/bifrost classifier status");
-  assert.match(status, /History\s+Configured on; inactive: select a System One classifier/);
+  assert.match(status, /History\s+Configured on; inactive: select a supported native classifier/);
   assert.match(status, /Last decision\s+History omitted; send unobserved; classifier success/);
   assert.equal(last.guard, "not_used");
   assert.equal(last.delegatedHistory, "not_observed");
@@ -633,19 +700,33 @@ async function measureNativeTurns(harness, requests, generation) {
   const prompt = "continue native request";
   await harness.session.prompt(prompt);
   const samplesMs = [];
+  const heapDeltas = [];
+  if (adapterTiming) globalThis.gc();
+  const heapBefore = process.memoryUsage().heapUsed;
   for (let index = 0; index < timingSamples; index++) {
+    const heapStart = process.memoryUsage().heapUsed;
     const start = performance.now();
     await harness.session.prompt(prompt);
     samplesMs.push(performance.now() - start);
+    heapDeltas.push(process.memoryUsage().heapUsed - heapStart);
   }
+  if (adapterTiming) globalThis.gc();
+  const heapAfter = process.memoryUsage().heapUsed;
   assert.equal(generation.length, timingSamples + 1);
   assert.ok(generation.every(({ model }) => model === "capable"));
-  assert.equal(requests.length, enabled ? timingSamples + 1 : 0, "native timing must measure real classifier cache bypass");
+  assert.equal(requests.length, enabled || uncachedTiming ? timingSamples + 1 : 0, "native timing must measure real classifier cache bypass");
   if (enabled) {
     const withHistory = requests.filter(request => Object.hasOwn(requestState(request), "previous_exchange"));
     assert.equal(withHistory.length, timingSamples, "each timed context-enabled turn must send the previous exchange");
   }
   console.log("D03_NATIVE_TIMING " + JSON.stringify({ enabled, debugEnabled, samplesMs, classifierCalls: requests.length, generationCalls: generation.length }));
+  if (adapterTiming) {
+    const historySends = requests.filter(request => Object.hasOwn(requestState(request), "previous_exchange")).length;
+    assert.equal(historySends, enabled ? timingSamples : 0);
+    console.log("D05_ADAPTER_TIMING " + JSON.stringify({ api: nativeApi, enabled, uncachedTiming, samplesMs,
+      heapDeltas, retainedHeapDelta: heapAfter - heapBefore, sends: requests.length, historySends,
+      wireBytes: requests.map(request => Buffer.byteLength(request.body)), usage: "unavailable" }));
+  }
 }
 
 async function recordDebugTiming(path, requests) {
@@ -701,13 +782,14 @@ async function verifyOpaqueDiagnostic(harness, requests) {
   ], "opaque same-API adapter must never receive history");
   const records = await inspectContext(session);
   const last = records.find(record => record.source === "classifier_context_last").facts;
-  assert.equal(last.nativeApi, "typesafe-system-one");
-  assert.equal(last.systemOneApi, true);
+  assert.equal(last.nativeApi, nativeApi);
+  assert.equal(last.systemOneApi, ["typesafe-system-one", "cloudflare-workers-ai-system-one"].includes(nativeApi));
+  assert.equal(last.contextApiSupported, true);
   assert.equal(last.contextQualified, false);
   assert.equal(last.historyReason, "native_adapter_unqualified");
   assert.equal(records[0].facts.availability, "inactive");
   assert.equal(requests.length, before);
-  assert.match(await captureCommand(session, "/bifrost classifier status"), /History\s+Configured on; inactive: select a qualified System One adapter/);
+  assert.match(await captureCommand(session, "/bifrost classifier status"), /History\s+Configured on; inactive: select a qualified native adapter/);
   console.log("D04 opaque adapter receipt " + JSON.stringify({ evidence: records, calls: 2 }));
 }
 
@@ -729,18 +811,18 @@ async function configureNativeSystemOne(runtime) {
     api: "fixture-classify", baseUrl: "https://fixture.invalid/unused/v1", input: ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64_000,
   };
-  runtime.registerProvider("typesafe", {
+  runtime.registerProvider(nativeProvider, {
     apiKey: "fixture-only", baseUrl: "https://fixture.invalid/unused/v1",
     models: [{
       type: "classifier", id: "fixture-jev", name: "Fixture Jev",
-      api: "typesafe-system-one", input: ["text"],
+      api: nativeApi, input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64_000,
     }],
   });
   const getAuth = runtime.getAuth.bind(runtime);
   runtime.getAuth = async (model, options) => {
     const result = await getAuth(model, options);
-    if (typeof model === "string" || model.provider !== "typesafe") return result;
+    if (typeof model === "string" || model.provider !== nativeProvider) return result;
     const gate = authGate;
     if (gate?.armed && !gate.enteredAuth) {
       gate.enteredAuth = true;
@@ -749,7 +831,7 @@ async function configureNativeSystemOne(runtime) {
     }
     return result && { ...result, auth: { ...result.auth, baseUrl: nativeBaseUrl } };
   };
-  await runtime.setRuntimeApiKey("typesafe", "fixture-only");
+  await runtime.setRuntimeApiKey(nativeProvider, "fixture-only");
   if (receiverOrigin) {
     runtime.registerNativeProvider(createProvider({
       id: "fixture-other",
@@ -761,8 +843,8 @@ async function configureNativeSystemOne(runtime) {
     runtime.registerNativeProvider(createProvider({
       id: "fixture-opaque",
       auth: { apiKey: { name: "fixture", resolve: async () => ({ auth: {} }) } },
-      models: [{ ...otherModel, provider: "fixture-opaque", id: "fixture-jev", api: "typesafe-system-one" }],
-      classifiers: { "typesafe-system-one": { classify: promptOnlyFixtureClassifier } },
+      models: [{ ...otherModel, provider: "fixture-opaque", id: "fixture-jev", api: nativeApi }],
+      classifiers: { [nativeApi]: { classify: promptOnlyFixtureClassifier } },
     }));
     await runtime.setRuntimeApiKey("fixture-opaque", "fixture-only");
     const original = runtime.classify.bind(runtime);
