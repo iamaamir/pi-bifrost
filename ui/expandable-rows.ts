@@ -9,6 +9,10 @@ export interface ExpandableRow {
   readonly children?: readonly ExpandableRow[];
 }
 
+function hasChildren(row: ExpandableRow | undefined): row is ExpandableRow {
+  return (row?.children?.length ?? 0) > 0;
+}
+
 type Theme = Pick<ExtensionContext["ui"]["theme"], "fg">;
 
 /** Keyboard tree/list view intended to be embedded in a Pi TUI overlay. */
@@ -61,10 +65,10 @@ export class ExpandableRows {
     let rowStart = 0;
     if (!this.wrappedLines.length) this.wrappedLines = this.visible.flatMap(({ row, depth }, index) => {
       this.rowStarts[index] = rowStart;
-      const marker = (row.children?.length ?? 0) > 0 ? (this.expanded.has(row.id) ? "▾ " : "▸ ") : "  ";
+      const marker = hasChildren(row) ? (this.expanded.has(row.id) ? "▾ " : "▸ ") : "  ";
       const indent = Math.min(depth, Math.floor(Math.max(0, width - 14) / 2));
       const prefix = `${"  ".repeat(indent)}${marker}`;
-      const text = `${row.label}${row.detail !== undefined && row.detail !== "" ? `  ${row.detail}` : ""}`;
+      const text = `${row.label}${Boolean(row.detail) ? `  ${row.detail}` : ""}`;
       const available = Math.max(1, width - visibleWidth(prefix) - 2);
       const wrapped = wrapCells(text, available);
       this.wrappedLineCounts[index] = wrapped.length;
@@ -104,7 +108,7 @@ export class ExpandableRows {
     else if (matchesKey(data, "right") || data === "l") this.expand();
     else if (matchesKey(data, "enter")) {
       const row = this.visible[this.selected]?.row;
-      if (row?.children !== undefined && row.children.length > 0) {
+      if (hasChildren(row)) {
         if (this.expanded.has(row.id)) this.expanded.delete(row.id);
         else this.expanded.add(row.id);
         this.refreshVisible();
