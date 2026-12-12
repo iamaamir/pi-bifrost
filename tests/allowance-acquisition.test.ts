@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { it } from "node:test";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { flushDebug, setupDebug } from "../debug.ts";
 import { createActiveAllowanceAcquisition, type ActiveAllowanceResult } from "../modules/allowance-acquisition/pi/acquisition.ts";
 import { configuredModelIds, resolveUsageBinding, usageProviders } from "../modules/allowance-acquisition/pi/providers.ts";
 import { decodeCodexUsage } from "../modules/allowance-acquisition/protocols/codex.ts";
@@ -130,6 +134,67 @@ it("CR504 decimal percentage preserves inclusive pressure through publication", 
     assert.equal(published.accepted, true);
     assert.equal(assessDimoutRule({ policy, snapshot: published.snapshot, now }, parsed.policy.tiers.general!).state, state,
       `inclusive decimal threshold must preserve ${used} percent`);
+  }
+});
+
+it("traces allowance acquisition stages without credentials or raw provider data", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "bifrost-allowance-trace-"));
+  const path = join(directory, "trace.jsonl");
+  const provider = {
+    ...usageProviders.find((item) => item.provider === "kimi-coding")!,
+    decode: () => Array.from({ length: 5 }, (_, index) => ({
+      id: `window-${index}`, remaining: 0.5, resetsAt: Date.now() + 3_600_000,
+    })),
+  };
+  const apiKey = "fixture-secret-key";
+  const resetsAt = new Date(Date.now() + 3_600_000).toISOString();
+  const payload = {
+    usage: { limit: "100", used: "25", resetTime: resetsAt },
+    usages: { limit_7d: { used_ratio: 0.25, reset_time: resetsAt } },
+    private_response_canary: "raw-provider-response-must-not-be-logged",
+  };
+  const ctx = { modelRegistry: {
+    find: (_provider: string, id: string) => ({ id, provider: provider.provider, api: provider.api, baseUrl: provider.modelBaseUrl }),
+    getRegisteredProviderConfig: () => undefined,
+    getRegisteredNativeProvider: () => undefined,
+    getApiKeyAndHeaders: async () => ({ ok: true, apiKey }),
+  } } as unknown as ExtensionContext;
+  const fetch = t.mock.method(globalThis, "fetch", async (
+    _input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1],
+  ) => {
+    assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${apiKey}`);
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+  });
+  const owner = createActiveAllowanceAcquisition([provider]);
+  setupDebug({ enabled: true, path }, directory);
+  try {
+    const result = await new Promise<ActiveAllowanceResult>((resolve) => {
+      owner.demand(ctx, { provider, modelIds: ["fixture-model"] }, () => true, resolve);
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await flushDebug(1_000);
+
+    assert.equal(result.kind, "invalid");
+    assert.equal(fetch.mock.callCount(), 1);
+    const events = (await readFile(path, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(events.map((event) => event.event), [
+      "credential_binding_started", "demand_started", "credential_binding_finished", "usage_request_started",
+      "http_response_received", "http_response_body_decoded", "usage_request_finished", "usage_windows_decoded", "demand_settled",
+    ]);
+    const windows = events.find((event) => event.event === "usage_windows_decoded");
+    assert.equal(windows.kind, "invalid");
+    assert.equal(windows.windows.length, 4, "trace retains at most four decoded windows");
+    assert.ok(windows.windows.every((window: { id?: unknown; remainingRatio?: unknown }) => typeof window.id === "string"
+      && typeof window.remainingRatio === "number"));
+    const trace = JSON.stringify(events);
+    assert.equal(trace.includes(apiKey), false);
+    assert.equal(trace.includes(payload.private_response_canary), false);
+    assert.equal(trace.includes(JSON.stringify(payload)), false);
+  } finally {
+    owner.retire();
+    await flushDebug(1_000);
+    setupDebug({ enabled: false, path }, directory);
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
