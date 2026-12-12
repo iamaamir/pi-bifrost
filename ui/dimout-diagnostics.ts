@@ -47,16 +47,16 @@ type DimoutRuleLineInput = {
   omittedWindowFacts?: number;
 };
 
+function acquisitionDetail(reason: string | undefined, cause: string): string {
+  return reason !== undefined && reason !== "" && cause !== reason ? ` Acquisition: ${dimoutReasonText(reason)}` : "";
+}
+
 function ruleDetail(rule: DimoutRuleLineInput): string {
   const cause = rule.reason === "missing_fact" ? rule.acquisitionReason ?? rule.reason : rule.reason;
   let detail = dimoutReasonText(cause);
   if (rule.state === "pressure") detail = "Allowance pressure.";
   else if (rule.state === "healthy") detail = "Above threshold.";
-
-  const acquisition = rule.acquisitionReason !== undefined && rule.acquisitionReason !== "" && cause !== rule.acquisitionReason
-    ? ` Acquisition: ${dimoutReasonText(rule.acquisitionReason)}`
-    : "";
-  return `${detail}${acquisition}`;
+  return `${detail}${acquisitionDetail(rule.acquisitionReason, cause)}`;
 }
 
 function percent(ratio: number): string {
