@@ -9,6 +9,10 @@ export interface InlineOverrideResult {
   readonly promptText: string;
 }
 
+function hasConfiguredPool(pool: string | string[] | undefined): boolean {
+  return Array.isArray(pool) || (typeof pool === "string" && pool.length > 0);
+}
+
 /**
  * Parse a user prompt for inline tier override.
  *
@@ -25,12 +29,11 @@ export function parseInlineOverride(
 ): InlineOverrideResult {
   if (!models) return { forcedTier: undefined, promptText: text };
 
-  const firstWord = text.match(/^([a-zA-Z]+)\s+/);
-  if (!firstWord || firstWord[1] === undefined) return { forcedTier: undefined, promptText: text };
+  const firstWord = text.match(/^[a-zA-Z]+\s+/);
+  if (!firstWord) return { forcedTier: undefined, promptText: text };
 
-  const candidate = firstWord[1].toLowerCase();
-  const pool = Object.hasOwn(models, candidate) ? models[candidate] : undefined;
-  if (Array.isArray(pool) || (typeof pool === "string" && pool.length > 0)) {
+  const candidate = firstWord[0].trimEnd().toLowerCase();
+  if (Object.hasOwn(models, candidate) && hasConfiguredPool(models[candidate])) {
     return {
       forcedTier: candidate,
       promptText: text.slice(firstWord[0].length),

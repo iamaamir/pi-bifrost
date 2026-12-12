@@ -56,6 +56,12 @@ export function poolProblem(
   return `pool [${patterns.join(", ")}] resolved 0 available models — check provider credentials and model ids`;
 }
 
+/** Report exclusions without implying a reliability state change. */
+function describeExclusions(skipped: readonly SkippedCandidate[] | undefined): string {
+  if (!skipped || skipped.length === 0) return "";
+  return `; excluded ${skipped.map((entry) => `${entry.key} (${reasonLabel(entry.reason)})`).join(", ")}`;
+}
+
 /** Fail-closed error that says what to fix: empty pool vs unresolved pool. */
 export function noModelError(
   tier: string,
@@ -82,9 +88,7 @@ export function noModelError(
     : "";
   // Skips are not all reliability: a sign-in exclusion never reached the
   // provider and wrote no reliability state, so the prefix stays neutral.
-  const exclusionDetail = skipped !== undefined && skipped.length > 0
-    ? `; excluded ${skipped.map((entry) => `${entry.key} (${reasonLabel(entry.reason)})`).join(", ")}`
-    : "";
+  const exclusionDetail = describeExclusions(skipped);
   const problem = reason === "requested_tier_excluded" || reserveFiltered
     ? (reserveFiltered
       ? `reserve policy excluded ${reserveCount} configured candidate(s)${reserveAttribution}${reasonCodes.length ? ` (reasons: ${reasonCodes.join(", ")})` : ""}${requestedUnavailableDetail}${exclusionDetail}. Review reserve policy in /bifrost inspect.`
