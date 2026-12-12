@@ -39,7 +39,7 @@ function cooldownLine(item: {
 }): string {
   const until =
     item.openUntil === undefined ? "cooldown expired" : `paused until ${new Date(item.openUntil).toISOString()}`;
-  const trial = item.trialActive ? "; recovery trial active" : item.recoveryPending ? "; recovery trial available" : "";
+  const trial = item.trialActive === true ? "; recovery trial active" : item.recoveryPending === true ? "; recovery trial available" : "";
   return `  ${item.providerId}: ${until}${trial}`;
 }
 
@@ -65,6 +65,14 @@ function showCooldowns(ctx: ExtensionContext, state: ReliabilityState): void {
 }
 
 /** Provider IDs from the registry (best effort) plus every configured model key. */
+function configuredEntries(value: string | string[] | undefined): string | string[] {
+  return value ?? [];
+}
+
+function hasText(value: string | undefined): value is string {
+  return (value ?? "") !== "";
+}
+
 function knownProviders(state: ReliabilityState, ctx: ExtensionContext): Set<string> {
   const known = new Set<string>();
   try {
@@ -73,9 +81,9 @@ function knownProviders(state: ReliabilityState, ctx: ExtensionContext): Set<str
     /* configured provider IDs remain available below */
   }
   for (const tiers of Object.values(state.config.models ?? {})) {
-    for (const key of tiers ?? []) known.add(key.slice(0, key.indexOf("/")));
+    for (const key of configuredEntries(tiers)) known.add(key.slice(0, key.indexOf("/")));
   }
-  if (state.config.default) {
+  if (hasText(state.config.default)) {
     for (const key of state.config.models?.[state.config.default] ?? []) known.add(key.slice(0, key.indexOf("/")));
   }
   return known;
@@ -93,7 +101,7 @@ async function resetProvider(
   rest: string,
 ): Promise<void> {
   const providerId = /^reset\s+--provider\s+([A-Za-z0-9][A-Za-z0-9._:+@-]{0,200})$/u.exec(rest)?.[1];
-  if (!providerId) {
+  if (!hasText(providerId)) {
     log(ctx, "usage: /bifrost reliability reset --provider <provider-id>", "warning");
     return;
   }
@@ -120,7 +128,7 @@ async function resetProvider(
 function migrationAllowed(ctx: ExtensionContext, state: ReliabilityState): boolean {
   const stateVersion = state.config.reliability?.stateVersion;
   const errors = validateConfig(state.config).filter(
-    (issue) => issue.severity === "error" && issue.code?.startsWith("config.reliability_"),
+    (issue) => issue.severity === "error" && issue.code?.startsWith("config.reliability_") === true,
   );
   const allowed =
     errors.length === 0 &&
