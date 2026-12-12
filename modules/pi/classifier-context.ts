@@ -34,18 +34,20 @@ function decisionEvidence(decision: DecisionObservation, currentGeneration: numb
   };
   if (identifier(decision.requestId)) facts.requestCorrelationId = decision.requestId;
   if (decision.reason) facts.historyReason = decision.reason;
-  const native = decision.native;
-  if (native) {
-    if (identifier(native.model)) facts.model = native.model;
-    if (identifier(native.api)) facts.nativeApi = native.api;
-    if (native.api !== undefined) facts.systemOneApi = native.api === "typesafe-system-one";
-    facts.stage = native.stage;
-    facts.guard = native.guard;
-    facts.delegatedSends = native.delegatedSends;
-    facts.delegatedHistory = native.history;
-    if (native.outcome) facts.outcome = native.outcome;
-  }
+  if (decision.native) Object.assign(facts, nativeEvidenceFacts(decision.native));
   return { source: "classifier_context_last", status: "available", sourceObservedAt: decision.at, facts };
+}
+
+function nativeEvidenceFacts(native: NativeContextObservation): Record<string, Fact> {
+  const facts: Record<string, Fact> = {
+    stage: native.stage, guard: native.guard, delegatedSends: native.delegatedSends,
+    delegatedHistory: native.history,
+  };
+  if (identifier(native.model)) facts.model = native.model;
+  if (identifier(native.api)) facts.nativeApi = native.api;
+  if (native.api !== undefined) facts.systemOneApi = native.api === "typesafe-system-one";
+  if (native.outcome) facts.outcome = native.outcome;
+  return facts;
 }
 
 interface Dependencies {

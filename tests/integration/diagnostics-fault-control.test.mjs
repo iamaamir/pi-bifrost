@@ -59,6 +59,17 @@ describe("diagnostic fault-control matrix", { concurrency: 1, timeout: 180_000 }
     console.error("E06 session-replacement fault proof", JSON.stringify(result));
   });
 
+  it("missing classifier context evidence is detected by the tool boundary", async () => {
+    const result = await prove({
+      testFile: "tests/diagnostic-tool.test.ts",
+      targetFile: "modules/pi/tools/diagnostics-tool.ts",
+      testName: "classifier diagnostics project owner evidence without changing routing",
+      expectedRed: "classifier_context_last",
+      mutation: source => mutateOnce(source, '...(state.getClassifierContextEvidence?.(ctx) ?? [])', '...[]'),
+    });
+    console.error("D04 classifier context projection fault proof", JSON.stringify(result));
+  });
+
   it("missing serialized bounds are detected", async () => {
     const result = await prove({
       testFile: "modules/diagnostics/tests/report.test.ts",

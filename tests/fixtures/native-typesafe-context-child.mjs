@@ -99,6 +99,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     assert.equal(requests.length, 2, "context-enabled decisions must bypass existing prompt cache");
     assert.equal(readFileSync(cachePath, "utf8"), seed, "context-enabled decisions must not change the prompt cache");
     assertWireRequests(requests, prompts);
+    if (receiverOrigin) await verifyContextInspection(harness.session, requests, cachePath);
     assert.match(generation[1].messages, /prior native user canary/);
     assertGenerationHistory(generation[1].messages);
     assert.match(generation[1].messages, /continue native request/);
@@ -222,6 +223,34 @@ async function verifyBranchRestoration(harness, requests, generation, firstLeaf,
   assert.equal(requests.length, 6);
   assert.deepEqual(generation.map(({ model }) => model), Array(6).fill("capable"));
   console.log("D03 branch receipt: reliability disabled; away/back, fresh settlement, sibling, restoration; six classifier and six physical dispatches");
+}
+
+async function verifyContextInspection(session, requests, cachePath) {
+  const before = requests.length;
+  const bytes = readFileSync(cachePath, "utf8");
+  const lines = [];
+  const original = console.error;
+  console.error = (...args) => { lines.push(args.join(" ")); };
+  try {
+    await session.prompt("/bifrost inspect --json");
+  } finally {
+    console.error = original;
+  }
+  const line = lines.find(value => value.startsWith("[bifrost-json] "));
+  assert.ok(line, "inspect must produce JSON");
+  const report = JSON.parse(line.slice("[bifrost-json] ".length));
+  const records = report.classifierContext;
+  assert.equal(records.find(record => record.source === "classifier_context").facts.witness, "settled");
+  const last = records.find(record => record.source === "classifier_context_last").facts;
+  assert.equal(last.nativeApi, "typesafe-system-one");
+  assert.equal(last.historyReason, "bounded_exchange");
+  assert.equal(last.delegatedHistory, "included");
+  assert.equal(last.guard, "delegated");
+  assert.equal(last.delegatedSends, 1);
+  assert.equal(last.outcome, "success");
+  assert.doesNotMatch(JSON.stringify(records), /first assistant canary|prior native user canary|continue native request|fixture-only/);
+  assert.equal(requests.length, before, "diagnostics must not send a classifier request");
+  assert.equal(readFileSync(cachePath, "utf8"), bytes, "diagnostics must not write cache");
 }
 
 async function verifyDifferentHistory(harness, requests, generation, cachePath, seed) {

@@ -203,3 +203,21 @@ test("failed cached exclusion reads do not suppress independent reliability evid
   assert.equal(source("provider_cooldown")?.facts?.revision, 11);
   assert.doesNotMatch(content.text, /private cache read failure/u);
 });
+
+test("classifier diagnostics project owner evidence without changing routing", async () => {
+  const evidence = Object.freeze({
+    source: "classifier_context_last", status: "available" as const, sourceObservedAt: 100,
+    facts: Object.freeze({ nativeApi: "typesafe-system-one", delegatedHistory: "included", guard: "delegated", delegatedSends: 1 }),
+  });
+  let reads = 0;
+  const state = {
+    config: {}, configGeneration: 2,
+    getClassifierContextEvidence: () => { reads++; return [evidence]; },
+  } as unknown as DiagnosticState;
+  const tool = createDiagnosticsTool(state, peeks);
+  const result = await tool.execute("diagnostic", { subject: "classifier" }, undefined, undefined, {} as never);
+  const content = result.content[0] as { type: "text"; text: string };
+  const report = JSON.parse(content.text);
+  assert.deepEqual(report.evidence.find((item: { source: string }) => item.source === evidence.source), evidence);
+  assert.equal(reads, 1);
+});
