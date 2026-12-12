@@ -610,7 +610,7 @@ it("qualifies native System One retries, revocation and redirect faults at the H
       assert.equal(result.status, 0, result.stdout + result.stderr);
       receipts.push(transportReceiptWithPrefix(result.stdout, "D04_TRANSPORT "));
     }
-    const scenarios = ["off", "missing", "retry-success", "exhausted", "redirect", "auth-revoked", "retry-revoked", "late-revoked", "admission-revoked", "deadline"];
+    const scenarios = ["off", "missing", "retry-success", "exhausted", "redirect", "auth-revoked", "retry-revoked", "late-revoked", "admission-revoked", "deadline", "capability-fault", "authority-fault", "initial-authority-fault"];
     for (const scenario of scenarios) await green(root, scenario);
 
     await proveNativeTransportFaults(scratch, runCase, green, receipts);
@@ -632,6 +632,9 @@ async function proveNativeTransportFaults(scratch, runCase, green, receipts) {
     { scenario: "redirect", from: 'redirect: "error"', to: 'redirect: "follow"', assertion: /actual HTTP send count/ },
     { scenario: "auth-revoked", from: "        isCancelled();\n        if (performance.now()", to: "        if (performance.now()", assertion: /actual HTTP send count/ },
     { scenario: "auth-revoked", from: 'controller.abort(new DOMException("Aborted", "AbortError"));', to: "", assertion: /actual HTTP send count/ },
+    { scenario: "capability-fault", from: 'console.error("[bifrost] pi-native adapter capability read failed");\n        cancel();', to: 'console.error("[bifrost] pi-native adapter capability read failed");', assertion: /exceptional authority must not delegate HTTP|local read fault must stop the pipeline/ },
+    { scenario: "capability-fault", from: "options.reliability?.abandonTrial(key);", to: "", assertion: /owned half-open trial must be released/ },
+    { scenario: "initial-authority-fault", from: 'callerSignal?.removeEventListener("abort", cancel);', to: "", assertion: /local read fault must stop the pipeline/ },
   ];
   for (const fault of faults) {
     const changed = original.replace(fault.from, fault.to);
