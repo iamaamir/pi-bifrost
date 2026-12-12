@@ -451,15 +451,33 @@ it("qualifies alternate native activation rejections and physical cache persiste
 it("qualifies the native System One contextual request through the host registry", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-native-system-one-"));
   const violations = join(scratch, "violations.log");
-  let cleanupSafe = false;
+  const received = [];
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    received.push({ path: request.url, authorization: request.headers.authorization, body: JSON.parse(body) });
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify({ answers: { tier: {
+      type: "choice", choice: "general", confidence: 0.85,
+      probabilities: { quick: 0.15, general: 0.85 },
+    } } }));
+  });
+  let cleanupSafe = true;
   try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const origin = "http://127.0.0.1:" + server.address().port;
     writeFileSync(violations, "");
+    cleanupSafe = false;
     const result = await runNode(["--test", "--experimental-strip-types", join(root, "tests/fixtures/native-typesafe-context-child.mjs")], {
       cwd: root, env: {
         PATH: process.env.PATH, HOME: join(scratch, "home"),
-        BIFROST_TEST_DENY_ALL: "1", BIFROST_TEST_NETWORK_VIOLATIONS: violations,
+        BIFROST_TEST_ALLOWED_ORIGIN: origin, BIFROST_TEST_NETWORK_VIOLATIONS: violations,
         BIFROST_NATIVE_CLASSIFIER_SCRATCH: scratch, BIFROST_CONTEXT_ENABLED: "1",
         BIFROST_NATIVE_SYSTEM_ONE: "1", BIFROST_CONTEXT_BRANCH: "1",
+        BIFROST_NATIVE_RECEIVER_ORIGIN: origin,
         NODE_OPTIONS: `--require=${guard}`,
       },
     });
@@ -467,8 +485,22 @@ it("qualifies the native System One contextual request through the host registry
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /D03 branch receipt/);
     assert.equal(readFileSync(violations, "utf8"), "");
+    assert.equal(received.length, 6, "native receiver must observe six actual HTTP sends");
+    for (const entry of received) {
+      assert.equal(entry.path, "/native/v1/systemone", "request-time Pi auth must select the endpoint");
+      assert.equal(entry.authorization, "Bearer fixture-only");
+      assert.equal(entry.body.model, "fixture-jev");
+    }
+    assert.deepEqual(received[1].body.state, {
+      prompt: "continue native request",
+      previous_exchange: { user: "prior native user canary", assistant: "first assistant canary" },
+    });
+    assert.deepEqual(received[2].body.state, { prompt: "restore original leaf" });
+    console.log("D04 receiver receipt " + JSON.stringify({ sends: received.length, paths: received.map(entry => entry.path) }));
     console.log(result.stdout);
   } finally {
-    if (cleanupSafe) rmSync(scratch, { recursive: true, force: true });
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
   }
 });

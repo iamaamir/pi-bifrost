@@ -332,7 +332,7 @@ describe("classification-pipeline", () => {
 
     it("stops a contextual direct cancellation before prompt or local fallback", async () => {
       let promptCalls = 0;
-      const pipeline = createPipeline({
+      const pipeline = createPipeline<{ readonly id: string }, object>({
         ...deps(),
         classifyDirect: async () => ({
           kind: "direct-classifier-attempt" as const,

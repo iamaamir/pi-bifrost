@@ -17,8 +17,10 @@ const privacyScenario = process.env.BIFROST_CONTEXT_PRIVACY === "1";
 const nativeSystemOne = process.env.BIFROST_NATIVE_SYSTEM_ONE === "1";
 const backend = nativeSystemOne ? "pi-native" : "typesafe";
 const nativeModel = "fixture-system/fixture-jev";
+const receiverOrigin = process.env.BIFROST_NATIVE_RECEIVER_ORIGIN;
+const nativeBaseUrl = receiverOrigin ? receiverOrigin + "/native/v1" : "https://fixture.invalid/native/v1";
 const endpoint = nativeSystemOne
-  ? "https://fixture.invalid/native/v1/systemone"
+  ? nativeBaseUrl + "/systemone"
   : "https://api.typesafe.ai/v1/systemone";
 const timingScenario = process.env.BIFROST_CONTEXT_TIMING === "1";
 const debugTiming = process.env.BIFROST_DEBUG_TIMING === "1";
@@ -46,6 +48,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture-only");
     }
     requests.push({ method: init?.method, redirect: init?.redirect, body: init?.body });
+    if (receiverOrigin) return originalFetch(input, init);
     return Response.json({ model: "jev-1.13.0", answers: { tier: {
       type: "choice", choice: "general", confidence: 0.85,
       probabilities: { quick: 0.15, general: 0.85 },
@@ -276,7 +279,7 @@ async function configureNativeSystemOne(runtime) {
         resolve: async () => ({
           auth: {
             apiKey: "fixture-only",
-            baseUrl: "https://fixture.invalid/native/v1",
+            baseUrl: nativeBaseUrl,
           },
         }),
       },
