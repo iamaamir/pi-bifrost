@@ -100,7 +100,7 @@ async function measureDebugPairs(execute, scratch, backend) {
   }));
 }
 
-function debugTimingEnvironment(scratch, block, nativeSystemOne, debugEnabled) {
+function debugTimingEnvironment(scratch, block, backend, debugEnabled) {
   return {
     BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, `debug-${backend}-${block}-${debugEnabled ? "on" : "off"}`),
     BIFROST_CONTEXT_TIMING: "1", BIFROST_CONTEXT_ENABLED: "1",

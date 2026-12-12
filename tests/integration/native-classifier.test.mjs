@@ -196,9 +196,11 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
       .replace("      }\n      if (signal?.aborted) return stop(\"aborted\");\n    }\n\n    // Existing prompt classifier", "      }\n    }\n\n    // Existing prompt classifier");
     const faultyNative = originalNative
       .replace("result = await abortableResult(options.registry.classify(resolved.model, context, requestOptions), controller.signal);", "result = await options.registry.classify(resolved.model, context, requestOptions);")
-      .replace("        if (revoked()) return finish(\"aborted\");\n        if (controller.signal.aborted || performance.now() >= deadline) {\n          recordFailure(\"timeout\");\n          return finish(\"timeout\");\n        }\n\n        if (result?.stopReason === \"aborted\")", "        if (result?.stopReason === \"aborted\")");
+      .replace("        if (isCancelled()) return finish(\"aborted\");\n        if (deadlineExpired()) {\n          recordFailure(\"timeout\");\n          return finish(\"timeout\");\n        }\n\n        if (result?.stopReason === \"aborted\")", "        if (result?.stopReason === \"aborted\")");
     assert.notEqual(faultyPipeline, originalPipeline, "controlled late-result fault must mutate pipeline deadline guards");
     assert.notEqual(faultyNative, originalNative, "controlled late-result fault must bypass native abort guards");
+    assert.ok(faultyNative.includes("result = await options.registry.classify(resolved.model, context, requestOptions);"));
+    assert.ok(!faultyNative.includes('if (deadlineExpired()) {\n          recordFailure("timeout");\n          return finish("timeout");\n        }\n\n        if (result?.stopReason === "aborted")'));
     writeFileSync(pipelinePath, faultyPipeline);
     writeFileSync(nativePath, faultyNative);
     const lateFault = await runChild({ BIFROST_NATIVE_CLASSIFIER_SCENARIO: "deadline-late" }, join(faultRoot, "tests/fixtures/native-classifier-child.mjs"));
@@ -449,7 +451,7 @@ it("qualifies alternate native activation rejections and physical cache persiste
 it("qualifies the native System One contextual request through the host registry", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-native-system-one-"));
   const violations = join(scratch, "violations.log");
-  let cleanupSafe = true;
+  let cleanupSafe = false;
   try {
     writeFileSync(violations, "");
     const result = await runNode(["--test", "--experimental-strip-types", join(root, "tests/fixtures/native-typesafe-context-child.mjs")], {

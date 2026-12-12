@@ -359,6 +359,7 @@ function resolveModel(runtime, key) {
  *                boot; `preserveEnv` names extra variables to keep (for example
  *                PI_SUBAGENT_CHILD for the marked child-host matrix)
  *
+ * configureRuntime registers additional test providers before catalog refresh.
  * Returns per-provider faux handles plus the recorded dispatch invocations.
  */
 export async function startFauxHarness({ scratch, bifrost, providers, startModel, selectModel, wipeEnv = false, preserveEnv = [], uncredentialedProviders = [], extensionFactories = [], configureRuntime }) {
