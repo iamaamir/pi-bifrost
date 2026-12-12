@@ -229,7 +229,11 @@ function circuitKey(): string { return `classifier/${CLASSIFIER_BACKEND_IDS.type
 
 /** Thin System One adapter. Returns misses for all transport/decoder failures. */
 export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
-  const apiKey = options.apiKey ?? resolveTypeSafeApiKey().apiKey;
+  const resolvedCredential = options.apiKey === undefined
+    ? resolveTypeSafeApiKey()
+    : { apiKey: options.apiKey, source: "supplied" as const };
+  const apiKey = resolvedCredential.apiKey;
+  const credentialSource = resolvedCredential.source;
   const fetchImpl = options.fetchImpl ?? fetch;
   const sleepImpl = options.sleepImpl ?? sleep;
   const timeoutMs = Math.min(MAX_TYPESAFE_TIMEOUT_MS, Math.max(100, Math.floor(options.timeoutMs ?? DEFAULT_TYPESAFE_TIMEOUT_MS)));
@@ -248,7 +252,9 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
     const startedAt = performance.now();
     const traceId = `ts-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const trace = (event: string, meta: Record<string, unknown> = {}) => {
-      if (options.debug) bifrostDebug(CLASSIFIER_BACKEND_IDS.typesafe, event, { trace_id: traceId, model: TYPESAFE_MODEL, ...meta });
+      if (options.debug) bifrostDebug(CLASSIFIER_BACKEND_IDS.typesafe, event, {
+        trace_id: traceId, model: TYPESAFE_MODEL, parent_request_id: input.requestId ?? null, ...meta,
+      });
     };
     trace("start", { tiers: input.tiers, prompt_length: input.prompt.length, timeout_ms: timeoutMs, max_attempts: maxAttempts });
     let attempts = 0;
@@ -270,6 +276,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       });
       if (!observed) {
         observed = true;
+        const diagnostic = input.purpose === "diagnostic-prompt" || input.purpose === "diagnostic-context";
         const observation: TypeSafeObservation = Object.freeze({
           outcome,
           latencyMs: performance.now() - startedAt,
@@ -277,6 +284,15 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
           model: TYPESAFE_MODEL,
           tier: judgment?.tier,
           confidence: judgment?.confidence,
+          ...(diagnostic ? {
+            requestId: input.requestId,
+            traceId,
+            credentialSource,
+            credentialAcquisition: "bifrost" as const,
+            delegatedSends,
+            historyObservation: delegatedSends === 0 ? "not_observed" as const : historyIncluded ? "included" as const : "prompt-only" as const,
+            ...(outcome === "low_confidence" && judgment ? { rejectedProbabilities: judgment.probabilities } : {}),
+          } : {}),
         });
         try {
           options.observe?.(observation);

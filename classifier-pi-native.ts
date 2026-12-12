@@ -259,7 +259,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const traceId = randomUUID();
     const trace = (event: string, meta: Record<string, unknown> = {}) => {
-      if (options.debug) bifrostDebug(CLASSIFIER_BACKEND_IDS.piNative, event, { trace_id: traceId, model: options.model, ...meta });
+      if (options.debug) bifrostDebug(CLASSIFIER_BACKEND_IDS.piNative, event, { trace_id: traceId, model: options.model, parent_request_id: request.requestId ?? null, ...meta });
     };
     let stage: NativeContextObservation["stage"] = "discovery";
     let guard: NativeContextObservation["guard"] = "not_observed";
@@ -321,6 +321,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
       });
       if (!observed) {
         observed = true;
+        const diagnostic = request.purpose === "diagnostic-prompt" || request.purpose === "diagnostic-context";
         const observation: TypeSafeObservation = Object.freeze({
           outcome,
           latencyMs: performance.now() - startedAt,
@@ -328,6 +329,16 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           model: judgment?.model ?? resolvedModelId,
           tier: judgment?.tier,
           confidence: judgment?.confidence,
+          ...(diagnostic ? {
+            requestId: request.requestId,
+            traceId,
+            // Pi owns native authentication; Bifrost has no correlated acquisition fact.
+            credentialSource: "unknown" as const,
+            credentialAcquisition: "pi" as const,
+            delegatedSends,
+            historyObservation: sentHistory,
+            ...(outcome === "low_confidence" && judgment ? { rejectedProbabilities: judgment.probabilities } : {}),
+          } : {}),
         });
         try {
           options.observe?.(observation);

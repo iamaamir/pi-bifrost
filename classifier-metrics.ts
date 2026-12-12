@@ -15,7 +15,11 @@ export type TypeSafeOutcome =
   | "rate_limited"
   | "http"
   | "invalid_response"
-  | "low_confidence";
+  | "low_confidence"
+  | "context_denied";
+
+/** Diagnostic-only provenance. Absent on ordinary routing calls. */
+export type ClassifierCredentialSource = "supplied" | "auth-file" | "environment" | "missing" | "unknown";
 
 export interface TypeSafeObservation {
   readonly outcome: TypeSafeOutcome;
@@ -25,6 +29,14 @@ export interface TypeSafeObservation {
   readonly confidence?: number;
   /** Resolved provider/model id when available. */
   readonly model?: string;
+  readonly requestId?: string;
+  readonly traceId?: string;
+  readonly credentialSource?: ClassifierCredentialSource;
+  readonly credentialAcquisition?: "bifrost" | "pi";
+  /** Already validated by the decoder; copied, never re-decoded or normalized. */
+  readonly rejectedProbabilities?: Readonly<Record<string, number>>;
+  readonly delegatedSends?: number;
+  readonly historyObservation?: "not_observed" | "prompt-only" | "included";
 }
 
 /** Metrics record only for direct backends (typesafe, pi-native), per their nested metrics.enabled. */

@@ -245,6 +245,27 @@ describe("TypeSafe classifier", () => {
     assert.equal(reliability.getCircuitState(`classifier/typesafe/${TYPESAFE_MODEL}`).open, false);
   });
 
+  it("carries the validated rejected vector and acquisition source only for diagnostic calls", async () => {
+    const observations: TypeSafeObservation[] = [];
+    const classifier = createTypeSafeClassifier({
+      apiKey: "key",
+      observe: (observation) => observations.push(observation),
+      fetchImpl: async () => new Response(JSON.stringify(payload("general", 0.7)), { status: 200 }),
+    });
+    assert.equal(await classifier({
+      prompt: "x", tiers: ["quick", "general", "frontier"], criteria,
+      purpose: "diagnostic-prompt", requestId: "req-1",
+    }), undefined);
+    assert.equal(observations[0]?.outcome, "low_confidence");
+    const rejected = observations[0]?.rejectedProbabilities;
+    assert.equal(rejected?.general, 0.7);
+    assert.ok(Math.abs((rejected?.quick ?? 0) - 0.15) < 1e-9);
+    assert.ok(Math.abs((rejected?.frontier ?? 0) - 0.15) < 1e-9);
+    assert.equal(observations[0]?.credentialSource, "supplied");
+    assert.equal(observations[0]?.credentialAcquisition, "bifrost");
+    assert.equal(observations[0]?.requestId, "req-1");
+  });
+
   it("rejects malformed judgment", () => {
     assert.equal(decodeTypeSafeJudgment({ ...payload(), answers: { tier: { type: "choice", choice: "nope", confidence: 1, probabilities: {} } } }, ["quick", "general", "frontier"]), undefined);
   });
