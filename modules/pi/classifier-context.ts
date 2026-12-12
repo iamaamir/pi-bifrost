@@ -23,7 +23,7 @@ type DecisionObservation = {
   at: number;
   history: "not_observed" | "captured" | "omitted";
   reason?: string;
-  native?: NativeContextObservation;
+  native?: Readonly<Record<string, Fact>>;
 };
 
 function decisionEvidence(decision: DecisionObservation, currentGeneration: number): Evidence {
@@ -34,12 +34,12 @@ function decisionEvidence(decision: DecisionObservation, currentGeneration: numb
   };
   if (identifier(decision.requestId)) facts.requestCorrelationId = decision.requestId;
   if (decision.reason) facts.historyReason = decision.reason;
-  if (decision.native) Object.assign(facts, nativeEvidenceFacts(decision.native));
+  if (decision.native) Object.assign(facts, decision.native);
   return { source: "classifier_context_last", status: "available", sourceObservedAt: decision.at, facts };
 }
 
 function recordNativeObservation(decision: DecisionObservation, observation: NativeContextObservation): void {
-  decision.native = observation;
+  decision.native = nativeEvidenceFacts(observation);
   decision.at = Date.now();
   if (observation.api !== undefined && observation.api !== "typesafe-system-one") {
     decision.history = "omitted";
