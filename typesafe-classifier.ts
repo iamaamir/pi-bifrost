@@ -227,6 +227,19 @@ export function resolveTypeSafeApiKey(): { apiKey?: string; source: TypeSafeCred
 
 function circuitKey(): string { return `classifier/${CLASSIFIER_BACKEND_IDS.typesafe}/${TYPESAFE_MODEL}`; }
 
+/** Strict diagnostic admission outcome; undefined admits the call. */
+function strictAdmissionOutcome(
+  input: TypeSafeInput,
+  context: TypeSafeContext | undefined,
+  cancelled: () => boolean,
+): TypeSafeOutcome | undefined {
+  if (input.purpose !== "diagnostic-context") return undefined;
+  let captured: ReturnType<TypeSafeContext["capture"]> | undefined;
+  try { captured = context?.capture(); } catch { captured = undefined; }
+  if (!context || !captured) return "context_denied";
+  return cancelled() ? "aborted" : undefined;
+}
+
 /** Thin System One adapter. Returns misses for all transport/decoder failures. */
 export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
   const resolvedCredential = options.apiKey === undefined
@@ -318,15 +331,11 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       return finish("missing_key");
     }
     if (context && cancelled()) return finish("aborted");
-    if (input.purpose === "diagnostic-context") {
-      // Strict admission runs before claiming a trial; ordinary calls keep claim-before-capture ordering.
-      let captured: ReturnType<NonNullable<TypeSafeContext["capture"]>> | undefined;
-      try { captured = context?.capture(); } catch { captured = undefined; }
-      if (!context || !captured) {
-        trace("context_denied");
-        return finish("context_denied");
-      }
-      if (cancelled()) return finish("aborted");
+    // Strict admission runs before claiming a trial; ordinary calls keep claim-before-capture ordering.
+    const strictOutcome = strictAdmissionOutcome(input, context, cancelled);
+    if (strictOutcome) {
+      trace("context_denied");
+      return finish(strictOutcome);
     }
     const key = circuitKey();
     const now = Date.now();

@@ -203,7 +203,7 @@ export function createPiClassifierContext(deps: Dependencies) {
    * Read-only diagnostic authority snapshot. Reuses the scope and epoch
    * owners; creates no witness, active route or observation.
    */
-  function diagnosticAuthority(ctx: ExtensionContext): { readonly admitted: boolean; readonly isCurrent: () => boolean } {
+  function diagnosticAuthority(ctx: ExtensionContext, scoped = false): { readonly admitted: boolean; readonly isCurrent: () => boolean } {
     const sessionId = ctx.sessionManager.getHeader?.()?.id;
     if (!sessionId) return { admitted: false, isCurrent: () => false };
     const epochs = deps.getEpochs(ctx.sessionManager);
@@ -219,7 +219,8 @@ export function createPiClassifierContext(deps: Dependencies) {
         && (deps.getState().configGeneration ?? 0) === boundary.configGeneration
         && !ctx.signal?.aborted;
     };
-    return { admitted: enabled(ctx) && identityCurrent(), isCurrent: identityCurrent };
+    const admitted = enabled(ctx) && identityCurrent();
+    return { admitted, isCurrent: () => identityCurrent() && (!scoped || admitted) };
   }
 
   function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
