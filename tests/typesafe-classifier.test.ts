@@ -330,6 +330,30 @@ describe("TypeSafe classifier", () => {
     assert.equal(reliability.getState().models[key]?.lastSuccessAt, undefined);
   });
 
+  it("persists only redacted TypeSafe debug metadata", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "bifrost-typesafe-debug-"));
+    const path = join(cwd, "trace.jsonl");
+    try {
+      setupDebug({ enabled: true, path }, cwd);
+      const classifier = createTypeSafeClassifier({
+        apiKey: "api-key-sentinel",
+        debug: true,
+        maxAttempts: 1,
+        fetchImpl: async () => { throw new Error("transport-error-sentinel"); },
+      });
+      await classifier({ prompt: "prompt-sentinel", tiers: ["general"], criteria: { general: "criteria-sentinel" } });
+      await flushDebug();
+      const rows = readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      const trace = rows.filter((row) => row.module === "typesafe");
+      assert.doesNotMatch(JSON.stringify(trace), /prompt-sentinel|criteria-sentinel|api-key-sentinel|transport-error-sentinel/);
+      assert.ok(trace.some((row) => row.event === "transport_error"));
+      assert.ok(trace.some((row) => row.category === "network"));
+    } finally {
+      setupDebug({ enabled: false }, cwd);
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("records the prepared TypeSafe request only while global debug is enabled", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "bifrost-typesafe-request-content-"));
     const path = join(cwd, "trace.jsonl");
