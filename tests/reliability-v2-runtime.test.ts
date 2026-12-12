@@ -735,6 +735,18 @@ describe("reliability v2 registered Auto runtime", () => {
       assert.ok(physicalLog.some((line) => line.includes("retain-within-tier is supported for Auto user turns only")));
       assert.equal(physicalSetModelCalls, 0);
 
+      writeFileSync(join(configDir, "bifrost.json"), JSON.stringify({ ...config, affinity: { mode: "sticky" } }));
+      await commandHandler!("reload", ctx);
+      const stickyPhysicalLog: string[] = [];
+      const stickyConsoleError = console.error;
+      console.error = (...values: unknown[]) => { stickyPhysicalLog.push(values.map(String).join(" ")); };
+      try {
+        assert.deepEqual(await handlers.get("input")?.({ text: "physical sticky must remain blocked", source: "interactive" } as never, physical), { action: "handled" });
+      } finally { console.error = stickyConsoleError; }
+      assert.ok(stickyPhysicalLog.some((line) => line.includes("sticky is supported for Auto user turns only")));
+      assert.equal(physicalSetModelCalls, 0);
+      writeFileSync(join(configDir, "bifrost.json"), JSON.stringify({ ...config, affinity: { mode: "off", unsupportedSetting: "PRIVATE_CONFIG_SENTINEL" } }));
+
       bifrostExtension(pi);
       const startupInvalidLog: string[] = [];
       const startupConsoleError = console.error;

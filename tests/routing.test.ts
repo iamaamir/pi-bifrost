@@ -102,13 +102,13 @@ describe("routing", () => {
       });
     });
 
-    it("retains an automatic anchor only inside the selected tier's final strategy pool", () => {
+    const retainAnchor = (mode: "sticky" | "retain-within-tier") => {
       const ctx = makeCtx([makeModel("fixture", "anchor"), makeModel("fixture", "strategy")]);
       let randomCalls = 0;
       const result = resolveConfiguredTier(ctx, "general", {
         models: { general: ["fixture/anchor", "fixture/strategy"] },
         strategy: "random",
-        affinity: { mode: "retain-within-tier" as never },
+        affinity: { mode },
       }, undefined, undefined, 250, undefined, () => { randomCalls += 1; return 0.75; }, {
         targetOrigin: "automatic",
         anchor: { modelKey: "fixture/anchor", provider: "fixture", lastSuccessfulDispatchAt: 100 },
@@ -116,19 +116,36 @@ describe("routing", () => {
       assert.deepEqual(result.primary.selectionCandidates?.map(modelKey), ["fixture/anchor", "fixture/strategy"]);
       assert.equal(modelKey(result.selected), "fixture/anchor");
       assert.equal(randomCalls, 1);
-      assert.deepEqual(result.affinityObservation, {
-        version: 1,
-        status: "current_eligible",
-        snapshotAsOf: 250,
-        anchor: { modelKey: "fixture/anchor", provider: "fixture", lastSuccessfulDispatchAt: 100, ageMs: 150 },
-        baseStrategyWinner: "fixture/strategy",
-        baseStrategyComparison: "selected_other",
-        mode: "retain-within-tier",
-        selection: "retained_anchor",
-        strategyWinner: "fixture/strategy",
-        selectedModel: "fixture/anchor",
-        selectedTier: "general",
-      });
+      return result.affinityObservation;
+    };
+
+    it("retains an automatic anchor only inside the selected tier's final strategy pool", () => {
+      for (const mode of ["sticky", "retain-within-tier"] as const) {
+        assert.deepEqual(retainAnchor(mode), {
+          version: 1,
+          status: "current_eligible",
+          snapshotAsOf: 250,
+          anchor: { modelKey: "fixture/anchor", provider: "fixture", lastSuccessfulDispatchAt: 100, ageMs: 150 },
+          baseStrategyWinner: "fixture/strategy",
+          baseStrategyComparison: "selected_other",
+          mode,
+          selection: "retained_anchor",
+          strategyWinner: "fixture/strategy",
+          selectedModel: "fixture/anchor",
+          selectedTier: "general",
+        });
+      }
+    });
+
+    it("treats retain-within-tier as the legacy alias of sticky without changing the decision", () => {
+      const sticky = retainAnchor("sticky");
+      const legacy = retainAnchor("retain-within-tier");
+      assert.ok(sticky && legacy);
+      assert.equal(sticky.mode, "sticky");
+      assert.equal(legacy.mode, "retain-within-tier", "an authored legacy spelling stays visible");
+      const { mode: _stickyMode, ...stickyDecision } = sticky;
+      const { mode: _legacyMode, ...legacyDecision } = legacy;
+      assert.deepEqual(stickyDecision, legacyDecision);
     });
 
     it("reports locality unknown without manufacturing an anchor and honors intrinsic explicit origins", () => {

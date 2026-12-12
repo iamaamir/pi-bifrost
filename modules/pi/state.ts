@@ -11,7 +11,7 @@ import type { ClassifierEnablement, RuntimeStateIssue } from "../../runtime-stat
 import type { ProviderCooldownStore } from "../../provider-cooldowns.ts";
 import type { ReliabilityStore } from "../../reliability-store.ts";
 import type { ReliabilityV2Store } from "../../reliability-v2-store.ts";
-import type { AffinityAnchor } from "../../affinity.ts";
+import type { AffinityAnchor } from "../affinity/observation.ts";
 import type { Evidence } from "../diagnostics/contracts.ts";
 
 // ── Mutable state shared across commands ────────────────────

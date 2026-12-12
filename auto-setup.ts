@@ -5,6 +5,7 @@ import { ALL_STRATEGIES, DEFAULT_RULES, SUPPORTED_SCHEMA_VERSIONS, type BifrostC
 import { guessTier } from "./routing.ts";
 import { isGenerativeModel } from "./virtual-model.ts";
 import { isClassifierBackend } from "./classifier-backends.ts";
+import { isAffinityMode } from "./modules/affinity/mode.ts";
 
 export interface AutoBootstrapFacts {
   readonly userConfig: boolean;
@@ -98,10 +99,6 @@ function selectStrategy(value: unknown, allowed: ReadonlySet<string>): string {
   return typeof value === "string" && allowed.has(value) ? value : "first";
 }
 
-function validAffinityMode(value: unknown): boolean {
-  return value === "off" || value === "observe" || value === "retain-within-tier";
-}
-
 export function serializeBootstrapConfig(
   source: BifrostConfig,
   defaultTier: string,
@@ -147,7 +144,7 @@ export function serializeBootstrapConfig(
   ] as const) if (value) result[key] = value;
   const routingScope = projectRoutingScope(source.routingScope);
   if (routingScope) result["routingScope"] = routingScope;
-  if (source.affinity && validAffinityMode(source.affinity.mode)) {
+  if (source.affinity !== undefined && isAffinityMode(source.affinity.mode)) {
     result["affinity"] = { mode: source.affinity.mode, ...(typeof source.affinity.providerAdvisory === "boolean" ? { providerAdvisory: source.affinity.providerAdvisory } : {}) };
   }
   return result;

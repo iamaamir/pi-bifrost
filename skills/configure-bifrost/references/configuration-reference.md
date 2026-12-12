@@ -94,7 +94,7 @@ that path makes no classifier call.
 
 ## Affinity
 
-`affinity.mode`: `off`, `observe`, or `retain-within-tier`. Requires schemaVersion 2 or later.
+`affinity.mode`: `off`, `observe`, or `sticky` (preferred); `retain-within-tier` is a legacy alias. Requires schemaVersion 2 or later.
 Pi Auto defaults to retaining a proven successful model, but retention stays
 inside the tier that resolved last, is a preference over eligible candidates, and
 does not cross tiers or override hard exclusions. Physical routing and the

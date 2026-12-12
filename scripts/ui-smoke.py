@@ -2007,6 +2007,10 @@ def capture(
             assert_no_network_violations(home)
         check_cancel(cancel)
         validate_capture_output(name)
+        if name == "preview":
+            final_stats = fake_stats(fake_port)
+            if len(final_stats["stats"]) != len(before["stats"]):
+                raise AssertionError("physical retention rejection must not produce a provider attempt")
         return png_path
     finally:
         capture_error = sys.exc_info()[1]
@@ -2189,9 +2193,13 @@ def validate_capture_assertions(name: str) -> None:
         if "(fake) healthy" not in picker_text or "Bifrost ·" not in picker_text:
             raise AssertionError("classifier picker footer is not Pi-owned with a separate Bifrost status")
     if name == "preview-trace":
-        trace_text = (OUT / "preview-trace.txt").read_text(errors="ignore")
-        if "route trace v1" not in trace_text:
-            raise AssertionError("preview trace UI did not render the versioned route trace")
+        trace_text = " ".join((OUT / "preview-trace.txt").read_text(errors="ignore").split())
+        if "route trace v1" not in trace_text or "affinity: sticky" not in trace_text:
+            raise AssertionError(f"Auto default preview trace did not render sticky affinity: {trace_text}")
+    if name == "preview":
+        preview_text = " ".join((OUT / "preview.txt").read_text(errors="ignore").split())
+        if "sticky is supported for Auto user turns only" not in preview_text:
+            raise AssertionError(f"physical affinity rejection did not name the authored mode: {preview_text}")
     if name in ("config-agent-renderer", "config-agent-renderer-narrow", "config-agent-renderer-expanded", "config-agent-renderer-failure"):
         validate_config_renderer_capture(name)
     if name == "validate":
@@ -2690,8 +2698,8 @@ def main() -> int:
                 },
             },
         ),
-        ("preview", True, [(0.5, "/bifrost classifier off\r"), (0.5, "/bifrost preview hello\r")]),
-        ("preview-trace", True, [(0.5, "/bifrost classifier off\r"), (0.5, "/bifrost preview --trace hello\r")]),
+        ("preview", True, [(0.5, "/bifrost classifier off\r"), (0.5, "/bifrost preview hello\r"), (0.5, "\x1b"), (0.5, "physical retention must be rejected\r")], {"schemaVersion": 2, "affinity": {"mode": "sticky"}}),
+        ("preview-trace", True, [(0.5, "/bifrost classifier off\r"), (0.5, "/bifrost preview --trace hello\r")], None, [], False, False, True),
         (
             "strict-no-route",
             True,

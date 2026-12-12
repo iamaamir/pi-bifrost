@@ -86,7 +86,7 @@ function makeFixture(port, {
     classifier: { enabled: false },
     models: { quick: ["fake/alpha", "fake/beta"], frontier: ["fake/beta"] },
     ...(rules.length > 0 ? { rules } : {}),
-    affinity: { mode: affinityMode },
+    ...(affinityMode === "omitted" ? {} : { affinity: { mode: affinityMode } }),
     reliability: { stateVersion: 1 },
     debug: { enabled: true, path: ".pi/bifrost-debug.jsonl" },
   }));
@@ -281,7 +281,121 @@ function routeProjection(work) {
       affinityStatus: entry.decision?.affinity?.status,
       affinityAnchor: entry.decision?.affinity?.anchor?.modelKey,
       affinityMode: entry.decision?.affinity?.mode,
+      affinityModeSource: entry.decision?.affinity?.modeSource,
     }));
+}
+
+async function runBranchJourney(affinityMode) {
+  const controlFixture = makeFixture(fakeServer.port, { affinityMode: "off" });
+  const controlPi = startRpc({ ...controlFixture, port: fakeServer.port });
+  let controlAfter;
+  try {
+    await controlPi.prompt("branch-lifecycle control first synthetic turn");
+    await controlPi.prompt("branch-lifecycle control second synthetic turn");
+    controlAfter = await fakeStats(fakeServer.port);
+    assertNoNetworkViolations(controlFixture.home);
+    await controlPi.close();
+    const controlRoutes = routeProjection(controlFixture.work);
+    assert.deepEqual(controlRoutes.map((route) => route.selected), ["fake/alpha", "fake/beta"],
+      "with affinity off, the same deterministic strategy sequence selects beta on the second turn");
+  } finally {
+    await controlPi.close();
+  }
+
+  const fixture = makeFixture(fakeServer.port, { affinityMode });
+  const expectedMode = affinityMode === "omitted" ? "sticky" : affinityMode;
+  const expectedSource = affinityMode === "omitted" ? "auto_default" : "config";
+  const pi = startRpc({ ...fixture, port: fakeServer.port });
+  let beforeStats;
+  let afterStats;
+  try {
+    beforeStats = controlAfter;
+    await pi.prompt("branch-lifecycle first same-tier synthetic turn");
+    await pi.prompt("branch-lifecycle second same-tier synthetic turn");
+    const reload = await pi.command("prompt", { message: "/bifrost reload" });
+    assert.equal(reload?.disposition, "handled", "the reload command is handled without a generation");
+    assert.match(JSON.stringify(pi.records), /Bifrost config reloaded/, "the real RPC reload completes before the next route");
+    await pi.prompt("branch-lifecycle post-reload same-tier synthetic turn");
+    await pi.prompt("frontier branch-lifecycle explicit other-tier synthetic turn");
+    const originalStats = await pi.command("get_session_stats");
+    const originalEntries = (await pi.command("get_entries")).entries;
+    const originalBranch = branchProjection(originalEntries);
+    const forkMessages = (await pi.command("get_fork_messages")).messages;
+    const forkPoint = forkMessages[0]?.entryId;
+    assert.equal(typeof forkPoint, "string", "Pi exposes a fork point for the first user turn");
+    assert.equal(forkMessages[0]?.text, "branch-lifecycle first same-tier synthetic turn",
+      "the first RPC fork choice is the first same-tier synthetic turn");
+    assert.equal(originalEntries.some((entry) => entry.id === forkPoint
+      && entry.type === "message"
+      && entry.message?.role === "user"), true,
+    "the selected RPC fork id maps to a user entry in the original session branch");
+    const discardedAssistantId = originalBranch.assistants[0]?.id;
+    assert.equal(typeof discardedAssistantId, "string", "the original branch contains a successful assistant entry");
+
+    const forkResult = await pi.command("fork", { entryId: forkPoint });
+    assert.equal(forkResult.cancelled, false, "the real RPC fork should create the child branch");
+    const forkedStats = await pi.command("get_session_stats");
+    const forkedBranch = branchProjection((await pi.command("get_entries")).entries);
+    assert.notEqual(forkedStats.sessionId, originalStats.sessionId, "fork creates a distinct Pi session branch ID");
+    assert.equal(forkedBranch.ids.includes(discardedAssistantId), false, "the chosen fork point discards the previous successful assistant proof");
+
+    await pi.prompt("branch-lifecycle same-tier prompt on forked branch");
+    afterStats = await fakeStats(fakeServer.port);
+    await pi.close();
+    const routes = routeProjection(fixture.work);
+    assert.equal(routes.length, 5, "one route decision per RPC prompt");
+    assert.equal(routes[0].selected, "fake/alpha");
+    assert.equal(routes[1].strategyWinner, "fake/beta");
+    assert.equal(routes[1].selected, "fake/alpha", "a proven same-tier anchor wins over the next random strategy result");
+    assert.equal(routes[1].affinitySelection, "retained_anchor");
+    assert.equal(routes[2].strategyWinner, "fake/beta");
+    assert.equal(routes[2].selected, "fake/beta", "a real config reload drops the in-memory anchor and routes from strategy");
+    assert.equal(routes[2].affinitySelection, "no_anchor");
+    for (const route of [routes[0], routes[1], routes[2]]) {
+      assert.equal(route.affinityMode, expectedMode, "the effective mode is reported");
+      assert.equal(route.affinityModeSource, expectedSource, "the mode source is reported");
+      }
+    assert.equal(routes[3].selectedTier, "frontier");
+    assert.equal(routes[3].selected, "fake/beta", "an explicit other tier bypasses the quick-tier anchor");
+    assert.equal(routes[3].affinitySelection, "not_applicable");
+    assert.equal(routes[4].strategyWinner, "fake/beta");
+    assert.equal(routes[4].selected, "fake/beta", "the forked branch uses its strategy result instead of the discarded branch anchor");
+    assert.equal(routes[4].affinitySelection, "no_anchor", "the forked branch has no proven anchor from the discarded branch");
+
+    const attemptCounts = Object.fromEntries(Object.entries(afterStats.attempts)
+      .map(([model, count]) => [model, count - (beforeStats.attempts[model] ?? 0)])
+      .filter(([, count]) => count > 0));
+    assert.deepEqual(attemptCounts, { alpha: 2, beta: 3 }, "the five user prompts produce exactly five counted fake-provider attempts");
+    const generatedCounts = Object.fromEntries(["alpha", "beta"].map((model) => [model, afterStats.stats
+      .filter((stat) => stat.model === model && stat.kind === "generation").length - beforeStats.stats
+      .filter((stat) => stat.model === model && stat.kind === "generation").length]).filter(([, count]) => count > 0));
+    assert.deepEqual(generatedCounts, { alpha: 2, beta: 3 }, "two retained turns and three strategy/explicit turns reach the expected models");
+    const evidence = {
+      event: "affinity_branch_lifecycle",
+      mode: expectedMode,
+      modeSource: expectedSource,
+      models: routes.map((route) => ({ selected: route.selected, tier: route.selectedTier ?? "quick", affinitySelection: route.affinitySelection })),
+      strategyWinners: routes.map((route) => route.strategyWinner ?? null),
+      requests: { allAttempts: attemptCounts, generationAttempts: generatedCounts },
+      branches: {
+        originalSessionId: originalStats.sessionId,
+        forkedSessionId: forkedStats.sessionId,
+        originalFingerprint: originalBranch.fingerprint,
+        forkedFingerprint: forkedBranch.fingerprint,
+        forkPointId: forkPoint,
+        discardedAssistantId,
+      },
+    };
+    const eventFile = process.env.BIFROST_ACCEPTANCE_EVENTS;
+    if (eventFile) {
+      mkdirSync(dirname(eventFile), { recursive: true });
+      writeFileSync(eventFile, `${JSON.stringify(evidence)}\n`, { flag: "a" });
+    }
+    assertNoNetworkViolations(fixture.home);
+    return evidence;
+  } finally {
+    await pi.close();
+  }
 }
 
 describe("Pi RPC branch-local affinity acceptance", { timeout: 120_000, concurrency: 1 }, () => {
@@ -290,100 +404,12 @@ describe("Pi RPC branch-local affinity acceptance", { timeout: 120_000, concurre
   after(() => { for (const path of temporary) rmSync(path, { recursive: true, force: true }); });
 
   it("retains same-tier affinity, bypasses it for another tier, and drops it after an RPC fork", async () => {
-    const controlFixture = makeFixture(fakeServer.port, { affinityMode: "off" });
-    const controlPi = startRpc({ ...controlFixture, port: fakeServer.port });
-    let controlAfter;
-    try {
-      await controlPi.prompt("branch-lifecycle control first synthetic turn");
-      await controlPi.prompt("branch-lifecycle control second synthetic turn");
-      controlAfter = await fakeStats(fakeServer.port);
-      assertNoNetworkViolations(controlFixture.home);
-      await controlPi.close();
-      const controlRoutes = routeProjection(controlFixture.work);
-      assert.deepEqual(controlRoutes.map((route) => route.selected), ["fake/alpha", "fake/beta"],
-        "with affinity off, the same deterministic strategy sequence selects beta on the second turn");
-    } finally {
-      await controlPi.close();
-    }
+    await runBranchJourney("retain-within-tier");
+  });
 
-    const fixture = makeFixture(fakeServer.port);
-    const pi = startRpc({ ...fixture, port: fakeServer.port });
-    let beforeStats;
-    let afterStats;
-    try {
-      beforeStats = controlAfter;
-      await pi.prompt("branch-lifecycle first same-tier synthetic turn");
-      await pi.prompt("branch-lifecycle second same-tier synthetic turn");
-      await pi.prompt("frontier branch-lifecycle explicit other-tier synthetic turn");
-      const originalStats = await pi.command("get_session_stats");
-      const originalEntries = (await pi.command("get_entries")).entries;
-      const originalBranch = branchProjection(originalEntries);
-      const forkMessages = (await pi.command("get_fork_messages")).messages;
-      const forkPoint = forkMessages[0]?.entryId;
-      assert.equal(typeof forkPoint, "string", "Pi exposes a fork point for the first user turn");
-      assert.equal(forkMessages[0]?.text, "branch-lifecycle first same-tier synthetic turn",
-        "the first RPC fork choice is the first same-tier synthetic turn");
-      assert.equal(originalEntries.some((entry) => entry.id === forkPoint
-        && entry.type === "message"
-        && entry.message?.role === "user"), true,
-      "the selected RPC fork id maps to a user entry in the original session branch");
-      const discardedAssistantId = originalBranch.assistants[0]?.id;
-      assert.equal(typeof discardedAssistantId, "string", "the original branch contains a successful assistant entry");
-
-      const forkResult = await pi.command("fork", { entryId: forkPoint });
-      assert.equal(forkResult.cancelled, false, "the real RPC fork should create the child branch");
-      const forkedStats = await pi.command("get_session_stats");
-      const forkedBranch = branchProjection((await pi.command("get_entries")).entries);
-      assert.notEqual(forkedStats.sessionId, originalStats.sessionId, "fork creates a distinct Pi session branch ID");
-      assert.equal(forkedBranch.ids.includes(discardedAssistantId), false, "the chosen fork point discards the previous successful assistant proof");
-
-      await pi.prompt("branch-lifecycle same-tier prompt on forked branch");
-      afterStats = await fakeStats(fakeServer.port);
-      await pi.close();
-      const routes = routeProjection(fixture.work);
-      assert.equal(routes.length, 4, "one route decision per RPC prompt");
-      assert.equal(routes[0].selected, "fake/alpha");
-      assert.equal(routes[1].strategyWinner, "fake/beta");
-      assert.equal(routes[1].selected, "fake/alpha", "a proven same-tier anchor wins over the next random strategy result");
-      assert.equal(routes[1].affinitySelection, "retained_anchor");
-      assert.equal(routes[2].selectedTier, "frontier");
-      assert.equal(routes[2].selected, "fake/beta", "an explicit other tier bypasses the quick-tier anchor");
-      assert.equal(routes[2].affinitySelection, "not_applicable");
-      assert.equal(routes[3].strategyWinner, "fake/beta");
-      assert.equal(routes[3].selected, "fake/beta", "the forked branch uses its strategy result instead of the discarded branch anchor");
-      assert.equal(routes[3].affinitySelection, "no_anchor", "the forked branch has no proven anchor from the discarded branch");
-
-      const attemptCounts = Object.fromEntries(Object.entries(afterStats.attempts)
-        .map(([model, count]) => [model, count - (beforeStats.attempts[model] ?? 0)])
-        .filter(([, count]) => count > 0));
-      assert.deepEqual(attemptCounts, { alpha: 2, beta: 2 }, "the four user prompts produce exactly four counted fake-provider attempts");
-      const generatedCounts = Object.fromEntries(["alpha", "beta"].map((model) => [model, afterStats.stats
-        .filter((stat) => stat.model === model && stat.kind === "generation").length - beforeStats.stats
-        .filter((stat) => stat.model === model && stat.kind === "generation").length]).filter(([, count]) => count > 0));
-      assert.deepEqual(generatedCounts, { alpha: 2, beta: 2 }, "two retained/explicit and two strategy-selected generations reach the expected models");
-      const evidence = {
-        event: "affinity_branch_lifecycle",
-        models: routes.map((route) => ({ selected: route.selected, tier: route.selectedTier ?? "quick", affinitySelection: route.affinitySelection })),
-        strategyWinners: routes.map((route) => route.strategyWinner ?? null),
-        requests: { allAttempts: attemptCounts, generationAttempts: generatedCounts },
-        branches: {
-          originalSessionId: originalStats.sessionId,
-          forkedSessionId: forkedStats.sessionId,
-          originalFingerprint: originalBranch.fingerprint,
-          forkedFingerprint: forkedBranch.fingerprint,
-          forkPointId: forkPoint,
-          discardedAssistantId,
-        },
-      };
-      const eventFile = process.env.BIFROST_ACCEPTANCE_EVENTS;
-      if (eventFile) {
-        mkdirSync(dirname(eventFile), { recursive: true });
-        writeFileSync(eventFile, `${JSON.stringify(evidence)}\n`, { flag: "a" });
-      }
-      assertNoNetworkViolations(fixture.home);
-    } finally {
-      await pi.close();
-    }
+  it("applies omitted Auto default and explicit sticky across fork and reload", async () => {
+    await runBranchJourney("omitted");
+    await runBranchJourney("sticky");
   });
 
   it("keeps exact model rules above affinity and protocol continuation on its dispatched model", async () => {

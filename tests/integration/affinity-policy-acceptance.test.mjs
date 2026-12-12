@@ -18,10 +18,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
-import { makeModel } from "../helpers.ts";
+import { makeCtx, makeModel } from "../helpers.ts";
 import bifrostExtension from "../../index.ts";
 import { resolveConfiguredTier } from "../../routing.ts";
 import { buildRouteDecisionSummary } from "../../classification-pipeline.ts";
+import { inspectDimoutConfig } from "../../modules/dimout/configuration.ts";
+import { emptyEconomicSnapshot, publishEconomicEvidence } from "../../modules/economics/publication.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const PRODUCTION_INDEX_SHA256 = createHash("sha256").update(readFileSync(join(ROOT, "index.ts"), "utf8")).digest("hex");
@@ -117,6 +119,100 @@ function assertHardExcludedAnchor(routing, { available, now = 1_000 }) {
   const candidate = summary.requested.candidates.find((entry) => entry.model === "fixture/a");
   assert.equal(candidate?.status, "excluded", "the anchor model must remain reported as hard-excluded");
   return { observation, summary };
+}
+
+// ── Named assertion shared with the retained-pool fault ────────────────────
+
+function assertRetainedAnchorApplied(routing, { available, now = 1_000 }) {
+  const config = resolverConfig({ mode: "sticky", models: { quick: ["fixture/a", "fixture/b"] } });
+  const { resolution } = resolve(routing, {
+    config,
+    available,
+    tier: "quick",
+    anchor: anchorFor("fixture/a"),
+    now,
+    randomValue: 0.9,
+  });
+  const observation = resolution.affinityObservation;
+  assert.equal(observation.selection, "retained_anchor");
+  assert.equal(observation.selectedModel, "fixture/a");
+  assert.equal(`${resolution.selected?.provider}/${resolution.selected?.id}`, "fixture/a");
+  const attempted = resolution.attemptedTiers?.find((entry) => entry.resolution.selected)?.resolution ?? resolution.primary;
+  assert.equal(`${attempted.selected?.provider}/${attempted.selected?.id}`, "fixture/a",
+    "the retained anchor must replace the attempted pool's selected object");
+  return { observation, resolution };
+}
+
+// ── Named assertions shared with the billing and Dimout pool faults ────────
+
+function keyOf(model) {
+  return model ? `${model.provider}/${model.id}` : undefined;
+}
+
+function assertBillingExcludedAnchor(routing, { available, now = 250 }) {
+  const policy = {
+    mode: "policy",
+    scopes: {
+      metered: { kind: "model", model: "fixture/metered" },
+      subscription: { kind: "model", model: "fixture/subscription" },
+    },
+    sources: [
+      { id: "metered-fact", scopeRef: "metered", authority: "declared" },
+      { id: "subscription-fact", scopeRef: "subscription", authority: "declared" },
+    ],
+    sourceOrder: { metered: ["metered-fact"], subscription: ["subscription-fact"] },
+    admission: [],
+    preference: { billingClass: "subscription" },
+  };
+  let snapshot = emptyEconomicSnapshot();
+  for (const fact of [
+    { sourceId: "metered-fact", scopeRef: "metered", billing: "metered" },
+    { sourceId: "subscription-fact", scopeRef: "subscription", billing: "subscription" },
+  ]) {
+    const published = publishEconomicEvidence(snapshot, policy, { ...fact, observedAt: 100, expiresAt: 1_000, revision: 1, windows: [] });
+    assert.equal(published.accepted, true);
+    snapshot = published.snapshot;
+  }
+  const { resolution } = resolve(routing, {
+    config: resolverConfig({ mode: "sticky", models: { quick: ["fixture/metered", "fixture/subscription"] } }),
+    available,
+    anchor: anchorFor("fixture/metered", 100),
+    now,
+    randomValue: 0.9,
+    economic: { policy, snapshot },
+  });
+  assert.equal(resolution.affinityObservation.selection, "anchor_not_eligible", "a billing-excluded anchor must not be retained");
+  assert.equal(keyOf(resolution.selected), "fixture/subscription");
+  assert.deepEqual(resolution.primary.selectionCandidates?.map(keyOf), ["fixture/subscription"]);
+}
+
+function assertDimoutExcludedAnchor(routing, { available, now = 150 }) {
+  const policy = {
+    mode: "policy", admission: [],
+    scopes: { premium: { kind: "model", model: "fixture/premium" } },
+    sources: [{ id: "manual", scopeRef: "premium", authority: "declared" }],
+  };
+  const inspection = inspectDimoutConfig({ enabled: true, tiers: { quick: {
+    scopeRef: "premium", windowId: "week", alternatives: ["fixture/second", "fixture/first"],
+  } } }, policy);
+  assert.equal(inspection.valid, true);
+  const facts = publishEconomicEvidence(emptyEconomicSnapshot(), policy, {
+    sourceId: "manual", scopeRef: "premium", billing: "subscription",
+    observedAt: 100, expiresAt: 200, revision: 1,
+    windows: [{ id: "week", period: { id: "p1", sequence: 1 }, unit: "ratio", remaining: 0.25 }],
+  });
+  assert.equal(facts.accepted, true);
+  const { resolution } = resolve(routing, {
+    config: resolverConfig({ mode: "sticky", models: { quick: ["fixture/premium", "fixture/first", "fixture/second"] } }),
+    available,
+    anchor: anchorFor("fixture/premium", 100),
+    now,
+    randomValue: 0,
+    economic: { policy, snapshot: facts.snapshot, dimout: inspection.policy, dimoutIntent: "automatic_classified_tier" },
+  });
+  assert.equal(resolution.primary.dimout?.status, "preferred");
+  assert.equal(resolution.affinityObservation.selection, "anchor_not_eligible", "a Dimout-excluded anchor must not be retained");
+  assert.deepEqual(resolution.primary.selectionCandidates?.map(keyOf), ["fixture/first", "fixture/second"]);
 }
 
 // ── Auto adapter harness (branch reset) ────────────────────────────────────
@@ -235,7 +331,23 @@ describe("G06 affinity policy acceptance", { timeout: 60_000 }, () => {
     assert.equal(observation.selection, oracle.selection);
     assert.equal(observation.selectedModel, oracle.selected);
     assert.equal(`${resolution.selected.provider}/${resolution.selected.id}`, "fixture/a");
+    assert.equal(`${resolution.primary.selected?.provider}/${resolution.primary.selected?.id}`, "fixture/a",
+      "the attempted pool's selected object is updated with the retained anchor");
     assert.equal(draws.length, 1, "retention still consumes exactly one strategy draw");
+  });
+
+  it("applies one retention policy to sticky and its legacy alias", () => {
+    const observations = ["sticky", "retain-within-tier"].map((mode) => resolve({ resolveConfiguredTier }, {
+      config: resolverConfig({ mode, models: { quick: ["fixture/a", "fixture/b"] } }),
+      available: [a, b],
+      anchor: anchorFor("fixture/a"),
+      randomValue: 0.9,
+    }).resolution.affinityObservation);
+    assert.equal(observations[0]?.mode, "sticky");
+    assert.equal(observations[1]?.mode, "retain-within-tier", "the authored legacy spelling stays visible");
+    const { mode: _preferred, ...preferred } = observations[0];
+    const { mode: _legacy, ...legacy } = observations[1];
+    assert.deepEqual(preferred, legacy);
   });
 
   it("off and observe modes both follow the strategy RNG outcome unchanged", () => {
@@ -315,6 +427,105 @@ describe("G06 affinity policy acceptance", { timeout: 60_000 }, () => {
     const { observation, summary } = assertHardExcludedAnchor({ resolveConfiguredTier }, { available: [a, b] });
     assert.equal(observation.selection, "anchor_not_eligible");
     assert.deepEqual(summary.requested.candidates.find((entry) => entry.model === "fixture/a")?.exclusion, "open_circuit");
+  });
+
+  it("fails the named retained-pool assertion when the resolver skips the attempted-pool update", async () => {
+    const pristineRouting = readFileSync(join(ROOT, "routing.ts"), "utf8");
+    const pristineScratch = createIsolatedCopy("bifrost-g06-affinity-retained-pristine-");
+    const mutantScratch = createIsolatedCopy("bifrost-g06-affinity-retained-mutant-");
+    try {
+      const pristineRoutingModule = await import(pathToFileURL(join(pristineScratch, "routing.ts")).href);
+      assertRetainedAnchorApplied(pristineRoutingModule, { available: [a, b] });
+
+      const assignment = "        resolution.selected = retainedModel;\n        targetPool.selected = retainedModel;";
+      const mutantRouting = pristineRouting.replace(assignment, "        resolution.selected = retainedModel;");
+      assert.notEqual(mutantRouting, pristineRouting, "the retained-pool assignment anchor must exist in routing.ts");
+      writeFileSync(join(mutantScratch, "routing.ts"), mutantRouting);
+
+      const mutantRoutingModule = await import(pathToFileURL(join(mutantScratch, "routing.ts")).href);
+      assert.throws(
+        () => assertRetainedAnchorApplied(mutantRoutingModule, { available: [a, b] }),
+        (error) => error?.name === "AssertionError" && /attempted pool's selected object/.test(String(error.message)),
+        "a skipped attempted-pool update must fail the named retained-pool assertion",
+      );
+
+      writeFileSync(join(mutantScratch, "routing.ts"), pristineRouting);
+      assert.equal(readFileSync(join(mutantScratch, "routing.ts"), "utf8"), pristineRouting);
+    } finally {
+      rmSync(pristineScratch, { recursive: true, force: true });
+      rmSync(mutantScratch, { recursive: true, force: true });
+    }
+    assert.equal(readFileSync(join(ROOT, "routing.ts"), "utf8"), pristineRouting);
+  });
+
+  it("preserves the strategy result when the anchor cannot be observed", () => {
+    const ctx = makeCtx([makeModel("fixture", "a"), makeModel("fixture", "b")]);
+    const anchor = { provider: "fixture", lastSuccessfulDispatchAt: 100 };
+    Object.defineProperty(anchor, "modelKey", { get() { throw new Error("unreadable anchor"); } });
+    let draws = 0;
+    const result = resolveConfiguredTier(ctx, "quick", {
+      models: { quick: ["fixture/a", "fixture/b"] },
+      strategy: "random",
+      affinity: { mode: "sticky" },
+    }, undefined, undefined, 250, undefined, () => { draws += 1; return 0.9; }, {
+      targetOrigin: "automatic",
+      anchor,
+    }).resolution;
+    assert.equal(`${result.selected.provider}/${result.selected.id}`, "fixture/b", "observation failure keeps the strategy winner");
+    assert.equal(result.affinityObservation?.status, "not_applicable");
+    assert.equal(result.affinityObservation?.selection, "not_applicable");
+    assert.equal(draws, 1, "the failed observation does not rerun the strategy");
+  });
+
+  it("fails the named billing-pool assertion when billing preference is bypassed", async () => {
+    const pristineRouting = readFileSync(join(ROOT, "routing.ts"), "utf8");
+    const pristineScratch = createIsolatedCopy("bifrost-g06-affinity-billing-pristine-");
+    const mutantScratch = createIsolatedCopy("bifrost-g06-affinity-billing-mutant-");
+    try {
+      const pristineRoutingModule = await import(pathToFileURL(join(pristineScratch, "routing.ts")).href);
+      assertBillingExcludedAnchor(pristineRoutingModule, { available: [
+        makeModel("fixture", "metered"), makeModel("fixture", "subscription"),
+      ] });
+      const guard = "return { candidates: healthyCandidates.filter((candidate) => selectionKeys.has(modelKey(candidate))), billingPreference: projection };";
+      const mutantRouting = pristineRouting.replace(guard, "return { candidates: healthyCandidates, billingPreference: projection };");
+      assert.notEqual(mutantRouting, pristineRouting, "the billing-preference guard anchor must exist in routing.ts");
+      writeFileSync(join(mutantScratch, "routing.ts"), mutantRouting);
+      const mutantRoutingModule = await import(pathToFileURL(join(mutantScratch, "routing.ts")).href);
+      assert.throws(
+        () => assertBillingExcludedAnchor(mutantRoutingModule, { available: [
+          makeModel("fixture", "metered"), makeModel("fixture", "subscription"),
+        ] }),
+        (error) => error?.name === "AssertionError" && /billing-excluded anchor must not be retained/.test(String(error.message)),
+      );
+      writeFileSync(join(mutantScratch, "routing.ts"), pristineRouting);
+    } finally {
+      rmSync(pristineScratch, { recursive: true, force: true });
+      rmSync(mutantScratch, { recursive: true, force: true });
+    }
+  });
+
+  it("fails the named Dimout-pool assertion when Dimout narrowing is bypassed", async () => {
+    const pristineRouting = readFileSync(join(ROOT, "routing.ts"), "utf8");
+    const pristineScratch = createIsolatedCopy("bifrost-g06-affinity-dimout-pristine-");
+    const mutantScratch = createIsolatedCopy("bifrost-g06-affinity-dimout-mutant-");
+    try {
+      const available = [makeModel("fixture", "premium"), makeModel("fixture", "first"), makeModel("fixture", "second")];
+      const pristineRoutingModule = await import(pathToFileURL(join(pristineScratch, "routing.ts")).href);
+      assertDimoutExcludedAnchor(pristineRoutingModule, { available });
+      const guard = "const selectionCandidates = subset ?? candidates;";
+      const mutantRouting = pristineRouting.replace(guard, "const selectionCandidates = candidates;");
+      assert.notEqual(mutantRouting, pristineRouting, "the Dimout subset guard anchor must exist in routing.ts");
+      writeFileSync(join(mutantScratch, "routing.ts"), mutantRouting);
+      const mutantRoutingModule = await import(pathToFileURL(join(mutantScratch, "routing.ts")).href);
+      assert.throws(
+        () => assertDimoutExcludedAnchor(mutantRoutingModule, { available }),
+        (error) => error?.name === "AssertionError" && /Dimout-excluded anchor must not be retained/.test(String(error.message)),
+      );
+      writeFileSync(join(mutantScratch, "routing.ts"), pristineRouting);
+    } finally {
+      rmSync(pristineScratch, { recursive: true, force: true });
+      rmSync(mutantScratch, { recursive: true, force: true });
+    }
   });
 
   it("drops the anchor after a branch reset and falls back to strategy", () => {

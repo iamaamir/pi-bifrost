@@ -10,7 +10,8 @@ import { hasHardEconomicAdmission, validateEconomicSnapshot, type EconomicSnapsh
 import { inspectEconomicComposition, type ComposedEconomicPolicy } from "./economic-composition.ts";
 import { MAX_DIMOUT_ALTERNATIVES, MAX_DIMOUT_RULES, type DimoutPolicy } from "./modules/dimout/configuration.ts";
 import { validateEconomicEvidenceSnapshot } from "./modules/economics/snapshot-validation.ts";
-import { observeAffinity, type AffinityAnchor } from "./affinity.ts";
+import { affinityObservationEnabled } from "./modules/affinity/mode.ts";
+import { observeAffinity, type AffinityAnchor } from "./modules/affinity/observation.ts";
 
 export interface RouterModel {
   readonly provider: string;
@@ -771,7 +772,7 @@ function checkSnapshot(snapshot: RouterSnapshot): DimoutPolicy | undefined {
   if (configIssues.some((issue) => issue.severity === "error")) {
     throw new Error("Invalid router config snapshot.");
   }
-  if (snapshot.affinity !== undefined && snapshot.config.affinity?.mode !== "observe" && snapshot.config.affinity?.mode !== "retain-within-tier") {
+  if (snapshot.affinity !== undefined && !affinityObservationEnabled(snapshot.config.affinity?.mode)) {
     throw new Error("Router affinity input requires affinity observation mode.");
   }
   if (snapshot.affinity !== undefined) checkedAffinitySnapshot(snapshot.affinity, snapshot.now);
