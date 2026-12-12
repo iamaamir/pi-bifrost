@@ -201,6 +201,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
       try {
         return context?.capture();
       } catch {
+        console.error("[bifrost] pi-native context capture failed");
         cancel();
         return undefined;
       }
@@ -275,7 +276,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         try {
           directContext?.observeNative?.({ model: resolvedModelId, api, stage, guard, delegatedSends, history: sentHistory, outcome });
         } catch {
-          // Diagnostics must not change classification.
+          console.error("[bifrost] pi-native context observation failed");
         }
         try {
           onObservation?.(observation);

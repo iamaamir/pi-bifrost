@@ -18,6 +18,18 @@ type PriorProof = Authority & { readonly userMessage: WeakRef<object> };
 type SettledExchange = { readonly witness: Witness; readonly user: object; readonly assistant: object };
 type Witness = { readonly proof: PriorProof; readonly assistant: WeakRef<object>; readonly leaf: string; readonly classifierGeneration: number; settled: boolean };
 
+// Store one transport observation, not parallel mutable backend records.
+type TransportEvidence = {
+  delegatedSends: number;
+  delegatedHistory: NativeContextObservation["history"];
+  stage?: NativeContextObservation["stage"];
+  guard?: NativeContextObservation["guard"];
+  model?: string;
+  nativeApi?: string;
+  systemOneApi?: boolean;
+  outcome?: NativeContextObservation["outcome"];
+};
+
 type DecisionObservation = {
   readonly sessionId: string | undefined;
   readonly configGeneration: number;
@@ -27,8 +39,7 @@ type DecisionObservation = {
   invalidatedBy?: string;
   history: "not_observed" | "captured" | "omitted";
   reason?: string;
-  native?: Readonly<Record<string, Fact>>;
-  direct?: Readonly<Record<string, Fact>>;
+  transport?: Readonly<TransportEvidence>;
   result?: Readonly<Record<string, Fact>>;
 };
 
@@ -57,12 +68,12 @@ function decisionEvidence(decision: DecisionObservation, configGeneration: numbe
   };
   if (identifier(decision.requestId)) facts.requestCorrelationId = decision.requestId;
   if (decision.reason) facts.historyReason = decision.reason;
-  Object.assign(facts, decision.native, decision.direct, decision.result);
+  Object.assign(facts, decision.transport, decision.result);
   return { source: "classifier_context_last", status: "available", sourceObservedAt: decision.at, facts };
 }
 
 function recordNativeObservation(decision: DecisionObservation, observation: NativeContextObservation): void {
-  decision.native = nativeEvidenceFacts(observation);
+  decision.transport = nativeEvidenceFacts(observation);
   decision.at = Date.now();
   if (observation.api !== undefined && observation.api !== "typesafe-system-one") {
     decision.history = "omitted";
@@ -70,8 +81,8 @@ function recordNativeObservation(decision: DecisionObservation, observation: Nat
   }
 }
 
-function nativeEvidenceFacts(native: NativeContextObservation): Record<string, Fact> {
-  const facts: Record<string, Fact> = {
+function nativeEvidenceFacts(native: NativeContextObservation): TransportEvidence {
+  const facts: TransportEvidence = {
     stage: native.stage, guard: native.guard, delegatedSends: native.delegatedSends,
     delegatedHistory: native.history,
   };
@@ -87,10 +98,10 @@ function nativeAvailability(last: DecisionObservation | undefined, model: string
   if (!last || observationFreshness(last, configGeneration, classifierGeneration) !== "current") {
     return { status: "unknown", reason: "native_api_not_observed" };
   }
-  if (last.native?.model !== model || typeof last.native.systemOneApi !== "boolean") {
+  if (last.transport?.model !== model || last.transport.systemOneApi === undefined) {
     return { status: "unknown", reason: "native_api_not_observed" };
   }
-  return last.native.systemOneApi
+  return last.transport.systemOneApi
     ? { status: "available", reason: "native_api_last_observed" }
     : { status: "disabled", reason: "native_api_unsupported" };
 }
@@ -292,7 +303,7 @@ export function createPiClassifierContext(deps: Dependencies) {
       // A superseded callback can update only its detached decision object.
       observeNative: observation => recordNativeObservation(decision, observation),
       observeDirect: (sends, history, outcome) => {
-        decision.direct = { delegatedSends: sends, delegatedHistory: sends === 0 ? "not_observed" : history ? "included" : "prompt-only", outcome };
+        decision.transport = { delegatedSends: sends, delegatedHistory: sends === 0 ? "not_observed" : history ? "included" : "prompt-only", outcome };
         decision.at = Date.now();
       },
     };
@@ -311,8 +322,9 @@ export function createPiClassifierContext(deps: Dependencies) {
     const state = deps.getState();
     const scope = inactiveScope(state, ctx, deps.classifierEnabled(ctx));
     const last = currentObservation(ctx);
-    const current = currentEvidence(ctx, scope, last);
-    const historical = last ? decisionEvidence(last, state.configGeneration ?? 0, deps.classifierGeneration(ctx.sessionManager))
+    const generation = deps.classifierGeneration(ctx.sessionManager);
+    const current = currentEvidence(ctx, state, scope, last, generation);
+    const historical = last ? decisionEvidence(last, state.configGeneration ?? 0, generation)
       : { source: "classifier_context_last", status: "unknown" as const, reason: "decision_not_observed" };
     return [current, historical];
   }
@@ -331,8 +343,7 @@ export function createPiClassifierContext(deps: Dependencies) {
     return undefined;
   }
 
-  function currentEvidence(ctx: ExtensionContext, scope: string | undefined, last: DecisionObservation | undefined): Evidence {
-    const state = deps.getState();
+  function currentEvidence(ctx: ExtensionContext, state: ReturnType<Dependencies["getState"]>, scope: string | undefined, last: DecisionObservation | undefined, generation: number): Evidence {
     const classifier = state.config.classifier;
     const configured = classifier?.context?.enabled === true;
     const native = classifier?.backend === CLASSIFIER_BACKEND_IDS.piNative;
@@ -340,12 +351,12 @@ export function createPiClassifierContext(deps: Dependencies) {
     // Effective availability is diagnostic-only: keep routing/cache eligibility unchanged.
     const inactive = scope ?? effectiveInactiveReason(state);
     const availability = inactive ? { status: "disabled" as const, reason: inactive }
-      : native ? nativeAvailability(last, model, state.configGeneration ?? 0, deps.classifierGeneration(ctx.sessionManager))
+      : native ? nativeAvailability(last, model, state.configGeneration ?? 0, generation)
         : { status: "available" as const };
     return {
       source: "classifier_context", ...availability,
       facts: { configured, availability: availabilityLabel(availability.status, configured),
-        scope: scope ?? "eligible_auto", witness: witnessState(ctx), ...(native && identifier(model) ? { configuredModel: model } : {}) },
+        scope: inactive ?? "eligible_auto", witness: witnessState(ctx), ...(native && identifier(model) ? { configuredModel: model } : {}) },
     };
   }
 
