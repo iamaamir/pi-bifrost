@@ -2229,6 +2229,16 @@ def validate_capture_assertions(name: str) -> None:
         # the real signal: the 42-column endpoint only stays contiguous
         # when no renderer line wrapped it. Renderer width is asserted
         # in tests/classifier-status.test.ts, before terminal replay.
+    if name == "classifier-test":
+        test_text = (OUT / f"{name}.txt").read_text(errors="ignore")
+        for required in (
+            "classifier test",
+            "mode: synthetic prompt only",
+            "backend:",
+            "cache: bypassed (diagnostic)",
+        ):
+            if required not in test_text:
+                raise AssertionError(f"classifier test lost {required!r}; captured screen:\n{test_text}")
     if name in ("classifier-search", "classifier-search-empty"):
         picker_text = " ".join((OUT / f"{name}.txt").read_text(errors="ignore").split())
         expected = "fixture-model [fixture-class-b]" if name == "classifier-search" else "No matching models"
@@ -2706,6 +2716,12 @@ def main() -> int:
             None,
             False,
             (60, 36),
+        ),
+        (
+            "classifier-test",
+            True,
+            [(0.5, "/bifrost classifier test\r"), (1.0, "")],
+            {"classifier": {"enabled": True, "backend": "prompt", "model": "fake/classifier", "criteria": {"general": "Ordinary implementation work."}}},
         ),
         ("d04-context-wide", True, [], d04_context_config, [], False, False, True, None, None, False, (120, 40)),
         ("d04-context-narrow", True, [], d04_context_config, [], False, False, True, None, None, False, (60, 36)),
