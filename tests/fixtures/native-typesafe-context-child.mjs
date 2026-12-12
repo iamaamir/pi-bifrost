@@ -17,6 +17,7 @@ const privacyScenario = process.env.BIFROST_CONTEXT_PRIVACY === "1";
 const nativeSystemOne = process.env.BIFROST_NATIVE_SYSTEM_ONE === "1";
 const backend = nativeSystemOne ? "pi-native" : "typesafe";
 const nativeModel = "fixture-system/fixture-jev";
+const unsupportedRequests = [];
 const receiverOrigin = process.env.BIFROST_NATIVE_RECEIVER_ORIGIN;
 const nativeBaseUrl = receiverOrigin ? receiverOrigin + "/native/v1" : "https://fixture.invalid/native/v1";
 const endpoint = nativeSystemOne
@@ -109,6 +110,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       await verifyDifferentHistory(harness, requests, generation, cachePath, seed);
       await verifyFallbackAndPhysical(harness, { requests, generation, cachePath, seed, fallbackInputs });
       await verifyAgentDiagnostic(harness, requests, cachePath);
+      await verifyUnsupportedDiagnostic(harness, requests);
     }
     if (privacyScenario) await verifyPersistedOmission(harness, requests, generation, secondLeaf);
     assert.equal(readFileSync(violations, "utf8"), "");
@@ -227,9 +229,7 @@ async function verifyBranchRestoration(harness, requests, generation, firstLeaf,
   console.log("D03 branch receipt: reliability disabled; away/back, fresh settlement, sibling, restoration; six classifier and six physical dispatches");
 }
 
-async function verifyContextInspection(session, requests, cachePath) {
-  const before = requests.length;
-  const bytes = readFileSync(cachePath, "utf8");
+async function inspectContext(session) {
   const lines = [];
   const original = console.error;
   console.error = (...args) => { lines.push(args.join(" ")); };
@@ -240,8 +240,13 @@ async function verifyContextInspection(session, requests, cachePath) {
   }
   const line = lines.find(value => value.startsWith("[bifrost-json] "));
   assert.ok(line, "inspect must produce JSON");
-  const report = JSON.parse(line.slice("[bifrost-json] ".length));
-  const records = report.classifierContext;
+  return JSON.parse(line.slice("[bifrost-json] ".length)).classifierContext;
+}
+
+async function verifyContextInspection(session, requests, cachePath) {
+  const before = requests.length;
+  const bytes = readFileSync(cachePath, "utf8");
+  const records = await inspectContext(session);
   assert.equal(records.find(record => record.source === "classifier_context").facts.witness, "settled");
   const last = records.find(record => record.source === "classifier_context_last").facts;
   assert.equal(last.nativeApi, "typesafe-system-one");
@@ -331,6 +336,37 @@ async function verifyAgentDiagnostic(harness, requests, cachePath) {
   console.log("D04 agent diagnostic receipt " + JSON.stringify({ evidence: diagnostic.evidence, sends: requests.length - before }));
 }
 
+async function verifyUnsupportedDiagnostic(harness, requests) {
+  const session = harness.session;
+  const configPath = join(harness.paths.agentDir, "bifrost.json");
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  config.classifier.piNative.model = "fixture-system/fixture-other";
+  writeFileSync(configPath, JSON.stringify(config));
+  await session.prompt("/bifrost reload");
+  const before = requests.length;
+  harness.providers.get("faux").setResponses([
+    () => fauxAssistantMessage(fauxText("unsupported synthetic witness")),
+    () => fauxAssistantMessage(fauxText("unsupported prompt-only response")),
+  ]);
+  await session.prompt("establish unsupported witness");
+  await session.prompt("verify unsupported native api");
+  assert.deepEqual(unsupportedRequests, [
+    { prompt: "establish unsupported witness" },
+    { prompt: "verify unsupported native api" },
+  ], "unsupported native API must receive prompt only");
+  const records = await inspectContext(session);
+  const last = records.find(record => record.source === "classifier_context_last").facts;
+  assert.equal(last.nativeApi, "fixture-classify");
+  assert.equal(last.systemOneApi, false);
+  assert.equal(last.historyReason, "native_api_unsupported");
+  assert.equal(last.guard, "not_used");
+  assert.equal(last.delegatedHistory, "not_observed");
+  assert.equal(last.outcome, "success");
+  assert.equal(requests.length, before, "unsupported API must not call the contextual receiver");
+  assert.doesNotMatch(JSON.stringify(records), /unsupported synthetic witness|verify unsupported native api/);
+  console.log("D04 unsupported diagnostic receipt " + JSON.stringify({ evidence: records, calls: unsupportedRequests.length }));
+}
+
 function omitFromGeneration(pi) {
   pi.on("context", (event) => ({
     messages: event.messages.filter((message) => !isGenerationCanary(message)),
@@ -397,6 +433,11 @@ async function recordDebugTiming(path) {
 
 async function configureNativeSystemOne(runtime) {
   const { classify } = await import("@earendil-works/pi-ai/api/typesafe-system-one");
+  const otherModel = {
+    type: "classifier", provider: "fixture-system", id: "fixture-other", name: "Fixture other",
+    api: "fixture-classify", baseUrl: "https://fixture.invalid/unused/v1", input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64_000,
+  };
   const provider = createProvider({
     id: "fixture-system",
     auth: {
@@ -414,8 +455,21 @@ async function configureNativeSystemOne(runtime) {
       type: "classifier", provider: "fixture-system", id: "fixture-jev", name: "Fixture Jev",
       api: "typesafe-system-one", baseUrl: "https://fixture.invalid/unused/v1", input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64_000,
-    }],
-    classifiers: { "typesafe-system-one": { classify } },
+    }, ...receiverOrigin ? [otherModel] : []],
+    classifiers: {
+      "typesafe-system-one": { classify },
+      "fixture-classify": { classify: async (model, context, options) => {
+        unsupportedRequests.push(context.state);
+        assert.equal(options.fetch, undefined);
+        assert.equal(options.maxRetries, undefined);
+        return {
+          api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
+          answers: { tier: { type: "choice", choice: "general", confidence: 0.85,
+            probabilities: { quick: 0.15, general: 0.85 } } },
+          stopReason: "stop",
+        };
+      } },
+    },
   });
   runtime.registerNativeProvider(provider);
   await runtime.setRuntimeApiKey("fixture-system", "fixture-only");

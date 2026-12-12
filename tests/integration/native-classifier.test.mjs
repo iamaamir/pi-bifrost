@@ -511,7 +511,12 @@ it("qualifies the native System One contextual request through the host registry
     assert.ok(agentLine, "missing native agent diagnostic receipt");
     const agent = JSON.parse(agentLine.slice(agentLine.indexOf(agentPrefix) + agentPrefix.length));
     assert.equal(agent.sends, 2);
-    retainTransportReceipts([{ host, agent, sends: received.length, paths: received.map(entry => entry.path) }], "d04-native-host");
+    const unsupportedPrefix = "D04 unsupported diagnostic receipt ";
+    const unsupportedLine = result.stdout.split("\n").find(line => line.includes(unsupportedPrefix));
+    assert.ok(unsupportedLine, "missing unsupported native diagnostic receipt");
+    const unsupported = JSON.parse(unsupportedLine.slice(unsupportedLine.indexOf(unsupportedPrefix) + unsupportedPrefix.length));
+    assert.equal(unsupported.calls, 2);
+    retainTransportReceipts([{ host, agent, unsupported, sends: received.length, paths: received.map(entry => entry.path) }], "d04-native-host");
     console.log(result.stdout);
   } finally {
     server.closeAllConnections();
