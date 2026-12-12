@@ -151,6 +151,18 @@ function completed(event: AgentBeforeSettleEvent, ctx: ExtensionContext): boolea
 export function createPiClassifierContext(deps: Dependencies) {
   const witnesses = new WeakMap<object, Witness>();
   const decisions = new WeakMap<object, DecisionObservation>();
+  const activeRoutes = new WeakMap<object, AbortController>();
+
+  function revokeRoute(manager: object): void {
+    const controller = activeRoutes.get(manager);
+    activeRoutes.delete(manager);
+    controller?.abort(new Error("Classifier context authority changed"));
+  }
+
+  function releaseRoute(manager: object, context: TypeSafeContext | undefined): void {
+    const controller = activeRoutes.get(manager);
+    if (controller && controller.signal === context?.signal) activeRoutes.delete(manager);
+  }
 
   function invalidateObservation(manager: object, reason: string): void {
     if (reason === "next_settlement") return;
@@ -164,6 +176,7 @@ export function createPiClassifierContext(deps: Dependencies) {
 
   function invalidate(manager: object, reason: string): void {
     invalidateObservation(manager, reason);
+    revokeRoute(manager);
     const witness = witnesses.get(manager);
     witnesses.delete(manager);
     if (witness) deps.trace(manager, witness.proof.userMessage.deref(), "witness_invalidated", reason);
@@ -228,6 +241,7 @@ export function createPiClassifierContext(deps: Dependencies) {
   }
 
   function forRoute(ctx: ExtensionContext, request: ModelRouteRequest, boundary?: Boundary, requestId?: string): TypeSafeContext | undefined {
+    revokeRoute(ctx.sessionManager);
     const decision = beginObservation(ctx, requestId);
     const omit = (reason: string): undefined => {
       decision.history = "omitted";
@@ -285,6 +299,7 @@ export function createPiClassifierContext(deps: Dependencies) {
     };
     const initiallyCurrent = isCurrent();
     if (!initiallyCurrent && config.classifier?.backend !== CLASSIFIER_BACKEND_IDS.piNative) return undefined;
+    if (initiallyCurrent) activeRoutes.set(manager, controller);
     const capture = () => {
       if (!boundary || !exchange) return undefined;
       const result = inspectClassifierHistory(request.messages, boundary.message, { user: exchange.user, assistant: exchange.assistant });
@@ -372,5 +387,5 @@ export function createPiClassifierContext(deps: Dependencies) {
     };
   }
 
-  return { invalidate, remember, settle, forRoute, eligibleForDecision, evidence, resultObserver };
+  return { invalidate, remember, settle, forRoute, releaseRoute, eligibleForDecision, evidence, resultObserver };
 }

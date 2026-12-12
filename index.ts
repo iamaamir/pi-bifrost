@@ -4107,6 +4107,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           reliabilityMode: v2Active ? "reliability_v2" : "reliability_v1",
         });
         throw error;
+      } finally {
+        conversationContext.releaseRoute(ctx.sessionManager, contextualRoute);
       }
     },
   });

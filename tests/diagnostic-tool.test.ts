@@ -230,7 +230,7 @@ function contextEvidenceFixture(config: BifrostConfig = {}, typeSafeCredentialAv
   let sessionId = "fixture-session";
   let configGeneration = 1;
   let classifierGeneration = 1;
-  const manager = { getSessionId: () => sessionId };
+  const manager = { getSessionId: () => sessionId, getHeader: () => ({ id: sessionId }) };
   type Context = Parameters<ReturnType<typeof createPiClassifierContext>["forRoute"]>[0];
   type Request = Parameters<ReturnType<typeof createPiClassifierContext>["forRoute"]>[1];
   const ctx = { sessionManager: manager, model: { provider: "bifrost", id: "auto", api: "pi-virtual" } } as unknown as Context;
@@ -252,6 +252,24 @@ function contextEvidenceFixture(config: BifrostConfig = {}, typeSafeCredentialAv
     override: () => { classifierGeneration++; },
   };
 }
+
+test("context invalidation aborts only the active route and stale cleanup preserves its replacement", () => {
+  const fixture = contextEvidenceFixture({ classifier: { backend: "pi-native", context: { enabled: true } } });
+  const first = fixture.observe();
+  assert.ok(first?.signal);
+  const next = fixture.observe();
+  assert.ok(next?.signal);
+  assert.equal(first.signal.aborted, true, "replacement revokes the previous route");
+  fixture.owner.releaseRoute(fixture.manager, first);
+  assert.equal(next.signal.aborted, false);
+  fixture.owner.invalidate(fixture.manager, "model_selection");
+  assert.equal(next.signal.aborted, true, "model selection must abort the active route immediately");
+  const completed = fixture.observe();
+  assert.ok(completed?.signal);
+  fixture.owner.releaseRoute(fixture.manager, completed);
+  fixture.owner.invalidate(fixture.manager, "model_selection");
+  assert.equal(completed.signal.aborted, false, "completed route is no longer registered");
+});
 
 test("missing or throwing session identity does not interrupt context routing or retain evidence", () => {
   const fixture = contextEvidenceFixture();

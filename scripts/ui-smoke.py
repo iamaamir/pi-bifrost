@@ -1453,7 +1453,21 @@ def context_inspect(master: int, log_path: Path, size: tuple[int, int], prefix: 
         raise AssertionError("context Inspect did not close")
 
 
+def verify_invalid_system_one_requests(port: int) -> None:
+    before = fake_stats(port)
+    for body in ("{", "{}", '{"model":"fixture-jev","state":null}', '{"model":"fixture-jev","state":[]}'):
+        with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as connection:
+            connection.request("POST", "/v1/systemone", body, {"Content-Type": "application/json"})
+            response = connection.getresponse()
+            if response.status != 400:
+                raise AssertionError(f"invalid System One input returned {response.status}")
+            response.read()
+    if fake_stats(port) != before:
+        raise AssertionError("invalid System One requests changed provider stats")
+
+
 def qualify_context_ui(master: int, log_path: Path, workspace: Path, agent_dir: Path, port: int, size: tuple[int, int], prefix: str, cancel: threading.Event) -> None:
+    verify_invalid_system_one_requests(port)
     send(master, "/bifrost pin\r", cancel=cancel)
     wait_stable(log_path, cancel=cancel)
     send(master, "/bifrost on\r", cancel=cancel)

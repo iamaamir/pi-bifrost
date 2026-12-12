@@ -465,6 +465,10 @@ it("qualifies the native System One contextual request through the host registry
     }
     const choice = payload.state.previous_exchange?.assistant === "original response" ? "quick" : "general";
     response.setHeader("Content-Type", "application/json");
+    if (payload.state.prompt === "revoke native response by model selection") {
+      response.flushHeaders();
+      return;
+    }
     response.end(JSON.stringify(systemOneAnswer(choice)));
   });
   let cleanupSafe = true;
@@ -490,7 +494,7 @@ it("qualifies the native System One contextual request through the host registry
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /D03 branch receipt/);
     assert.equal(readFileSync(violations, "utf8"), "");
-    assert.equal(received.length, 14, "receiver must observe eleven existing sends and three authorized lifecycle turns");
+    assert.equal(received.length, 16, "receiver must observe prior lifecycle sends, held response and authorized recovery");
     assert.ok(received.every(entry => !["revoke native auth by reload", "cancel native auth before branch"].includes(entry.body.state.prompt)), "revoked prompts must never reach the HTTP receiver");
     for (const entry of received) {
       assert.equal(entry.path, "/native/v1/systemone", "request-time Pi auth must select the endpoint");
@@ -515,7 +519,9 @@ it("qualifies the native System One contextual request through the host registry
     const lifecycle = transportReceiptWithPrefix(result.stdout, "D04 native lifecycle receipt ");
     assert.equal(lifecycle.sends, 3);
     assert.equal(lifecycle.navigationBlockedWhileActive, true);
-    retainTransportReceipts([{ host, agent, unsupported, opaque, lifecycle, sends: received.length, paths: received.map(entry => entry.path) }], "d04-native-host");
+    const modelSelection = transportReceiptWithPrefix(result.stdout, "D04 model selection receipt ");
+    assert.deepEqual(modelSelection, { aborted: true, dispatches: 1, sends: 2 });
+    retainTransportReceipts([{ host, agent, unsupported, opaque, lifecycle, modelSelection, sends: received.length, paths: received.map(entry => entry.path) }], "d04-native-host");
     console.log(result.stdout);
   } finally {
     server.closeAllConnections();
