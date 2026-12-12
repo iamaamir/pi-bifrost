@@ -550,7 +550,9 @@ function transportReceiver(wirePath) {
     let raw = "";
     for await (const chunk of request) raw += chunk;
     const body = JSON.parse(raw);
-    const prompt = body.state.prompt;
+    const state = nativeWireState(body);
+    const prompt = state.prompt;
+    if (readFileSync(wirePath, "utf8") === "") counts.clear();
     const count = (counts.get(prompt) ?? 0) + 1;
     counts.set(prompt, count);
     appendFileSync(wirePath, JSON.stringify({ path: request.url, body, authorized: request.headers.authorization === "Bearer fixture-only" }) + "\n");
@@ -559,11 +561,23 @@ function transportReceiver(wirePath) {
       response.end(JSON.stringify(systemOneAnswer()));
       return;
     }
+    if (prompt === "decisions-504" || prompt === "missing-504" || (prompt === "503-504" && count > 1)) {
+      response.writeHead(504, { "Content-Type": "text/html" }).end("<html>Gateway timeout</html>");
+      return;
+    }
+    if (prompt === "no-response" && count === 1) {
+      request.socket.destroy();
+      return;
+    }
+    if (prompt === "cloudflare-rejected") {
+      response.end(JSON.stringify({ success: false, errors: [{ message: "Rejected" }] }));
+      return;
+    }
     if (prompt === "redirect") {
       response.writeHead(307, { Location: "/sink" }).end();
       return;
     }
-    if (["exhausted", "retry-revoked"].includes(prompt) || (prompt === "retry-success" && count === 1)) {
+    if (["exhausted", "retry-revoked"].includes(prompt) || (["retry-success", "503-504"].includes(prompt) && count === 1)) {
       response.writeHead(503).end(JSON.stringify({ error: { message: "Service unavailable" } }));
       return;
     }
@@ -571,8 +585,27 @@ function transportReceiver(wirePath) {
       setTimeout(() => response.end(JSON.stringify(systemOneAnswer())), 1_500);
       return;
     }
-    response.end(JSON.stringify(systemOneAnswer()));
+    response.end(JSON.stringify(nativeWireAnswer(request.url, prompt)));
   });
+}
+
+function nativeWireState(body) {
+  if (typeof body.input === "string") return JSON.parse(body.input);
+  return body.input?.state ?? body.context?.state ?? body.state;
+}
+
+function nativeWireAnswer(path, prompt, choice = "general") {
+  const answer = systemOneAnswer(choice);
+  if (prompt === "invalid-confidence") answer.answers.tier.confidence = 1.2;
+  if (prompt === "low-confidence") answer.answers.tier.confidence = 0.2;
+  if (path.endsWith("/decisions")) {
+    const tier = answer.answers.tier;
+    return { answers: [{ ...tier, name: "tier", probabilities: Object.entries(tier.probabilities).map(([value, probability]) => ({ value, probability })) }] };
+  }
+  if (path.endsWith("/run")) {
+    return { success: true, result: prompt === "cloudflare-wrapped" ? { state: "Completed", result: answer } : answer };
+  }
+  return answer;
 }
 
 function transportReceiptWithPrefix(stdout, prefix) {
@@ -599,7 +632,8 @@ it("qualifies native System One retries, revocation and redirect faults at the H
     await assertOutboundFence({ env, violations, allowedUrl: origin + "/probe",
       expectAllowedText: "loopback fixture", blockedPort: server.address().port === 65535 ? 65534 : server.address().port + 1 });
 
-    async function runCase(source, scenario) {
+    async function runCase(source, testCase) {
+      const [scenario, api = "typesafe-system-one"] = testCase.split(":");
       const runScratch = join(scratch, "case-" + ++sequence);
       mkdirSync(runScratch, { recursive: true });
       writeFileSync(violations, "");
@@ -607,7 +641,7 @@ it("qualifies native System One retries, revocation and redirect faults at the H
       cleanupSafe = false;
       const result = await runNode(["--test", "--experimental-strip-types", join(source, "tests/fixtures/native-system-one-transport-child.mjs")], {
         cwd: root, env: { ...env, BIFROST_NATIVE_CLASSIFIER_SCRATCH: runScratch,
-          BIFROST_NATIVE_RECEIVER_ORIGIN: origin, BIFROST_NATIVE_WIRE: wirePath, BIFROST_NATIVE_TRANSPORT_CASE: scenario },
+          BIFROST_NATIVE_RECEIVER_ORIGIN: origin, BIFROST_NATIVE_WIRE: wirePath, BIFROST_NATIVE_TRANSPORT_CASE: scenario, BIFROST_NATIVE_TRANSPORT_API: api },
       });
       cleanupSafe = result.groupTerminated === true;
       assert.ok(cleanupSafe, "owned native transport child must terminate");
@@ -622,6 +656,17 @@ it("qualifies native System One retries, revocation and redirect faults at the H
     const scenarios = ["off", "missing", "retry-success", "exhausted", "redirect", "auth-revoked", "retry-revoked", "late-revoked", "admission-revoked", "deadline", "capability-fault", "authority-fault", "initial-authority-fault"];
     for (const scenario of scenarios) await green(root, scenario);
 
+    for (const api of ["cloudflare-workers-ai-system-one", "openai-decisions", "pi-decision"]) {
+      for (const scenario of ["off", "missing", "retry-success", "redirect", "auth-revoked", "retry-revoked", "late-revoked", "low-confidence"]) {
+        await green(root, scenario + ":" + api);
+      }
+    }
+    for (const scenario of ["decisions-504", "missing-504", "503-504", "no-response", "invalid-confidence"]) {
+      await green(root, scenario + ":openai-decisions");
+    }
+    for (const scenario of ["cloudflare-wrapped", "cloudflare-rejected", "invalid-confidence"]) {
+      await green(root, scenario + ":cloudflare-workers-ai-system-one");
+    }
     await proveNativeTransportFaults(scratch, runCase, green, receipts);
     retainTransportReceipts(receipts);
   } finally {
@@ -638,6 +683,7 @@ async function proveNativeTransportFaults(scratch, runCase, green, receipts) {
   const path = join(source, "classifier-pi-native.ts");
   const original = readFileSync(path, "utf8");
   const faults = [
+    { scenario: "decisions-504:openai-decisions", from: 'if (decisionsStatus === 504) return { outcome: "network", retry: false };', to: "", assertion: /actual (registry call|HTTP send) count/ },
     { scenario: "redirect", from: 'redirect: "error"', to: 'redirect: "follow"', assertion: /actual HTTP send count/ },
     { scenario: "auth-revoked", from: "        isCancelled();\n        if (performance.now()", to: "        if (performance.now()", assertion: /actual HTTP send count/ },
     { scenario: "auth-revoked", from: 'controller.abort(new DOMException("Aborted", "AbortError"));', to: "", assertion: /actual HTTP send count/ },

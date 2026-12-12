@@ -592,7 +592,7 @@ async function verifyUnsupportedDiagnostic(harness, requests) {
   assert.equal(last.historyReason, "native_api_unsupported");
   assert.equal(records.find(record => record.source === "classifier_context").facts.availability, "inactive");
   const status = await captureCommand(session, "/bifrost classifier status");
-  assert.match(status, /History\s+Configured on; inactive: select a System One classifier/);
+  assert.match(status, /History\s+Configured on; inactive: select a supported native classifier/);
   assert.match(status, /Last decision\s+History omitted; send unobserved; classifier success/);
   assert.equal(last.guard, "not_used");
   assert.equal(last.delegatedHistory, "not_observed");
@@ -707,7 +707,7 @@ async function verifyOpaqueDiagnostic(harness, requests) {
   assert.equal(last.historyReason, "native_adapter_unqualified");
   assert.equal(records[0].facts.availability, "inactive");
   assert.equal(requests.length, before);
-  assert.match(await captureCommand(session, "/bifrost classifier status"), /History\s+Configured on; inactive: select a qualified System One adapter/);
+  assert.match(await captureCommand(session, "/bifrost classifier status"), /History\s+Configured on; inactive: select a qualified native adapter/);
   console.log("D04 opaque adapter receipt " + JSON.stringify({ evidence: records, calls: 2 }));
 }
 
