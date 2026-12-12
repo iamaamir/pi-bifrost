@@ -38,7 +38,8 @@ and review. Examples guide judgment; they are not automatic transformations.
   invariants at the appropriate ownership and trust boundaries. The responsible
   owner chooses suitable types, runtime validation, assertions, guards and
   behavioral tests. Tests alone cannot contain unsafe runtime effects. Verify
-  legitimate behavior and rejection or safe containment of violations.
+  legitimate behavior and rejection or safe containment of violations. For
+  critical algorithms, explain why the invariant holds, not only which tests pass.
 - **Local reasoning:** Make inputs, outputs, dependencies and effects explicit.
   Keep related decisions together. Prefer direct control flow and exhaustive
   handling of known states. Avoid hidden dependencies and temporal coupling.
@@ -48,6 +49,7 @@ and review. Examples guide judgment; they are not automatic transformations.
 - **Abstraction:** Find existing owners and callers. Prefer reuse, removal or
   no change before adding mechanisms. Extract only to reduce meaningful
   complexity, protect a contract, establish ownership or isolate a real boundary.
+  Hide decisions likely to change; compare the knowledge required by callers.
   Limited code duplication is preferable to coupling unrelated policies.
   Do not duplicate authoritative policy or safety invariants.
 - **Native mechanisms:** Prefer suitable language, host and existing mechanisms.
@@ -74,7 +76,9 @@ For new or affected behavior:
   Long-lived subscriptions and loops need a defined lifecycle and cleanup.
 - Revalidate revocable authority after asynchronous suspension and before
   affected effects. Bound waits; do not confuse timeout with settlement.
-  Preserve host ownership and prevent late or duplicate completion.
+  Preserve host ownership and prevent late or duplicate completion. State
+  forbidden outcomes separately from progress and its assumptions. Keep
+  asynchronous result, failure and cleanup ownership explicit.
 - Validate numeric ranges and units at relevant boundaries; use safe integer
   checks for integral values and explicit limits for arithmetic and conversion.
   Reject non-finite or unsafe values before they influence policy or effects.
