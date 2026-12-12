@@ -23,6 +23,8 @@
 
 Requires Pi and at least one authenticated provider model in Pi.
 
+Host compatibility: this release supports Pi 1.9.0.
+
 ```sh
 pi install npm:pi-bifrost
 ```
