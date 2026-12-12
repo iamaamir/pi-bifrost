@@ -320,10 +320,9 @@ export function createPiClassifierContext(deps: Dependencies) {
   /** Passive read. The adapter admits only an existing current classifier session. */
   function evidence(ctx: ExtensionContext): Evidence[] {
     const state = deps.getState();
-    const scope = inactiveScope(state, ctx, deps.classifierEnabled(ctx));
     const last = currentObservation(ctx);
     const generation = deps.classifierGeneration(ctx.sessionManager);
-    const current = currentEvidence(ctx, state, scope, last, generation);
+    const current = currentEvidence(ctx, state, last, generation);
     const historical = last ? decisionEvidence(last, state.configGeneration ?? 0, generation)
       : { source: "classifier_context_last", status: "unknown" as const, reason: "decision_not_observed" };
     return [current, historical];
@@ -343,13 +342,13 @@ export function createPiClassifierContext(deps: Dependencies) {
     return undefined;
   }
 
-  function currentEvidence(ctx: ExtensionContext, state: ReturnType<Dependencies["getState"]>, scope: string | undefined, last: DecisionObservation | undefined, generation: number): Evidence {
+  function currentEvidence(ctx: ExtensionContext, state: ReturnType<Dependencies["getState"]>, last: DecisionObservation | undefined, generation: number): Evidence {
     const classifier = state.config.classifier;
     const configured = classifier?.context?.enabled === true;
     const native = classifier?.backend === CLASSIFIER_BACKEND_IDS.piNative;
     const model = classifier?.piNative?.model;
     // Effective availability is diagnostic-only: keep routing/cache eligibility unchanged.
-    const inactive = scope ?? effectiveInactiveReason(state);
+    const inactive = inactiveScope(state, ctx, deps.classifierEnabled(ctx)) ?? effectiveInactiveReason(state);
     const availability = inactive ? { status: "disabled" as const, reason: inactive }
       : native ? nativeAvailability(last, model, state.configGeneration ?? 0, generation)
         : { status: "available" as const };

@@ -3785,7 +3785,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
               ? { kind: "classified", tier: recoveryRuleTier, source: "regex" }
               : forcedTier
             ? { kind: "classified", tier: forcedTier, source: "inline" }
-            : await withDebugRequest(requestCorrelationId, () => classifyForSession(ctx, prompt, signal, { cacheEligible, directContext: (contextualRoute = conversationContext.forRoute(ctx, request, autoBoundary, requestCorrelationId)) }));
+            : await withDebugRequest(requestCorrelationId, () => {
+                contextualRoute = conversationContext.forRoute(ctx, request, autoBoundary, requestCorrelationId);
+                return classifyForSession(ctx, prompt, signal, { cacheEligible, directContext: contextualRoute });
+              });
           assertClassifierCurrent();
           if (contextualRoute && classification.classificationOutcome === "aborted") {
             terminalRouteCategory = "request_cancelled";
