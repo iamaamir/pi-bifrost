@@ -419,6 +419,20 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         return "circuit_open";
       }
 
+      async function waitForRetry(attempt: number): Promise<TypeSafeOutcome | undefined> {
+        const delay = Math.min(1_000 * 2 ** (attempt - 1), 30_000);
+        if (delay >= deadline - performance.now()) {
+          recordFailure("timeout");
+          return "timeout";
+        }
+        stage = "retry_wait";
+        trace("retry_wait", { attempt, delay_ms: delay });
+        if (await abortableDelay(delay, sleepImpl, controller.signal)) return undefined;
+        if (isCancelled()) return "aborted";
+        recordFailure("timeout");
+        return "timeout";
+      }
+
       let failure: TypeSafeOutcome = "network";
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         if (isCancelled()) return finish("aborted");
@@ -487,19 +501,8 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           return finish(failure);
         }
         if (attempt < maxAttempts) {
-          const delay = Math.min(1_000 * 2 ** (attempt - 1), 30_000);
-          if (delay >= deadline - performance.now()) {
-            recordFailure("timeout");
-            return finish("timeout");
-          }
-          stage = "retry_wait";
-          trace("retry_wait", { attempt, delay_ms: delay });
-          const continued = await abortableDelay(delay, sleepImpl, controller.signal);
-          if (!continued) {
-            if (isCancelled()) return finish("aborted");
-            recordFailure("timeout");
-            return finish("timeout");
-          }
+          const stop = await waitForRetry(attempt);
+          if (stop) return finish(stop);
         }
       }
       if (isCancelled()) return finish("aborted");
