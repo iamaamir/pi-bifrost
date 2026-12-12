@@ -202,3 +202,25 @@ History is off by default. Only the global configuration can enable history. Set
 For a new Auto user turn, Bifrost may send one previous settled user/assistant exchange. The direct TypeSafe backend uses `https://api.typesafe.ai/v1/systemone` (`jev-1.13.0`). With `classifier.backend` set to `pi-native`, the native TypeSafe System One API uses the model and endpoint that Pi selects. Other native classifier APIs receive only the current prompt.
 
 Bifrost uses Pi's routing-time messages, before later generation-context transformations. A later transform has no effect on a classifier request already sent. Bifrost omits tool arguments/results and reasoning, bounds history, and removes some recognizable credentials and fenced code. Sensitive ordinary text can still remain. Eligible Auto context decisions bypass the prompt cache, even when history is missing or classification falls back. Physical routing and preview retain their existing prompt-only cache behavior. The classifier debug request trace reports if Bifrost sent history. The global debug log also records why history was omitted, witness changes, and cache policy. Use `request_correlation_id` to match classification and dispatch events for one Auto request. These records contain no conversation text. Physical routing, preview, unsupported classifier APIs, and child agents never send history.
+
+
+### Verify native context in a running session
+
+Use `/bifrost classifier status` to check the configured scope. The classifier
+test checks connectivity with a synthetic prompt; it does not send history.
+For a context check, select Auto, complete one normal user turn, submit a
+follow-up, then run `/bifrost inspect --json` or ask the agent to call
+`bifrost_diagnostics` with `{"subject":"classifier"}`. These reads do not
+make classifier requests.
+
+The `classifier_context` record reports current scope and settlement witness.
+A settled witness is not proof that the next request will include history.
+The `classifier_context_last` record describes the latest observed Auto
+decision, not a new classification. It distinguishes capture/omission from
+native fetch delegation, reports the observed native API and lifecycle stage,
+and includes the outcome and number of guarded fetch delegations. A blocked
+guard has not delegated that attempt; a delegated fetch is not proof that
+the remote provider received the request. Unknown fields are not evidence
+of success. A previous configuration generation is historical only.
+The native API identifier alone does not certify arbitrary custom adapters.
+No conversation text, payload, credentials or raw error is retained.

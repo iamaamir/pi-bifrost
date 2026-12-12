@@ -7,7 +7,7 @@ import type { TypeSafeObservation, TypeSafeOutcome } from "./classifier-metrics.
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_API_KEY_ENV, type ClassificationJudgment, type ClassifierRequest } from "./classifier-backends.ts";
 import { abortableDelay, criterionText, CONTEXT_CLASSIFIER_INSTRUCTIONS, DIRECT_CLASSIFIER_INSTRUCTIONS, finite, sleep } from "./classifier-semantics.ts";
 import type { ClassifierHistory } from "./modules/conversation-context/capture.ts";
-import type { TypeSafeContext } from "./typesafe-classifier.ts";
+import type { NativeContextObservation, TypeSafeContext } from "./typesafe-classifier.ts";
 import { TYPESAFE_MIN_CONFIDENCE } from "./typesafe-classifier.ts";
 
 /**
@@ -213,15 +213,26 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     const trace = (event: string, meta: Record<string, unknown> = {}) => {
       if (options.debug) bifrostDebug(CLASSIFIER_BACKEND_IDS.piNative, event, { trace_id: traceId, model: options.model, ...meta });
     };
+    let stage: NativeContextObservation["stage"] = "discovery";
+    let guard: NativeContextObservation["guard"] = "not_observed";
+    let delegatedSends = 0;
+    let sentHistory: NativeContextObservation["history"] = "not_observed";
+    let api: string | undefined;
     function contextualRequestOptions(history: ClassifierHistory | undefined): ModelsClassifierOptions {
       // Pi owns the URL, payload and credentials. Check authority immediately
       // before sending, and leave retries to Bifrost.
       const guardedFetch: typeof globalThis.fetch = async (input, init) => {
+        stage = "pre_send";
+        guard = "blocked";
         isCancelled();
         if (performance.now() >= deadline) controller.abort(new DOMException("Timed out", "TimeoutError"));
         controller.signal.throwIfAborted();
         init?.signal?.throwIfAborted();
-        trace("request", { history: history ? "included" : "prompt-only" });
+        sentHistory = history ? "included" : "prompt-only";
+        trace("request", { history: sentHistory });
+        guard = "delegated";
+        delegatedSends += 1;
+        stage = "response";
         return globalThis.fetch(input, { ...init, redirect: "error" });
       };
       return { signal: controller.signal, maxRetries: 0, fetch: guardedFetch };
@@ -262,6 +273,11 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           console.error("[bifrost] pi-native observation failed");
         }
         try {
+          directContext?.observeNative?.({ model: resolvedModelId, api, stage, guard, delegatedSends, history: sentHistory, outcome });
+        } catch {
+          // Diagnostics must not change classification.
+        }
+        try {
           onObservation?.(observation);
         } catch {
           // Per-call observers are advisory and must not change classification.
@@ -293,6 +309,8 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         return finish(resolved === "missing_credential" ? "missing_key" : "missing_catalog");
       }
       resolvedModelId = resolved.id;
+      api = resolved.model.api;
+      stage = "admission";
       const providerAvailable = async (): Promise<boolean> => {
         try {
           return !options.onProviderSelected || await abortableResult(
@@ -329,6 +347,8 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
       };
 
       const contextual = resolved.model.api === "typesafe-system-one" ? directContext : undefined;
+      if (!contextual) guard = "not_used";
+      stage = "capture";
       const history = captureHistory(contextual);
       if (isCancelled()) return finish("aborted");
 
@@ -374,6 +394,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         trace("attempt", { attempt, model: resolved.id, remaining_ms: Math.max(0, Math.round(remaining)) });
         if (remaining <= 0) { failure = "timeout"; break; }
 
+        stage = "native_call";
         let result: ClassifierResult | undefined;
         try {
           result = await abortableResult(options.registry.classify(resolved.model, context, requestOptions), controller.signal);
@@ -427,6 +448,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
             recordFailure("timeout");
             return finish("timeout");
           }
+          stage = "retry_wait";
           const continued = await abortableDelay(delay, sleepImpl, controller.signal);
           if (!continued) {
             if (isCancelled()) return finish("aborted");

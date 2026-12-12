@@ -15,7 +15,7 @@ import { parseRequest, subjects, type Request } from "./diagnostics-request.ts";
 type DiagnosticState = Pick<BifrostState, "enabled" | "pinned" | "config" | "configGeneration" | "bootstrapModelsInMemory" |
   "legacyClassifierEnabled" | "classifierRuntimeStateIssue" | "reliabilityV2Store" | "reliabilityV2ConfigValid" |
   "reliabilityStore" | "providerCooldownStore" | "economicPolicy" | "economicSnapshot" | "dimoutPolicy" |
-  "economicPolicyValid" | "economicDiagnostics" | "getAllowanceDiagnostics">;
+  "economicPolicyValid" | "economicDiagnostics" | "getAllowanceDiagnostics" | "getClassifierContextEvidence">;
 
 type Peeks = {
   signInEntry(ctx: ExtensionContext): { readonly at: number; readonly generation: number; readonly excluded: ReadonlySet<string> } | undefined;
@@ -121,7 +121,7 @@ function affinity(state: DiagnosticState, ctx: ExtensionContext): Evidence {
 function collect(state: DiagnosticState, ctx: ExtensionContext, request: Request, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {
   switch (request.subject) {
     case "summary": return [authority(state, ctx)];
-    case "classifier": return [classifier(state, ctx, peeks)];
+    case "classifier": return [classifier(state, ctx, peeks), ...(state.getClassifierContextEvidence?.(ctx) ?? [])];
     case "economics": return economics(state, request.tier!, now);
     case "affinity": {
       return [affinity(state, ctx)];

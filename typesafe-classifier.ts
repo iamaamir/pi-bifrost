@@ -45,11 +45,23 @@ export interface TypeSafeOptions {
   readonly observe?: (observation: TypeSafeObservation) => void;
 }
 
+/** Content-free observations of the native transport, not routing authority. */
+export interface NativeContextObservation {
+  readonly model?: string;
+  readonly api?: string;
+  readonly stage: "discovery" | "admission" | "capture" | "native_call" | "pre_send" | "response" | "retry_wait";
+  readonly guard: "not_observed" | "not_used" | "blocked" | "delegated";
+  readonly delegatedSends: number;
+  readonly history: "not_observed" | "prompt-only" | "included";
+  readonly outcome?: TypeSafeOutcome;
+}
+
 /** Per-decision authority; the host supplies a lazy, bounded projection. */
 export interface TypeSafeContext {
   readonly signal?: AbortSignal;
   readonly isCurrent: () => boolean;
   readonly capture: () => ClassifierHistory | undefined;
+  readonly observeNative?: (observation: NativeContextObservation) => void;
 }
 
 export function buildTypeSafeRequest(input: TypeSafeInput, history?: ClassifierHistory): Record<string, unknown> {
