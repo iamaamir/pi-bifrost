@@ -318,6 +318,16 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       return finish("missing_key");
     }
     if (context && cancelled()) return finish("aborted");
+    if (input.purpose === "diagnostic-context") {
+      // Strict admission runs before claiming a trial; ordinary calls keep claim-before-capture ordering.
+      let captured: ReturnType<NonNullable<TypeSafeContext["capture"]>> | undefined;
+      try { captured = context?.capture(); } catch { captured = undefined; }
+      if (!context || !captured) {
+        trace("context_denied");
+        return finish("context_denied");
+      }
+      if (cancelled()) return finish("aborted");
+    }
     const key = circuitKey();
     const now = Date.now();
     if (options.reliability) {

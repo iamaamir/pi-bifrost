@@ -296,6 +296,51 @@ describe("classification-pipeline", () => {
     });
   });
 
+  describe("diagnostic context admission", () => {
+    type Ctx = { readonly capture: () => { user: string; assistant: string } };
+    const ctx: Ctx = { capture: () => ({ user: "synthetic prior", assistant: "synthetic answer" }) };
+    const opts = { purpose: "diagnostic-context" as const, requestId: "req-diag", cacheEligible: false as const, directContext: ctx };
+
+    it("terminates with zero sends and no prompt fallback when no direct stage exists", async () => {
+      let promptCalls = 0;
+      const p = createPipeline(deps({
+        classifierModels: [makeClassifierModel("a", "one")],
+        classifyWithLLM: async () => { promptCalls++; return "frontier"; },
+        defaultTier: "frontier",
+      }) as PipelineDeps<{ id: string }, Ctx>);
+      const r = await p.classify("hello", undefined, opts);
+      assert.equal(promptCalls, 0);
+      assert.deepEqual(r.diagnosticTermination, { reason: "direct_stage_absent", sends: 0 });
+    });
+
+    it("terminates on backend context_denied without prompt fallback", async () => {
+      let promptCalls = 0;
+      const p = createPipeline(deps({
+        classifyDirect: async () => ({ kind: "direct-classifier-attempt" as const, observation: { backend: "typesafe" as const, outcome: "context_denied" as const, delegatedSends: 0 } }),
+        classifierModels: [makeClassifierModel("a", "one")],
+        classifyWithLLM: async () => { promptCalls++; return "frontier"; },
+        defaultTier: "frontier",
+      }) as PipelineDeps<{ id: string }, Ctx>);
+      const r = await p.classify("hello", undefined, opts);
+      assert.equal(promptCalls, 0);
+      assert.equal(r.diagnosticTermination?.reason, "context_denied");
+      assert.equal(r.classifierAttempt?.delegatedSends, 0);
+    });
+
+    it("preserves ordinary prompt fallback after an authorized direct failure", async () => {
+      let promptCalls = 0;
+      const p = createPipeline(deps({
+        classifyDirect: async () => ({ kind: "direct-classifier-attempt" as const, observation: { backend: "typesafe" as const, outcome: "timeout" as const } }),
+        classifierModels: [makeClassifierModel("a", "one")],
+        classifyWithLLM: async () => { promptCalls++; return "economical"; },
+        defaultTier: "frontier",
+      }) as PipelineDeps<{ id: string }, Ctx>);
+      const r = await p.classify("hello", undefined, opts);
+      assert.equal(promptCalls, 1);
+      assert.equal(r.kind, "classified");
+    });
+  });
+
   describe("classifier", () => {
     it("tries TypeSafe before existing prompt classifier", async () => {
       const calls: string[] = [];
