@@ -61,7 +61,7 @@ export function selectWindowFact(
   const sources = new Map(policy.sources.map((source) => [source.id, source]));
   const fresh = signals.filter((signal) => {
     const window = signal.windows.find((item) => item.id === windowId);
-    return Boolean(window && windowFresh(signal, window, now));
+    return window !== undefined && windowFresh(signal, window, now);
   });
   if (fresh.length === 0) return "stale_fact";
   const usable = fresh.flatMap((signal) => {

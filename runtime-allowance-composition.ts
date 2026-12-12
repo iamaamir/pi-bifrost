@@ -63,7 +63,7 @@ export function retireDimoutRuntimeSources(policy: ReservePolicy | undefined, sn
 }
 
 function hasOtherEconomicConsumers(policy: ReservePolicy): boolean {
-  return !!(policy.admission.length || policy.preference || Object.keys(policy.tierOverrides ?? {}).length);
+  return policy.admission.length !== 0 || policy.preference !== undefined || Object.keys(policy.tierOverrides ?? {}).length !== 0;
 }
 
 function isProviderScope(policy: ReservePolicy, scopeRef: string, provider: string): boolean {

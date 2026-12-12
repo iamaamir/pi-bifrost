@@ -121,7 +121,8 @@ export function classifierCacheEnabled(config: BifrostConfig, effectiveBackend: 
 }
 
 function hasConfiguredModel(config: BifrostConfig): boolean {
-  return Boolean(config.classifier?.piNative?.model);
+  const model = config.classifier?.piNative?.model;
+  return model !== undefined && model.length > 0;
 }
 
 export interface ClassifierRuntimeSemantics {

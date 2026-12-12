@@ -170,7 +170,7 @@ function invalidScopeReference(value: unknown, ref: unknown): boolean {
 
 function hasReserveInputs(value: unknown): boolean {
   const input = objectFields(value);
-  return input !== undefined && objectFields(input["policy"]) !== undefined && Boolean(input["snapshot"]);
+  return input !== undefined && objectFields(input["policy"]) !== undefined && objectFields(input["snapshot"]) !== undefined;
 }
 
 function validReserveContext(input: EvaluateReservesInput): boolean {

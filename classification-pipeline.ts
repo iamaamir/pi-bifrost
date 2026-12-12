@@ -557,7 +557,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
     {
       const endPre = measureDebug("pipeline", "regex_pre");
       const pre = classifyCompiled(text, regexRules);
-      endPre({ match: Boolean(pre), tier: pre });
+      endPre({ match: nonempty(pre), tier: pre });
       if (nonempty(pre) && pre.includes("/") && !tiers.includes(pre)) {
         emitDebug("pipeline", "result", { source: "regex", tier: pre, direct: true });
         return { kind: "classified", tier: pre, source: "regex" };
@@ -569,7 +569,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
     // Stage 2: cache lookup
     const endCache = measureDebug("pipeline", "cache");
     const cached = lookupEligibleCache(text, options?.cacheEligible);
-    endCache({ hit: Boolean(cached), bypassed: options?.cacheEligible === false });
+    endCache({ hit: nonempty(cached), bypassed: options?.cacheEligible === false });
     if (nonempty(cached) && tiers.includes(cached)) {
       emitDebug("pipeline", "result", { source: "cache", tier: cached });
       return { kind: "classified", tier: cached, source: "cache" };
@@ -648,7 +648,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
     // Stage 4: regex rules
     const endRegex = measureDebug("pipeline", "regex");
     const regex = classifyCompiled(text, regexRules);
-    endRegex({ match: Boolean(regex), tier: regex });
+    endRegex({ match: nonempty(regex), tier: regex });
     if (nonempty(regex)) {
       if (tiers.includes(regex)) {
         // Tier name match — route through strategy.

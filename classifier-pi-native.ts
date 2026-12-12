@@ -329,7 +329,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         }
         if (result?.stopReason === "stop") {
           const judgment = decodePiNativeJudgment(result, request.tiers, 0, resolved.id);
-          trace("decoded", { attempt, tier: judgment?.tier, confidence: judgment?.confidence, valid: Boolean(judgment) });
+          trace("decoded", { attempt, tier: judgment?.tier, confidence: judgment?.confidence, valid: judgment !== undefined });
           if (!judgment) {
             recordFailure("decoder");
             return finish("invalid_response");

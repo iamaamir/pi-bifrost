@@ -54,7 +54,7 @@ function windowFrom(value: unknown, observedAt: number): ReportedAllowanceWindow
 }
 
 function accountMatches(payload: Record<string, unknown>, expectedAccountId: string | undefined): boolean {
-  return Boolean(expectedAccountId) && payload["account_id"] === expectedAccountId;
+  return expectedAccountId !== undefined && expectedAccountId.length > 0 && payload["account_id"] === expectedAccountId;
 }
 
 function appendWindow(value: unknown, observedAt: number, seen: Set<string>, windows: ReportedAllowanceWindow[]): boolean {

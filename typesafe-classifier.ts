@@ -358,7 +358,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
           const payload = await readResponseJson(response, controller.signal);
           if (contextStale()) return done("aborted");
           const judgment = decodeTypeSafeJudgment(payload, input.tiers, 0);
-          trace("decoded", { attempt, tier: judgment?.tier, confidence: judgment?.confidence, valid: Boolean(judgment) });
+          trace("decoded", { attempt, tier: judgment?.tier, confidence: judgment?.confidence, valid: judgment !== undefined });
           if (!judgment) {
             recordFailure("decoder");
             return done("invalid_response");
@@ -384,7 +384,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
         }
         return { kind: "retry", failure: "rate_limited", delay: retryAfterMs(response) ?? 100 * (2 ** (attempt - 1)) };
       } catch {
-        const callerAborted = Boolean(cancelled());
+        const callerAborted = cancelled();
         const timedOut = controller.signal.aborted && !callerAborted;
         trace(phase === "fetch" ? "transport_error" : "decode_error", {
           attempt,

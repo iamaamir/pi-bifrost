@@ -179,7 +179,7 @@ function validProjectionInput(value: unknown): boolean {
   if (!input || !Array.isArray(input["candidates"])) return false;
   const now = input["now"];
   const preferred = input["preferredClass"];
-  return Boolean(input["snapshot"]) && Boolean(input["policy"]) && typeof now === "number"
+  return objectFields(input["snapshot"]) !== undefined && objectFields(input["policy"]) !== undefined && typeof now === "number"
     && Number.isSafeInteger(now) && now >= 0 && now <= MAX_EPOCH
     && validPreferredClass(preferred);
 }
