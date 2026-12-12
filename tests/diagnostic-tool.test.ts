@@ -255,10 +255,10 @@ test("missing or throwing session identity does not interrupt context routing or
   fixture.observe();
   assert.equal(fixture.last()?.status, "available");
   Reflect.deleteProperty(fixture.manager, "getSessionId");
-  assert.equal(fixture.observe(), undefined);
+  assert.doesNotThrow(() => assert.equal(fixture.observe(), undefined), "missing session identity must not interrupt routing");
   assert.equal(fixture.last()?.status, "unknown");
   fixture.manager.getSessionId = () => { throw new Error("private identity failure"); };
-  assert.equal(fixture.observe(), undefined);
+  assert.doesNotThrow(() => assert.equal(fixture.observe(), undefined), "throwing session identity must not interrupt routing");
   assert.equal(fixture.last()?.status, "unknown");
 });
 
