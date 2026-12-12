@@ -61,7 +61,7 @@ export function formatCostText(data: CostReportData): string[] {
   const lines = ["Session usage · Pi-recorded estimates", `Current branch: ${summary(data.activeBranch.totals, data.activeBranch.malformed)}`, `All retained: ${summary(data.allRetained.totals)}`, "", "Requests (derived from user-message boundaries)"];
   const append = (rows: readonly ExpandableRow[], depth = 0) => {
     for (const row of rows) {
-      lines.push(`${"  ".repeat(depth)}${row.label}${row.detail !== undefined && row.detail !== "" ? ` · ${row.detail}` : ""}`);
+      lines.push(`${"  ".repeat(depth)}${row.label}${Boolean(row.detail) ? ` · ${row.detail}` : ""}`);
       if (row.children) append(row.children, depth + 1);
     }
   };
