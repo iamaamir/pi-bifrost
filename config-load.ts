@@ -9,7 +9,7 @@ import { closeSync, constants, existsSync, fstatSync, openSync, readSync, statSy
 import { join } from "node:path";
 import { readJsonFile } from "./storage.ts";
 import type { RouteRule } from "./modules/rules/compiled.ts";
-import { mergeRoutingScopeConflicts, type RoutingScope } from "./routing-scope.ts";
+import { mergeRoutingScopeConflicts } from "./routing-scope.ts";
 import {
   DEFAULT_RULES,
   DEFAULT_RUNTIME_SETTINGS,
@@ -124,8 +124,7 @@ function sourcePolicyDiagnostics(value: Record<string, unknown>): string[] {
     const issues = validateRoutingScopeConfig({
       ...defaultConfig(), schemaVersion: 2,
       models: Object.fromEntries([...sourceTierNames].map((tier) => [tier, []])),
-      routingScope: routingScope as RoutingScope,
-    }).filter(({ code }) => code?.startsWith("config.routing_scope_") === true && code !== "config.routing_scope_unknown_tier");
+    }, routingScope).filter(({ code }) => code?.startsWith("config.routing_scope_") === true && code !== "config.routing_scope_unknown_tier");
     if (issues.length) add("routingScope contains an invalid source-local restriction.");
   }
   const tierPolicies = value["tierPolicies"];
@@ -146,8 +145,7 @@ function sourcePolicyDiagnostics(value: Record<string, unknown>): string[] {
         ...defaultConfig(),
         schemaVersion: 2,
         models: Object.fromEntries([...sourceTierNames].map((tier) => [tier, []])),
-        tierPolicies: completeSourcePolicies as BifrostConfig["tierPolicies"],
-      }, 8).filter(({ code }) => code?.startsWith("config.tier_policy_") === true
+      }, 8, completeSourcePolicies).filter(({ code }) => code?.startsWith("config.tier_policy_") === true
         && code !== "config.tier_policy_unknown_tier"
         && code !== "config.tier_policy_unknown_fallback");
       if (tierIssues.length) add("tierPolicies contains an invalid source-local policy.");
@@ -156,7 +154,7 @@ function sourcePolicyDiagnostics(value: Record<string, unknown>): string[] {
   const economics = value["economics"];
   if (economics !== undefined) {
     // SAFETY: Source validation checks the raw economics block; effective tier binding follows the merge.
-    const economicIssues = validateEconomicConfig({ ...value, schemaVersion: 2 } as unknown as BifrostConfig, "source");
+    const economicIssues = validateEconomicConfig({ schemaVersion: 2 }, "source", economics);
     if (economicIssues.length) add("economics contains an invalid source-local policy.");
   }
   const affinity = value["affinity"];
