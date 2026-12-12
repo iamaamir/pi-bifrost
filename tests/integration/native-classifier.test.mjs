@@ -192,11 +192,11 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     writeFileSync(nativePath, originalNative);
     const faultyPipeline = originalPipeline
       .replace("const abort = () => finish({ status: \"aborted\" });", "const abort = () => {};" )
-      .replace("if (classificationOutcome === \"deadline\" || (deadlineAt !== undefined && performance.now() >= deadlineAt)) {", "if (false) {")
-      .replace("      }\n      if (signal?.aborted) return stop(\"aborted\");\n    }\n\n    // Existing prompt classifier", "      }\n    }\n\n    // Existing prompt classifier");
+      .replace("if (run.outcome === \"deadline\" || (deadlineAt !== undefined && performance.now() >= deadlineAt)) {", "if (false) {")
+      .replace("      }\n      if (classifierAborted(signal)) return stop(\"aborted\");\n    }\n\n    // Existing prompt classifier", "      }\n    }\n\n    // Existing prompt classifier");
     const faultyNative = originalNative
       .replace("result = await abortableResult(options.registry.classify(resolved.model, context, { signal: controller.signal }), controller.signal);", "result = await options.registry.classify(resolved.model, context, { signal: controller.signal });")
-      .replace("        if (signal?.aborted) return finish(\"aborted\");\n        if (controller.signal.aborted) {\n          recordFailure(\"timeout\");\n          return finish(\"timeout\");\n        }\n\n        if (result?.stopReason === \"aborted\")", "        if (result?.stopReason === \"aborted\")");
+      .replace("        if (classifierAborted(signal)) return finish(\"aborted\");\n        if (classifierAborted(controller.signal)) {\n          recordFailure(\"timeout\");\n          return finish(\"timeout\");\n        }\n\n        if (result?.stopReason === \"aborted\")", "        if (result?.stopReason === \"aborted\")");
     assert.notEqual(faultyPipeline, originalPipeline, "controlled late-result fault must mutate pipeline deadline guards");
     assert.notEqual(faultyNative, originalNative, "controlled late-result fault must bypass native abort guards");
     writeFileSync(pipelinePath, faultyPipeline);
