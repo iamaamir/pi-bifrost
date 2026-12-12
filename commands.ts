@@ -1701,10 +1701,7 @@ async function handleInitInner(
   let sourceConfig: Record<string, unknown> = {};
   if (source.configBytes !== null) {
     try {
-      const parsed: unknown = JSON.parse(Buffer.from(source.configBytes).toString("utf8"));
-      if (!isRecord(parsed))
-        throw new Error("invalid config root");
-      sourceConfig = parsed;
+      sourceConfig = parseConfigRecord(Buffer.from(source.configBytes).toString("utf8"));
     } catch {
       initLog(
         ctx,
