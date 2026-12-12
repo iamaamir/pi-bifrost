@@ -254,6 +254,8 @@ function codexAllowanceFixture(request, response) {
 }
 
 function systemOneFixture(request, response) {
+  response.on("error", () => {});
+  request.on("error", () => {});
   let body = "";
   request.on("data", chunk => { body += chunk; });
   request.on("end", () => {
@@ -300,7 +302,6 @@ function handleFixtureRequest(request, response) {
     } else return json(response, 404, { error: "unknown generation gate action" });
     return json(response, 200, { model, held: heldGenerationModels.has(model) });
   }
-  if (request.method === "POST" && request.url === "/v1/systemone") return systemOneFixture(request, response);
   if (request.url === "/_stats") return json(response, 200, { attempts: Object.fromEntries(attempts), stats, catalogRequests });
   if (request.method === "GET" && request.url === "/v1/models") {
     catalogRequests++;
@@ -424,6 +425,7 @@ function handleFixtureRequest(request, response) {
 }
 
 const server = http.createServer((request, response) => {
+  if (request.method === "POST" && request.url === "/v1/systemone") return systemOneFixture(request, response);
   if (request.method === "POST" && request.url?.startsWith("/_allowance?")) {
     const value = new URL(request.url, "http://127.0.0.1").searchParams.get("usedPercent");
     const used = Number(value);
