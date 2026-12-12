@@ -88,7 +88,11 @@ async function checkTrace(debugPath, requests) {
   assert.deepEqual(records.map(({ endpoint, history }) => ({ endpoint, history })), requests.map(state => ({
     endpoint, history: typeof state === "string" ? "prompt-only" : "included",
   })), "actual-send trace must match the intercepted request shape");
-  assert.doesNotMatch(raw, /synthetic-history-canary-549|fixture-only|inspect zebra cache decoy|repair sapphire parser fallback/);
+  const sensitiveRequestRows = events.filter(record => record.module === "classifier" && record.event === "request_content");
+  assert.ok(sensitiveRequestRows.length > 0, "global debug must record TypeSafe request content");
+  const nonContentRows = events.filter(record => !(record.module === "classifier" && record.event === "request_content"));
+  assert.doesNotMatch(JSON.stringify(nonContentRows), /synthetic-history-canary-549|fixture-only|inspect zebra cache decoy|repair sapphire parser fallback/);
+  assert.ok(sensitiveRequestRows.some(record => JSON.stringify(record).includes("synthetic-history-canary-549")), "captured history appears only in the explicitly sensitive request-content event");
   const contexts = events.filter(record => record.module === "classifier-context");
   assert.ok(contexts.some(record => record.event === "history_omitted" && record.reason === "witness_missing"), "missing witness reason must be visible");
   assert.ok(contexts.some(record => record.event === "history_captured" && record.reason === "bounded_exchange"));
