@@ -300,6 +300,66 @@ const TYPES_CONSUMER = `
         ? result.decision.selected ?? ""
         : result.decision.outcome;
   const checkNarrow: string = checkExhaustive({ version: 1, status: "aborted", asOf: 0 });
+  // The packed decision summary must not carry Pi-only retry diagnostics.
+  // Each switch below is exhaustive only while the host retry codes
+  // (request_attempted, request_failure, request_candidates_exhausted) stay
+  // out of the SDK declaration.
+  type CompletedResult = Extract<RouterResolveResult, { readonly status: "completed" }>;
+  type PackedDecision = CompletedResult["decision"];
+  type PackedPool = NonNullable<PackedDecision["requested"]>;
+  type PackedCandidate = PackedPool["candidates"][number];
+  type PackedEvidence = NonNullable<PackedCandidate["exclusionEvidence"]>[number];
+  type PackedExclusionCode = NonNullable<PackedCandidate["exclusion"]>;
+  type PackedEvidenceSource = PackedEvidence["source"];
+  type PackedFallbackReason = NonNullable<PackedDecision["fallbackReason"]>;
+  const checkExclusionCode = (code: PackedExclusionCode): string => {
+    switch (code) {
+      case "open_circuit":
+      case "trial_active":
+      case "provider_not_allowed":
+      case "sign_in_unavailable":
+      case "virtual_model":
+      case "classifier_model":
+      case "model_unavailable":
+      case "pattern_unavailable":
+      case "economic_reserve":
+        return code;
+      default: {
+        const exhaustive: never = code;
+        return exhaustive;
+      }
+    }
+  };
+  const checkEvidenceSource = (source: PackedEvidenceSource): string => {
+    switch (source) {
+      case "reliability_state":
+      case "economic_snapshot":
+      case "registry_snapshot":
+      case "config_snapshot":
+      case "sign_in_check":
+        return source;
+      default: {
+        const exhaustive: never = source;
+        return exhaustive;
+      }
+    }
+  };
+  const checkFallbackReason = (reason: PackedFallbackReason): string => {
+    switch (reason) {
+      case "requested_tier_unhealthy":
+      case "requested_tier_unavailable":
+      case "requested_tier_excluded":
+      case "requested_tier_provider_excluded":
+      case "sign_in_unavailable":
+      case "all_tiers_exhausted":
+        return reason;
+      default: {
+        const exhaustive: never = reason;
+        return exhaustive;
+      }
+    }
+  };
+  void [checkExclusionCode, checkEvidenceSource, checkFallbackReason];
 `;
 
 function compileTypeConsumer(consumer, source, { fileName = "types-consumer.ts", extraArgs = [] } = {}) {
