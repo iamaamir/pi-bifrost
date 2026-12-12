@@ -1,6 +1,6 @@
 # Acceptance coverage map
 
-This map catalogs evidence boundaries for PRD.md requirements R01–R17. A covered status means the acceptance command had a named case that checked that boundary when the row was written. It does not show a current passing run, or that the boundary still holds. For a current result, read the ordered result for the candidate under review in screenshots/acceptance/<runId>/evidence.json, and read the `npm run verify:release` manifest for the same revision. That command prints its manifest path when it finishes.
+This map catalogs evidence boundaries for product requirements R01–R17. The requirement index below is the canonical source of those IDs; `scripts/acceptance.mjs` and the journeys tag cases with them. A covered status means the acceptance command had a named case that checked that boundary when the row was written. It does not show a current passing run, or that the boundary still holds. For a current result, read the ordered result for the candidate under review in screenshots/acceptance/<runId>/evidence.json, and read the `npm run verify:release` manifest for the same revision. That command prints its manifest path when it finishes.
 
 Partial means named cases exercise only part of the requirement; the boundary column states the limit. Missing means no named result supports the requirement yet. Existing unit or integration suites still run through verify:release, but a suite filename or aggregate gate is supporting evidence only. Deferred records an accepted product-scope decision. A required case that cannot run is recorded as blocked in the run evidence and makes the run fail.
 
@@ -33,3 +33,27 @@ Partial means named cases exercise only part of the requirement; the boundary co
 - The opt-in live profile accepts exactly one explicit Pi model per run and permits only its built-in OpenAI, Codex, or Anthropic native HTTPS origin. Custom provider origins and local endpoints block before provider requests. Dynamic command or environment expansion in the selected credential/provider/model config blocks before SDK setup; isolated files expose only the selected provider/model. Provider requests use an exact-origin, per-model budgeted SSE transport with redirects rejected and auth/quota responses aborting pending work. Offline profile tests use fake transports only.
 - First-use and manual init evidence follows ADR 0025; generated pools are provisional until probes finish.
 - Image routing, general capability enforcement, thinking policy, live quota adapters, stable public API guarantees, and account-selectable dispatch are deferred or blocked external evidence gates. A live profile result never upgrades these claims automatically.
+
+## Requirement index
+
+These IDs are used by this map, `scripts/acceptance.mjs`, the acceptance journeys and the tracker workflow. Product scope and accepted limits are in [PRODUCT.md](../PRODUCT.md), the [product philosophy](product-philosophy.md) and the ADRs.
+
+| Requirement | Area |
+| --- | --- |
+| R01 | Explainable routing decisions across runtime, preview and API |
+| R02 | Physical default, Auto, pin and off controls |
+| R03 | Bounded recovery without unsafe replay |
+| R04 | Chat-model pools and first-use probe setup |
+| R05 | Strict fallback and provider scope |
+| R06 | Stop before unsafe generation |
+| R07 | Offline inspection and configuration validation |
+| R08 | Durable model and provider pauses |
+| R09 | Safe reload and storage |
+| R10 | Declared economic policy |
+| R11 | Retention within a tier |
+| R12 | Bounded classification with visible fallback |
+| R13 | Resolve-only API |
+| R14 | Private diagnostics |
+| R15 | Reviewed membership changes |
+| R16 | Repeatable release checks |
+| R17 | Custom tiers and neutral defaults |
