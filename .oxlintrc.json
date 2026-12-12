@@ -79,6 +79,7 @@
     "typescript/no-for-in-array": "error",
     "typescript/switch-exhaustiveness-check": "error",
     "typescript/strict-boolean-expressions": "error",
+    "eslint/no-extra-boolean-cast": "error",
     "typescript/no-unnecessary-condition": "error",
     "typescript/restrict-plus-operands": "error",
     "typescript/restrict-template-expressions": "error",

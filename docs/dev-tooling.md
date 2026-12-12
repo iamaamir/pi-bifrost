@@ -49,7 +49,7 @@ CI installs the same versions. Do not upgrade one side alone.
 | `npm run check:secrets:history` | Full-history secret scan (slow) | gitleaks |
 | `npm run check:deps` | Lockfile vulnerabilities (OSV) | osv-scanner |
 | `npm run check:package` | Builds `dist/router`, then publint reports problems in the packed package | `npm ci` |
-| `npm run lint` | Oxlint reports code findings; errors stop the command | `npm ci` |
+| `npm run lint` | Oxlint reports code findings; errors and warnings stop the command | `npm ci` |
 | `npm run check:docs-style` | Vale style findings in `docs/guide/`; advisory, so findings do not gate a PR (see [`guide/STYLE.md`](guide/STYLE.md)). CI uses the pinned [official Vale action](../.github/workflows/docs-style.yml) with an advisory reporter; GitHub shows at most 10 annotations, and the complete finding list stays in the job log. Style packages are pinned by release URL in `.vale.ini` | local `vale` (optional, on demand only) |
 | `npm run check:issue-refs` | Repository paths cited in tracker issues; on demand, not a gate (see [`tracker-workflow.md`](tracker-workflow.md)) | `gh` |
 | `npm run check:pr-evidence` | A pull request body's head/base claims against the live PR, plus opt-in scans for removed user-visible phrases; on demand, not a gate (see [`testing-coverage.md`](testing-coverage.md#revision-bound-pr-evidence)) | `gh`, git |
@@ -79,13 +79,31 @@ gate against a fixture and assert its exit code. `check:complexity` is its own
 script; `--repo <path>` points it at another repository and `--target <rev>`
 names the revision to compare against.
 
-`npm run lint` runs Oxlint 1.94.0 with the configured rules. It reads source
-files, tests, and scripts. It does not read types. The `eslint/no-undef` rule
-reports undeclared names in JavaScript (`.js`, `.mjs`, and `.cjs`) as errors.
+`npm run lint` runs Oxlint 1.94.0 with the pinned type-aware backend and
+configured rules. It reads source files, tests, and scripts. Errors and warnings
+stop CI (`--deny-warnings`). Broken syntax, a missing typed backend, and a bad
+configuration also stop CI. The `eslint/no-undef` rule reports undeclared
+names in JavaScript (`.js`, `.mjs`, and `.cjs`) as errors.
 Node.js files use the Node.js environment; `docs/site.js` and
-`docs/terminal-demo.js` use the browser environment instead. The other rule
-severities are unchanged. Warnings do not stop CI. Errors, broken syntax,
-and a bad configuration stop CI.
+`docs/terminal-demo.js` use the browser environment instead.
+
+### Boolean conditions
+
+Use explicit conditions that express the domain requirement. For a boolean,
+use the value directly. For an optional object, check its absence sentinel.
+For an optional string, check both presence and non-empty length when both
+matter. For counts, use a comparison that preserves the valid range and
+existing behavior. Do not substitute `Boolean(value)` or `!!value` in a
+condition to avoid the typed lint rule.
+
+Extract a predicate only when it expresses a meaningful operation. A
+pass-through helper that only converts its argument to a boolean is not a
+semantic predicate. Do not move a decision into a helper solely to lower a
+complexity score. The structural check detects common pass-through wrapper
+forms; it cannot establish the intent of arbitrary helper functions. Review
+the remaining cases against the engineering guide. Preserve behavior for
+empty strings, zero, null and undefined. Keep legitimate boolean conversions
+at value boundaries where the result is not already a boolean context.
 
 GitHub shows ten annotations for one step. The step summary lists all warnings
 and errors by rule. An annotation is not a review comment. You cannot reply to it.
@@ -98,26 +116,14 @@ package and reads each `exports` and `types` target. Publint reports missing
 files and wrong module formats. `npm pack` alone does not read those targets.
 Publint packs with `--dry-run`, so it skips `prepack`. The build must run first.
 
-### Warnings we keep
+### Warning policy
 
-- `eslint(no-unsafe-finally)`: Test teardown keeps the first error. The
-  `finally` block rethrows the cleanup error or combines both errors in an
-  `AggregateError`. The rule objects to that control flow.
-- `unicorn(no-useless-spread)`: The spread copies a collection before a loop
-  deletes from it.
-- `unicorn(no-new-array)`: Three sites make an array of a known length. A loop
-  fills it by index.
-- `typescript(no-this-alias)`: A patched method saves a dynamic `this`. An arrow
-  function would save the wrong receiver.
-- `eslint(no-unassigned-vars)`: One test leaves a receipt unset on purpose. It
-  then makes sure that the report has no receipt.
-
-We turn off `eslint(no-control-regex)` for the whole repository. Twenty uses
-match ANSI escape codes or reject control characters in model IDs and
-configuration values.
-
-PR 331 applied the mechanical fixes from `oxlint --fix` on 2026-11-23. The
-warning categories listed above are the current ones. None of them stop CI.
+Resolve warnings before acceptance. Reassess the previously documented
+intentional test teardown and unassigned receipt cases before qualification.
+For an intentional case, preserve the behavior and obtain a narrow, documented owner-approved exception rather than
+disable the rule for the repository. The existing repository-wide
+`eslint/no-control-regex` exception covers ANSI escape codes and control
+character validation. Do not extend that exception to other rules.
 
 The architecture rules encode existing seams: the resolve-only router may use
 Pi types but not the Pi runtime, host UI modules are imported only by the Pi
