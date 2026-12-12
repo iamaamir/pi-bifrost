@@ -207,7 +207,7 @@ Add these settings to `~/.pi/agent/bifrost.json` (merge with your existing globa
 }
 ```
 
-History is off by default. Only the global configuration can enable history. Set `classifier.context.enabled` to `false` and run `/bifrost reload` to stop sending history. The first eligible turn after enable or reload can use the prompt alone until a new exchange settles. If activation fails, history stays off until you repair the configuration and reload. Use `/bifrost classifier status` to inspect the active scope.
+History is off by default. Only the global configuration can enable history. The setting applies to the effective supported backend after configuration merge. A workspace can select another supported backend or disable history; it cannot enable history on its own. Set `classifier.context.enabled` to `false` and run `/bifrost reload` to stop sending history. The first eligible turn after enable or reload can use the prompt alone until a new exchange settles. If activation fails, history stays off until you repair the configuration and reload. Use `/bifrost classifier status` to inspect the active scope.
 
 For a new Auto user turn, Bifrost may send one previous settled user/assistant exchange. The direct TypeSafe backend uses `https://api.typesafe.ai/v1/systemone` (`jev-1.13.0`). With `classifier.backend` set to `pi-native`, the native TypeSafe System One API uses the model and endpoint that Pi selects. Other native classifier APIs receive only the current prompt.
 

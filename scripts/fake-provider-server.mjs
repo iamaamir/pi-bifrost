@@ -253,13 +253,28 @@ function codexAllowanceFixture(request, response) {
   });
 }
 
+function parseSystemOneRequest(body) {
+  let payload;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  if (typeof payload?.model !== "string" || payload.model.length === 0) return undefined;
+  const state = payload.state;
+  if (!state || typeof state !== "object" || Array.isArray(state)) return undefined;
+  if (typeof state.prompt !== "string") return undefined;
+  return payload;
+}
+
 function systemOneFixture(request, response) {
   response.on("error", () => {});
   request.on("error", () => {});
   let body = "";
   request.on("data", chunk => { body += chunk; });
   request.on("end", () => {
-    const payload = JSON.parse(body);
+    const payload = parseSystemOneRequest(body);
+    if (!payload) return json(response, 400, { error: "Invalid System One request" });
     const model = payload.model;
     const attempt = (attempts.get(model) ?? 0) + 1;
     attempts.set(model, attempt);

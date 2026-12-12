@@ -19,6 +19,7 @@ const backend = nativeSystemOne ? "pi-native" : "typesafe";
 const nativeModel = "typesafe/fixture-jev";
 const unsupportedRequests = [];
 let authGate;
+let responseGate;
 const receiverOrigin = process.env.BIFROST_NATIVE_RECEIVER_ORIGIN;
 const nativeBaseUrl = receiverOrigin ? receiverOrigin + "/native/v1" : "https://fixture.invalid/native/v1";
 const endpoint = nativeSystemOne
@@ -51,7 +52,11 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture-only");
     }
     requests.push({ method: init?.method, redirect: init?.redirect, body: init?.body });
-    if (receiverOrigin) return originalFetch(input, init);
+    if (receiverOrigin) {
+      const response = await originalFetch(input, init);
+      if (responseGate?.prompt === JSON.parse(init.body).state.prompt) responseGate.entered.resolve(init.signal);
+      return response;
+    }
     return Response.json({ model: "jev-1.13.0", answers: { tier: {
       type: "choice", choice: "general", confidence: 0.85,
       probabilities: { quick: 0.15, general: 0.85 },
@@ -117,6 +122,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       await verifyFallbackAndPhysical(harness, { requests, generation, cachePath, seed, fallbackInputs });
       await verifyAgentDiagnostic(harness, requests, cachePath);
       await verifyNativeLifecycle(harness, requests, cachePath);
+      await verifyModelSelectionCancellation(harness, requests, cachePath);
       await verifyUnsupportedDiagnostic(harness, requests);
       await verifyOpaqueDiagnostic(harness, requests);
     }
@@ -459,6 +465,44 @@ async function atPendingAuth(session, prompt, action) {
   }
   assert.equal(gate.enteredAuth, true);
   assert.equal(gate.armed, true);
+}
+
+async function verifyModelSelectionCancellation(harness, requests, cachePath) {
+  const session = harness.session;
+  const bytes = readFileSync(cachePath, "utf8");
+  const before = requests.length;
+  let dispatches = 0;
+  harness.providers.get("faux").setResponses([() => {
+    dispatches++;
+    return fauxAssistantMessage(fauxText("model selection recovery"));
+  }]);
+  const gate = { prompt: "revoke native response by model selection", entered: Promise.withResolvers() };
+  responseGate = gate;
+  const settled = Promise.allSettled([session.prompt(gate.prompt)]);
+  try {
+    const signal = await Promise.race([gate.entered.promise, settled.then(() => {
+      throw new Error("native response was not held");
+    })]);
+    assert.ok(signal && !signal.aborted);
+    await session.setModel(harness.getModel("faux/fast"));
+    assert.equal(signal.aborted, true, "model selection must abort the pending native response");
+    await settled;
+    assert.equal(dispatches, 0, "revoked response must not dispatch generation");
+    const last = (await inspectContext(session)).find(record => record.source === "classifier_context_last").facts;
+    assert.equal(last.outcome, "aborted");
+    assert.equal(last.delegatedSends, 1);
+    await session.setModel(harness.getModel("bifrost/auto"));
+    await session.prompt("recover after model selection");
+    assert.deepEqual(requestState(requests.at(-1)), { prompt: "recover after model selection" });
+    assert.equal(dispatches, 1);
+    assert.equal(requests.length, before + 2);
+    assert.equal(readFileSync(cachePath, "utf8"), bytes);
+    console.log("D04 model selection receipt " + JSON.stringify({ aborted: true, dispatches, sends: 2 }));
+  } finally {
+    responseGate = undefined;
+    await session.abort();
+    await settled;
+  }
 }
 
 async function verifyNativeLifecycle(harness, requests, cachePath) {
