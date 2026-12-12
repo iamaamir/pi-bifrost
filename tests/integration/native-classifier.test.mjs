@@ -597,39 +597,46 @@ it("qualifies native System One retries, revocation and redirect faults at the H
     const scenarios = ["off", "missing", "retry-success", "exhausted", "redirect", "auth-revoked", "retry-revoked", "late-revoked", "admission-revoked", "deadline"];
     for (const scenario of scenarios) await green(root, scenario);
 
-    const source = join(scratch, "fault-source");
-    cpSync(root, source, { recursive: true, filter: path => !path.includes("/.git") && !path.includes("/node_modules") && !path.includes("/coverage") });
-    symlinkSync(join(root, "node_modules"), join(source, "node_modules"));
-    const path = join(source, "classifier-pi-native.ts");
-    const original = readFileSync(path, "utf8");
-    const faults = [
-      { scenario: "redirect", from: 'redirect: "error"', to: 'redirect: "follow"', assertion: /actual HTTP send count/ },
-      { scenario: "auth-revoked", from: "        isCancelled();\n        if (performance.now()", to: "        if (performance.now()", assertion: /actual HTTP send count/ },
-      { scenario: "auth-revoked", from: 'controller.abort(new DOMException("Aborted", "AbortError"));', to: "", assertion: /actual HTTP send count/ },
-    ];
-    for (const fault of faults) {
-      const changed = original.replace(fault.from, fault.to);
-      assert.notEqual(changed, original, "fault must modify its exact guard boundary");
-      try {
-        writeFileSync(path, changed);
-        const red = await runCase(source, fault.scenario);
-        assert.notEqual(red.status, 0, "native receiver must detect controlled fault");
-        assert.match(red.stdout + red.stderr, fault.assertion);
-        receipts.push({ fault: fault.scenario, removed: fault.from, status: red.status, assertion: String(fault.assertion) });
-      } finally {
-        writeFileSync(path, original);
-      }
-      await green(source, fault.scenario);
-    }
-    const artifactRoot = process.env.BIFROST_ACCEPTANCE_ARTIFACT_DIR;
-    if (artifactRoot) {
-      const directory = join(artifactRoot, "cases", "d04-native-transport");
-      mkdirSync(directory, { recursive: true });
-      writeFileSync(join(directory, "transport.json"), JSON.stringify(receipts, null, 2) + "\n");
-    }
+    await proveNativeTransportFaults(scratch, runCase, green, receipts);
+    retainTransportReceipts(receipts);
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
     if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+async function proveNativeTransportFaults(scratch, runCase, green, receipts) {
+  const source = join(scratch, "fault-source");
+  cpSync(root, source, { recursive: true, filter: path => !path.includes("/.git") && !path.includes("/node_modules") && !path.includes("/coverage") });
+  symlinkSync(join(root, "node_modules"), join(source, "node_modules"));
+  const path = join(source, "classifier-pi-native.ts");
+  const original = readFileSync(path, "utf8");
+  const faults = [
+    { scenario: "redirect", from: 'redirect: "error"', to: 'redirect: "follow"', assertion: /actual HTTP send count/ },
+    { scenario: "auth-revoked", from: "        isCancelled();\n        if (performance.now()", to: "        if (performance.now()", assertion: /actual HTTP send count/ },
+    { scenario: "auth-revoked", from: 'controller.abort(new DOMException("Aborted", "AbortError"));', to: "", assertion: /actual HTTP send count/ },
+  ];
+  for (const fault of faults) {
+    const changed = original.replace(fault.from, fault.to);
+    assert.notEqual(changed, original, "fault must modify its exact guard boundary");
+    try {
+      writeFileSync(path, changed);
+      const red = await runCase(source, fault.scenario);
+      assert.notEqual(red.status, 0, "native receiver must detect controlled fault");
+      assert.match(red.stdout + red.stderr, fault.assertion);
+      receipts.push({ fault: fault.scenario, removed: fault.from, status: red.status, assertion: String(fault.assertion) });
+    } finally {
+      writeFileSync(path, original);
+    }
+    await green(source, fault.scenario);
+  }
+}
+
+function retainTransportReceipts(receipts) {
+  const artifactRoot = process.env.BIFROST_ACCEPTANCE_ARTIFACT_DIR;
+  if (!artifactRoot) return;
+  const directory = join(artifactRoot, "cases", "d04-native-transport");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "transport.json"), JSON.stringify(receipts, null, 2) + "\n");
+}

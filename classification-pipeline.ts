@@ -395,8 +395,8 @@ export interface ClassificationPipeline<DirectContext = never> {
   readonly compiledRules: readonly CompiledRule[];
 }
 
-function contextualCancellation(context: unknown, observation: DirectClassifierObservation | undefined): boolean {
-  return context !== undefined && observation?.outcome === "aborted";
+function directCancelled(signal: AbortSignal | undefined, context: unknown, observation: DirectClassifierObservation | undefined): boolean {
+  return signal?.aborted === true || (context !== undefined && observation?.outcome === "aborted");
 }
 
 function normalizeJudgment(output: ClassifierOutput, backend: ClassifierBackend): ClassificationJudgment {
@@ -592,7 +592,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
         finishDirect({ outcome: signal?.aborted ? "aborted" : "error" });
         emitDebug("pipeline", "direct.error", { aborted: signal?.aborted ?? false });
       }
-      if (signal?.aborted || contextualCancellation(options?.directContext, directObservation)) return stop("aborted");
+      if (directCancelled(signal, options?.directContext, directObservation)) return stop("aborted");
     }
 
     // Existing prompt classifier — try each model in priority order.
