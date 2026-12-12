@@ -15,14 +15,15 @@ function stylePreviewLine(theme: InitTheme, line: string): string {
     );
   }
   const [, label, spacing, rawValue] = match;
-  let value = rawValue!;
+  if (label === undefined || spacing === undefined || rawValue === undefined) return line;
+  let value = rawValue;
   if (label === "Models") {
     value = value.replace(/\b\d+ working models? found\b/, (count) => theme.fg("success", count));
   }
   if (label === "Lower layers") {
     value = value.replace(/\b(global|workspace)\b/g, (layer) => theme.fg("accent", layer));
   }
-  return theme.fg("muted", label!) + spacing + value;
+  return theme.fg("muted", label) + spacing + value;
 }
 
 export function initSummaryPanel(theme: InitTheme, lines: readonly string[]): Box {
@@ -39,13 +40,28 @@ export function initSummaryPanel(theme: InitTheme, lines: readonly string[]): Bo
 
 type Config = Record<string, unknown>;
 
+function isConfig(value: unknown): value is Config {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseConfig(bytes: Uint8Array): Config {
+  const value: unknown = JSON.parse(Buffer.from(bytes).toString("utf8"));
+  if (!isConfig(value)) throw new TypeError("Expected a configuration object");
+  return value;
+}
+
+function modelPools(config: Config): Config {
+  const pools = stripConfigMetadata(config)["models"];
+  return Object.fromEntries<unknown>(Object.entries(pools ?? {}));
+}
+
 function poolModels(pool: unknown): string[] {
   if (typeof pool === "string") return [pool];
   return Array.isArray(pool) ? pool.filter((key): key is string => typeof key === "string") : [];
 }
 
 function memberships(config: Config): Set<string> {
-  const pools = (stripConfigMetadata(config).models ?? {}) as Config;
+  const pools = modelPools(config);
   return new Set(
     Object.entries(pools).flatMap(([tier, pool]) =>
       poolModels(pool).map((model) => JSON.stringify([tier, model])),
@@ -54,7 +70,11 @@ function memberships(config: Config): Set<string> {
 }
 
 function membershipChanges(from: Set<string>, to: Set<string>): string[] {
-  return [...to].filter((key) => !from.has(key)).map((key) => (JSON.parse(key) as string[])[0]!);
+  return [...to].filter((key) => !from.has(key)).map((key) => {
+    const pair: unknown = JSON.parse(key);
+    if (!Array.isArray(pair) || typeof pair[0] !== "string") throw new TypeError("Invalid model membership");
+    return pair[0];
+  });
 }
 
 function tierSummary(pools: Config, added: string[], removed: string[]): string {
@@ -78,15 +98,15 @@ export function initSaveSummary(
   probeVerified: Set<string>,
 ) {
   const before =
-    configBytes === null ? {} : (JSON.parse(Buffer.from(configBytes).toString("utf8")) as Config);
-  const after = JSON.parse(Buffer.from(nextConfigBytes).toString("utf8")) as Config;
+    configBytes === null ? {} : parseConfig(configBytes);
+  const after = parseConfig(nextConfigBytes);
   const fieldsAdded = Object.keys(after).filter((key) => !Object.hasOwn(before, key));
   const fieldsChanged = Object.keys(before).filter(
     (key) => !isDeepStrictEqual(before[key], after[key]),
   );
   const previous = memberships(before);
   const next = memberships(after);
-  const savedPools = (stripConfigMetadata(after).models ?? {}) as Config;
+  const savedPools = modelPools(after);
   const unverifiedSavedCount = Object.values(savedPools)
     .flatMap(poolModels)
     .filter((key) => !probeVerified.has(key)).length;
@@ -153,7 +173,10 @@ export function initClassifierSummary(
   if (detected.backend !== CLASSIFIER_BACKEND_IDS.prompt) {
     return `${detected.backend} (${detected.auto ? "detected" : "configured"})`;
   }
-  if (configuredModel) return `prompt (${configuredModel}, configured)`;
-  if (detectedModel) return `prompt (${detectedModel}, detected default)`;
+  if (configuredModel !== undefined && configuredModel !== "") {
+    const models = Array.isArray(configuredModel) ? configuredModel.join(",") : configuredModel;
+    return `prompt (${models}, configured)`;
+  }
+  if (detectedModel !== undefined && detectedModel !== "") return `prompt (${detectedModel}, detected default)`;
   return "prompt (no eligible model; regex fallback)";
 }
