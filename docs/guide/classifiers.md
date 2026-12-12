@@ -181,12 +181,12 @@ Detailed TypeSafe traces contain bounded operational metadata. They do not inclu
 
 When global debug is enabled, Bifrost also records the prepared TypeSafe request body as `module: "classifier", event: "request_content"`. This record is written even when `classifier.typesafe.debug` is off. It includes the current prompt, tier criteria, and `previous_exchange` when history was captured. This creates a local copy of classifier input. Treat `.pi/bifrost-debug.jsonl` and its rotated file as sensitive. Turn off global `debug.enabled` to stop recording future request bodies. Existing log files remain until deleted or replaced by rotation. Debug logging rotates at 10 MiB and keeps one previous file.
 
-For supported Pi-native classifier APIs, the same event records the prepared
+For TypeSafe System One and other supported Pi-native APIs with history enabled,
+the same event records the prepared
 registry input (`stage: "registry_input"`), selected model, API, and trace ID.
 This record differs from Pi's final HTTP body and doesn't prove a send.
 The input can contain the prior exchange even when request-time auth
-or cancellation prevents delegation. Other native APIs don't get a
-request-content record. Native operational traces include actual guarded
+or cancellation prevents delegation. Other native APIs don't get a request-content record when history is off. Native operational traces include actual guarded
 HTTP response status, retry delay, final lifecycle stage, guard state, and
 delegated-send count. An unguarded call has no observed HTTP status.
 Bifrost omits auth headers, endpoint overrides, and raw response bodies.

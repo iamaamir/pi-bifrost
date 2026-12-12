@@ -26,10 +26,12 @@ assertCredentialsAbsent("system-one-transport");
 process.env.PI_OFFLINE = "1";
 
 const promptOnly = ["off", "paired-off", "off-504"].includes(scenario);
+const expectPreparedInput = !promptOnly || api === "typesafe-system-one";
 const prompt = ["paired-off", "paired-on"].includes(scenario) ? "paired request" : scenario;
 const expected = {
   "paired-off": { calls: 1, sends: 1, outcome: "success", claim: "success", errors: 0 },
   "paired-on": { calls: 1, sends: 1, outcome: "success", claim: "success", errors: 0 },
+  "auth-rejected": { calls: 1, sends: 1, outcome: "auth", claim: "abandoned", errors: 1 },
   "off-504": { calls: 2, sends: 2, outcome: "network", claim: "failure", errors: 2 },
   "invalid-probabilities": { calls: 1, sends: 1, outcome: "invalid_response", claim: "failure", errors: 0 },
   "cloudflare-incomplete": { calls: 1, sends: 1, outcome: "http", claim: "failure", errors: 1 },
@@ -142,17 +144,17 @@ function assertWireBody(body, context) {
     ? { prompt }
     : { prompt, previous_exchange: { user: "plan", assistant: "approved" } };
   if (api === "openai-decisions") {
-      const question = context.questions.tier;
-      assert.deepEqual(body, { model: modelId, input: JSON.stringify(expectedState),
-        questions: [{ type: "choice", name: "tier", instructions: question.instructions,
-          choices: Object.entries(question.criteria).map(([value, description]) => ({ value, description })) }] });
-    } else if (api === "cloudflare-workers-ai-system-one") {
-      assert.deepEqual(body, { model: modelId, input: { state: expectedState, questions: context.questions } });
-    } else if (api === "pi-decision") {
-      assert.deepEqual(body, { model: modelId, context: { state: expectedState, questions: context.questions } });
-    } else {
-      assert.deepEqual(body, { model: modelId, state: expectedState, questions: context.questions });
-    }
+    const question = context.questions.tier;
+    assert.deepEqual(body, { model: modelId, input: JSON.stringify(expectedState),
+      questions: [{ type: "choice", name: "tier", instructions: question.instructions,
+        choices: Object.entries(question.criteria).map(([value, description]) => ({ value, description })) }] });
+  } else if (api === "cloudflare-workers-ai-system-one") {
+    assert.deepEqual(body, { model: modelId, input: { state: expectedState, questions: context.questions } });
+  } else if (api === "pi-decision") {
+    assert.deepEqual(body, { model: modelId, context: { state: expectedState, questions: context.questions } });
+  } else {
+    assert.deepEqual(body, { model: modelId, state: expectedState, questions: context.questions });
+  }
 }
 
 function stateFromWire(body) {
@@ -166,7 +168,7 @@ async function assertDebugReceipt(path, observed, records, outcome) {
   const rows = raw.trim().split("\n").map(line => JSON.parse(line));
   assertNativeTraceContract(rows, origin);
   const content = rows.filter(row => row.module === "classifier" && row.event === "request_content");
-  assert.equal(content.length, observed.calls.length > 0 ? 1 : 0, "one prepared record per admitted decision");
+  assert.equal(content.length, Number(expectPreparedInput && observed.calls.length > 0), "one prepared record per admitted decision");
   if (content.length > 0) {
     assert.equal(content[0].stage, "registry_input");
     assert.equal(content[0].backend, "pi-native");
@@ -183,7 +185,7 @@ async function assertDebugReceipt(path, observed, records, outcome) {
     "retry-revoked": [503], "late-revoked": [200], "decisions-504": [504], "missing-504": [504],
     "503-504": [503, 504], "no-response": [200], "cloudflare-wrapped": [200], "cloudflare-rejected": [200],
     "invalid-confidence": [200], "low-confidence": [200], "invalid-probabilities": [200],
-    "cloudflare-incomplete": [200], "paired-on": [200] }[scenario] ?? [];
+    "cloudflare-incomplete": [200], "paired-on": [200], "auth-rejected": [401] }[scenario] ?? [];
   assert.deepEqual(responses.map(row => row.status), expectedStatuses, "HTTP status must reflect actual guarded responses");
   assert.doesNotMatch(raw, /fixture-only|authorization|errorMessage/);
   const operational = rows.filter(row => !(row.module === "classifier" && row.event === "request_content"));
@@ -330,6 +332,7 @@ else it("proves actual native System One transport: " + scenario, async () => {
       assert.equal(last.delegatedSends, records.length);
       assert.equal(last.outcome, outcomes[0].outcome);
       assert.equal(last.api, api);
+      assert.equal(last.contextQualified, scenario === "admission-revoked" ? undefined : true);
       if (scenario === "auth-revoked") {
         assert.equal(last.stage, "pre_send");
         assert.equal(last.guard, "blocked");

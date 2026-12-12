@@ -230,6 +230,8 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     }
 
     function qualifyContext(model: ClassifierModel<ClassifierApi>): boolean {
+      // Preserve D04 logging and capability reads when history is off.
+      if (directContext === undefined && model.api !== "typesafe-system-one") return false;
       try {
         return qualifiedNativeContext(options.registry, model);
       } catch {

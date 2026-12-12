@@ -768,7 +768,7 @@ async function configureNativeSystemOne(runtime) {
     runtime.registerNativeProvider(createProvider({
       id: "fixture-opaque",
       auth: { apiKey: { name: "fixture", resolve: async () => ({ auth: {} }) } },
-      models: [{ ...otherModel, provider: "fixture-opaque", id: "fixture-jev", api: "typesafe-system-one" }],
+      models: [{ ...otherModel, provider: "fixture-opaque", id: "fixture-jev", api: nativeApi }],
       classifiers: { [nativeApi]: { classify: promptOnlyFixtureClassifier } },
     }));
     await runtime.setRuntimeApiKey("fixture-opaque", "fixture-only");
