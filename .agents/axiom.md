@@ -24,7 +24,8 @@ If required, report the need to the implementation owner, who requests an indepe
 
 Report:
 
-- Reviewed base/head; findings with severity P0–P3, location, impact and proof.
+- Reviewed base/head; findings with location, impact and proof (P0 critical,
+  P1 high, P2 material, P3 nonblocking).
 - Verification gaps and specialist verdict; a missing required check is a verification blocker.
 - Corrections and required owner acceptance separately.
 - Code verdict on the independently reviewed base/head:
