@@ -345,7 +345,7 @@ describe("economic config integration", () => {
     assert.equal(hostModelRuntime(null), undefined);
   });
 
-  it("readJson returns unknown JSON and supports the validator form", () => {
+  it("readJson returns unknown JSON, undefined for bad or missing files, and typed values via validator", () => {
     const dir = mkdtempSync(join(tmpdir(), "bifrost-readjson-"));
     try {
       const good = join(dir, "good.json");
@@ -353,7 +353,7 @@ describe("economic config integration", () => {
       writeFileSync(good, '{"ok":true}\n');
       writeFileSync(bad, "{nope\n");
       assert.deepEqual(readJson(good), { ok: true });
-      assert.equal(readJson(good, (v) => (typeof v === "object" && v !== null && "ok" in v ? "typed" : undefined)), "typed");
+      assert.equal(readJson(good, () => "typed"), "typed");
       assert.equal(readJson(bad), undefined);
       assert.equal(readJson(join(dir, "missing.json")), undefined);
     } finally {

@@ -84,35 +84,36 @@ const noticeTheme = {
   bold: (text: string) => text,
 };
 
-it("rejects invalid persisted notice shapes instead of rendering garbage", () => {
-  const renderer = captureNoticeRenderer();
-  const render = (data: unknown) =>
-    renderer({ data }, { expanded: true, keyHint: () => "ctrl+o expand" }, noticeTheme).render(80);
-  const invalid: unknown[] = [
-    null, [1, 2], "entry",
-    { title: "T", message: "m", level: "bogus" },
-    { title: "T", message: "m" },
-    { title: 42, message: "m", level: "info" },
-    { message: "m", level: "info" },
-    { title: "T", message: 5, level: "info" },
-    { title: "T", message: "m", level: "info", details: "abc" },
-    { title: "T", message: "m", level: "info", details: ["ok", 7] },
-    { title: "T", message: "m", level: "info", expandedDetails: [null] },
-  ];
-  for (const data of invalid) {
-    assert.throws(() => render(data), TypeError, JSON.stringify(data));
-    assert.throws(() => render(data), /Invalid Bifrost notice entry/, JSON.stringify(data));
-  }
-});
+const invalidNotices: unknown[] = [
+  null, [1, 2], "entry",
+  { title: "T", message: "m", level: "bogus" },
+  { title: "T", message: "m" },
+  { title: 42, message: "m", level: "info" },
+  { message: "m", level: "info" },
+  { title: "T", message: 5, level: "info" },
+  { title: "T", message: "m", level: "info", details: "abc" },
+  { title: "T", message: "m", level: "info", details: ["ok", 7] },
+  { title: "T", message: "m", level: "info", expandedDetails: [null] },
+];
 
-it("still omits a missing or null notice message", () => {
-  const renderer = captureNoticeRenderer();
-  for (const data of [{ title: "T", level: "info" }, { title: "T", message: null, level: "info" }]) {
+for (const data of invalidNotices) {
+  it(`rejects invalid persisted notice shape ${JSON.stringify(data)}`, () => {
+    const renderer = captureNoticeRenderer();
+    const render = () =>
+      renderer({ data }, { expanded: true, keyHint: () => "ctrl+o expand" }, noticeTheme).render(80);
+    assert.throws(render, TypeError, JSON.stringify(data));
+    assert.throws(render, /Invalid Bifrost notice entry/, JSON.stringify(data));
+  });
+}
+
+for (const data of [{ title: "T", level: "info" }, { title: "T", message: null, level: "info" }] as const) {
+  it(`still omits a missing or null notice message for ${JSON.stringify(data)}`, () => {
+    const renderer = captureNoticeRenderer();
     const lines = renderer({ data }, { expanded: false, keyHint: () => "hint" }, noticeTheme)
       .render(80).join("\n");
     assert.match(lines, /T/);
-  }
-});
+  });
+}
 
 it("writes headless notices to stderr rather than appending", () => {
   const lines: string[] = [];
