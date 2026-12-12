@@ -2172,13 +2172,13 @@ def validate_capture_assertions(name: str) -> None:
         # Native picker renders ten rows; deeper actions are exercised below.
         if "→ /bifrost off" not in dashboard_text or "/bifrost classifier status" not in dashboard_text:
             raise AssertionError("dashboard picker did not render the root command list")
-        if "(1/27)" not in dashboard_text:
+        if "(1/28)" not in dashboard_text:
             raise AssertionError("dashboard picker lost its bounded page indicator")
         if "(fake) healthy" not in dashboard_text or "Bifrost ·" not in dashboard_text:
             raise AssertionError("dashboard footer is not Pi-owned with a separate Bifrost status")
     if name == "dashboard-scrolled":
         text = (OUT / f"{name}.txt").read_text(errors="ignore")
-        if "→ /bifrost validate" not in text or "(12/27)" not in text:
+        if "→ /bifrost validate" not in text or "(12/28)" not in text:
             raise AssertionError("native picker did not reach the offscreen validate command")
     if name == "dashboard-selected":
         text = (OUT / f"{name}.txt").read_text(errors="ignore")
