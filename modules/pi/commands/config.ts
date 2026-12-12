@@ -80,6 +80,22 @@ function readRegistryModels(ctx: ExtensionContext): {
 }
 
 /** Provider-specific registry facts, each failing closed into "unknown". */
+function readProviderAuthStatus(ctx: ExtensionContext, provider: string): ReturnType<ExtensionContext["modelRegistry"]["getProviderAuthStatus"]> | undefined {
+  return ctx.modelRegistry.getProviderAuthStatus(provider);
+}
+
+function validRefreshStatus(status: unknown): boolean {
+  return status === "complete" || status === "partial" || status === "stale";
+}
+
+function isConfigInstallabilityIssue(code: string | undefined): boolean {
+  return code?.startsWith("config.reliability_") === true || code?.startsWith("config.affinity_") === true;
+}
+
+function hasText(value: string | undefined): value is string {
+  return (value ?? "") !== "";
+}
+
 function readProviderRegistryFacts(
   ctx: ExtensionContext,
   provider: string,
@@ -99,7 +115,7 @@ function readProviderRegistryFacts(
   }
   let authConfigured: boolean | undefined;
   try {
-    const status = ctx.modelRegistry.getProviderAuthStatus(provider);
+    const status = readProviderAuthStatus(ctx, provider);
     if (status && typeof status.configured === "boolean") authConfigured = status.configured;
   } catch {
     authConfigured = undefined;
@@ -124,9 +140,7 @@ export function reconciliationRegistrySnapshot(
   const rawEvidence = state.registryInventoryEvidence?.[provider];
   const refreshEvidence =
     rawEvidence &&
-    (rawEvidence.status === "complete" ||
-      rawEvidence.status === "partial" ||
-      rawEvidence.status === "stale") &&
+    validRefreshStatus(rawEvidence.status) &&
     Number.isFinite(rawEvidence.refreshedAt)
       ? { status: rawEvidence.status, refreshedAt: rawEvidence.refreshedAt }
       : undefined;
@@ -164,8 +178,7 @@ export function prospectiveConfigValidation(
     ...validation.filter(
       (issue) =>
         issue.severity === "error" &&
-        (issue.code?.startsWith("config.reliability_") ||
-          issue.code?.startsWith("config.affinity_")),
+        isConfigInstallabilityIssue(issue.code),
     ),
   );
   return {
@@ -205,13 +218,13 @@ function emitConfigMigrationReport(
     return;
   }
   const lines = [
-    `Config migration: ${String(report.status)} (${String(report.source)} source).`,
-    ...(typeof report.reason === "string" ? [`No changes made: ${report.reason}.`] : []),
-    ...(typeof report.proposalDigest === "string"
-      ? [`Review digest: ${report.proposalDigest}`]
+    `Config migration: ${String(report["status"])} (${String(report["source"])} source).`,
+    ...(typeof report["reason"] === "string" ? [`No changes made: ${report["reason"]}.`] : []),
+    ...(typeof report["proposalDigest"] === "string"
+      ? [`Review digest: ${report["proposalDigest"]}`]
       : []),
-    ...(typeof report.backupPath === "string" ? [`Exact backup: ${report.backupPath}`] : []),
-    ...(report.status === "committed"
+    ...(typeof report["backupPath"] === "string" ? [`Exact backup: ${report["backupPath"]}`] : []),
+    ...(report["status"] === "committed"
       ? ["Run /bifrost reload to activate the migrated configuration."]
       : []),
   ];
@@ -296,7 +309,7 @@ function applyMigration(
         source: request.source,
         status: "blocked",
         reason: migrationError?.code ?? "apply_failed",
-        ...(migrationError?.backupPath ? { backupPath: migrationError.backupPath } : {}),
+        ...(hasText(migrationError?.backupPath) ? { backupPath: migrationError?.backupPath } : {}),
       },
       request.json,
     );
