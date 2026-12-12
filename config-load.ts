@@ -63,9 +63,9 @@ function criterionObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export function readJson<T>(path: string): T | undefined {
+export function readJson(path: string): unknown {
   try {
-    return readJsonFile<T>(path);
+    return readJsonFile(path);
   } catch (err) {
     console.error(`[bifrost] failed to parse ${path}: ${String(err)}`);
     return undefined;
