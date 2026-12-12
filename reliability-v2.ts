@@ -456,7 +456,7 @@ export function settleReliabilityV2ScopeTrial(
   const checked = request && config ? validation(stateValue, config, ownValue(request, "now")) : undefined;
   if (!request || !checked || !recoveredScopes || !recoveredScopes.every((item) => {
     const record = plainRecord(item);
-    return !!record && hasOnlyKeys(record, ["modelKey", "generation"])
+    return record !== undefined && hasOnlyKeys(record, ["modelKey", "generation"])
       && modelKey(ownValue(record, "modelKey")) && safeInteger(ownValue(record, "generation"));
   })) return noChange("invalid", "invalid_scope_trial_settlement", checked?.state);
   const settled = settleReliabilityV2Dispatch(checked.state, request, checked.config);

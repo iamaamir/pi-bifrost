@@ -134,7 +134,7 @@ export function loadCache(path: string, maxAgeMs = Number.POSITIVE_INFINITY): Ca
     if (text === undefined) return [];
     const entries = text
       .split("\n")
-      .filter(Boolean)
+      .filter((line) => line.length > 0)
       .map((line: string) => {
         try {
           const parsed: unknown = JSON.parse(line);

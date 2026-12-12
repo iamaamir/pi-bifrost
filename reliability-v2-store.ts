@@ -338,7 +338,7 @@ function sameOwner(lockPath: string, owner: LockOwner): boolean {
   const file = readRegularFile(lockPath, "lock");
   if (!file || !sameIdentity(file.identity, owner)) return false;
   const parsed = lockData(file);
-  return !!parsed && parsed.ownerToken === owner.ownerToken;
+  return parsed !== undefined && parsed.ownerToken === owner.ownerToken;
 }
 
 function unlinkCreatedLock(owner: LockOwner): void {

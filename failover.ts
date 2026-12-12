@@ -12,7 +12,7 @@ function matchesOmittedFailure(
   latest: boolean,
 ): failure is Extract<RetryLineageFact, { kind: "failure" }> {
   return failure?.kind === "failure" && omission?.kind === "omission"
-    && failure.model === model && !!failure.id
+    && failure.model === model && failure.id.length > 0
     && omission.target === failure.id && failure.matchesLatest === latest;
 }
 

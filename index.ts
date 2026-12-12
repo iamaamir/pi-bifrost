@@ -1200,7 +1200,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
 
   function invalidatePipeline(manager?: ExtensionContext["sessionManager"]): void {
     debug("bifrost", "pipeline.invalidate", { scope: manager ? "session" : "all" });
-    const sessions = manager ? [classifierSessions.get(manager)].filter((value): value is ClassifierSessionRuntime => Boolean(value)) : [...classifierSessions.values()];
+    const sessions = manager ? [classifierSessions.get(manager)].filter((value): value is ClassifierSessionRuntime => value !== undefined) : [...classifierSessions.values()];
     for (const session of sessions) {
       session.generation += 1;
       session.controller.abort(new Error("Classifier state changed"));
@@ -5395,7 +5395,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         const thinkingChange = currentBranch[admissionBranchLength + 1] as {
           type?: unknown; id?: unknown; parentId?: unknown; thinkingLevel?: unknown;
         } | undefined;
-        const branchHasOnlyOwnSetModelEntries = !!selfSetModelChange
+        const branchHasOnlyOwnSetModelEntries = selfSetModelChange !== undefined
           && selfSetModelChange.modelKey === modelKey(activeModel)
           && currentBranch.length === admissionBranchLength + (hasText(selfSetModelChange.thinkingEntryId) ? 2 : 1)
           && modelChange?.type === "model_change"
