@@ -36,8 +36,9 @@ export function affinityEvidence(mode: AffinityMode, source: PiAffinityModeSourc
 
 /** Maps the legacy inspect projection to the same domain-owned evidence. */
 export function affinityInspectEvidence(inspect: AffinityInspectEvidence): Evidence {
-  const at = inspect.anchor ? Date.parse(inspect.anchor.lastSuccessfulAt) : Number.NaN;
-  return affinityEvidence(inspect.mode, inspect.source, Number.isFinite(at) ? {
-    modelKey: inspect.anchor!.model, provider: inspect.anchor!.provider, lastSuccessfulDispatchAt: at,
+  const anchor = inspect.anchor;
+  const at = anchor ? Date.parse(anchor.lastSuccessfulAt) : Number.NaN;
+  return affinityEvidence(inspect.mode, inspect.source, anchor && Number.isFinite(at) ? {
+    modelKey: anchor.model, provider: anchor.provider, lastSuccessfulDispatchAt: at,
   } : undefined);
 }

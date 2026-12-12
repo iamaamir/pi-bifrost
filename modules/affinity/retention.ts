@@ -41,19 +41,12 @@ export interface AffinityRetentionDecision {
  * already the winner is reported as the strategy result.
  */
 export function decideAffinityRetention(input: AffinityRetentionInput): AffinityRetentionDecision {
-  let selection: AffinitySelection = input.observation.status === "not_applicable"
-    ? "not_applicable"
-    : input.anchorModelKey === undefined
-      ? "no_anchor"
-      : "strategy";
-  if (affinityRetentionEnabled(input.mode)
-    && input.observation.status !== "not_applicable"
-    && input.anchorModelKey !== undefined) {
-    if (!input.eligibleModelKeys.includes(input.anchorModelKey)) {
-      selection = "anchor_not_eligible";
-    } else if (input.strategyWinner !== undefined && input.strategyWinner !== input.anchorModelKey) {
-      return { selection: "retained_anchor", retainedModelKey: input.anchorModelKey };
-    }
+  if (input.observation.status === "not_applicable") return { selection: "not_applicable" };
+  if (input.anchorModelKey === undefined) return { selection: "no_anchor" };
+  if (!affinityRetentionEnabled(input.mode)) return { selection: "strategy" };
+  if (!input.eligibleModelKeys.includes(input.anchorModelKey)) return { selection: "anchor_not_eligible" };
+  if (input.strategyWinner !== undefined && input.strategyWinner !== input.anchorModelKey) {
+    return { selection: "retained_anchor", retainedModelKey: input.anchorModelKey };
   }
-  return { selection };
+  return { selection: "strategy" };
 }
