@@ -82,7 +82,7 @@ export function noModelError(
     : "";
   // Skips are not all reliability: a sign-in exclusion never reached the
   // provider and wrote no reliability state, so the prefix stays neutral.
-  const exclusionDetail = skipped?.length
+  const exclusionDetail = skipped !== undefined && skipped.length > 0
     ? `; excluded ${skipped.map((entry) => `${entry.key} (${reasonLabel(entry.reason)})`).join(", ")}`
     : "";
   const problem = reason === "requested_tier_excluded" || reserveFiltered

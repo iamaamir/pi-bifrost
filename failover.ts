@@ -25,7 +25,8 @@ export function provesNativeRetryLineage(facts: readonly RetryLineageFact[], att
   const ids = new Set<string>();
   for (let i = 0; i < attempted.length; i++) {
     const failure = facts[2 * i], omission = facts[2 * i + 1];
-    if (!matchesOmittedFailure(failure, omission, attempted[i], i === attempted.length - 1)) return false;
+    const model = attempted[i];
+    if (model === undefined || !matchesOmittedFailure(failure, omission, model, i === attempted.length - 1)) return false;
     if (ids.has(failure.id)) return false;
     ids.add(failure.id);
   }

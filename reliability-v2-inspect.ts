@@ -39,7 +39,7 @@ export function inspectReliabilityV2Facts(snapshot: Readonly<ReliabilityV2State>
   const scopes = Object.entries(snapshot.scopes).flatMap(([scopeKey, scope]) => {
     const [, length, candidate] = /^model:(\d+):(.+)$/.exec(scopeKey) ?? [];
     const model = Number(length) === candidate?.length ? candidate : undefined;
-    return model ? [inspectV2ModelScope(model, scope)] : [];
+    return model !== undefined ? [inspectV2ModelScope(model, scope)] : [];
   });
   const observations = Object.values(snapshot.settledOutcomes).flatMap(({ observation }) => observation ? [{
     model: observation.modelKey, category: observation.category, categoryEvidence: observation.categoryEvidence,

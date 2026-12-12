@@ -26,10 +26,11 @@ export function parseInlineOverride(
   if (!models) return { forcedTier: undefined, promptText: text };
 
   const firstWord = text.match(/^([a-zA-Z]+)\s+/);
-  if (!firstWord) return { forcedTier: undefined, promptText: text };
+  if (!firstWord || firstWord[1] === undefined) return { forcedTier: undefined, promptText: text };
 
   const candidate = firstWord[1].toLowerCase();
-  if (Object.hasOwn(models, candidate) && models[candidate]) {
+  const pool = Object.hasOwn(models, candidate) ? models[candidate] : undefined;
+  if (Array.isArray(pool) || (typeof pool === "string" && pool.length > 0)) {
     return {
       forcedTier: candidate,
       promptText: text.slice(firstWord[0].length),

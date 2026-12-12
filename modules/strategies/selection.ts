@@ -139,8 +139,10 @@ export function selectModel<M extends StrategyCandidate>(
     case "best_value":
       // Maximize context per dollar: minimize cost per context token.
       return minBy(candidates, (m) => modelCost(m) / m.contextWindow);
+    case "first":
+    case "fastest":
     default:
-      // "first", "fastest" — list order is assumed meaningful.
+      // Preserve the legacy first-candidate fallback for unknown runtime names.
       return candidates[0];
   }
 }
