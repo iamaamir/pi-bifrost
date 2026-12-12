@@ -30,6 +30,12 @@ import {
 // ui/classifier-status.ts. The choose flow stays with the init/bootstrap
 // persistence owner until #235.
 
+function classifierCredentialFact(effective: EffectiveBackend): { credential?: ReturnType<typeof resolveTypeSafeApiKey>["source"] } {
+  return effective.backend === CLASSIFIER_BACKEND_IDS.typesafe
+    ? { credential: resolveTypeSafeApiKey().source }
+    : {};
+}
+
 export async function handleClassifierTest(
   ctx: ExtensionContext,
   state: BifrostState,
@@ -66,10 +72,6 @@ export async function handleClassifierTest(
     syncBifrostModeStatus(ctx, state);
   }
   const after = state.classifierMetricsStore.snapshot();
-  const credential =
-    effective.backend === CLASSIFIER_BACKEND_IDS.typesafe
-      ? resolveTypeSafeApiKey().source
-      : undefined;
   await uiResult(
     ctx,
     "Classifier test",
@@ -78,7 +80,7 @@ export async function handleClassifierTest(
       result,
       before,
       after,
-      ...(credential !== undefined ? { credential } : {}),
+      ...classifierCredentialFact(effective),
       effectiveBackend: effective,
     }),
   );
@@ -113,6 +115,10 @@ function classifierFallbackFacts(
   };
 }
 
+function fallbackModelFact(fallbackModel: string | undefined): Pick<ClassifierBackendFacts, "fallbackModel"> {
+  return fallbackModel === undefined ? {} : { fallbackModel };
+}
+
 function typeSafeBackendDetails(
   classifier: ClassifierConfig | undefined,
   fallbackFacts: ReturnType<typeof classifierFallbackFacts>,
@@ -123,7 +129,7 @@ function typeSafeBackendDetails(
     minConfidence: fallbackFacts.minConfidence,
     credential: resolveTypeSafeApiKey().source,
     fallback: fallbackFacts.fallback,
-    ...(fallbackFacts.fallbackModel !== undefined ? { fallbackModel: fallbackFacts.fallbackModel } : {}),
+    ...fallbackModelFact(fallbackFacts.fallbackModel),
   };
 }
 
@@ -135,7 +141,7 @@ function piNativeBackendDetails(
     model: classifier?.piNative?.model ?? "auto-pick",
     minConfidence: fallbackFacts.minConfidence,
     fallback: fallbackFacts.fallback,
-    ...(fallbackFacts.fallbackModel !== undefined ? { fallbackModel: fallbackFacts.fallbackModel } : {}),
+    ...fallbackModelFact(fallbackFacts.fallbackModel),
   };
 }
 
