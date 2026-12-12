@@ -2408,7 +2408,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
       const sessionId = typeof sessionManager.getSessionId === "function" ? sessionManager.getSessionId() : undefined;
       const saved = sessionId === undefined ? undefined : proposals.get(sessionManager);
       const handleOnly = Object.keys(params).every((key) => key === "operation" || key === "proposalHandle");
-      const handleMatch = !!saved && saved.sessionId === sessionId
+      const handleMatch = saved !== undefined && saved.sessionId === sessionId
         && operation === "apply" && hasText(params.proposalHandle) && saved.handle === params.proposalHandle && handleOnly;
       if (handleMatch) request = saved.request;
       // The caller may also apply the checked candidate by copying its digests
@@ -2420,7 +2420,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
       // check and the apply must not count that default as a different candidate,
       // or the probe warning the user approved silently disappears.
       const sameSource = (value: ConfigAgentSource | undefined): ConfigAgentSource => value ?? "project";
-      const sameCandidate = !!saved && saved.sessionId === sessionId && operation === "apply"
+      const sameCandidate = saved !== undefined && saved.sessionId === sessionId && operation === "apply"
         && sameSource(saved.request.source) === sameSource(request.source)
         && sameRequestField(saved.request.candidate ?? null, request.candidate ?? null)
         && sameRequestField(saved.request.patch ?? null, request.patch ?? null)

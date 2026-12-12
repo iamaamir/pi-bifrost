@@ -132,7 +132,7 @@ function migrationAllowed(ctx: ExtensionContext, state: ReliabilityState): boole
   );
   const allowed =
     errors.length === 0 &&
-    Boolean(state.reliabilityV2ConfigValid) &&
+    state.reliabilityV2ConfigValid === true &&
     !(stateVersion === 2 && !schemaVersionAtLeast(state.config.schemaVersion, 2));
   if (!allowed) {
     log(ctx, "Repair the reliability settings and validate the config before preparing the v2 sidecar.", "error");

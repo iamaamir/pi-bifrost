@@ -8,8 +8,9 @@ import type { CacheOptions } from "./cache.ts";
 import type { DebugConfig } from "./debug.ts";
 import type { ReliabilityConfig } from "./reliability.ts";
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, isClassifierBackend, type ClassifierBackend, type TierCriterion } from "./classifier-backends.ts";
-import { emptyEconomicSnapshot, publishEconomicObservation, type EconomicSignal, type ReservePolicy } from "./economic-signals.ts";
-import { inspectEconomicComposition, type ComposedEconomicConfig } from "./economic-composition.ts";
+import { emptyEconomicSnapshot, publishEconomicObservation, type EconomicPreference, type EconomicSignal, type EconomicSource, type ReservePolicy, type ReserveRule } from "./economic-signals.ts";
+import { inspectEconomicComposition, type ComposedEconomicConfig, type ComposedEconomicPolicy } from "./economic-composition.ts";
+import type { DimoutConfig } from "./modules/dimout/configuration.ts";
 import { publishEconomicEvidence } from "./modules/economics/publication.ts";
 import { matchScope, type EconomicScope } from "./modules/economics/scope.ts";
 import { allowsAlternativeScope } from "./modules/dimout/projection.ts";
@@ -449,6 +450,279 @@ export function validateTierPolicyConfig(config: BifrostConfig): ConfigIssue[] {
   return validateTierPolicyConfigInternal(config);
 }
 
+function validAuthorityValue(value: unknown): value is EconomicSource["authority"] {
+  return value === "estimated" || value === "declared" || value === "authoritative";
+}
+
+function stringField(record: Record<string, unknown>, key: string): string {
+  const value = record[key];
+  return typeof value === "string" ? value : "";
+}
+
+function checkedScope(value: unknown): EconomicScope {
+  if (!criterionObject(value)) return { kind: "provider", provider: "" };
+  const kind = value["kind"];
+  const model = value["model"];
+  if (kind === "model" && typeof model === "string") return { kind, model };
+  const provider = value["provider"];
+  if (kind === "provider" && typeof provider === "string") return { kind, provider };
+  const accountRef = value["accountRef"];
+  const epoch = value["epoch"];
+  if (kind === "account" && typeof provider === "string" && typeof accountRef === "string" && typeof epoch === "string") {
+    return { kind, provider, accountRef, epoch };
+  }
+  return { kind: "provider", provider: "" };
+}
+
+function checkedScopes(value: unknown): { scopes: ReservePolicy["scopes"]; invalidContainer: boolean } {
+  if (!criterionObject(value)) return { scopes: {}, invalidContainer: true };
+  return {
+    scopes: Object.fromEntries(Object.entries(value).map(([name, scope]) => [name, checkedScope(scope)])),
+    invalidContainer: false,
+  };
+}
+
+function checkedSource(value: unknown): EconomicSource {
+  const record = criterionObject(value) ? value : undefined;
+  const scopeRef = record !== undefined ? stringField(record, "scopeRef") : "";
+  if (record === undefined) return { id: "", scopeRef, authority: "estimated" };
+  const authority = record["authority"];
+  if (typeof record["id"] !== "string" || typeof record["scopeRef"] !== "string" || !validAuthorityValue(authority)) {
+    return { id: "", scopeRef, authority: "estimated" };
+  }
+  return { id: record["id"], scopeRef, authority };
+}
+
+function checkedSources(value: unknown): { sources: ReservePolicy["sources"]; invalidContainer: boolean } {
+  if (!Array.isArray(value)) return { sources: [], invalidContainer: true };
+  return { sources: value.map(checkedSource), invalidContainer: false };
+}
+
+function checkedAdmissionRule(value: unknown): ReserveRule {
+  const record = criterionObject(value) ? value : undefined;
+  const scopeRef = record !== undefined ? stringField(record, "scopeRef") : "";
+  const windowId = record !== undefined ? stringField(record, "windowId") : "";
+  if (record === undefined) return { id: "", scopeRef, windowId, reserveRatio: Number.NaN, unknown: "block" };
+  const reserveRatio = record["reserveRatio"];
+  const unknownHandling = record["unknown"];
+  const checkedUnknown = unknownHandling === "block" || unknownHandling === "ignore" ? unknownHandling : "block";
+  if (typeof record["id"] !== "string" || typeof record["scopeRef"] !== "string" || typeof record["windowId"] !== "string"
+    || typeof reserveRatio !== "number" || checkedUnknown !== unknownHandling) {
+    return { id: "", scopeRef, windowId, reserveRatio: typeof reserveRatio === "number" ? reserveRatio : Number.NaN, unknown: checkedUnknown };
+  }
+  return { id: record["id"], scopeRef, windowId, reserveRatio, unknown: checkedUnknown };
+}
+
+function checkedAdmission(value: unknown): { admission: ReservePolicy["admission"]; invalidContainer: boolean } {
+  if (!Array.isArray(value)) return { admission: [], invalidContainer: true };
+  return { admission: value.map(checkedAdmissionRule), invalidContainer: false };
+}
+
+function checkedPreference(value: unknown): EconomicPreference | undefined {
+  if (!criterionObject(value)) return undefined;
+  const billingClass = value["billingClass"];
+  if (billingClass === "subscription" || billingClass === "metered" || billingClass === "free") return { billingClass };
+  return undefined;
+}
+
+function checkedSourceOrder(value: unknown): { order: ReservePolicy["sourceOrder"]; invalidContainer: boolean } {
+  if (value === undefined) return { order: undefined, invalidContainer: false };
+  if (!criterionObject(value)) return { order: undefined, invalidContainer: true };
+  const entries = Object.entries(value).map(([scopeRef, order]): readonly [string, string[]] => {
+    if (Array.isArray(order) && order.every((entry) => typeof entry === "string")) {
+      return [scopeRef, order.filter((entry): entry is string => typeof entry === "string")];
+    }
+    // Over the downstream source limit, so the order check rejects this entry.
+    return [scopeRef, Array.from({ length: 17 }, () => "")];
+  });
+  return { order: Object.fromEntries(entries), invalidContainer: false };
+}
+
+type CheckedTierOverrides = NonNullable<ReservePolicy["tierOverrides"]>;
+
+function checkedTierOverride(value: unknown): CheckedTierOverrides[string][string] {
+  const invalid: CheckedTierOverrides[string][string] = { reserveRatio: Number.NaN };
+  if (!criterionObject(value)) return invalid;
+  if (!Object.keys(value).every((key) => key === "reserveRatio" || key === "unknown")) return invalid;
+  const reserveRatio = value["reserveRatio"];
+  const unknownHandling = value["unknown"];
+  if (reserveRatio !== undefined && typeof reserveRatio !== "number") return invalid;
+  if (unknownHandling !== undefined && unknownHandling !== "block" && unknownHandling !== "ignore") return invalid;
+  return {
+    ...(typeof reserveRatio === "number" ? { reserveRatio } : {}),
+    ...(unknownHandling === "block" || unknownHandling === "ignore" ? { unknown: unknownHandling } : {}),
+  };
+}
+
+function checkedTierOverrides(value: unknown): { overrides: CheckedTierOverrides | undefined; invalidContainer: boolean } {
+  if (value === undefined) return { overrides: undefined, invalidContainer: false };
+  if (!criterionObject(value)) return { overrides: undefined, invalidContainer: true };
+  const tiers = Object.entries(value).map(([tier, overrides]): readonly [string, CheckedTierOverrides[string]] => {
+    if (!criterionObject(overrides)) return [tier, { "": { reserveRatio: Number.NaN } }];
+    return [tier, Object.fromEntries(Object.entries(overrides).map(([ruleId, override]) => [ruleId, checkedTierOverride(override)]))];
+  });
+  return { overrides: Object.fromEntries(tiers), invalidContainer: false };
+}
+
+type CheckedDimoutRule = NonNullable<DimoutConfig["tiers"]>[string];
+const INVALID_DIMOUT: DimoutConfig = { tiers: {} };
+
+function checkedDimoutRule(value: unknown): CheckedDimoutRule | undefined {
+  if (!criterionObject(value)) return undefined;
+  if (!Object.keys(value).every((key) => ["scopeRef", "windowId", "alternatives", "allowSameScope", "remainingRatioAtOrBelow", "minimumAuthority", "maxAgeMs"].includes(key))) return undefined;
+  const scopeRef = value["scopeRef"];
+  const alternatives = value["alternatives"];
+  const windowId = value["windowId"];
+  const allowSameScope = value["allowSameScope"];
+  const remainingRatioAtOrBelow = value["remainingRatioAtOrBelow"];
+  const minimumAuthority = value["minimumAuthority"];
+  const maxAgeMs = value["maxAgeMs"];
+  if (typeof scopeRef !== "string" || !Array.isArray(alternatives) || !alternatives.every((entry) => typeof entry === "string")) return undefined;
+  if (windowId !== undefined && typeof windowId !== "string") return undefined;
+  if (allowSameScope !== undefined && typeof allowSameScope !== "boolean") return undefined;
+  if (remainingRatioAtOrBelow !== undefined && typeof remainingRatioAtOrBelow !== "number") return undefined;
+  if (minimumAuthority !== undefined && !validAuthorityValue(minimumAuthority)) return undefined;
+  if (maxAgeMs !== undefined && typeof maxAgeMs !== "number") return undefined;
+  return {
+    scopeRef,
+    alternatives: alternatives.filter((entry): entry is string => typeof entry === "string"),
+    ...(typeof windowId === "string" ? { windowId } : {}),
+    ...(typeof allowSameScope === "boolean" ? { allowSameScope } : {}),
+    ...(typeof remainingRatioAtOrBelow === "number" ? { remainingRatioAtOrBelow } : {}),
+    ...(validAuthorityValue(minimumAuthority) ? { minimumAuthority } : {}),
+    ...(typeof maxAgeMs === "number" ? { maxAgeMs } : {}),
+  };
+}
+
+function checkedDimout(value: unknown): DimoutConfig | undefined {
+  if (value === undefined) return undefined;
+  if (!criterionObject(value)) return INVALID_DIMOUT;
+  if (!Object.keys(value).every((key) => key === "enabled" || key === "mode" || key === "tiers")) return INVALID_DIMOUT;
+  const enabled = value["enabled"];
+  if (enabled !== undefined && typeof enabled !== "boolean") return INVALID_DIMOUT;
+  const mode = value["mode"];
+  if (mode !== undefined && mode !== "observe") return INVALID_DIMOUT;
+  const activation: DimoutConfig = {
+    ...(typeof enabled === "boolean" ? { enabled } : {}),
+    ...(mode === "observe" ? { mode } : {}),
+  };
+  const tiers = value["tiers"];
+  if (tiers === undefined) return activation;
+  if (!criterionObject(tiers)) return INVALID_DIMOUT;
+  const rules: Array<readonly [string, CheckedDimoutRule]> = [];
+  for (const [tier, rule] of Object.entries(tiers)) {
+    const checked = checkedDimoutRule(rule);
+    if (checked === undefined) return INVALID_DIMOUT;
+    rules.push([tier, checked]);
+  }
+  return { ...activation, tiers: Object.fromEntries(rules) };
+}
+
+interface CheckedEconomicPolicy {
+  readonly policy: ComposedEconomicPolicy;
+  readonly invalidMode: boolean;
+  readonly invalidScopes: boolean;
+  readonly invalidSources: boolean;
+  readonly invalidAdmission: boolean;
+  readonly invalidSourceOrder: boolean;
+  readonly invalidTierOverrides: boolean;
+}
+
+/**
+ * Project the raw economics record into the typed policy the composition
+ * validators own. Structurally invalid entries become typed sentinels the
+ * validators still reject with their usual diagnostics; container-level
+ * failures are reported by the caller under the same downstream codes.
+ */
+function checkedEconomicPolicy(policyValue: Record<string, unknown>): CheckedEconomicPolicy {
+  const scopes = checkedScopes(policyValue["scopes"]);
+  const sources = checkedSources(policyValue["sources"]);
+  const admission = checkedAdmission(policyValue["admission"]);
+  const preference = checkedPreference(policyValue["preference"]);
+  const sourceOrder = checkedSourceOrder(policyValue["sourceOrder"]);
+  const tierOverrides = checkedTierOverrides(policyValue["tierOverrides"]);
+  const dimout = checkedDimout(policyValue["dimout"]);
+  const mode = policyValue["mode"];
+  return {
+    policy: {
+      mode: mode === "policy" ? "policy" : "observe",
+      scopes: scopes.scopes,
+      sources: sources.sources,
+      ...(sourceOrder.order !== undefined ? { sourceOrder: sourceOrder.order } : {}),
+      admission: admission.admission,
+      ...(preference !== undefined ? { preference } : {}),
+      ...(tierOverrides.overrides !== undefined ? { tierOverrides: tierOverrides.overrides } : {}),
+      ...(dimout !== undefined ? { dimout } : {}),
+    },
+    invalidMode: mode !== "observe" && mode !== "policy",
+    invalidScopes: scopes.invalidContainer,
+    invalidSources: sources.invalidContainer,
+    invalidAdmission: admission.invalidContainer,
+    invalidSourceOrder: sourceOrder.invalidContainer,
+    invalidTierOverrides: tierOverrides.invalidContainer,
+  };
+}
+
+type CheckedWindow = EconomicSignal["windows"][number];
+
+function checkedWindow(value: unknown): CheckedWindow | undefined {
+  if (!criterionObject(value) || Object.hasOwn(value, "stamp")) return undefined;
+  const id = value["id"];
+  const period = value["period"];
+  const unit = value["unit"];
+  const remaining = value["remaining"];
+  const currency = value["currency"];
+  const limit = value["limit"];
+  const resetsAt = value["resetsAt"];
+  if (typeof id !== "string" || !criterionObject(period) || typeof period["id"] !== "string" || typeof period["sequence"] !== "number") return undefined;
+  if (unit !== "requests" && unit !== "tokens" && unit !== "credits" && unit !== "ratio" && unit !== "currency") return undefined;
+  if (typeof remaining !== "number") return undefined;
+  if (currency !== undefined && typeof currency !== "string") return undefined;
+  if (limit !== undefined && typeof limit !== "number") return undefined;
+  if (resetsAt !== undefined && typeof resetsAt !== "number") return undefined;
+  return {
+    id,
+    period: { id: period["id"], sequence: period["sequence"] },
+    unit,
+    remaining,
+    ...(typeof currency === "string" ? { currency } : {}),
+    ...(typeof limit === "number" ? { limit } : {}),
+    ...(typeof resetsAt === "number" ? { resetsAt } : {}),
+  };
+}
+
+function checkedEconomicSignal(value: unknown): EconomicSignal | undefined {
+  if (!criterionObject(value) || Object.hasOwn(value, "runtime")) return undefined;
+  const sourceId = value["sourceId"];
+  const scopeRef = value["scopeRef"];
+  const billing = value["billing"];
+  const observedAt = value["observedAt"];
+  const expiresAt = value["expiresAt"];
+  const revision = value["revision"];
+  const windows = value["windows"];
+  if (typeof sourceId !== "string" || typeof scopeRef !== "string") return undefined;
+  if (billing !== "subscription" && billing !== "metered" && billing !== "free" && billing !== "unknown") return undefined;
+  if (typeof observedAt !== "number" || typeof expiresAt !== "number" || typeof revision !== "number") return undefined;
+  if (!Array.isArray(windows)) return undefined;
+  const checkedWindows: CheckedWindow[] = [];
+  for (const window of windows) {
+    const checked = checkedWindow(window);
+    if (checked === undefined) return undefined;
+    checkedWindows.push(checked);
+  }
+  return { sourceId, scopeRef, billing, observedAt, expiresAt, revision, windows: checkedWindows };
+}
+
+function addCheckedPolicyIssues(checked: CheckedEconomicPolicy, add: (code: string, path: string, message: string) => void): void {
+  const message = "The configured economic policy is invalid or unsupported.";
+  if (checked.invalidMode) add("config.economics_policy_invalid_mode", "economics", message);
+  if (checked.invalidScopes) add("config.economics_policy_invalid_scopes", "economics", message);
+  if (checked.invalidSources) add("config.economics_policy_source_limit", "economics", message);
+  if (checked.invalidAdmission) add("config.economics_policy_rule_limit", "economics", message);
+  if (checked.invalidSourceOrder) add("config.economics_policy_invalid_source_order", "economics", message);
+  if (checked.invalidTierOverrides) add("config.economics_policy_invalid_tier_override", "economics", message);
+}
+
 export function validateEconomicConfig(config: BifrostConfig, boundary: "effective" | "source" = "effective", raw: unknown = config.economics): ConfigIssue[] {
   if (raw === undefined) return [];
   const issues: ConfigIssue[] = [];
@@ -507,8 +781,10 @@ export function validateEconomicConfig(config: BifrostConfig, boundary: "effecti
       }
     }
   }
-  // SAFETY: Composition checks the untrusted policy before evidence publication or installation.
-  const policy = policyValue as unknown as ReservePolicy;
+  // Composition checks the projected policy before evidence publication or installation.
+  const checked = checkedEconomicPolicy(policyValue);
+  const policy = checked.policy;
+  addCheckedPolicyIssues(checked, add);
   const validation = inspectEconomicComposition(policy, boundary === "effective" ? config.models ?? {} : undefined);
   if (validation.invalidDimout) add("config.dimout_invalid", "economics.dimout", `Check economics.dimout.${validation.invalidDimoutField ?? "enabled/tiers"}: mode may only be observe; use configured tier and scope names, one window, and 1–64 unique provider/model alternatives. Threshold must be 0–1; authority must be estimated, declared or authoritative; maxAgeMs must be a positive safe integer.`);
   for (const issue of validation.diagnostics) {
@@ -532,8 +808,13 @@ export function validateEconomicConfig(config: BifrostConfig, boundary: "effecti
           if (criterionObject(window)) checkUnknownFields(window["period"], ["id", "sequence"], "economics.observations[].windows[].period");
         }
       }
-      const publish = validation.dimout && !validation.diagnostics.length ? publishEconomicEvidence : publishEconomicObservation;
-      const result = publish(snapshot, policy, observation as EconomicSignal);
+      const signal = checkedEconomicSignal(observation);
+      if (signal === undefined) {
+        add("config.economics_observation_invalid", "economics.observations[]", "A configured static economic observation is invalid or stale.");
+        continue;
+      }
+      const publish = validation.dimout !== undefined && validation.diagnostics.length === 0 ? publishEconomicEvidence : publishEconomicObservation;
+      const result = publish(snapshot, policy, signal);
       if (!result.accepted) {
         add("config.economics_observation_invalid", "economics.observations[]", "A configured static economic observation is invalid or stale.");
       } else {
@@ -708,6 +989,35 @@ function validClassifierFallback(value: unknown): boolean {
   return value === undefined || value === "prompt" || value === "regex";
 }
 
+type ReliabilityProblem = (code: string, path: string, message: string) => void;
+
+function reliabilityBoundIssues(record: Record<string, unknown> | undefined, problem: ReliabilityProblem): void {
+  const failureThreshold: unknown = record?.["failureThreshold"];
+  if (failureThreshold !== undefined && (typeof failureThreshold !== "number" || !Number.isInteger(failureThreshold) || failureThreshold < 1)) {
+    problem("config.reliability_threshold_invalid", "reliability.failureThreshold", "Reliability failureThreshold must be an integer >= 1.");
+  }
+  const windowMinutes: unknown = record?.["windowMinutes"];
+  if (windowMinutes !== undefined && (typeof windowMinutes !== "number" || !Number.isInteger(windowMinutes) || windowMinutes < 1)) {
+    problem("config.reliability_window_invalid", "reliability.windowMinutes", "Reliability windowMinutes must be an integer >= 1.");
+  }
+  const cooldownMinutes: unknown = record?.["cooldownMinutes"];
+  if (cooldownMinutes !== undefined && (typeof cooldownMinutes !== "number" || !Number.isInteger(cooldownMinutes) || cooldownMinutes < 1)) {
+    problem("config.reliability_cooldown_invalid", "reliability.cooldownMinutes", "Reliability cooldownMinutes must be an integer >= 1.");
+  }
+  if (record?.["stateVersion"] === 2) {
+    const threshold: unknown = failureThreshold ?? 3;
+    const boundedWindow: unknown = windowMinutes ?? 5;
+    const boundedCooldown: unknown = cooldownMinutes ?? 60;
+    if (typeof threshold !== "number" || !Number.isSafeInteger(threshold) || threshold > 10_000) {
+      problem("config.reliability_v2_bounds_invalid", "reliability.failureThreshold", "Reliability v2 failureThreshold must be a safe integer from 1 to 10000.");
+    }
+    if (typeof boundedWindow !== "number" || !Number.isSafeInteger(boundedWindow) || boundedWindow > 1_000_000
+      || typeof boundedCooldown !== "number" || !Number.isSafeInteger(boundedCooldown) || boundedCooldown > 1_000_000) {
+      problem("config.reliability_v2_bounds_invalid", "reliability", "Reliability v2 window and cooldown must be safe whole-minute values no greater than 1000000.");
+    }
+  }
+}
+
 export interface ValidateConfigOptions {
   readonly effectiveClassifierBackend?: string;
   readonly classifierEnabled?: boolean;
@@ -716,9 +1026,14 @@ export interface ValidateConfigOptions {
 export function validateConfig(
   config: BifrostConfig,
   options: ValidateConfigOptions = {},
+  sourceFields?: Readonly<Record<string, unknown>>,
 ): ConfigIssue[] {
   const issues: ConfigIssue[] = validateTierPolicyConfig(config);
-  const requirementsRaw: unknown = config.requirements;
+  // Source-local callers pass raw layer fields here: the three policy fields
+  // below are validated from untyped records, never from a cast config.
+  const rawField = (name: string, fallback: unknown): unknown =>
+    sourceFields !== undefined && Object.hasOwn(sourceFields, name) ? sourceFields[name] : fallback;
+  const requirementsRaw: unknown = rawField("requirements", config.requirements);
   const requirements = criterionObject(requirementsRaw) ? requirementsRaw : undefined;
   if (requirementsRaw !== undefined && (!requirements
     || Object.keys(requirements).some((key) => key !== "mode")
@@ -856,8 +1171,7 @@ export function validateConfig(
     });
   }
 
-  const reliability = config.reliability;
-  const affinityRaw: unknown = config.affinity;
+  const affinityRaw: unknown = rawField("affinity", config.affinity);
   if (affinityRaw !== undefined) {
     if (!criterionObject(affinityRaw)
       || Object.keys(affinityRaw).some((key) => key !== "mode" && key !== "providerAdvisory")
@@ -872,7 +1186,7 @@ export function validateConfig(
   const reliabilityProblem = (code: string, path: string, message: string): void => {
     issues.push({ severity: "error", code, path, message });
   };
-  const reliabilityRaw: unknown = config.reliability;
+  const reliabilityRaw: unknown = rawField("reliability", config.reliability);
   const reliabilityRecord = criterionObject(reliabilityRaw) ? reliabilityRaw : undefined;
   if (reliabilityRaw !== undefined && !reliabilityRecord) {
     issues.push({ severity: "error", code: "config.reliability_invalid", path: "reliability", message: "reliability must be an object." });
@@ -911,29 +1225,7 @@ export function validateConfig(
       issues.push({ severity: "error", code: "config.reliability_unknown_field", path: "reliability", message: "reliability contains an unsupported field." });
     }
   }
-  if (reliability?.failureThreshold !== undefined && (!Number.isInteger(reliability.failureThreshold) || reliability.failureThreshold < 1)) {
-    reliabilityProblem("config.reliability_threshold_invalid", "reliability.failureThreshold", "Reliability failureThreshold must be an integer >= 1.");
-  }
-
-  if (reliability?.windowMinutes !== undefined && (!Number.isInteger(reliability.windowMinutes) || reliability.windowMinutes < 1)) {
-    reliabilityProblem("config.reliability_window_invalid", "reliability.windowMinutes", "Reliability windowMinutes must be an integer >= 1.");
-  }
-
-  if (reliability?.cooldownMinutes !== undefined && (!Number.isInteger(reliability.cooldownMinutes) || reliability.cooldownMinutes < 1)) {
-    reliabilityProblem("config.reliability_cooldown_invalid", "reliability.cooldownMinutes", "Reliability cooldownMinutes must be an integer >= 1.");
-  }
-  if (reliability?.stateVersion === 2) {
-    const threshold = reliability.failureThreshold ?? 3;
-    const windowMinutes = reliability.windowMinutes ?? 5;
-    const cooldownMinutes = reliability.cooldownMinutes ?? 60;
-    if (!Number.isSafeInteger(threshold) || threshold > 10_000) {
-      reliabilityProblem("config.reliability_v2_bounds_invalid", "reliability.failureThreshold", "Reliability v2 failureThreshold must be a safe integer from 1 to 10000.");
-    }
-    if (!Number.isSafeInteger(windowMinutes) || windowMinutes > 1_000_000
-      || !Number.isSafeInteger(cooldownMinutes) || cooldownMinutes > 1_000_000) {
-      reliabilityProblem("config.reliability_v2_bounds_invalid", "reliability", "Reliability v2 window and cooldown must be safe whole-minute values no greater than 1000000.");
-    }
-  }
+  reliabilityBoundIssues(reliabilityRecord, reliabilityProblem);
 
   // schemaVersion 3 reserves `description` inside dynamically keyed maps as
   // inline metadata. A non-string value cannot be metadata, so it is a

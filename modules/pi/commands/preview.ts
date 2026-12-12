@@ -23,15 +23,6 @@ import type { DimoutIntent } from "../../dimout/projection.ts";
 import { PREVIEW_SUB } from "../../commands/catalog.ts";
 import { parseInlineOverride } from "../../../inline-override.ts";
 import type { BifrostConfig } from "../../../config.ts";
-
-function previewResolutionConfig(config: BifrostConfig) {
-  const { models, categoryStrategies, ...rest } = config;
-  return {
-    ...rest,
-    ...(models !== undefined ? { models } : {}),
-    ...(categoryStrategies !== undefined ? { categoryStrategies } : {}),
-  };
-}
 import { setBifrostStatus } from "../../../ux-status.ts";
 import type { BifrostState } from "../state.ts";
 import {
@@ -211,6 +202,16 @@ async function reportInvalidConfig(
   );
 }
 
+/** Drop explicitly-undefined optional maps so the resolution options stay exact. */
+function tierResolutionConfig(config: BifrostConfig): Parameters<typeof buildTierResolutionOptions>[1] {
+  const { models, categoryStrategies, ...rest } = config;
+  return {
+    ...rest,
+    ...(models !== undefined ? { models } : {}),
+    ...(categoryStrategies !== undefined ? { categoryStrategies } : {}),
+  };
+}
+
 /** Resolve the tier, then emit trace or the standard report. */
 async function reportClassified(
   ctx: ExtensionContext,
@@ -230,7 +231,7 @@ async function reportClassified(
     dimoutIntent,
   );
   if (flags.trace) {
-    const options = buildTierResolutionOptions(classification.tier, previewResolutionConfig(state.config));
+    const options = buildTierResolutionOptions(classification.tier, tierResolutionConfig(state.config));
     const summary = buildRouteDecisionSummary(classification, { resolution: display.resolution, options });
     await emitTraceOnly(ctx, summary, flags.json, classifierReady);
     return;

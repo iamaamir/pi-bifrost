@@ -164,10 +164,11 @@ function sourcePolicyDiagnostics(value: Record<string, unknown>): string[] {
     ...defaultConfig(),
     schemaVersion: 2,
     models: {},
+  }, {}, {
     ...(affinity === undefined ? {} : { affinity }),
     ...(reliability === undefined ? {} : { reliability }),
     ...(requirements === undefined ? {} : { requirements }),
-  } as BifrostConfig).filter((issue) => issue.severity === "error"
+  }).filter((issue) => issue.severity === "error"
     && isSourceLocalPolicyIssue(issue.code)
     && issue.code !== RELIABILITY_OBSERVATIONS_ISSUE);
   if (sourceIssues.length) add("affinity, reliability, or requirements contains an invalid or unsupported source-local policy.");
@@ -481,11 +482,25 @@ function readRouteRules(path: string, source: string, report: (message: string) 
   if (input.text === undefined) return rejectRouteFile(source, "is not valid UTF-8", report);
   try {
     const rules: unknown = JSON.parse(input.text);
-    if (Array.isArray(rules)) return rules;
+    if (Array.isArray(rules)) return rules.map(checkedRouteRule);
     return rejectRouteFile(source, "must contain a JSON array", report);
   } catch {
     return rejectRouteFile(source, "contains invalid JSON", report);
   }
+}
+
+/**
+ * Project one raw rule entry into the typed rule shape. Entries that cannot
+ * compile keep their downstream classification (invalid target vs invalid
+ * pattern) and position, so `compileRules` reports and skips them as before.
+ */
+function checkedRouteRule(value: unknown): RouteRule {
+  if (!criterionObject(value)) return { pattern: "", model: "" };
+  const model = value["model"];
+  if (typeof model !== "string" || model.trim().length === 0) return { pattern: "", model: "" };
+  const pattern = value["pattern"];
+  if (typeof pattern !== "string") return { pattern: "[", model };
+  return { pattern, model };
 }
 
 function rejectRouteFile(source: string, reason: string, report: (message: string) => void): RouteRule[] {

@@ -96,6 +96,16 @@ function hasText(value: string | undefined): value is string {
   return (value ?? "") !== "";
 }
 
+function withRegistryError(ctx: ExtensionContext, hasRegistryError: boolean): boolean {
+  if (hasRegistryError) return true;
+  try {
+    const registryError = ctx.modelRegistry.getError();
+    return registryError !== undefined && registryError !== "";
+  } catch {
+    return true;
+  }
+}
+
 function readProviderRegistryFacts(
   ctx: ExtensionContext,
   provider: string,
@@ -108,11 +118,7 @@ function readProviderRegistryFacts(
   } catch {
     hasRegistryError = true;
   }
-  try {
-    hasRegistryError ||= Boolean(ctx.modelRegistry.getError());
-  } catch {
-    hasRegistryError = true;
-  }
+  hasRegistryError = withRegistryError(ctx, hasRegistryError);
   let authConfigured: boolean | undefined;
   try {
     const status = readProviderAuthStatus(ctx, provider);

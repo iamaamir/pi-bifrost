@@ -35,10 +35,10 @@ import {
 } from "./ui/probe-progress.ts";
 import {
   CONFIG_DIR_NAME,
+  ModelRuntime,
   ModelSelectorComponent,
   getAgentDir,
   type ExtensionContext,
-  type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
 import { type SelectItem } from "@earendil-works/pi-tui";
 import { searchableSelect } from "./ui/searchable-select.ts";
@@ -339,25 +339,32 @@ function promptClassifierModelAvailable(
   return findCandidates(ctx, model).length > 0;
 }
 
+/**
+ * The selector needs Pi's real model runtime, which the extension registry
+ * facade wraps but does not expose. Recover it only when the host registry
+ * actually carries one; otherwise selection is unavailable (a cancel),
+ * never a second disconnected runtime.
+ */
+function hostModelRuntime(registry: unknown): ModelRuntime | undefined {
+  if (registry === null || typeof registry !== "object") return undefined;
+  const candidate: unknown = Reflect.get(registry, "runtime");
+  return candidate instanceof ModelRuntime ? candidate : undefined;
+}
+
 async function requestPromptClassifierModel(ctx: ExtensionContext): Promise<string | null> {
-  const modelRuntime = {
-    getAvailableSnapshot: () => ctx.modelRegistry.getAvailable(),
-    getModel: (provider: string, id: string) => ctx.modelRegistry.find(provider, id),
-    getError: () => ctx.modelRegistry.getError(),
-    refresh: async (options?: { signal?: AbortSignal }) => {
-      return ctx.modelRegistry.refresh(options);
-    },
-  };
+  const modelRuntime = hostModelRuntime(ctx.modelRegistry);
   const selected = await ctx.ui.custom<string | null>((tui, _theme, _keybindings, done) => {
+    if (modelRuntime === undefined) {
+      done(null);
+      return { render: () => [], invalidate: () => {} };
+    }
     const onSelect = (model: { provider: string; id: string }) =>
       done(`${model.provider}/${model.id}`);
     const onCancel = () => done(null);
     return new ModelSelectorComponent(
       tui,
       ctx.model,
-      // The extension facade exposes only registry methods; this adapter
-      // implements the subset ModelSelectorComponent consumes.
-      modelRuntime as unknown as ModelRuntime,
+      modelRuntime,
       ctx.scopedModels,
       onSelect,
       onCancel,
@@ -1496,6 +1503,32 @@ function installInitReloadedConfig(
   return false;
 }
 
+type InitRefreshReceipt = { catalogKeys: string[]; evidence: Map<string, object> };
+
+function initRefreshRemainsCurrent(
+  ctx: ExtensionContext,
+  state: BifrostState,
+  receipt: InitRefreshReceipt | undefined,
+  ranProbe: boolean,
+): boolean {
+  if (!ranProbe || receipt === undefined || ctx.signal?.aborted === true || state.forceRegistryRefresh === true) return false;
+  try {
+    const currentKeys = ctx.modelRegistry
+      .getAll()
+      .filter((model) => !isBifrostAuto(model))
+      .map(modelKey)
+      .sort();
+    return currentKeys.length === receipt.catalogKeys.length
+      && currentKeys.every((key, index) => key === receipt.catalogKeys[index])
+      && [...receipt.evidence].every(
+        ([provider, evidence]) => state.registryInventoryEvidence?.[provider] === evidence,
+      );
+  } catch {
+    // An unreadable catalog cannot extend this command's refresh evidence.
+    return false;
+  }
+}
+
 async function handleInitInner(
   args: string,
   ctx: ExtensionContext,
@@ -1625,24 +1658,7 @@ async function handleInitInner(
     return;
   }
 
-  let refreshRemainsCurrent = false;
-  if (ranProbe && initRefreshReceipt && ctx.signal?.aborted !== true && state.forceRegistryRefresh !== true) {
-    try {
-      const currentKeys = ctx.modelRegistry
-        .getAll()
-        .filter((model) => !isBifrostAuto(model))
-        .map(modelKey)
-        .sort();
-      refreshRemainsCurrent =
-        currentKeys.length === initRefreshReceipt.catalogKeys.length &&
-        currentKeys.every((key, index) => key === initRefreshReceipt.catalogKeys[index]) &&
-        [...initRefreshReceipt.evidence].every(
-          ([provider, evidence]) => state.registryInventoryEvidence?.[provider] === evidence,
-        );
-    } catch {
-      /* an unreadable catalog cannot extend this command's refresh evidence */
-    }
-  }
+  const refreshRemainsCurrent = initRefreshRemainsCurrent(ctx, state, initRefreshReceipt, ranProbe);
 
   if (!ranProbe) {
     initLog(
