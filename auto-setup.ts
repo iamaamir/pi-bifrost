@@ -20,9 +20,13 @@ export interface BootstrapPools {
 
 type PlainRecord = Record<string, unknown>;
 
+function isRecord(value: unknown): value is PlainRecord {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function plainRecord(value: unknown): PlainRecord | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  try { return Object.getPrototypeOf(value) === Object.prototype ? value as PlainRecord : undefined; }
+  if (!isRecord(value)) return undefined;
+  try { return Object.getPrototypeOf(value) === Object.prototype ? value : undefined; }
   catch { return undefined; }
 }
 
@@ -44,21 +48,21 @@ function projectRoutingScope(source: unknown): PlainRecord | undefined {
   const record = plainRecord(source);
   if (!record) return undefined;
   const result: PlainRecord = {};
-  if (Array.isArray(record.providers)) {
-    const providers = record.providers.filter((provider) => typeof provider === "string");
-    if (providers.length === record.providers.length) result.providers = providers;
+  if (Array.isArray(record["providers"])) {
+    const providers = record["providers"].filter((provider) => typeof provider === "string");
+    if (providers.length === record["providers"].length) result["providers"] = providers;
   }
-  const tiers = plainRecord(record.tiers);
+  const tiers = plainRecord(record["tiers"]);
   if (tiers) {
     const projected: PlainRecord = {};
     for (const [tier, value] of Object.entries(tiers)) {
       const entry = plainRecord(value);
-      if (!entry || !Array.isArray(entry.providers)) continue;
-      const providers = entry.providers.filter((provider) => typeof provider === "string");
-      if (providers.length !== entry.providers.length) continue;
+      if (!entry || !Array.isArray(entry["providers"])) continue;
+      const providers = entry["providers"].filter((provider) => typeof provider === "string");
+      if (providers.length !== entry["providers"].length) continue;
       projected[tier] = { providers };
     }
-    if (Object.keys(projected).length) result.tiers = projected;
+    if (Object.keys(projected).length) result["tiers"] = projected;
   }
   return Object.keys(result).length ? result : undefined;
 }
@@ -70,26 +74,34 @@ function projectClassifier(source: unknown): PlainRecord | undefined {
     "enabled", "model", "method", "maxTokens", "temperature", "fallbackToRegex",
     "totalTimeoutMs", "minConfidence", "fallback",
   ]) ?? {};
-  if (typeof record.backend === "string" && isClassifierBackend(record.backend)) result.backend = record.backend;
-  if (typeof record.model === "string" || (Array.isArray(record.model) && record.model.every((item) => typeof item === "string"))) {
-    result.model = Array.isArray(record.model) ? [...record.model] : record.model;
-  } else delete result.model;
-  if (record.method !== "direct" && record.method !== "subprocess" && record.method !== "auto") delete result.method;
-  if (record.fallback !== "prompt" && record.fallback !== "regex") delete result.fallback;
+  if (typeof record["backend"] === "string" && isClassifierBackend(record["backend"])) result["backend"] = record["backend"];
+  if (typeof record["model"] === "string" || (Array.isArray(record["model"]) && record["model"].every((item) => typeof item === "string"))) {
+    result["model"] = Array.isArray(record["model"]) ? [...record["model"]] : record["model"];
+  } else delete result["model"];
+  if (record["method"] !== "direct" && record["method"] !== "subprocess" && record["method"] !== "auto") delete result["method"];
+  if (record["fallback"] !== "prompt" && record["fallback"] !== "regex") delete result["fallback"];
   for (const [key, nestedKeys] of [
     ["typesafe", ["model", "timeoutMs", "maxAttempts", "debug"]],
     ["piNative", ["model", "timeoutMs", "maxAttempts"]],
   ] as const) {
     const nested: PlainRecord = projectKnownFields(record[key], nestedKeys) ?? {};
     const nestedSource = plainRecord(record[key]);
-    const metrics = plainRecord(nestedSource?.metrics);
-    if (metrics && typeof metrics.enabled === "boolean") nested.metrics = { enabled: metrics.enabled };
+    const metrics = plainRecord(nestedSource?["metrics"]);
+    if (metrics && typeof metrics["enabled"] === "boolean") nested["metrics"] = { enabled: metrics["enabled"] };
     if (Object.keys(nested).length) result[key] = nested;
   }
   return Object.keys(result).length ? result : undefined;
 }
 
 /** Serialize only supported public settings for first-use project setup. */
+function selectStrategy(value: unknown, allowed: ReadonlySet<string>): string {
+  return typeof value === "string" && allowed.has(value) ? value : "first";
+}
+
+function validAffinityMode(value: unknown): boolean {
+  return value === "off" || value === "observe" || value === "retain-within-tier";
+}
+
 export function serializeBootstrapConfig(
   source: BifrostConfig,
   defaultTier: string,
@@ -97,31 +109,31 @@ export function serializeBootstrapConfig(
 ): BifrostConfig {
   const result: PlainRecord = { default: defaultTier, models: generatedModels };
   const strategySet = new Set<string>(ALL_STRATEGIES);
-  if (typeof source.schemaVersion === "number" && SUPPORTED_SCHEMA_VERSIONS.includes(source.schemaVersion as 1 | 2 | 3)) result.schemaVersion = source.schemaVersion;
-  if (typeof source.enabled === "boolean") result.enabled = source.enabled;
-  if (typeof source.strategy === "string" && strategySet.has(source.strategy)) result.strategy = source.strategy;
+  if (typeof source.schemaVersion === "number" && SUPPORTED_SCHEMA_VERSIONS.some((version) => version === source.schemaVersion)) result["schemaVersion"] = source.schemaVersion;
+  if (typeof source.enabled === "boolean") result["enabled"] = source.enabled;
+  if (typeof source.strategy === "string" && strategySet.has(source.strategy)) result["strategy"] = source.strategy;
   const categoryStrategies = plainRecord(source.categoryStrategies);
-  result.categoryStrategies = Object.fromEntries(Object.keys(generatedModels).map((tier) => [
+  result["categoryStrategies"] = Object.fromEntries(Object.keys(generatedModels).map((tier) => [
     tier,
-    typeof categoryStrategies?.[tier] === "string" && strategySet.has(categoryStrategies[tier] as string)
-      ? categoryStrategies[tier]
-      : "first",
+    selectStrategy(categoryStrategies?.[tier], strategySet),
   ]));
   if (Array.isArray(source.rules)) {
     const generatedTiers = new Set(Object.keys(generatedModels));
-    const rules = source.rules.filter((rule) => !!rule && typeof rule.pattern === "string"
-        && typeof rule.model === "string" && generatedTiers.has(rule.model))
-      .map(({ pattern, model }) => ({ pattern, model }));
-    if (rules.length) result.rules = rules;
+    const rules = source.rules.flatMap((rule: unknown) => {
+      if (!isRecord(rule)) return [];
+      const { pattern, model } = rule;
+      return typeof pattern === "string" && typeof model === "string" && generatedTiers.has(model) ? [{ pattern, model }] : [];
+    });
+    if (rules.length) result["rules"] = rules;
   }
   const sourceTierPolicies = plainRecord(source.tierPolicies);
   if (sourceTierPolicies) {
     const tierPolicies = Object.fromEntries(Object.entries(sourceTierPolicies).flatMap(([tier, value]) => {
       const policy = plainRecord(value);
-      return policy && Array.isArray(policy.fallbackTiers) && policy.fallbackTiers.every((name) => typeof name === "string")
-        ? [[tier, { fallbackTiers: [...policy.fallbackTiers] }]] : [];
+      return policy && Array.isArray(policy["fallbackTiers"]) && policy["fallbackTiers"].every((name) => typeof name === "string")
+        ? [[tier, { fallbackTiers: [...policy["fallbackTiers"]] }]] : [];
     }));
-    if (Object.keys(tierPolicies).length) result.tierPolicies = tierPolicies;
+    if (Object.keys(tierPolicies).length) result["tierPolicies"] = tierPolicies;
   }
   for (const [key, value] of [
     ["classifier", projectClassifier(source.classifier)],
@@ -134,11 +146,11 @@ export function serializeBootstrapConfig(
     ["probe", projectKnownFields(source.probe, ["concurrency", "timeoutMs"])],
   ] as const) if (value) result[key] = value;
   const routingScope = projectRoutingScope(source.routingScope);
-  if (routingScope) result.routingScope = routingScope;
-  if (source.affinity && (source.affinity.mode === "off" || source.affinity.mode === "observe" || source.affinity.mode === "retain-within-tier")) {
-    result.affinity = { mode: source.affinity.mode, ...(typeof source.affinity.providerAdvisory === "boolean" ? { providerAdvisory: source.affinity.providerAdvisory } : {}) };
+  if (routingScope) result["routingScope"] = routingScope;
+  if (source.affinity && validAffinityMode(source.affinity.mode)) {
+    result["affinity"] = { mode: source.affinity.mode, ...(typeof source.affinity.providerAdvisory === "boolean" ? { providerAdvisory: source.affinity.providerAdvisory } : {}) };
   }
-  return result as BifrostConfig;
+  return result;
 }
 
 export function canBootstrapModels(facts: AutoBootstrapFacts): boolean {
@@ -147,30 +159,31 @@ export function canBootstrapModels(facts: AutoBootstrapFacts): boolean {
 
 function sameJsonValue(left: unknown, right: unknown): boolean {
   if (left === right) return true;
-  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+  if (left === null || right === null || typeof left !== "object" || typeof right !== "object") return false;
   if (Array.isArray(left) || Array.isArray(right)) {
     return Array.isArray(left) && Array.isArray(right) && left.length === right.length
       && left.every((entry, index) => sameJsonValue(entry, right[index]));
   }
-  const leftRecord = left as Record<string, unknown>;
-  const rightRecord = right as Record<string, unknown>;
+  if (!isRecord(left) || !isRecord(right)) return false;
+  const leftRecord = left;
+  const rightRecord = right;
   const keys = Object.keys(leftRecord);
   return keys.length === Object.keys(rightRecord).length
     && keys.every((key) => Object.hasOwn(rightRecord, key) && sameJsonValue(leftRecord[key], rightRecord[key]));
 }
 
 export function hasExplicitExtensionRoutingOverride(config: unknown): boolean {
-  if (!config || typeof config !== "object" || Array.isArray(config)) return true;
-  const value = config as Record<string, unknown>;
-  if (value.enabled === false || value.disabled !== undefined || (value.default !== undefined && value.default !== "general")
-    || (value.enabled !== undefined && typeof value.enabled !== "boolean")
-    || (value.default !== undefined && typeof value.default !== "string")
-    || (value.strategy !== undefined && typeof value.strategy !== "string")
-    || (value.strategy !== undefined && value.strategy !== "first")) return true;
-  const tierPolicies = value.tierPolicies;
+  if (!isRecord(config)) return true;
+  const value = config;
+  if (value["enabled"] === false || value["disabled"] !== undefined || (value["default"] !== undefined && value["default"] !== "general")
+    || (value["enabled"] !== undefined && typeof value["enabled"] !== "boolean")
+    || (value["default"] !== undefined && typeof value["default"] !== "string")
+    || (value["strategy"] !== undefined && typeof value["strategy"] !== "string")
+    || (value["strategy"] !== undefined && value["strategy"] !== "first")) return true;
+  const tierPolicies = value["tierPolicies"];
   if (tierPolicies !== undefined && (!tierPolicies || typeof tierPolicies !== "object" || Array.isArray(tierPolicies)
     || Object.keys(tierPolicies).length > 0)) return true;
-  const models = value.models;
+  const models = value["models"];
   if (models !== undefined && (!models || typeof models !== "object" || Array.isArray(models)
     || Object.entries(models).some(([tier, pool]) => {
       if (!["quick", "general", "frontier"].includes(tier)) return true;
@@ -178,16 +191,20 @@ export function hasExplicitExtensionRoutingOverride(config: unknown): boolean {
       if (!Array.isArray(pool) || pool.some((entry) => typeof entry !== "string" || entry.trim().length === 0)) return true;
       return pool.length > 0;
     }))) return true;
-  const strategies = value.categoryStrategies;
+  const strategies = value["categoryStrategies"];
   if (strategies !== undefined && (!strategies || typeof strategies !== "object" || Array.isArray(strategies)
     || Object.values(strategies).some((strategy) => typeof strategy !== "string")
     || !sameJsonValue(strategies, { quick: "random", general: "first", frontier: "first" }))) return true;
-  return value.rules !== undefined && !sameJsonValue(value.rules, DEFAULT_RULES);
+  return value["rules"] !== undefined && !sameJsonValue(value["rules"], DEFAULT_RULES);
+}
+
+function isMissingFile(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 }
 
 export function pathPresentOrUnsafe(path: string): boolean {
   try { lstatSync(path); return true; }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+  catch (error) { return !isMissingFile(error); }
 }
 
 export function hasBlockingRuntimePreferences(path: string): boolean {
@@ -196,17 +213,20 @@ export function hasBlockingRuntimePreferences(path: string): boolean {
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.size > 65_536) return true;
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)
-      || Object.getPrototypeOf(parsed) !== Object.prototype) return true;
-    const value = parsed as Record<string, unknown>;
+    const value = plainRecord(parsed);
+    if (value === undefined) return true;
     const keys = Object.keys(value);
-    return value.enabled === false
-      || (value.enabled !== undefined && typeof value.enabled !== "boolean")
-      || (value.classifierEnabled !== undefined && typeof value.classifierEnabled !== "boolean")
+    return value["enabled"] === false
+      || (value["enabled"] !== undefined && typeof value["enabled"] !== "boolean")
+      || (value["classifierEnabled"] !== undefined && typeof value["classifierEnabled"] !== "boolean")
       || keys.some((key) => key !== "enabled" && key !== "classifierEnabled");
   } catch {
     return true;
   }
+}
+
+function hasText(value: string | undefined): value is string {
+  return (value ?? "") !== "";
 }
 
 export function hasUserBootstrapFiles(cwd: string, globalAgentDir: string, configDirName: string, extensionConfigPath?: string): { userConfig: boolean; routeFile: boolean } {
@@ -225,8 +245,8 @@ export function hasUserBootstrapFiles(cwd: string, globalAgentDir: string, confi
       const stat = lstatSync(path);
       if (!stat.isFile() || stat.size > 65_536) return true;
       const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.getPrototypeOf(parsed) !== Object.prototype) return true;
-      if (extensionConfigPath && resolve(path) === resolve(extensionConfigPath) && !hasExplicitExtensionRoutingOverride(parsed)) return false;
+      if (plainRecord(parsed) === undefined) return true;
+      if (hasText(extensionConfigPath) && resolve(path) === resolve(extensionConfigPath) && !hasExplicitExtensionRoutingOverride(parsed)) return false;
       return Object.keys(parsed).length > 0;
     } catch {
       return true;
@@ -255,6 +275,6 @@ export function buildBootstrapPools(available: readonly Model<Api>[]): Bootstrap
     if (tier) (models[tier] ??= []).push(`${model.provider}/${model.id}`);
   }
   const tiers = ["general", "quick", "frontier"];
-  const defaultTier = tiers.find((tier) => models[tier]?.length);
-  return defaultTier ? { default: defaultTier, models } : undefined;
+  const defaultTier = tiers.find((tier) => (models[tier]?.length ?? 0) > 0);
+  return defaultTier !== undefined ? { default: defaultTier, models } : undefined;
 }
