@@ -86,7 +86,7 @@ function projectClassifier(source: unknown): PlainRecord | undefined {
   ] as const) {
     const nested: PlainRecord = projectKnownFields(record[key], nestedKeys) ?? {};
     const nestedSource = plainRecord(record[key]);
-    const metrics = plainRecord(nestedSource?["metrics"]);
+    const metrics = plainRecord(nestedSource?.["metrics"]);
     if (metrics && typeof metrics["enabled"] === "boolean") nested["metrics"] = { enabled: metrics["enabled"] };
     if (Object.keys(nested).length) result[key] = nested;
   }
@@ -172,6 +172,17 @@ function sameJsonValue(left: unknown, right: unknown): boolean {
     && keys.every((key) => Object.hasOwn(rightRecord, key) && sameJsonValue(leftRecord[key], rightRecord[key]));
 }
 
+function hasExplicitModelPools(models: unknown): boolean {
+  if (models === undefined) return false;
+  if (!isRecord(models)) return true;
+  return Object.entries(models).some(([tier, pool]) => {
+    if (!["quick", "general", "frontier"].includes(tier)) return true;
+    if (typeof pool === "string") return true;
+    if (!Array.isArray(pool) || pool.some((entry) => typeof entry !== "string" || entry.trim().length === 0)) return true;
+    return pool.length > 0;
+  });
+}
+
 export function hasExplicitExtensionRoutingOverride(config: unknown): boolean {
   if (!isRecord(config)) return true;
   const value = config;
@@ -183,14 +194,7 @@ export function hasExplicitExtensionRoutingOverride(config: unknown): boolean {
   const tierPolicies = value["tierPolicies"];
   if (tierPolicies !== undefined && (!tierPolicies || typeof tierPolicies !== "object" || Array.isArray(tierPolicies)
     || Object.keys(tierPolicies).length > 0)) return true;
-  const models = value["models"];
-  if (models !== undefined && (!models || typeof models !== "object" || Array.isArray(models)
-    || Object.entries(models).some(([tier, pool]) => {
-      if (!["quick", "general", "frontier"].includes(tier)) return true;
-      if (typeof pool === "string") return true;
-      if (!Array.isArray(pool) || pool.some((entry) => typeof entry !== "string" || entry.trim().length === 0)) return true;
-      return pool.length > 0;
-    }))) return true;
+  if (hasExplicitModelPools(value["models"])) return true;
   const strategies = value["categoryStrategies"];
   if (strategies !== undefined && (!strategies || typeof strategies !== "object" || Array.isArray(strategies)
     || Object.values(strategies).some((strategy) => typeof strategy !== "string")
@@ -245,9 +249,10 @@ export function hasUserBootstrapFiles(cwd: string, globalAgentDir: string, confi
       const stat = lstatSync(path);
       if (!stat.isFile() || stat.size > 65_536) return true;
       const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-      if (plainRecord(parsed) === undefined) return true;
-      if (hasText(extensionConfigPath) && resolve(path) === resolve(extensionConfigPath) && !hasExplicitExtensionRoutingOverride(parsed)) return false;
-      return Object.keys(parsed).length > 0;
+      const record = plainRecord(parsed);
+      if (record === undefined) return true;
+      if (hasText(extensionConfigPath) && resolve(path) === resolve(extensionConfigPath) && !hasExplicitExtensionRoutingOverride(record)) return false;
+      return Object.keys(record).length > 0;
     } catch {
       return true;
     }
