@@ -52,8 +52,16 @@ function validDirectBackend(value: unknown): boolean {
   return value === "typesafe" || value === "pi-native";
 }
 
-function nonempty(value: string | undefined): value is string {
-  return value !== undefined && value.length > 0;
+function directAttemptKind(value: unknown): boolean {
+  return value === "direct-classifier-attempt";
+}
+
+function isDirectAttempt(value: DirectClassifierOutput): value is DirectClassifierAttempt {
+  return value !== undefined && "kind" in value && directAttemptKind(value.kind);
+}
+
+function nonempty(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
 }
 
 function safeDirectObservation(value: DirectClassifierObservation | undefined): DirectClassifierObservation | undefined {
@@ -582,10 +590,8 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
         if (attempt.status === "aborted") return stop("aborted");
         if (attempt.status === "deadline") markOutcome("deadline");
         const directOutput = attempt.status === "completed" ? attempt.value : undefined;
-        const directAttempt = directOutput && "kind" in directOutput
-          ? directOutput
-          : undefined;
-        const judgment = directOutput === undefined ? undefined : "kind" in directOutput ? directOutput.judgment : directOutput;
+        const directAttempt = isDirectAttempt(directOutput) ? directOutput : undefined;
+        const judgment = isDirectAttempt(directOutput) ? directOutput.judgment : directOutput;
         directObservation = safeDirectObservation(directAttempt?.observation);
         const tier = judgment?.tier;
         if (attempt.status === "completed") {
