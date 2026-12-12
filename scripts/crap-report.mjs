@@ -611,6 +611,9 @@ function main() {
   );
 
   if (options.record) {
+    // NEGATIVE CONTROL (#57): deliberate CRAP refresh failure. Throwaway PR — do not merge.
+    console.error("NEGATIVE CONTROL (#57): deliberate CRAP refresh failure");
+    process.exit(1);
     const record = makeRecord(rows, threshold);
     try {
       appendRecord(options.history, record);
