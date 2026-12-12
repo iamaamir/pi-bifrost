@@ -98,6 +98,10 @@ function frozenResponses(map: Map<string, Counts>): CostResponse[] {
   return [...map].sort(([a], [b]) => a.localeCompare(b)).map(([model, usage]) => ({ model, usage: freezeCounts(usage) }));
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function account(entries: readonly SessionEntry[], assignGroups: boolean) {
   const responses = new Map<string, Counts>();
   const auxiliary = new Map<string, Counts>();
@@ -107,7 +111,7 @@ function account(entries: readonly SessionEntry[], assignGroups: boolean) {
   let malformed = 0;
   const identities = new Map<string, string>();
   const labelCounts = new Map<string, number>();
-  const modelFor = (message: Record<string, any>) => {
+  const modelFor = (message: Record<string, unknown>) => {
     const provider = typeof message.provider === "string" ? message.provider : "";
     const model = typeof message.responseModel === "string" && message.responseModel
       ? message.responseModel : typeof message.model === "string" ? message.model : "";
@@ -127,24 +131,23 @@ function account(entries: readonly SessionEntry[], assignGroups: boolean) {
     return value;
   };
   for (const raw of entries as readonly unknown[]) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    if (!isRecord(raw)) {
       malformed++;
       continue;
     }
-    const entry = raw as Record<string, any>;
+    const entry = raw;
+    const message = entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
     if (typeof entry.type !== "string" || !entry.type ||
-        (entry.type === "message" && (!entry.message || typeof entry.message !== "object" ||
-          Array.isArray(entry.message) || typeof entry.message.role !== "string" || !entry.message.role))) {
+        (entry.type === "message" && (typeof message?.role !== "string" || !message.role))) {
       malformed++;
       continue;
     }
-    if (entry.type === "message" && entry.message?.role === "user" && assignGroups) {
+    if (message?.role === "user" && assignGroups) {
       active = { responses: new Map(), totals: empty() };
       groups.push(active);
       continue;
     }
-    if (entry.type === "message" && entry.message?.role === "assistant") {
-      const message = entry.message;
+    if (message?.role === "assistant") {
       const response = bucket(responses, modelFor(message));
       add(response, message.usage);
       if (!assignGroups) continue;
@@ -156,8 +159,8 @@ function account(entries: readonly SessionEntry[], assignGroups: boolean) {
       add(active.totals, message.usage);
       continue;
     }
-    if (entry.type === "message" && entry.message?.role === "toolResult" && entry.message.usage !== undefined) {
-      add(bucket(auxiliary, "tool result"), entry.message.usage);
+    if (message?.role === "toolResult" && message.usage !== undefined) {
+      add(bucket(auxiliary, "tool result"), message.usage);
     } else if (entry.type === "compaction" && entry.usage !== undefined) add(bucket(auxiliary, "compaction (model unspecified)"), entry.usage);
     else if (entry.type === "branch_summary" && entry.usage !== undefined) add(bucket(auxiliary, "branch summary (model unspecified)"), entry.usage);
     else if (entry.type === "usage") add(bucket(auxiliary, "auxiliary usage entry"), entry.usage);

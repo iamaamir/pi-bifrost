@@ -106,7 +106,7 @@ export class CostView {
     const footer = wrapApprovalLines("↑↓ move · Enter expand · Tab view · Esc close", width);
     this.bodyHeight = Math.floor(this.size().rows * 0.8) - header.length - footer.length - 4;
     if (this.bodyHeight < 1) return [fit("Resize terminal · Esc closes")];
-    return [this.theme.fg("accent", header[0]!), ...header.slice(1), ...selected.render(width), ...footer];
+    return [...header.map((line, index) => index === 0 ? this.theme.fg("accent", line) : line), ...selected.render(width), ...footer];
   }
 
   handleInput(data: string): void {

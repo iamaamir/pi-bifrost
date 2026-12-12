@@ -13,14 +13,19 @@ const MAX_TIMESTAMP = 8.64e15;
 
 type PlainRecord = Record<string, unknown>;
 
-function plainRecord(value: unknown): PlainRecord | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+function isPlainRecord(value: unknown): value is PlainRecord {
+  if (typeof value !== "object" || value === null) return false;
   try {
-    const prototype = Object.getPrototypeOf(value);
-    return prototype === Object.prototype || prototype === null ? value as PlainRecord : undefined;
+    if (Array.isArray(value)) return false;
+    const prototype: unknown = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
   } catch {
-    return undefined;
+    return false;
   }
+}
+
+function plainRecord(value: unknown): PlainRecord | undefined {
+  return isPlainRecord(value) ? value : undefined;
 }
 
 function ownValue(record: PlainRecord, key: string): unknown {
@@ -35,12 +40,18 @@ function exactKeys(record: PlainRecord, required: readonly string[], optional: r
     && keys.every((key) => allowed.has(key))
     && keys.every((key) => {
       const descriptor = Object.getOwnPropertyDescriptor(record, key);
-      return !!descriptor && "value" in descriptor;
+      return descriptor !== undefined && "value" in descriptor;
     });
 }
 
 function safeTimestamp(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_TIMESTAMP;
+}
+
+function validatedTimestampField(record: PlainRecord, field: string): number | undefined {
+  const value: unknown = ownValue(record, field);
+  if (value !== undefined && !safeTimestamp(value)) throw new Error("Reliability v1 migration record has an invalid timestamp.");
+  return safeTimestamp(value) ? value : undefined;
 }
 
 function decodeSnapshot(snapshot: Uint8Array): unknown {
@@ -86,10 +97,8 @@ export function convertReliabilityV1Snapshot(snapshot: Uint8Array, config: Relia
       || !failures.every((time) => safeTimestamp(time))) {
       throw new Error("Reliability v1 migration record has invalid failure timestamps.");
     }
-    for (const field of ["openUntil", "lastFailureAt", "lastSuccessAt"] as const) {
-      const value = ownValue(raw, field);
-      if (value !== undefined && !safeTimestamp(value)) throw new Error("Reliability v1 migration record has an invalid timestamp.");
-    }
+    const openUntil = validatedTimestampField(raw, "openUntil");
+    for (const field of ["lastFailureAt", "lastSuccessAt"] as const) validatedTimestampField(raw, field);
     const trialActive = ownValue(raw, "trialActive");
     if (trialActive !== undefined && typeof trialActive !== "boolean") throw new Error("Reliability v1 migration record has an invalid trial flag.");
     const multiplier = ownValue(raw, "cooldownMultiplier");
@@ -104,9 +113,9 @@ export function convertReliabilityV1Snapshot(snapshot: Uint8Array, config: Relia
     const scopeKey = modelScopeKey(model);
     state.scopes[scopeKey] = {
       generation: 0,
-      failures: [...(failures as number[])].sort((left, right) => left - right).slice(-config.failureThreshold),
-      ...(ownValue(raw, "openUntil") !== undefined ? { openUntil: ownValue(raw, "openUntil") as number } : {}),
-      ...(multiplier !== undefined ? { cooldownMultiplier: multiplier as number } : {}),
+      failures: [...failures].sort((left, right) => left - right).slice(-config.failureThreshold),
+      ...(openUntil === undefined ? {} : { openUntil }),
+      ...(multiplier !== undefined ? { cooldownMultiplier: multiplier } : {}),
     };
   }
   if (!validateReliabilityV2State(state, config)) throw new Error("Reliability v1 migration produced invalid v2 state.");

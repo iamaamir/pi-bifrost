@@ -36,11 +36,8 @@ function wrapParagraph(paragraph: string, limit: number, segmenter: Intl.Segment
 }
 
 function wrapBoundary(part: string): number {
-  const boundary = part.search(/\s+\S*$/u);
-  if (boundary >= 0 && /\S/u.test(part.slice(boundary))) {
-    return boundary + part.slice(boundary).match(/^\s+/u)![0].length;
-  }
-  return part.length;
+  const boundary = part.search(/\S+$/u);
+  return boundary > 0 ? boundary : part.length;
 }
 
 function resultLayout(width: number, terminalRows: number) {

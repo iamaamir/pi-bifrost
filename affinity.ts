@@ -133,8 +133,8 @@ function validateAutomaticInput(input: AffinityObservationInput): {
 
   let anchor: { key: string; provider: string; at: number } | undefined;
   if (input.anchor !== undefined) {
-    const value = input.anchor as AffinityAnchor;
-    const parsed = parseModelKey(value?.modelKey);
+    const value = input.anchor;
+    const parsed = parseModelKey(value.modelKey);
     if (!parsed || typeof value.provider !== "string" || value.provider !== parsed.provider
       || value.provider.length > MAX_PROVIDER_LENGTH || !validEpoch(value.lastSuccessfulDispatchAt)
       || value.lastSuccessfulDispatchAt > input.snapshotAsOf) {
@@ -153,8 +153,8 @@ function validateAutomaticInput(input: AffinityObservationInput): {
 }
 
 /** Derive advisory facts from a caller-owned successful-dispatch anchor and final eligible pool. */
-export function observeAffinity(input: AffinityObservationInput): AffinityObservation {
-  if (!input || typeof input !== "object" || !validEpoch(input.snapshotAsOf)) return invalidInput();
+export function observeAffinity(input: AffinityObservationInput | null | undefined): AffinityObservation {
+  if (input === null || input === undefined || !validEpoch(input.snapshotAsOf)) return invalidInput();
   const asOf = input.snapshotAsOf;
   const origin = input.targetOrigin;
   if (origin !== "automatic") {
@@ -231,8 +231,10 @@ export function affinityEvidence(mode: AffinityMode, source: PiAffinityModeSourc
 
 /** Maps the legacy inspect projection to the same domain-owned evidence. */
 export function affinityInspectEvidence(inspect: AffinityInspectEvidence): Evidence {
-  const at = inspect.anchor ? Date.parse(inspect.anchor.lastSuccessfulAt) : Number.NaN;
+  const anchor = inspect.anchor;
+  if (!anchor) return affinityEvidence(inspect.mode, inspect.source, undefined);
+  const at = Date.parse(anchor.lastSuccessfulAt);
   return affinityEvidence(inspect.mode, inspect.source, Number.isFinite(at) ? {
-    modelKey: inspect.anchor!.model, provider: inspect.anchor!.provider, lastSuccessfulDispatchAt: at,
+    modelKey: anchor.model, provider: anchor.provider, lastSuccessfulDispatchAt: at,
   } : undefined);
 }
