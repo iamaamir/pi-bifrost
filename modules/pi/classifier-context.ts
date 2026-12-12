@@ -1,5 +1,6 @@
 import type { AgentBeforeSettleEvent, ExtensionContext, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import type { BifrostState } from "./state.ts";
+import { CLASSIFIER_BACKEND_IDS } from "../../classifier-backends.ts";
 import { classifierContextEnabled } from "../../classifier-semantics.ts";
 import { isBifrostAuto } from "../../virtual-model.ts";
 import type { TypeSafeContext } from "../../typesafe-classifier.ts";
@@ -10,6 +11,7 @@ type Epochs = { readonly branchEpoch: number; readonly manualGeneration: number 
 type Authority = Epochs & { readonly sessionId: string; readonly configGeneration: number };
 type Boundary = Authority & { readonly entryId: string; readonly message: object };
 type PriorProof = Authority & { readonly userMessage: WeakRef<object> };
+type SettledExchange = { readonly witness: Witness; readonly user: object; readonly assistant: object };
 type Witness = { readonly proof: PriorProof; readonly assistant: WeakRef<object>; readonly leaf: string; readonly classifierGeneration: number; settled: boolean };
 
 interface Dependencies {
@@ -24,6 +26,10 @@ interface Dependencies {
 function entryMatches(ctx: ExtensionContext, id: string, message: object): boolean {
   const entry = ctx.sessionManager.getEntry(id);
   return entry?.type === "message" && entry.message === message;
+}
+
+function currentBoundary(ctx: ExtensionContext, boundary: Boundary): boolean {
+  return ctx.sessionManager.getLeafId() === boundary.entryId && entryMatches(ctx, boundary.entryId, boundary.message);
 }
 
 type HistoryScope = Pick<BifrostState, "config" | "enabled" | "pinned">;
@@ -109,10 +115,10 @@ export function createPiClassifierContext(deps: Dependencies) {
     if (request.reason !== "user") return omit("non_user_request");
     const inactive = inactiveScope(deps.getState(), ctx, deps.classifierEnabled(ctx));
     if (inactive) return omit(inactive);
-    const native = deps.getState().config.classifier?.backend === "pi-native";
+    const native = deps.getState().config.classifier?.backend === CLASSIFIER_BACKEND_IDS.piNative;
     const missing = (reason: string): TypeSafeContext | undefined => {
       omit(reason);
-      return native ? routeContext(ctx, request, boundary, undefined, undefined, requestId) : undefined;
+      return native ? routeContext(ctx, request, boundary, undefined, requestId) : undefined;
     };
     if (!boundary) return missing("boundary_unproved");
     const witness = witnesses.get(ctx.sessionManager);
@@ -120,22 +126,32 @@ export function createPiClassifierContext(deps: Dependencies) {
     const user = witness.proof.userMessage.deref();
     const assistant = witness.assistant.deref();
     if (!user || !assistant) return missing("witness_collected");
-    return routeContext(ctx, request, boundary, witness, { user, assistant }, requestId);
+    return routeContext(ctx, request, boundary, { witness, user, assistant }, requestId);
   }
 
-  function routeContext(ctx: ExtensionContext, request: ModelRouteRequest, boundary: Boundary | undefined, witness: Witness | undefined, exchange: { user: object; assistant: object } | undefined, requestId?: string): TypeSafeContext | undefined {
+  function routeContext(
+    ctx: ExtensionContext,
+    request: ModelRouteRequest,
+    boundary: Boundary | undefined,
+    exchange: SettledExchange | undefined,
+    requestId?: string,
+  ): TypeSafeContext | undefined {
     const config = deps.getState().config;
     const controller = new AbortController();
     const generation = deps.classifierGeneration(ctx.sessionManager);
-    const epochs = deps.getEpochs(ctx.sessionManager);
     const decisionAuthority = boundary ?? {
-      ...epochs, sessionId: ctx.sessionManager.getHeader()?.id ?? "", configGeneration: deps.getState().configGeneration ?? 0,
+      ...deps.getEpochs(ctx.sessionManager),
+      sessionId: ctx.sessionManager.getHeader()?.id ?? "",
+      configGeneration: deps.getState().configGeneration ?? 0,
     };
-    const current = () => deps.getState().config === config && authority(ctx, decisionAuthority)
-      && (!witness || witnesses.get(ctx.sessionManager) === witness)
-      && deps.classifierGeneration(ctx.sessionManager) === generation
-      && (!boundary || (ctx.sessionManager.getLeafId() === boundary.entryId && entryMatches(ctx, boundary.entryId, boundary.message)))
-      && !request.signal?.aborted && !ctx.signal?.aborted;
+    const manager = ctx.sessionManager;
+    const current = () => {
+      if (deps.getState().config !== config || !authority(ctx, decisionAuthority)) return false;
+      if (deps.classifierGeneration(manager) !== generation) return false;
+      if (exchange && witnesses.get(manager) !== exchange.witness) return false;
+      if (boundary && !currentBoundary(ctx, boundary)) return false;
+      return !request.signal?.aborted && !ctx.signal?.aborted;
+    };
     const isCurrent = () => {
       if (!current() && !controller.signal.aborted) {
         controller.abort(new Error("Classifier context authority changed"));
@@ -146,7 +162,7 @@ export function createPiClassifierContext(deps: Dependencies) {
     if (!isCurrent()) return undefined;
     const capture = () => {
       if (!boundary || !exchange) return undefined;
-      const result = inspectClassifierHistory(request.messages, boundary.message, exchange);
+      const result = inspectClassifierHistory(request.messages, boundary.message, { user: exchange.user, assistant: exchange.assistant });
       if ("history" in result) {
         deps.trace(ctx.sessionManager, boundary.message, "history_captured", "bounded_exchange", requestId);
         return result.history;

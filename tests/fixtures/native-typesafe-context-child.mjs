@@ -14,7 +14,11 @@ const enabled = process.env.BIFROST_CONTEXT_ENABLED === "1";
 const branchScenario = process.env.BIFROST_CONTEXT_BRANCH === "1";
 const privacyScenario = process.env.BIFROST_CONTEXT_PRIVACY === "1";
 const nativeSystemOne = process.env.BIFROST_NATIVE_SYSTEM_ONE === "1";
-const nativeEndpoint = "https://fixture.invalid/native/v1/systemone";
+const backend = nativeSystemOne ? "pi-native" : "typesafe";
+const nativeModel = "fixture-system/fixture-jev";
+const endpoint = nativeSystemOne
+  ? "https://fixture.invalid/native/v1/systemone"
+  : "https://api.typesafe.ai/v1/systemone";
 const timingScenario = process.env.BIFROST_CONTEXT_TIMING === "1";
 const debugTiming = process.env.BIFROST_DEBUG_TIMING === "1";
 const debugEnabled = process.env.BIFROST_DEBUG_ENABLED === "1";
@@ -36,7 +40,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
   const requests = [];
   const generation = [];
   globalThis.fetch = async (input, init) => {
-    if (String(input) !== (nativeSystemOne ? nativeEndpoint : "https://api.typesafe.ai/v1/systemone")) return originalFetch(input, init);
+    if (String(input) !== endpoint) return originalFetch(input, init);
     requests.push({ method: init?.method, redirect: init?.redirect, body: init?.body });
     return Response.json({ model: "jev-1.13.0", answers: { tier: {
       type: "choice", choice: "general", confidence: 0.85,
@@ -100,8 +104,8 @@ function seedConfiguration(agentDir, cachePath, debugPath) {
     default: "quick",
     models: { quick: ["faux/fast"], general: ["faux/capable"] },
     classifier: {
-      enabled: true, backend: nativeSystemOne ? "pi-native" : "typesafe", fallback: "regex",
-      ...(nativeSystemOne ? { piNative: { model: "fixture-system/fixture-jev" } } : {}),
+      enabled: true, backend, fallback: "regex",
+      ...(nativeSystemOne ? { piNative: { model: nativeModel } } : {}),
       ...(debugTiming ? { typesafe: { debug: debugEnabled } } : {}),
       minConfidence: 0.8, criteria: { quick: "Small task", general: "Ordinary task" },
       ...(enabled ? { context: { enabled: true } } : {}),
@@ -112,8 +116,18 @@ function seedConfiguration(agentDir, cachePath, debugPath) {
     rules: [],
   };
   writeFileSync(join(agentDir, "bifrost.json"), JSON.stringify(config));
-  const seed = JSON.stringify({ normalized: normalize("continue native request"), category: timingScenario ? "general" : "quick", lastUsed: Date.now(), hits: 0,
-    semanticKey: classifierCacheKey(config, ["quick", "general"], { effectiveBackend: nativeSystemOne ? "pi-native" : "typesafe", typesafeCredentialAvailable: true, ...(nativeSystemOne ? { piNativeModel: "fixture-system/fixture-jev" } : {}) }) }) + "\n";
+  const semanticKey = classifierCacheKey(config, ["quick", "general"], {
+    effectiveBackend: backend,
+    typesafeCredentialAvailable: true,
+    piNativeModel: config.classifier.piNative?.model,
+  });
+  const seed = JSON.stringify({
+    normalized: normalize("continue native request"),
+    category: timingScenario ? "general" : "quick",
+    lastUsed: Date.now(),
+    hits: 0,
+    semanticKey,
+  }) + "\n";
   writeFileSync(cachePath, seed);
   return seed;
 }
@@ -223,7 +237,10 @@ async function measureNativeTurns(harness, requests, generation) {
   assert.equal(generation.length, timingSamples + 1);
   assert.ok(generation.every(({ model }) => model === "capable"));
   assert.equal(requests.length, enabled ? timingSamples + 1 : 0, "native timing must measure real classifier cache bypass");
-  if (enabled) assert.equal(requests.filter(request => typeof requestState(request) === "object" && Object.hasOwn(requestState(request), "previous_exchange")).length, timingSamples, "each timed context-enabled turn must send the previous exchange");
+  if (enabled) {
+    const withHistory = requests.filter(request => Object.hasOwn(requestState(request), "previous_exchange"));
+    assert.equal(withHistory.length, timingSamples, "each timed context-enabled turn must send the previous exchange");
+  }
   console.log("D03_NATIVE_TIMING " + JSON.stringify({ enabled, debugEnabled, samplesMs, classifierCalls: requests.length, generationCalls: generation.length }));
 }
 
@@ -239,7 +256,7 @@ async function recordDebugTiming(path) {
   const raw = readFileSync(path, "utf8");
   const rows = raw.trim().split("\n").map(line => JSON.parse(line));
   assert.ok(rows.some(row => row.module === "classifier-context" && row.event === "history_captured"));
-  assert.ok(rows.some(row => row.module === (nativeSystemOne ? "pi-native" : "typesafe") && row.event === "request" && row.history === "included"));
+  assert.ok(rows.some(row => row.module === backend && row.event === "request" && row.history === "included"));
   assert.ok(rows.some(row => row.module === "pipeline" && row.event === "cache" && row.bypassed === true));
   console.log("D03_DEBUG_TIMING " + JSON.stringify({ debugEnabled, drainMs, bytes: Buffer.byteLength(raw), events: rows.length }));
 }
