@@ -435,6 +435,45 @@ function directCancelled(signal: AbortSignal | undefined, context: unknown, obse
   return signal?.aborted === true || (context !== undefined && observation?.outcome === "aborted");
 }
 
+type DiagnosticPurpose = "diagnostic-prompt" | "diagnostic-context";
+
+function diagnosticPurposeOf(options: ClassifyOptions<unknown> | undefined): DiagnosticPurpose | undefined {
+  if (options?.purpose === "diagnostic-prompt") return "diagnostic-prompt";
+  if (options?.purpose === "diagnostic-context") return "diagnostic-context";
+  return undefined;
+}
+
+function diagnosticArgOf(options: ClassifyOptions<unknown> | undefined): { readonly purpose: DiagnosticPurpose; readonly requestId: string } | undefined {
+  const purpose = diagnosticPurposeOf(options);
+  return purpose && options?.purpose === purpose ? { purpose, requestId: (options as { readonly requestId: string }).requestId } : undefined;
+}
+
+function strictDiagnosticResult(
+  options: ClassifyOptions<unknown> | undefined,
+  observation: DirectClassifierObservation | undefined,
+  applyOutcome: (result: ClassificationResult) => ClassificationResult,
+): ClassificationResult | undefined {
+  if (diagnosticPurposeOf(options) !== "diagnostic-context" || !observation) return undefined;
+  if (observation.outcome === "context_denied") {
+    return {
+      ...applyOutcome({ kind: "unclassified" }),
+      diagnosticTermination: { reason: "context_denied", sends: observation.delegatedSends ?? 0 },
+    };
+  }
+  if (observation.outcome === "aborted") {
+    return {
+      kind: "unclassified",
+      classificationOutcome: "aborted",
+      classifierAttempt: { ...observation, fallbackKind: "none" },
+      diagnosticTermination: {
+        reason: "authority_revoked",
+        ...(observation.delegatedSends !== undefined ? { sends: observation.delegatedSends } : {}),
+      },
+    };
+  }
+  return undefined;
+}
+
 function normalizeJudgment(output: ClassifierOutput, backend: ClassifierBackend): ClassificationJudgment {
   return typeof output === "string"
     ? { tier: output, backend }
@@ -474,6 +513,34 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
 
   function lookupEligibleCache(text: string, eligible: boolean | undefined): string | undefined {
     return eligible === false ? undefined : cacheLookup(text);
+  }
+
+  function earlyResult(text: string, options: ClassifyOptions<DirectContext> | undefined): ClassificationResult | undefined {
+    const diagnostic = diagnosticPurposeOf(options);
+    const endPre = measureDebug("pipeline", "regex_pre");
+    const pre = classifyCompiled(text, regexRules);
+    endPre({ match: !!pre, tier: pre });
+    if (pre && pre.includes("/") && !tiers.includes(pre)) {
+      if (diagnostic) return { kind: "unclassified", diagnosticTermination: { reason: "no_attempt_regex", sends: 0 } };
+      emitDebug("pipeline", "result", { source: "regex", tier: pre, direct: true });
+      return { kind: "classified", tier: pre, source: "regex" };
+    }
+    if (tiers.length === 0) {
+      return diagnostic
+        ? { kind: "unclassified", diagnosticTermination: { reason: "no_attempt_zero_tiers", sends: 0 } }
+        : { kind: "unclassified" };
+    }
+    const endCache = measureDebug("pipeline", "cache");
+    const cached = lookupEligibleCache(text, options?.cacheEligible);
+    endCache({ hit: !!cached, bypassed: options?.cacheEligible === false });
+    if (cached && tiers.includes(cached)) {
+      emitDebug("pipeline", "result", { source: "cache", tier: cached });
+      return { kind: "classified", tier: cached, source: "cache" };
+    }
+    if (diagnostic === "diagnostic-context" && (!classifyDirect || options?.offline || disableExternalForInvalidTimeout)) {
+      return { kind: "unclassified", diagnosticTermination: { reason: "direct_stage_absent", sends: 0 } };
+    }
+    return undefined;
   }
 
   async function classify(text: string, signal?: AbortSignal, options?: ClassifyOptions<DirectContext>): Promise<ClassificationResult> {
@@ -571,41 +638,14 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
       } as T;
     };
 
-    const diagnosticPurpose = options?.purpose === "diagnostic-prompt" || options?.purpose === "diagnostic-context" ? options.purpose : undefined;
-    const strictContext = diagnosticPurpose === "diagnostic-context";
-    const diagnosticUnclassified = (reason: DiagnosticTermination["reason"], sends?: number): ClassificationResult =>
-      ({ kind: "unclassified", diagnosticTermination: { reason, ...(sends !== undefined ? { sends } : {}) } });
-
     try {
       if (signal?.aborted) return stop("aborted");
-    // Stage 1: pre-check regex for direct model references only.
-    // Runs before tiers check — direct bindings work even with zero tiers.
-    {
-      const endPre = measureDebug("pipeline", "regex_pre");
-      const pre = classifyCompiled(text, regexRules);
-      endPre({ match: !!pre, tier: pre });
-      if (pre && pre.includes("/") && !tiers.includes(pre)) {
-        if (diagnosticPurpose) return diagnosticUnclassified("no_attempt_regex", 0);
-        emitDebug("pipeline", "result", { source: "regex", tier: pre, direct: true });
-        return { kind: "classified", tier: pre, source: "regex" };
-      }
-    }
-
-    if (tiers.length === 0) return diagnosticPurpose ? diagnosticUnclassified("no_attempt_zero_tiers", 0) : { kind: "unclassified" };
-
-    // Stage 2: cache lookup
-    const endCache = measureDebug("pipeline", "cache");
-    const cached = lookupEligibleCache(text, options?.cacheEligible);
-    endCache({ hit: !!cached, bypassed: options?.cacheEligible === false });
-    if (cached && tiers.includes(cached)) {
-      emitDebug("pipeline", "result", { source: "cache", tier: cached });
-      return { kind: "classified", tier: cached, source: "cache" };
-    }
+    // Stages 1-2 (direct-model pre-check, zero tiers, cache) plus strict
+    // diagnostic admission share one early exit in the factory helper.
+    const early = earlyResult(text, options);
+    if (early) return early;
 
     // Stage 3: optional direct classifier (typesafe or pi-native), then prompt fallback.
-    if (strictContext && (!classifyDirect || options?.offline || disableExternalForInvalidTimeout)) {
-      return diagnosticUnclassified("direct_stage_absent", 0);
-    }
     if (!options?.offline && classifyDirect && classificationOutcome !== "deadline" && !disableExternalForInvalidTimeout) {
       const endDirect = measureDebug("pipeline", "direct.attempt");
       let directMeasured = false;
@@ -615,9 +655,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
         endDirect(meta);
       };
       try {
-        const diagnostic = options?.purpose === "diagnostic-prompt" || options?.purpose === "diagnostic-context"
-          ? { purpose: options.purpose, requestId: options.requestId }
-          : undefined;
+        const diagnostic = diagnosticArgOf(options as ClassifyOptions<unknown>);
         const attempt = await invokeExternal((attemptSignal) => classifyDirect(text, tiers, attemptSignal, options?.directContext, diagnostic));
         if (attempt.status !== "completed") finishDirect({ outcome: attempt.status });
         if (attempt.status === "aborted") return stop("aborted");
@@ -636,26 +674,11 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
           emitDebug("pipeline", "result", { source: "classifier", tier, backend: judgment.backend, model: judgment.model, confidence: judgment.confidence });
           return withOutcome({ kind: "classified", tier: judgment.tier, source: "classifier", judgment }, "none");
         }
-        if (strictContext && directObservation?.outcome === "context_denied") {
-          return {
-            ...withOutcome({ kind: "unclassified" }, "none"),
-            diagnosticTermination: { reason: "context_denied", sends: directObservation.delegatedSends ?? 0 },
-          };
-        }
+        const strictResult = strictDiagnosticResult(options as ClassifyOptions<unknown>, directObservation, (r) => withOutcome(r, "none"));
+        if (strictResult) return strictResult;
       } catch {
         finishDirect({ outcome: signal?.aborted ? "aborted" : "error" });
         emitDebug("pipeline", "direct.error", { aborted: signal?.aborted ?? false });
-      }
-      if (strictContext && directObservation?.outcome === "aborted") {
-        return {
-          kind: "unclassified",
-          classificationOutcome: "aborted",
-          classifierAttempt: { ...directObservation, fallbackKind: "none" },
-          diagnosticTermination: {
-            reason: "authority_revoked",
-            ...(directObservation.delegatedSends !== undefined ? { sends: directObservation.delegatedSends } : {}),
-          },
-        };
       }
       if (directCancelled(signal, options?.directContext, directObservation)) return stop("aborted");
     }

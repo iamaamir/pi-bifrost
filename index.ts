@@ -509,6 +509,22 @@ function boundedClassifierId(value: unknown): string | undefined {
     : undefined;
 }
 
+/** Diagnostic-only observation fields; absent on ordinary routing observations. */
+function diagnosticObservationFields(observation: TypeSafeObservation): Partial<Pick<DirectClassifierObservation, "requestId" | "traceId" | "credentialSource" | "credentialAcquisition" | "rejectedProbabilities" | "delegatedSends" | "historyObservation">> {
+  const requestId = boundedClassifierId(observation.requestId);
+  const traceId = boundedClassifierId(observation.traceId);
+  const sends = observation.delegatedSends;
+  return {
+    ...(requestId ? { requestId } : {}),
+    ...(traceId ? { traceId } : {}),
+    ...(observation.credentialSource ? { credentialSource: observation.credentialSource } : {}),
+    ...(observation.credentialAcquisition ? { credentialAcquisition: observation.credentialAcquisition } : {}),
+    ...(observation.rejectedProbabilities ? { rejectedProbabilities: observation.rejectedProbabilities } : {}),
+    ...(typeof sends === "number" && Number.isSafeInteger(sends) && sends >= 0 ? { delegatedSends: sends } : {}),
+    ...(observation.historyObservation ? { historyObservation: observation.historyObservation } : {}),
+  };
+}
+
 function directClassifierAttempt(
   backend: DirectClassifierObservation["backend"],
   observation: TypeSafeObservation | undefined,
@@ -540,13 +556,7 @@ function directClassifierAttempt(
         ...(model ? { model } : {}),
         ...(confidence !== undefined ? { confidence } : {}),
         ...(circuitOpenUntil !== undefined ? { circuitOpenUntil } : {}),
-        ...(boundedClassifierId(observation?.requestId) ? { requestId: boundedClassifierId(observation?.requestId) } : {}),
-        ...(boundedClassifierId(observation?.traceId) ? { traceId: boundedClassifierId(observation?.traceId) } : {}),
-        ...(observation?.credentialSource ? { credentialSource: observation.credentialSource } : {}),
-        ...(observation?.credentialAcquisition ? { credentialAcquisition: observation.credentialAcquisition } : {}),
-        ...(observation?.rejectedProbabilities ? { rejectedProbabilities: observation.rejectedProbabilities } : {}),
-        ...(typeof observation?.delegatedSends === "number" && Number.isSafeInteger(observation.delegatedSends) && observation.delegatedSends >= 0 ? { delegatedSends: observation.delegatedSends } : {}),
-        ...(observation?.historyObservation ? { historyObservation: observation.historyObservation } : {}),
+        ...diagnosticObservationFields(observation),
       },
     } : {}),
   };
@@ -1191,7 +1201,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       }
       return conversationContext.evidence(ctx);
     },
-    getClassifierDiagnosticAuthority: (ctx) => conversationContext.diagnosticAuthority(ctx),
+    getClassifierDiagnosticAuthority: (ctx, scoped) => conversationContext.diagnosticAuthority(ctx, scoped),
     pinned: runtimeState.pinned,
     cacheEntries,
     reliabilityStore,
