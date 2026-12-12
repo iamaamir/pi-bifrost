@@ -130,11 +130,6 @@ function inactiveScope(state: HistoryScope, ctx: ExtensionContext, classifierEna
   return classifierEnabled ? undefined : "classifier_inactive";
 }
 
-/** Shared host scope for routing and status. A settled witness is checked separately. */
-export function classifierHistoryEligible(state: HistoryScope, ctx: ExtensionContext, classifierEnabled: boolean): boolean {
-  return inactiveScope(state, ctx, classifierEnabled) === undefined;
-}
-
 function completed(event: AgentBeforeSettleEvent, ctx: ExtensionContext): boolean {
   return event.outcome === "completed" && !event.continue && !event.context.canContinue
     && event.context.pendingMessages.length === 0 && !ctx.signal?.aborted;
@@ -164,7 +159,7 @@ export function createPiClassifierContext(deps: Dependencies) {
 
   function enabled(ctx: ExtensionContext): boolean {
     const state = deps.getState();
-    return classifierHistoryEligible(state, ctx, deps.classifierEnabled(ctx));
+    return inactiveScope(state, ctx, deps.classifierEnabled(ctx)) === undefined;
   }
 
   function authority(ctx: ExtensionContext, boundary: Authority): boolean {

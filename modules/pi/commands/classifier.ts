@@ -190,18 +190,24 @@ function classifierActivityFact(state: BifrostState, backend: ClassifierBackend)
   return { activity };
 }
 
+function eligibleHistoryLabel(reason: string | undefined): string {
+  return reason === "native_api_last_observed"
+    ? "Eligible (last observed native API; up to one settled exchange)"
+    : "On (up to one settled exchange on Auto user turns)";
+}
+
+function unknownHistoryLabel(current: Evidence | undefined): string {
+  const label = current?.facts?.configured === true ? "Configured on; unknown" : "Unknown";
+  return label + " (" + (current?.reason ?? "session_not_observed") + ")";
+}
+
 function historyScope(evidence: readonly Evidence[] | undefined): string {
   const current = evidence?.find(item => item.source === "classifier_context");
   const availability = current?.facts?.availability;
   if (availability === "off") return "Off (prompt only)";
-  if (availability === "eligible") {
-    return current?.reason === "native_api_last_observed"
-      ? "Eligible (last observed native API; up to one settled exchange)"
-      : "On (up to one settled exchange on Auto user turns)";
-  }
+  if (availability === "eligible") return eligibleHistoryLabel(current?.reason);
   if (availability === "inactive") return "Configured on; inactive (" + current?.reason + ")";
-  const label = current?.facts?.configured === true ? "Configured on; unknown" : "Unknown";
-  return label + " (" + (current?.reason ?? "session_not_observed") + ")";
+  return unknownHistoryLabel(current);
 }
 
 export function classifierHistoryNotice(state: BifrostState, ctx: ExtensionContext): string {
