@@ -11,7 +11,9 @@ test("governance roles declare independent file-reading tools and project contex
     const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(text)?.[1];
     assert.ok(frontmatter, `${role} needs closed frontmatter`);
     assert.match(frontmatter, new RegExp(`^name: ${role}$`, "m"));
-    assert.match(frontmatter, /^tools: read, grep, find, ls$/m);
+    assert.match(frontmatter, role === "crux"
+      ? /^tools: read, grep, find, ls$/m
+      : /^tools: read, grep, find, ls, edit$/m);
     assert.match(frontmatter, /^inheritProjectContext: true$/m);
     assert.match(frontmatter, /^inheritSkills: false$/m);
     assert.match(text, /never claim/i);
@@ -41,7 +43,8 @@ test("readiness, adjudication and review remain distinct from authorization", ()
   assert.match(guide, /Do not reopen Crux for an in-scope Axiom correction/);
   assert.match(guide, /never present an old verdict as current/);
   assert.match(guide, /Never waive a required gate or restart roles to evade the bound/);
-  assert.match(guide, /Reviewers must not edit files\/issues, implement, run commands, delegate, call paid providers or merge/);
+  assert.match(guide, /Reviewers must not edit issues, run shell commands, delegate, call paid providers or merge/);
+  assert.match(guide, /Crux must not edit files/);
   assert.match(guide, /never claim unexecuted checks or inaccessible captures/);
   for (const role of roles) assert.match(read(`.agents/${role}.md`), /\[agent governance\]\(\.\.\/docs\/agent-governance\.md\)/);
   assert.match(challenger, /READY \/ NEEDS_REVISION \/ BLOCKED \/ ALREADY_SATISFIED \/ DEFERRED/);
@@ -72,4 +75,16 @@ test("conditional product review is independent and does not grant merge authori
   assert.match(specialist, /Include no change as an option/);
   assert.match(guide, /Axiom cannot approve when a required review is missing or stale/);
   assert.match(specialist, /does not approve code or authorize merge/);
+});
+
+test("bounded corrections preserve reviewer roles and independent acceptance", () => {
+  const guide = read("docs/agent-governance.md");
+  assert.match(guide, /Correct a clear violation directly/);
+  assert.match(guide, /Do not fix optional preferences or unrelated code/);
+  assert.match(guide, /Crux remains read-only/);
+  assert.match(guide, /implementation\s+owner may accept bounded corrections after checking their diff and evidence/);
+  assert.match(guide, /Material or uncertain changes require independent review/);
+  for (const role of ["axiom", "prism"]) {
+    assert.match(read(`.agents/${role}.md`), /Do not independently approve your own edits/);
+  }
 });
