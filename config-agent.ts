@@ -402,6 +402,10 @@ function sameRequestField(left: unknown, right: unknown): boolean {
 }
 
 /** Stable JSON encoding: object keys sorted at every level, so digests survive key order. */
+function signalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
 function hasText(value: string | null | undefined): value is string {
   return typeof value === "string" && value.length > 0;
 }
@@ -619,7 +623,7 @@ async function withTimeout<T>(
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<T | typeof AUTH_WAIT_ENDED> {
-  if (signal?.aborted === true) {
+  if (signalAborted(signal)) {
     // The resolver has already started and may still reject after cancellation.
     void Promise.resolve(promise).catch(() => {});
     return AUTH_WAIT_ENDED;
@@ -676,7 +680,7 @@ export async function resolveProviderAuth(
   for (const provider of [...new Set(providers)].sort()) {
     // A cancelled tool call must not keep waiting on providers it has not
     // started. An unasked provider is unknown, never dead.
-    if (options.signal?.aborted === true) {
+    if (signalAborted(options.signal)) {
       resolved.push({ provider, state: "unknown", reason: "the request was cancelled before sign-in could be resolved" });
       continue;
     }
@@ -722,7 +726,7 @@ export async function resolveProviderAuth(
           provider,
           state: "unknown",
           ...(hasText(source) ? { source } : {}),
-          reason: options.signal?.aborted === true
+          reason: signalAborted(options.signal)
             ? "the request was cancelled before sign-in could be resolved"
             : `sign-in did not resolve within ${waitMs}ms`,
         });
@@ -1057,7 +1061,7 @@ async function applyLiveProbe(
   }
   // A cancelled call must not start more provider requests; the transport gets
   // the same signal so it can stop queued work it already owns.
-  if (signal?.aborted === true) {
+  if (signalAborted(signal)) {
     return { ...result, notes: [...result.notes, "Live probe cancelled before it started; nothing was sent."] };
   }
   // Spending a request needs an answer, not an assumption. Where a dialog exists
@@ -1079,7 +1083,7 @@ async function applyLiveProbe(
   if (probed.length === 0) {
     return { ...result, notes: [...result.notes, "Live probe returned no result; nothing was written."] };
   }
-  const cancelled = signal?.aborted === true;
+  const cancelled = signalAborted(signal);
   return {
     ...result,
     liveProbe: probed,
@@ -1128,7 +1132,7 @@ function issuesOf(
   classifierRuntime?: ConfigAgentClassifierRuntime,
 ): ConfigAgentIssueSummary[] {
   const issues: ConfigAgentIssueSummary[] = [...validateConfig(config, {
-    ...(classifierRuntime?.backend ? { effectiveClassifierBackend: classifierRuntime.backend as ClassifierBackend } : {}),
+    ...(hasText(classifierRuntime?.backend) ? { effectiveClassifierBackend: classifierRuntime.backend as ClassifierBackend } : {}),
     ...(classifierRuntime ? { classifierEnabled: classifierRuntime.enabled } : {}),
   }), ...validateTierPolicyConfig(config)]
     .map((issue) => ({
@@ -1980,7 +1984,7 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
     reason,
     notes: [note],
   });
-  if (checked.status !== "ok" || checked.proposalDigest === null || checked.guards === null) {
+  if (checked.status !== "ok" || checked.proposalDigest === null || checked.guards === null || checked.effectiveAfter === null) {
     return {
       ...withCheck,
       status: checked.status === "usage" ? "usage" : "rejected",
@@ -2072,7 +2076,7 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
     return stale("the configuration layers no longer compose to the checked result", "Nothing was written. Run check again against the current layers.");
   }
 
-  if (signal?.aborted === true) {
+  if (signalAborted(signal)) {
     return { ...withCheck, status: "cancelled", reason: "cancelled before write", notes: ["Nothing was written."] };
   }
 
