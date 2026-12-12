@@ -1162,6 +1162,13 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       invalidatePipeline(manager);
     },
     classifyForSession,
+    getClassifierContextEvidence: (ctx) => {
+      const session = classifierSessions.get(ctx.sessionManager);
+      if (!session || session.sessionId !== ctx.sessionManager.getSessionId() || session.controller.signal.aborted) {
+        return [{ source: "classifier_context", status: "unknown", reason: "session_not_observed" }];
+      }
+      return conversationContext.evidence(ctx);
+    },
     pinned: runtimeState.pinned,
     cacheEntries,
     reliabilityStore,

@@ -100,6 +100,7 @@ export interface InspectDiagnosticsInput {
 }
 
 export interface InspectDiagnosticsReport {
+  readonly classifierContext?: readonly import("./modules/diagnostics/contracts.ts").Evidence[];
   readonly version: 1;
   readonly kind: "inspection";
   readonly observedAt: number;

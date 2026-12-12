@@ -80,6 +80,14 @@ export function classifierRow(report: InspectDiagnosticsReport): ExpandableRow {
       id: "classifier",
       label: `Classification · ${classifier.readiness === "blocked" ? "paused" : classifier.enabled ? "on" : "off"}`,
       children: [
+        ...(report.classifierContext ?? []).map(evidence => diagnosticSection({
+          row: {
+            id: evidence.source,
+            label: evidence.source === "classifier_context" ? "Conversation context" : "Last context decision",
+            children: Object.entries(evidence.facts ?? {}).map(([key, value]) => ({ id: evidence.source + "-" + key, label: key + ": " + value })),
+          },
+          evidence, observedAt: report.observedAt,
+        })),
         { id: "classifier-enabled", label: `Runtime setting: ${classifier.enabled ? "on" : "off"}` },
         { id: "classifier-source", label: `Setting source: ${classifier.source}` },
         {

@@ -62,6 +62,7 @@ export type DiagnosticsState = Readonly<Pick<
   | "getAffinityAnchor"
   | "effectiveClassifierBackend"
   | "getClassifierEnablementForSession"
+  | "getClassifierContextEvidence"
 >>;
 
 // -- Evidence probe ---------------------------------------------------------------
@@ -402,6 +403,10 @@ function renderDiagnosticLines(
     pushLines(lines, economicsReportLines(report));
     pushLines(lines, reliabilityV2ReportLines(report));
     pushLines(lines, affinityReportLines(report));
+    for (const evidence of report.classifierContext ?? []) {
+      lines.push(evidence.source + ": " + evidence.status + (evidence.reason ? " (" + evidence.reason + ")" : ""));
+      for (const [key, value] of Object.entries(evidence.facts ?? {})) lines.push("  " + key + ": " + value);
+    }
   }
   if (report.diagnostics.length === 0) lines.push("diagnostics: none");
   else lines.push("diagnostics:", ...report.diagnostics.map(renderDiagnostic));
@@ -508,6 +513,7 @@ function buildDiagnosticsReport(
           effectiveClassifierBackend: state.effectiveClassifierBackend(state.config, ctx).backend,
           ...classifierFields,
         }),
+        classifierContext: state.getClassifierContextEvidence?.(ctx),
         economics: inspectEconomicEvidence(state),
         ...(affinityEvidence ? { affinity: affinityEvidence } : {}),
         ...(v2Evidence ? { reliabilityV2: v2Evidence } : {}),

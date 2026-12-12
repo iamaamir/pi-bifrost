@@ -3,7 +3,9 @@ import type { BifrostState } from "./state.ts";
 import { CLASSIFIER_BACKEND_IDS } from "../../classifier-backends.ts";
 import { classifierContextEnabled } from "../../classifier-semantics.ts";
 import { isBifrostAuto } from "../../virtual-model.ts";
-import type { TypeSafeContext } from "../../typesafe-classifier.ts";
+import type { NativeContextObservation, TypeSafeContext } from "../../typesafe-classifier.ts";
+import type { Evidence, Fact } from "../diagnostics/contracts.ts";
+import { identifier } from "../diagnostics/report.ts";
 import { inspectClassifierHistory } from "../conversation-context/capture.ts";
 
 type Manager = ExtensionContext["sessionManager"];
@@ -13,6 +15,38 @@ type Boundary = Authority & { readonly entryId: string; readonly message: object
 type PriorProof = Authority & { readonly userMessage: WeakRef<object> };
 type SettledExchange = { readonly witness: Witness; readonly user: object; readonly assistant: object };
 type Witness = { readonly proof: PriorProof; readonly assistant: WeakRef<object>; readonly leaf: string; readonly classifierGeneration: number; settled: boolean };
+
+type DecisionObservation = {
+  readonly sessionId: string | undefined;
+  readonly configGeneration: number;
+  readonly requestId?: string;
+  at: number;
+  history: "not_observed" | "captured" | "omitted";
+  reason?: string;
+  native?: NativeContextObservation;
+};
+
+function decisionEvidence(decision: DecisionObservation, currentGeneration: number): Evidence {
+  const facts: Record<string, Fact> = {
+    configGeneration: decision.configGeneration,
+    currentGeneration: decision.configGeneration === currentGeneration,
+    history: decision.history,
+  };
+  if (identifier(decision.requestId)) facts.requestCorrelationId = decision.requestId;
+  if (decision.reason) facts.historyReason = decision.reason;
+  const native = decision.native;
+  if (native) {
+    if (identifier(native.model)) facts.model = native.model;
+    if (identifier(native.api)) facts.nativeApi = native.api;
+    if (native.api !== undefined) facts.systemOneApi = native.api === "typesafe-system-one";
+    facts.stage = native.stage;
+    facts.guard = native.guard;
+    facts.delegatedSends = native.delegatedSends;
+    facts.delegatedHistory = native.history;
+    if (native.outcome) facts.outcome = native.outcome;
+  }
+  return { source: "classifier_context_last", status: "available", sourceObservedAt: decision.at, facts };
+}
 
 interface Dependencies {
   readonly getState: () => Pick<BifrostState, "config" | "enabled" | "pinned" | "configGeneration">;
@@ -55,6 +89,7 @@ function completed(event: AgentBeforeSettleEvent, ctx: ExtensionContext): boolea
 /** One content-free settlement witness per host session. Epochs belong to the existing dispatch owner. */
 export function createPiClassifierContext(deps: Dependencies) {
   const witnesses = new WeakMap<object, Witness>();
+  const decisions = new WeakMap<object, DecisionObservation>();
 
   function invalidate(manager: object, reason: string): void {
     const witness = witnesses.get(manager);
@@ -108,7 +143,15 @@ export function createPiClassifierContext(deps: Dependencies) {
   }
 
   function forRoute(ctx: ExtensionContext, request: ModelRouteRequest, boundary?: Boundary, requestId?: string): TypeSafeContext | undefined {
+    const decision: DecisionObservation = {
+      sessionId: ctx.sessionManager.getSessionId(),
+      configGeneration: deps.getState().configGeneration ?? 0,
+      requestId, at: Date.now(), history: "not_observed",
+    };
+    decisions.set(ctx.sessionManager, decision);
     const omit = (reason: string): undefined => {
+      decision.history = "omitted";
+      decision.reason = reason;
       deps.trace(ctx.sessionManager, boundary?.message, "history_omitted", reason, requestId);
       return undefined;
     };
@@ -118,7 +161,7 @@ export function createPiClassifierContext(deps: Dependencies) {
     const native = deps.getState().config.classifier?.backend === CLASSIFIER_BACKEND_IDS.piNative;
     const missing = (reason: string): TypeSafeContext | undefined => {
       omit(reason);
-      return native ? routeContext(ctx, request, boundary, undefined, requestId) : undefined;
+      return native ? routeContext(ctx, request, boundary, undefined, decision) : undefined;
     };
     if (!boundary) return missing("boundary_unproved");
     const witness = witnesses.get(ctx.sessionManager);
@@ -126,7 +169,7 @@ export function createPiClassifierContext(deps: Dependencies) {
     const user = witness.proof.userMessage.deref();
     const assistant = witness.assistant.deref();
     if (!user || !assistant) return missing("witness_collected");
-    return routeContext(ctx, request, boundary, { witness, user, assistant }, requestId);
+    return routeContext(ctx, request, boundary, { witness, user, assistant }, decision);
   }
 
   function routeContext(
@@ -134,8 +177,9 @@ export function createPiClassifierContext(deps: Dependencies) {
     request: ModelRouteRequest,
     boundary: Boundary | undefined,
     exchange: SettledExchange | undefined,
-    requestId?: string,
+    decision: DecisionObservation,
   ): TypeSafeContext | undefined {
+    const requestId = decision.requestId;
     const config = deps.getState().config;
     const controller = new AbortController();
     const generation = deps.classifierGeneration(ctx.sessionManager);
@@ -165,14 +209,53 @@ export function createPiClassifierContext(deps: Dependencies) {
       if (!boundary || !exchange) return undefined;
       const result = inspectClassifierHistory(request.messages, boundary.message, { user: exchange.user, assistant: exchange.assistant });
       if ("history" in result) {
+        decision.history = "captured";
+        decision.reason = "bounded_exchange";
         deps.trace(ctx.sessionManager, boundary.message, "history_captured", "bounded_exchange", requestId);
         return result.history;
       }
+      decision.history = "omitted";
+      decision.reason = result.reason;
       deps.trace(ctx.sessionManager, boundary.message, "history_omitted", result.reason, requestId);
       return undefined;
     };
-    return { signal: controller.signal, isCurrent, capture };
+    return {
+      signal: controller.signal, isCurrent, capture,
+      observeNative(observation) {
+        if (decisions.get(manager) !== decision) return;
+        decision.native = observation;
+        decision.at = Date.now();
+        if (observation.api !== undefined && observation.api !== "typesafe-system-one") {
+          decision.history = "omitted";
+          decision.reason = "native_api_unsupported";
+        }
+      },
+    };
   }
 
-  return { invalidate, remember, settle, forRoute, eligibleForDecision };
+  function witnessState(ctx: ExtensionContext): string {
+    const witness = witnesses.get(ctx.sessionManager);
+    if (!witness) return "missing";
+    if (!eligibleWitness(ctx, witness)) return "stale_or_unsettled";
+    if (!witness.proof.userMessage.deref() || !witness.assistant.deref()) return "collected";
+    return "settled";
+  }
+
+  /** Passive read. The adapter admits only an existing current classifier session. */
+  function evidence(ctx: ExtensionContext): Evidence[] {
+    const state = deps.getState();
+    const scope = inactiveScope(state, ctx, deps.classifierEnabled(ctx));
+    const current: Evidence = {
+      source: "classifier_context", status: scope ? "disabled" : "available",
+      reason: scope, facts: { configured: state.config.classifier?.context?.enabled === true,
+        scope: scope ?? "eligible_auto", witness: witnessState(ctx) },
+    };
+    const last = decisions.get(ctx.sessionManager);
+    const historical = last && last.sessionId === ctx.sessionManager.getSessionId()
+      ? decisionEvidence(last, state.configGeneration ?? 0)
+      : { source: "classifier_context_last", status: "unknown" as const, reason: "decision_not_observed" };
+    return [current, historical];
+  }
+
+  return { invalidate, remember, settle, forRoute, eligibleForDecision, evidence };
 }
