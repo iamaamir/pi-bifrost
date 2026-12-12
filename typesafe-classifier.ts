@@ -285,7 +285,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
         try {
           context?.observeDirect?.(delegatedSends, historyIncluded, outcome);
         } catch {
-          // Diagnostics are advisory.
+          console.error("[bifrost] TypeSafe context observation failed");
         }
         try {
           onObservation?.(observation);

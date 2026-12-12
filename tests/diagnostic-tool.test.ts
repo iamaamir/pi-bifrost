@@ -296,6 +296,7 @@ async function assertContextAvailability(config: BifrostConfig, credential: () =
   const current = evidence().find(entry => entry.source === "classifier_context");
   assert.equal(current?.facts?.availability, "inactive", assertion);
   assert.equal(current?.reason, reason);
+  assert.equal(current?.facts?.scope, reason, "effective inactive scope must agree with availability");
   const state = {
     config, configGeneration: 1,
     getClassifierContextEvidence: evidence,

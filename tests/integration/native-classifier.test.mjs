@@ -194,11 +194,12 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     const faultyPipeline = originalPipeline
       .replace("const abort = () => finish({ status: \"aborted\" });", "const abort = () => {};" )
       .replace("if (classificationOutcome === \"deadline\" || (deadlineAt !== undefined && performance.now() >= deadlineAt)) {", "if (false) {")
-      .replace("      }\n      if (signal?.aborted) return stop(\"aborted\");\n    }\n\n    // Existing prompt classifier", "      }\n    }\n\n    // Existing prompt classifier");
+      .replace("      if (directCancelled(signal, options?.directContext, directObservation)) return stop(\"aborted\");", "");
     const faultyNative = originalNative
       .replace("result = await abortableResult(options.registry.classify(resolved.model, context, requestOptions), controller.signal);", "result = await options.registry.classify(resolved.model, context, requestOptions);")
       .replace("        if (isCancelled()) return finish(\"aborted\");\n        if (deadlineExpired()) {\n          recordFailure(\"timeout\");\n          return finish(\"timeout\");\n        }\n\n        if (result?.stopReason === \"aborted\")", "        if (result?.stopReason === \"aborted\")");
     assert.notEqual(faultyPipeline, originalPipeline, "controlled late-result fault must mutate pipeline deadline guards");
+    assert.ok(!faultyPipeline.includes('if (directCancelled(signal, options?.directContext, directObservation)) return stop("aborted");'));
     assert.notEqual(faultyNative, originalNative, "controlled late-result fault must bypass native abort guards");
     assert.ok(faultyNative.includes("result = await options.registry.classify(resolved.model, context, requestOptions);"));
     assert.ok(!faultyNative.includes('if (deadlineExpired()) {\n          recordFailure("timeout");\n          return finish("timeout");\n        }\n\n        if (result?.stopReason === "aborted")'));
@@ -504,18 +505,10 @@ it("qualifies the native System One contextual request through the host registry
     assert.equal(received[6].body.state.prompt, received[1].body.state.prompt);
     assert.notDeepEqual(received[6].body.state.previous_exchange, received[1].body.state.previous_exchange);
     assert.deepEqual(received[8].body.state, { prompt: "physical cache persistence witness" });
-    const hostLine = result.stdout.split("\n").find(line => line.includes("D04 host receipt "));
-    assert.ok(hostLine, "missing native host journey receipt");
-    const host = JSON.parse(hostLine.slice(hostLine.indexOf("D04 host receipt ") + "D04 host receipt ".length));
-    const agentPrefix = "D04 agent diagnostic receipt ";
-    const agentLine = result.stdout.split("\n").find(line => line.includes(agentPrefix));
-    assert.ok(agentLine, "missing native agent diagnostic receipt");
-    const agent = JSON.parse(agentLine.slice(agentLine.indexOf(agentPrefix) + agentPrefix.length));
+    const host = transportReceiptWithPrefix(result.stdout, "D04 host receipt ");
+    const agent = transportReceiptWithPrefix(result.stdout, "D04 agent diagnostic receipt ");
     assert.equal(agent.sends, 2);
-    const unsupportedPrefix = "D04 unsupported diagnostic receipt ";
-    const unsupportedLine = result.stdout.split("\n").find(line => line.includes(unsupportedPrefix));
-    assert.ok(unsupportedLine, "missing unsupported native diagnostic receipt");
-    const unsupported = JSON.parse(unsupportedLine.slice(unsupportedLine.indexOf(unsupportedPrefix) + unsupportedPrefix.length));
+    const unsupported = transportReceiptWithPrefix(result.stdout, "D04 unsupported diagnostic receipt ");
     assert.equal(unsupported.calls, 2);
     const lifecycle = transportReceiptWithPrefix(result.stdout, "D04 native lifecycle receipt ");
     assert.equal(lifecycle.sends, 3);
@@ -571,10 +564,6 @@ function transportReceiver(wirePath) {
   });
 }
 
-function transportReceipt(stdout) {
-  return transportReceiptWithPrefix(stdout, "D04_TRANSPORT ");
-}
-
 function transportReceiptWithPrefix(stdout, prefix) {
   const line = stdout.split("\n").find(value => value.includes(prefix));
   assert.ok(line, "missing actual native transport receipt");
@@ -617,7 +606,7 @@ it("qualifies native System One retries, revocation and redirect faults at the H
     async function green(source, scenario) {
       const result = await runCase(source, scenario);
       assert.equal(result.status, 0, result.stdout + result.stderr);
-      receipts.push(transportReceipt(result.stdout));
+      receipts.push(transportReceiptWithPrefix(result.stdout, "D04_TRANSPORT "));
     }
     const scenarios = ["off", "missing", "retry-success", "exhausted", "redirect", "auth-revoked", "retry-revoked", "late-revoked", "admission-revoked", "deadline"];
     for (const scenario of scenarios) await green(root, scenario);
