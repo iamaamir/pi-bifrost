@@ -96,12 +96,14 @@ export function clearBifrostWidgets(ctx: ExtensionContext) {
 }
 
 export function syncBifrostModeStatus(ctx: ExtensionContext, state: BifrostModeStatusState) {
+  const economics = state.config.economics;
+  const economicMode = economics !== undefined && economics.admission.length > 0 ? economics.mode : undefined;
   setBifrostModeStatus(ctx, {
     enabled: state.enabled,
     pinned: state.pinned,
     classifierEnabled: classifierEnablementFor(state, ctx).enabled,
     // The footer label is "reserve"; Dimout or billing preference alone is not a reserve.
-    economicMode: state.config.economics?.admission?.length ? state.config.economics.mode : undefined,
-    economicPolicyValid: state.economicPolicyValid,
+    ...(economicMode !== undefined ? { economicMode } : {}),
+    ...(state.economicPolicyValid !== undefined ? { economicPolicyValid: state.economicPolicyValid } : {}),
   });
 }
