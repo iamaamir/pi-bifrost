@@ -20,7 +20,7 @@ export function boundedClassifierPrompt(text: string, maxChars = CLASSIFIER_PROM
 /** Flatten one criterion into the plain text a choice question carries. */
 export function criterionText(value: TierCriterion): string {
   if (typeof value === "string") return value;
-  return [value.what, value.notFor ? `Not for: ${value.notFor}` : "", value.examples?.length ? `Examples: ${value.examples.join(", ")}` : ""]
+  return [value.what, value.notFor !== undefined && value.notFor !== "" ? `Not for: ${value.notFor}` : "", value.examples !== undefined && value.examples.length > 0 ? `Examples: ${value.examples.join(", ")}` : ""]
     .filter(Boolean).join(" ");
 }
 
@@ -38,7 +38,7 @@ export function abortableDelay(
   delay: (ms: number) => Promise<void>,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  if (signal?.aborted) return Promise.resolve(false);
+  if (signal?.aborted === true) return Promise.resolve(false);
   return new Promise((resolve, reject) => {
     let settled = false;
     const cleanup = () => signal?.removeEventListener("abort", abort);
@@ -50,7 +50,7 @@ export function abortableDelay(
     };
     const abort = () => finish(false);
     signal?.addEventListener("abort", abort, { once: true });
-    delay(ms).then(() => finish(true), (error) => {
+    delay(ms).then(() => finish(true), (error: unknown) => {
       if (settled) return;
       settled = true;
       cleanup();
@@ -61,9 +61,10 @@ export function abortableDelay(
 
 function stableValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stableValue);
-  if (value && typeof value === "object") {
+  if (value !== null && typeof value === "object") {
+    const entries: [string, unknown][] = Object.entries(value);
     return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>)
+      entries
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([key, item]) => [key, stableValue(item)]),
     );
@@ -105,7 +106,11 @@ export function classifierContextEnabled(config: BifrostConfig): boolean {
 /** A floating Pi catalog model has no stable fingerprint before lookup. Do not read or write fuzzy decisions for it. */
 export function classifierCacheEnabled(config: BifrostConfig, effectiveBackend: ClassifierBackend, contextualDecision = false): boolean {
   return (config.cache?.enabled ?? true) && !contextualDecision
-    && !(effectiveBackend === CLASSIFIER_BACKEND_IDS.piNative && !config.classifier?.piNative?.model);
+    && !(effectiveBackend === CLASSIFIER_BACKEND_IDS.piNative && !hasConfiguredModel(config));
+}
+
+function hasConfiguredModel(config: BifrostConfig): boolean {
+  return Boolean(config.classifier?.piNative?.model);
 }
 
 export interface ClassifierRuntimeSemantics {

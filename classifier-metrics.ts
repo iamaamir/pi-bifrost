@@ -44,7 +44,7 @@ export interface ClassifierMetricsState {
   readonly latencyBuckets: Readonly<Record<string, number>>;
   readonly totalLatencyMs: number;
   readonly totalAttempts: number;
-  readonly lastObservedAt?: number;
+  readonly lastObservedAt?: number | undefined;
 }
 
 export interface ClassifierMetricsIo {
@@ -84,27 +84,32 @@ function count(value: unknown): number {
 }
 
 function counts(value: unknown): Record<string, number> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+  const entries: [string, unknown][] = Object.entries(value);
   return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>)
+    entries
       .filter(([key, item]) => key.length <= 100 && count(item) > 0)
       .map(([key, item]) => [key, count(item)]),
   );
 }
 
-function normalizeState(value: ClassifierMetricsState | undefined): ClassifierMetricsState {
-  if (!value || value.version !== 1 || typeof value.model !== "string" || !value.model || value.model.length > 200) return emptyState();
+function stateRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object";
+}
+
+function normalizeState(value: unknown): ClassifierMetricsState {
+  if (!stateRecord(value) || value["version"] !== 1 || typeof value["model"] !== "string" || !value["model"] || value["model"].length > 200) return emptyState();
   return {
     version: 1,
-    model: value.model,
-    total: count(value.total),
-    outcomes: counts(value.outcomes),
-    tiers: counts(value.tiers),
-    confidenceBands: counts(value.confidenceBands),
-    latencyBuckets: counts(value.latencyBuckets),
-    totalLatencyMs: count(value.totalLatencyMs),
-    totalAttempts: count(value.totalAttempts),
-    lastObservedAt: count(value.lastObservedAt) || undefined,
+    model: value["model"],
+    total: count(value["total"]),
+    outcomes: counts(value["outcomes"]),
+    tiers: counts(value["tiers"]),
+    confidenceBands: counts(value["confidenceBands"]),
+    latencyBuckets: counts(value["latencyBuckets"]),
+    totalLatencyMs: count(value["totalLatencyMs"]),
+    totalAttempts: count(value["totalAttempts"]),
+    lastObservedAt: count(value["lastObservedAt"]) || undefined,
   };
 }
 
@@ -131,25 +136,25 @@ export class ClassifierMetricsStore {
     try {
       this.state = normalizeState(this.io.load(this.path));
     } catch (error) {
-      console.error(`[bifrost] failed to load classifier metrics: ${error}`);
+      console.error(`[bifrost] failed to load classifier metrics: ${String(error)}`);
       this.state = emptyState();
     }
   }
 
   record(observation: TypeSafeObservation): void {
     if (!this.enabled) return;
-    const base = observation.model && observation.model.length <= 200 && observation.model !== this.state.model
+    const base = observation.model !== undefined && observation.model.length <= 200 && observation.model !== this.state.model
       ? { ...emptyState(), model: observation.model }
       : this.state;
     const outcome = observation.outcome;
     const outcomes = { ...base.outcomes, [outcome]: (base.outcomes[outcome] ?? 0) + 1 };
-    const tiers = observation.tier
+    const tiers = observation.tier !== undefined && observation.tier !== ""
       ? { ...base.tiers, [observation.tier]: (base.tiers[observation.tier] ?? 0) + 1 }
       : base.tiers;
     const confidenceBand = observation.confidence === undefined
       ? undefined
       : observation.confidence >= 0.9 ? "0.9-1.0" : observation.confidence >= 0.8 ? "0.8-0.9" : "<0.8";
-    const confidenceBands = confidenceBand
+    const confidenceBands = confidenceBand !== undefined
       ? { ...base.confidenceBands, [confidenceBand]: (base.confidenceBands[confidenceBand] ?? 0) + 1 }
       : base.confidenceBands;
     const latency = Math.max(0, Math.round(observation.latencyMs));
@@ -175,7 +180,7 @@ export class ClassifierMetricsStore {
     try {
       this.io.save(this.path, this.state);
     } catch (error) {
-      console.error(`[bifrost] failed to save classifier metrics: ${error}`);
+      console.error(`[bifrost] failed to save classifier metrics: ${String(error)}`);
     }
   }
 
@@ -190,7 +195,7 @@ export class ClassifierMetricsStore {
     try {
       this.state = normalizeState(this.io.load(this.path));
     } catch (error) {
-      console.error(`[bifrost] failed to load classifier metrics: ${error}`);
+      console.error(`[bifrost] failed to load classifier metrics: ${String(error)}`);
       this.state = emptyState();
     }
   }
