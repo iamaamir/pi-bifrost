@@ -112,6 +112,15 @@ function buildContext(request: ClassifierRequest, history?: ClassifierHistory): 
   };
 }
 
+/** Log the prepared registry input, not host-owned HTTP credentials or body. */
+function logSystemOneInput(resolved: ResolvedClassifierModel, context: ClassifierContext, traceId: string): void {
+  if (resolved.model.api !== "typesafe-system-one") return;
+  bifrostDebug("classifier", "request_content", {
+    backend: "pi-native", model: resolved.id, native_api: resolved.model.api,
+    trace_id: traceId, stage: "registry_input", request: context,
+  });
+}
+
 /**
  * Pi exposes only errorMessage, not structured HTTP status or headers.
  * Recognize transient errors conservatively; unknown errors stop, not retry.
@@ -230,11 +239,14 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         controller.signal.throwIfAborted();
         init?.signal?.throwIfAborted();
         sentHistory = history ? "included" : "prompt-only";
-        trace("request", { history: sentHistory });
+        const attempt = attempts;
+        trace("request", { attempt, history: sentHistory });
         guard = "delegated";
         delegatedSends += 1;
         stage = "response";
-        return globalThis.fetch(input, { ...init, redirect: "error" });
+        const response = await globalThis.fetch(input, { ...init, redirect: "error" });
+        trace("http_response", { attempt, status: response.status, ok: response.ok });
+        return response;
       };
       return { signal: controller.signal, maxRetries: 0, fetch: guardedFetch };
     }
@@ -256,6 +268,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         model: judgment?.model ?? resolvedModelId,
         tier: judgment?.tier,
         confidence: judgment?.confidence,
+        native_api: api, stage, guard, delegated_sends: delegatedSends, history: sentHistory,
         elapsed_ms: Math.round(performance.now() - startedAt),
       });
       if (!observed) {
@@ -354,6 +367,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
       if (isCancelled()) return finish("aborted");
 
       const context = buildContext(request, history);
+      logSystemOneInput(resolved, context, traceId);
       const requestOptions = contextual
         ? contextualRequestOptions(history)
         : { signal: controller.signal };
@@ -450,6 +464,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
             return finish("timeout");
           }
           stage = "retry_wait";
+          trace("retry_wait", { attempt, delay_ms: delay });
           const continued = await abortableDelay(delay, sleepImpl, controller.signal);
           if (!continued) {
             if (isCancelled()) return finish("aborted");
