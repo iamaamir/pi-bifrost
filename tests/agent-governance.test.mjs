@@ -66,8 +66,8 @@ test("reusable governance resolves ticket and planning context at handoff", () =
   for (const text of [lifecycle, guide, axiom, crux, prism]) {
     assert.doesNotMatch(text, /(?:#|\/issues\/)\d+|roadmap[-\w]*\.md/i);
   }
-  assert.match(guide, /Supply current issue, comments, blockers, target revision, accepted contract/);
-  assert.match(guide, /applicable parent plan\/protocol, planning documents and actual evidence/);
+  assert.match(guide, /Supply current issue, comments, blockers, target revision, proposed or accepted/);
+  assert.match(guide, /applicable parent plan\/protocol, planning documents and evidence/);
 });
 
 test("conditional product review is independent and does not grant merge authority", () => {

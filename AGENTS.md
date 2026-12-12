@@ -40,7 +40,7 @@ Prefer local reasoning, explicit ownership and the simplest sufficient design.
 - Recheck revocable authority after suspension and before effects.
   Bound waits; timeout does not prove settlement. Prevent late or duplicate
   completion. Preserve host authority and explicit error/cleanup ownership.
-- Validate units, ranges, finite values, integral precision and arithmetic bounds.
+- Validate units, ranges, finite values, safe integers and arithmetic bounds.
 - Distinguish expected failures from defects. Do not hide defects through
   fallback or terminate the host merely to enforce an assertion.
 - Verify actual boundaries, including rejected cases and applicable fault controls.

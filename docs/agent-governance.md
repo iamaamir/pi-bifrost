@@ -30,8 +30,8 @@ Use fresh non-author reviewers. A plan or green CI is not independent review.
 
 ## Handoff and adjudication
 
-Supply current issue, comments, blockers, target revision, accepted contract,
-applicable parent plan/protocol, planning documents and actual evidence.
+Supply current issue, comments, blockers, target revision, proposed or accepted
+contract, applicable parent plan/protocol, planning documents and evidence.
 Stop affected work if required inputs are missing. Do not reconstruct private plans.
 
 Crux reports READY, NEEDS_REVISION, BLOCKED, ALREADY_SATISFIED or DEFERRED.
