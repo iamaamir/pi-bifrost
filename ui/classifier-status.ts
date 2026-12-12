@@ -1,5 +1,6 @@
 import type { ClassifierBackend } from "../classifier-backends.ts";
 import type { ClassifierEnablement, ClassifierReadiness } from "../runtime-state.ts";
+import { hasText } from "./report-format.ts";
 import type { SummaryBlock, SummaryPanelContent } from "./summary-panel.ts";
 
 /** Effective direct-classifier transport, already resolved by the handler. */
@@ -46,7 +47,7 @@ function onOff(value: boolean): string {
 
 /** A row appears only when its value exists, so callers list settings declaratively. */
 function row(label: string, value: string | undefined): SummaryBlock[] {
-  return value !== undefined && value !== "" ? [{ kind: "row", label, value }] : [];
+  return hasText(value) ? [{ kind: "row", label, value }] : [];
 }
 
 function statusValue(facts: ClassifierStatusFacts): string {
@@ -65,8 +66,13 @@ function outcomeSummary(outcomes: Readonly<Record<string, number>>): string {
 /** Label the sample size, so the average cannot read as one observation. */
 function averageLatency(activity: ClassifierActivityFacts): string | undefined {
   if (activity.averageLatencyMs === undefined) return undefined;
-  const { attempts } = activity;
-  return Boolean(attempts) ? `${activity.averageLatencyMs} ms (${attempts} ${attempts === 1 ? "attempt" : "attempts"})` : `${activity.averageLatencyMs} ms`;
+  return `${activity.averageLatencyMs} ms${attemptCountSuffix(activity.attempts)}`;
+}
+
+function attemptCountSuffix(attempts: number | undefined): string {
+  const count = attempts ?? 0;
+  if (!(Math.abs(count) > 0)) return "";
+  return ` (${count} ${count === 1 ? "attempt" : "attempts"})`;
 }
 
 function activityBlocks(activity: ClassifierActivityFacts | undefined): SummaryBlock[] {
@@ -85,7 +91,7 @@ function diagnosticBlocks(facts: ClassifierStatusFacts): SummaryBlock[] {
     blocks.push({
       kind: "message",
       tone: "warning",
-      text: `Legacy saved classifierEnabled=${conflict.saved} conflicts with configured=${conflict.configured}${Boolean(facts.conflictNote) ? `; ${facts.conflictNote}` : ""}`,
+      text: `Legacy saved classifierEnabled=${conflict.saved} conflicts with configured=${conflict.configured}${hasText(facts.conflictNote) ? `; ${facts.conflictNote}` : ""}`,
     });
   }
   if (facts.enablement.runtimeStateIssue) {
