@@ -238,7 +238,7 @@ function autoRouteClassificationLabel(
 
   const attempt = result.classifierAttempt;
   const cause = classifierAttemptSummary(attempt);
-  const prefix = cause ? `fallback: ${cause} → ` : "fallback: ";
+  const prefix = hasText(cause) ? `fallback: ${cause} → ` : "fallback: ";
   const regexPrefix = configuredFallback === "prompt"
     ? `${prefix}prompt fallback did not select a tier → `
     : prefix;
@@ -250,7 +250,7 @@ function autoRouteClassificationLabel(
 
     if (attempt?.fallbackKind === "prompt") {
       const model = attempt.fallbackModel;
-      return `${prefix}prompt classifier${model ? ` (${model})` : ""}`;
+      return `${prefix}prompt classifier${hasText(model) ? ` (${model})` : ""}`;
     }
 
     return result.source;
