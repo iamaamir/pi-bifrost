@@ -652,28 +652,28 @@ it("does not capture history for an unqualified native API", async () => {
   assert.deepEqual(h.contexts[0]?.state, { prompt: request.prompt });
 });
 
-it("cancels a native request when authority changes before its HTTP send", { timeout: 2_000 }, async () => {
+it("cancels a native request when authority changes before its HTTP send", async (t) => {
   const target = { ...model(), api: "typesafe-system-one" } as ClassifierModel<ClassifierApi>;
   const h = harness({ listed: [target], results: [answer()] });
   const observations: TypeSafeObservation[] = [];
+  const outbound = t.mock.method(globalThis, "fetch", async () => Response.json({}));
   let current = true;
-  let guardRejected = false;
-  let completeGuard!: () => void;
-  const guardCompleted = new Promise<void>(resolve => { completeGuard = resolve; });
+  let pending: Promise<ClassifierResult> | undefined;
   let providerErrors = 0;
+
+  async function send(options: Parameters<PiClassifierRegistry["classify"]>[2]) {
+    assert.ok(options?.fetch);
+    current = false;
+    await assert.rejects(options.fetch("https://fixture.invalid/systemone"), { name: "AbortError" });
+    assert.equal(options.signal?.aborted, true);
+    return answer();
+  }
+
   const registry: PiClassifierRegistry = {
     ...h.registry,
-    classify: async (_model, _context, options) => {
-      assert.ok(options?.fetch);
-      current = false;
-      try {
-        await assert.rejects(options.fetch("https://fixture.invalid/systemone"), { name: "AbortError" });
-        assert.equal(options.signal?.aborted, true);
-        guardRejected = true;
-        return answer();
-      } finally {
-        completeGuard();
-      }
+    classify: (_model, _context, options) => {
+      pending = send(options);
+      return pending;
     },
   };
   const classify = createPiNativeClassifier({
@@ -685,9 +685,11 @@ it("cancels a native request when authority changes before its HTTP send", { tim
     isCurrent: () => current,
     capture: () => ({ user: "review", assistant: "reviewed" }),
   });
+
+  assert.ok(pending, "native call must reach the pre-send boundary");
+  await pending;
+  assert.equal(outbound.mock.callCount(), 0);
   assert.equal(judgment, undefined);
-  await guardCompleted;
-  assert.equal(guardRejected, true);
   assert.equal(providerErrors, 0);
   assert.equal(observations[0]?.outcome, "aborted");
 });
