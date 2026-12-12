@@ -31,28 +31,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
   mkdirSync(agentDir, { recursive: true });
   const cachePath = join(scratch, "context-cache.jsonl");
   const debugPath = join(scratch, "debug.jsonl");
-  const config = {
-    schemaVersion: 2,
-    ...(debugTiming ? { debug: { enabled: debugEnabled, path: debugPath } } : {}),
-    enabled: true,
-    default: "quick",
-    models: { quick: ["faux/fast"], general: ["faux/capable"] },
-    classifier: {
-      enabled: true, backend: nativeSystemOne ? "pi-native" : "typesafe", fallback: "regex",
-      ...(nativeSystemOne ? { piNative: { model: "fixture-system/fixture-jev" } } : {}),
-      ...(debugTiming ? { typesafe: { debug: debugEnabled } } : {}),
-      minConfidence: 0.8, criteria: { quick: "Small task", general: "Ordinary task" },
-      ...(enabled ? { context: { enabled: true } } : {}),
-    },
-    affinity: { mode: "off" },
-    reliability: { enabled: false },
-    cache: { enabled: enabled || timingScenario, path: cachePath },
-    rules: [],
-  };
-  writeFileSync(join(agentDir, "bifrost.json"), JSON.stringify(config));
-  const seed = JSON.stringify({ normalized: normalize("continue native request"), category: timingScenario ? "general" : "quick", lastUsed: Date.now(), hits: 0,
-    semanticKey: classifierCacheKey(config, ["quick", "general"], { effectiveBackend: nativeSystemOne ? "pi-native" : "typesafe", typesafeCredentialAvailable: true, ...(nativeSystemOne ? { piNativeModel: "fixture-system/fixture-jev" } : {}) }) }) + "\n";
-  writeFileSync(cachePath, seed);
+  const seed = seedConfiguration(agentDir, cachePath, debugPath);
   const originalFetch = globalThis.fetch;
   const requests = [];
   const generation = [];
@@ -100,28 +79,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     assert.deepEqual(generation.map(({ model }) => model), ["capable", "capable"]);
     assert.equal(requests.length, 2, "context-enabled decisions must bypass existing prompt cache");
     assert.equal(readFileSync(cachePath, "utf8"), seed, "context-enabled decisions must not change the prompt cache");
-    for (const [index, prompt] of prompts.entries()) {
-      if (enabled && index === 1) {
-        const body = JSON.parse(requests[index].body);
-        assert.deepEqual(body.state, { prompt, previous_exchange: { user: prompts[0], assistant: "first assistant canary" } }, "settled host exchange must reach TypeSafe only on the next turn");
-        assert.equal(requests[index].redirect, "error");
-        continue;
-      }
-      if (nativeSystemOne) {
-        assert.deepEqual(requestState(requests[index]), { prompt }, "native prompt-only shape");
-        if (enabled) assert.equal(requests[index].redirect, "error", "missing history still uses native guard");
-        continue;
-      }
-      assert.deepEqual(requests[index], {
-        method: "POST",
-        redirect: "error",
-        body: JSON.stringify({ state: prompt, model: "jev-1.13.0", questions: { tier: {
-          type: "choice",
-          instructions: "Which model tier best fits this coding-agent request? Judge task complexity and consequence, not stated preference or price.",
-          criteria: { quick: "Small task", general: "Ordinary task" },
-        } } }),
-      }, "default-off TypeSafe request must retain prompt-only bytes");
-    }
+    assertWireRequests(requests, prompts);
     assert.match(generation[1].messages, /prior native user canary/);
     assertGenerationHistory(generation[1].messages);
     assert.match(generation[1].messages, /continue native request/);
@@ -133,6 +91,61 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     globalThis.fetch = originalFetch;
   }
 });
+
+function seedConfiguration(agentDir, cachePath, debugPath) {
+  const config = {
+    schemaVersion: 2,
+    ...(debugTiming ? { debug: { enabled: debugEnabled, path: debugPath } } : {}),
+    enabled: true,
+    default: "quick",
+    models: { quick: ["faux/fast"], general: ["faux/capable"] },
+    classifier: {
+      enabled: true, backend: nativeSystemOne ? "pi-native" : "typesafe", fallback: "regex",
+      ...(nativeSystemOne ? { piNative: { model: "fixture-system/fixture-jev" } } : {}),
+      ...(debugTiming ? { typesafe: { debug: debugEnabled } } : {}),
+      minConfidence: 0.8, criteria: { quick: "Small task", general: "Ordinary task" },
+      ...(enabled ? { context: { enabled: true } } : {}),
+    },
+    affinity: { mode: "off" },
+    reliability: { enabled: false },
+    cache: { enabled: enabled || timingScenario, path: cachePath },
+    rules: [],
+  };
+  writeFileSync(join(agentDir, "bifrost.json"), JSON.stringify(config));
+  const seed = JSON.stringify({ normalized: normalize("continue native request"), category: timingScenario ? "general" : "quick", lastUsed: Date.now(), hits: 0,
+    semanticKey: classifierCacheKey(config, ["quick", "general"], { effectiveBackend: nativeSystemOne ? "pi-native" : "typesafe", typesafeCredentialAvailable: true, ...(nativeSystemOne ? { piNativeModel: "fixture-system/fixture-jev" } : {}) }) }) + "\n";
+  writeFileSync(cachePath, seed);
+  return seed;
+}
+
+function assertWireRequests(requests, prompts) {
+  for (const [index, prompt] of prompts.entries()) {
+    if (enabled && index === 1) {
+      const body = JSON.parse(requests[index].body);
+      assert.deepEqual(body.state, { prompt, previous_exchange: { user: prompts[0], assistant: "first assistant canary" } }, "settled host exchange must reach TypeSafe only on the next turn");
+      assert.equal(requests[index].redirect, "error");
+      continue;
+    }
+    if (nativeSystemOne) {
+      assert.deepEqual(requestState(requests[index]), { prompt }, "native prompt-only shape");
+      if (enabled) assert.equal(requests[index].redirect, "error", "missing history still uses native guard");
+      continue;
+    }
+    assert.deepEqual(requests[index], {
+      method: "POST",
+      redirect: "error",
+      body: JSON.stringify({ state: prompt, model: "jev-1.13.0", questions: { tier: {
+        type: "choice",
+        instructions: "Which model tier best fits this coding-agent request? Judge task complexity and consequence, not stated preference or price.",
+        criteria: { quick: "Small task", general: "Ordinary task" },
+      } } }),
+    }, "default-off TypeSafe request must retain prompt-only bytes");
+  }
+}
+
+function promptState(prompt) {
+  return nativeSystemOne ? { prompt } : prompt;
+}
 
 function requestState(request) {
   return JSON.parse(request.body).state;
@@ -152,7 +165,7 @@ async function verifyBranchRestoration(harness, requests, generation, firstLeaf,
   await navigate(session, firstLeaf);
   await navigate(session, secondLeaf);
   await session.prompt("restore original leaf");
-  assert.equal(requestState(requests[2]), "restore original leaf", "restored branch must invalidate old settled witness");
+  assert.deepEqual(requestState(requests[2]), promptState("restore original leaf"), "restored branch must invalidate old settled witness");
   assert.match(generation[2].messages, /second response/, "restoration must retain the old generation history");
   await session.prompt("use new witness");
   assert.deepEqual(requestState(requests[3]), { prompt: "use new witness", previous_exchange: {
@@ -160,11 +173,11 @@ async function verifyBranchRestoration(harness, requests, generation, firstLeaf,
   } }, "new successful settlement must restore eligibility");
   await navigate(session, firstLeaf);
   await session.prompt("sibling branch");
-  assert.equal(requestState(requests[4]), "sibling branch", "sibling branch must not disclose previous branch");
+  assert.deepEqual(requestState(requests[4]), promptState("sibling branch"), "sibling branch must not disclose previous branch");
   assert.doesNotMatch(generation[4].messages, /second response|restored response/);
   await navigate(session, secondLeaf);
   await session.prompt("return from sibling");
-  assert.equal(requestState(requests[5]), "return from sibling", "restored original must not disclose sibling witness");
+  assert.deepEqual(requestState(requests[5]), promptState("return from sibling"), "restored original must not disclose sibling witness");
   assert.doesNotMatch(generation[5].messages, /sibling response/);
   assert.equal(requests.length, 6);
   assert.deepEqual(generation.map(({ model }) => model), Array(6).fill("capable"));
@@ -192,7 +205,7 @@ async function verifyPersistedOmission(harness, requests, generation, secondLeaf
   // must not reconstruct the omitted source entry from raw session history.
   harness.session.sessionManager.appendContextEdit(secondLeaf, null);
   await harness.session.prompt("continue after persistent omission");
-  assert.equal(requestState(requests[2]), "continue after persistent omission", "persistently omitted history must never reach classifier");
+  assert.deepEqual(requestState(requests[2]), promptState("continue after persistent omission"), "persistently omitted history must never reach classifier");
   assert.doesNotMatch(generation[2].messages, /second response/);
   assert.equal(requests.length, 3);
   console.log("D03 privacy receipt: routing-time canary observed only before later transform; persistent omission excluded at both boundaries");

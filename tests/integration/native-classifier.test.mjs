@@ -207,7 +207,7 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
 
     writeFileSync(nativePath, originalNative);
     const nativeMissMutant = originalNative.replace(
-      "const judgment = decodePiNativeJudgment(result, request.tiers, 0, resolved.id);",
+      "const judgment = decodePiNativeJudgment(result, request.tiers, 0, resolvedModelId!);",
       "const judgment = undefined;",
     );
     assert.notEqual(nativeMissMutant, originalNative, "precedence mutant must force native classification miss");
