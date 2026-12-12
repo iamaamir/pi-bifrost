@@ -585,6 +585,7 @@ function fixtureFailureStatus(prompt, count) {
   if (["decisions-504", "missing-504", "off-504"].includes(prompt)) return 504;
   if (prompt === "503-504") return count === 1 ? 503 : 504;
   if (["exhausted", "retry-revoked"].includes(prompt)) return 503;
+  if (prompt === "auth-rejected") return 401;
   if (prompt === "retry-success" && count === 1) return 503;
   return undefined;
 }
@@ -593,6 +594,10 @@ function respondTransportFault(request, response, prompt, count) {
   const status = fixtureFailureStatus(prompt, count);
   if (status === 504) {
     response.writeHead(504, { "Content-Type": "text/html" }).end("<html>Gateway timeout</html>");
+    return true;
+  }
+  if (status === 401) {
+    response.writeHead(401).end(JSON.stringify({ error: { message: "Unauthorized" } }));
     return true;
   }
   if (status === 503) {
@@ -702,7 +707,7 @@ it("qualifies native System One retries, revocation and redirect faults at the H
 
 async function qualifyAdditionalTransports(green) {
   for (const api of ["cloudflare-workers-ai-system-one", "openai-decisions", "pi-decision"]) {
-    for (const scenario of ["off", "missing", "retry-success", "redirect", "auth-revoked", "retry-revoked", "late-revoked", "low-confidence", "invalid-probabilities", "paired-off", "paired-on"]) {
+    for (const scenario of ["off", "missing", "retry-success", "redirect", "auth-revoked", "retry-revoked", "late-revoked", "low-confidence", "invalid-probabilities", "auth-rejected", "deadline", "paired-off", "paired-on"]) {
       await green(root, scenario + ":" + api);
     }
   }
