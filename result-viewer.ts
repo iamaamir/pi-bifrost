@@ -36,11 +36,8 @@ function wrapParagraph(paragraph: string, limit: number, segmenter: Intl.Segment
 }
 
 function wrapBoundary(part: string): number {
-  const boundary = part.search(/\s+\S*$/u);
-  if (boundary >= 0 && /\S/u.test(part.slice(boundary))) {
-    return boundary + part.slice(boundary).match(/^\s+/u)![0].length;
-  }
-  return part.length;
+  const boundary = part.search(/\S+$/u);
+  return boundary > 0 ? boundary : part.length;
 }
 
 function resultLayout(width: number, terminalRows: number) {
@@ -133,8 +130,8 @@ export async function showBifrostResult(
 ): Promise<boolean> {
   if (!ctx.hasUI || ctx.mode !== "tui") return false;
 
-  await ctx.ui.custom<void>(
-    (tui, theme, _keybindings, done) => new ResultViewer(title, lines, theme, done, () => tui.requestRender(), () => tui.terminal.rows),
+  await ctx.ui.custom<undefined>(
+    (tui, theme, _keybindings, done) => new ResultViewer(title, lines, theme, () => done(undefined), () => tui.requestRender(), () => tui.terminal.rows),
     {
       overlay: true,
       overlayOptions: {

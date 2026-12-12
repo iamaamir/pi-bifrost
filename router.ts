@@ -11,7 +11,7 @@ import { inspectEconomicComposition, type ComposedEconomicPolicy } from "./econo
 import { MAX_DIMOUT_ALTERNATIVES, MAX_DIMOUT_RULES, type DimoutPolicy } from "./modules/dimout/configuration.ts";
 import { validateEconomicEvidenceSnapshot } from "./modules/economics/snapshot-validation.ts";
 import { affinityObservationEnabled } from "./modules/affinity/mode.ts";
-import { observeAffinity, type AffinityAnchor, type AffinityTargetOrigin } from "./modules/affinity/observation.ts";
+import { observeAffinity, type AffinityAnchor } from "./modules/affinity/observation.ts";
 
 export interface RouterModel {
   readonly provider: string;
@@ -123,19 +123,71 @@ function safeId(value: unknown, max = MAX_ID_LENGTH): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= max;
 }
 
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecordValue(value: unknown): value is Record<string, unknown> {
+  if (!isRecordValue(value)) return false;
+  try {
+    const prototype: unknown = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
+  } catch {
+    return false;
+  }
+}
+
+function nullRecord<V>(): Record<string, V> {
+  const record: Record<string, V> = {};
+  Object.setPrototypeOf(record, null);
+  return record;
+}
+
+function isAborted(signal: AbortSignal | undefined): boolean {
+  if (signal === undefined) return false;
+  return signal.aborted;
+}
+
+function isClassifyMethod(value: unknown): value is RouterClassifierPort["classify"] {
+  return typeof value === "function";
+}
+
+function isRandomFunction(value: unknown): value is () => number {
+  return typeof value === "function";
+}
+
+function isDataSchema(value: unknown): value is DataSchema {
+  return value === null || isRecordValue(value);
+}
+
 function modelKey(model: Pick<RouterModel, "provider" | "id">): string {
   return `${model.provider}/${model.id}`;
 }
 
-function assertValidModel(model: RouterModel): void {
-  if (!model || typeof model !== "object"
-    || !safeId(model.provider) || model.provider.includes("/")
-    || !safeId(model.id) || !Number.isFinite(model.cost?.input) || model.cost.input < 0
-    || !Number.isFinite(model.cost?.output) || model.cost.output < 0
-    || !Number.isSafeInteger(model.contextWindow) || model.contextWindow <= 0
-    || model.virtual !== undefined && typeof model.virtual !== "boolean") {
-    throw new Error("Invalid router model snapshot.");
-  }
+function validModelFields(model: unknown): boolean {
+  if (!isRecordValue(model)) return false;
+  const provider: unknown = model["provider"];
+  const id: unknown = model["id"];
+  const cost: unknown = model["cost"];
+  const contextWindow: unknown = model["contextWindow"];
+  const virtual: unknown = model["virtual"];
+  if (!isRecordValue(cost)) return false;
+  const costInput: unknown = cost["input"];
+  const costOutput: unknown = cost["output"];
+  return safeId(provider) && !provider.includes("/")
+    && safeId(id) && typeof costInput === "number" && Number.isFinite(costInput) && costInput >= 0
+    && typeof costOutput === "number" && Number.isFinite(costOutput) && costOutput >= 0
+    && typeof contextWindow === "number" && Number.isSafeInteger(contextWindow) && contextWindow > 0
+    && (virtual === undefined || typeof virtual === "boolean");
+}
+
+function assertValidModel(model: unknown): void {
+  if (!validModelFields(model)) throw new Error("Invalid router model snapshot.");
 }
 
 function internalModel(model: RouterModel): RoutingModelBase {
@@ -158,15 +210,15 @@ function invalidSnapshot(): never {
 }
 
 function ownRecord(value: unknown, limit = Infinity): Record<string, unknown> {
-  if (!value || typeof value !== "object") return invalidSnapshot();
+  if (typeof value !== "object" || value === null) return invalidSnapshot();
   if (nodeTypes.isProxy(value)) return invalidSnapshot();
   if (Array.isArray(value)) return invalidSnapshot();
   try {
-    const prototype = Object.getPrototypeOf(value);
+    const prototype: unknown = Object.getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null) return invalidSnapshot();
     const keys = Reflect.ownKeys(value);
     if (keys.length > limit) return invalidSnapshot();
-    const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+    const result: Record<string, unknown> = nullRecord();
     for (const key of keys) {
       if (typeof key !== "string") return invalidSnapshot();
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
@@ -185,9 +237,10 @@ function ownArray(value: unknown, limit = Infinity): unknown[] {
   try {
     if (Object.getPrototypeOf(value) !== Array.prototype) return invalidSnapshot();
     const lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length");
-    if (!lengthDescriptor || !("value" in lengthDescriptor) || !Number.isSafeInteger(lengthDescriptor.value)
-      || lengthDescriptor.value < 0) return invalidSnapshot();
-    const length = lengthDescriptor.value as number;
+    if (!lengthDescriptor || !("value" in lengthDescriptor)) return invalidSnapshot();
+    const lengthRaw: unknown = lengthDescriptor.value;
+    if (typeof lengthRaw !== "number" || !Number.isSafeInteger(lengthRaw) || lengthRaw < 0) return invalidSnapshot();
+    const length = lengthRaw;
     if (length > limit) return invalidSnapshot();
     for (const key of Reflect.ownKeys(value)) {
       if (key === "length") continue;
@@ -215,9 +268,10 @@ function normalizeData(value: unknown, schema: DataSchema): unknown {
     if (value === null || ["string", "number", "boolean"].includes(typeof value)) return value;
     return invalidSnapshot();
   }
-  const oneOf = (schema as { readonly oneOf?: readonly DataSchema[] }).oneOf;
-  if (Array.isArray(oneOf)) {
-    for (const option of oneOf) {
+  const oneOfRaw: unknown = Reflect.get(schema, "oneOf");
+  if (Array.isArray(oneOfRaw)) {
+    for (const option of oneOfRaw) {
+      if (!isDataSchema(option)) continue;
       try { return normalizeData(value, option); } catch { /* try the next declared shape */ }
     }
     return invalidSnapshot();
@@ -226,15 +280,20 @@ function normalizeData(value: unknown, schema: DataSchema): unknown {
   if ("array" in schema) return ownArray(value, limit).map((entry) => normalizeData(entry, schema.array));
   if ("map" in schema) {
     const source = ownRecord(value, limit);
-    const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+    const result: Record<string, unknown> = nullRecord();
     for (const key of Object.keys(source)) result[key] = normalizeData(source[key], schema.map);
     return result;
   }
   const source = ownRecord(value);
-  const allowed = schema as Readonly<Record<string, DataSchema>>;
+  if (!isRecordValue(schema)) return invalidSnapshot();
+  const allowed: Record<string, unknown> = schema;
   for (const key of Object.keys(source)) if (!Object.hasOwn(allowed, key)) return invalidSnapshot();
-  const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
-  for (const key of Object.keys(source)) result[key] = normalizeData(source[key], allowed[key]!);
+  const result: Record<string, unknown> = nullRecord();
+  for (const key of Object.keys(source)) {
+    const allowedSchema: unknown = allowed[key];
+    if (!isDataSchema(allowedSchema)) return invalidSnapshot();
+    result[key] = normalizeData(source[key], allowedSchema);
+  }
   return result;
 }
 
@@ -315,27 +374,36 @@ const routerSnapshotSchema: DataSchema = {
 };
 
 function freezeTree<T>(value: T): T {
-  if (!value || typeof value !== "object") return value;
-  for (const child of Object.values(value as Record<string, unknown>)) freezeTree(child);
+  if (typeof value !== "object" || value === null) return value;
+  const children: unknown[] = Object.values(value);
+  for (const child of children) freezeTree(child);
   return Object.freeze(value);
+}
+
+function isRouterSnapshotShape(value: unknown): value is RouterSnapshot {
+  if (!isRecordValue(value)) return false;
+  const config: unknown = value["config"];
+  const registry: unknown = value["registry"];
+  const now: unknown = value["now"];
+  if (!isRecordValue(config) || !isRecordValue(registry) || typeof now !== "number") return false;
+  return Array.isArray(registry["knownModels"]) && Array.isArray(registry["availableModels"]);
 }
 
 function normalizeSnapshot(snapshot: unknown): RouterSnapshot {
   try {
-    return freezeTree(normalizeData(snapshot, routerSnapshotSchema)) as RouterSnapshot;
+    const normalized: unknown = normalizeData(snapshot, routerSnapshotSchema);
+    if (!isRouterSnapshotShape(normalized)) throw new Error("Invalid router snapshot data.");
+    return freezeTree(normalized);
   } catch {
     throw new Error("Invalid router snapshot data.");
   }
 }
 
 function buildRegistry(snapshot: RouterRegistrySnapshot): InternalRegistry {
-  if (!Array.isArray(snapshot?.knownModels) || !Array.isArray(snapshot?.availableModels)) {
-    throw new Error("Invalid router registry snapshot.");
-  }
   const known = new Map<string, RoutingModelBase>();
   for (const model of snapshot.knownModels) {
     assertValidModel(model);
-    if (model.virtual) continue;
+    if (model.virtual === true) continue;
     const key = modelKey(model);
     if (known.has(key)) throw new Error("Duplicate model in router registry snapshot.");
     known.set(key, internalModel(model));
@@ -345,7 +413,7 @@ function buildRegistry(snapshot: RouterRegistrySnapshot): InternalRegistry {
   const availableByKey = new Map<string, RoutingModelBase>();
   for (const model of snapshot.availableModels) {
     assertValidModel(model);
-    if (model.virtual) continue;
+    if (model.virtual === true) continue;
     const key = modelKey(model);
     const knownModel = known.get(key);
     if (!knownModel || availableKeys.has(key)) throw new Error("Inconsistent router registry snapshot.");
@@ -381,11 +449,9 @@ function validEpoch(value: unknown): value is number {
 }
 
 function plainOwnDataRecord(value: unknown, allowedKeys: readonly string[]): Record<string, unknown> | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  if (!isPlainRecordValue(value)) return undefined;
+  const record = value;
   try {
-    const prototype = Object.getPrototypeOf(value);
-    if (prototype !== Object.prototype && prototype !== null) return undefined;
-    const record = value as Record<string, unknown>;
     for (const key of Reflect.ownKeys(record)) {
       if (typeof key !== "string" || !allowedKeys.includes(key)) return undefined;
       const descriptor = Object.getOwnPropertyDescriptor(record, key);
@@ -400,26 +466,29 @@ function plainOwnDataRecord(value: unknown, allowedKeys: readonly string[]): Rec
 function checkedAffinitySnapshot(value: RouterAffinitySnapshot, now: number): RouterAffinitySnapshot {
   const record = plainOwnDataRecord(value, ["targetOrigin", "anchor"]);
   if (!record) throw new Error("Invalid router affinity snapshot.");
-  const targetOrigin = record.targetOrigin;
-  const origins: readonly AffinityTargetOrigin[] = [
+  const targetOrigin: unknown = record["targetOrigin"];
+  const origins: readonly string[] = [
     "automatic", "explicit_tier", "explicit_model", "pinned", "off", "direct", "continuation", "retry",
   ];
-  if (targetOrigin !== undefined && !origins.includes(targetOrigin as AffinityTargetOrigin)) {
+  if (targetOrigin !== undefined && (typeof targetOrigin !== "string" || !origins.includes(targetOrigin))) {
     throw new Error("Invalid router affinity snapshot.");
   }
-  const rawAnchor = record.anchor;
+  const rawAnchor: unknown = record["anchor"];
   if (rawAnchor === undefined) {
-    return (targetOrigin !== undefined ? { targetOrigin: targetOrigin as string } : {});
+    return (targetOrigin !== undefined ? { targetOrigin } : {});
   }
   const anchor = plainOwnDataRecord(rawAnchor, ["modelKey", "provider", "lastSuccessfulDispatchAt"]);
-  if (!anchor || typeof anchor.modelKey !== "string" || typeof anchor.provider !== "string"
-    || !validEpoch(anchor.lastSuccessfulDispatchAt)) {
+  const anchorModelKey: unknown = anchor?.["modelKey"];
+  const anchorProvider: unknown = anchor?.["provider"];
+  const anchorAt: unknown = anchor?.["lastSuccessfulDispatchAt"];
+  if (typeof anchorModelKey !== "string" || typeof anchorProvider !== "string"
+    || !validEpoch(anchorAt)) {
     throw new Error("Invalid router affinity snapshot.");
   }
   const normalizedAnchor: AffinityAnchor = {
-    modelKey: anchor.modelKey,
-    provider: anchor.provider,
-    lastSuccessfulDispatchAt: anchor.lastSuccessfulDispatchAt,
+    modelKey: anchorModelKey,
+    provider: anchorProvider,
+    lastSuccessfulDispatchAt: anchorAt,
   };
   try {
     // Reuse the production validator against sanitized own data before any
@@ -434,38 +503,68 @@ function checkedAffinitySnapshot(value: RouterAffinitySnapshot, now: number): Ro
     throw new Error("Invalid router affinity snapshot.");
   }
   return {
-    ...(targetOrigin !== undefined ? { targetOrigin: targetOrigin as string } : {}),
+    ...(targetOrigin !== undefined ? { targetOrigin } : {}),
     anchor: normalizedAnchor,
   };
 }
 
-function sanitizedReliabilityState(value: ReliabilityState | undefined, now: number): ReliabilityState {
+function sanitizedFailureTimes(values: unknown[], now: number): number[] | undefined {
+  const failures: number[] = [];
+  for (const time of values) {
+    if (!validEpoch(time) || time > now) return undefined;
+    failures.push(time);
+  }
+  return failures;
+}
+
+function sanitizedReliabilityRecord(raw: unknown, now: number): ReliabilityState["models"][string] | undefined {
+  if (!isPlainRecordValue(raw)) return undefined;
+  const failuresRaw: unknown = raw["failures"];
+  const openUntil: unknown = raw["openUntil"];
+  const trialActive: unknown = raw["trialActive"];
+  const cooldownMultiplier: unknown = raw["cooldownMultiplier"];
+  const lastFailureAt: unknown = raw["lastFailureAt"];
+  const lastSuccessAt: unknown = raw["lastSuccessAt"];
+  if (!Array.isArray(failuresRaw)) return undefined;
+  const failures = sanitizedFailureTimes(failuresRaw, now);
+  if (failures === undefined) return undefined;
+  const openUntilValue = validEpoch(openUntil) ? openUntil : undefined;
+  const trialActiveValue = typeof trialActive === "boolean" ? trialActive : undefined;
+  const cooldownMultiplierValue = typeof cooldownMultiplier === "number" && Number.isFinite(cooldownMultiplier) && cooldownMultiplier > 0 ? cooldownMultiplier : undefined;
+  const lastFailureAtValue = validEpoch(lastFailureAt) && lastFailureAt <= now ? lastFailureAt : undefined;
+  const lastSuccessAtValue = validEpoch(lastSuccessAt) && lastSuccessAt <= now ? lastSuccessAt : undefined;
+  if (openUntil !== undefined && openUntilValue === undefined
+    || trialActive !== undefined && trialActiveValue === undefined
+    || cooldownMultiplier !== undefined && cooldownMultiplierValue === undefined
+    || lastFailureAt !== undefined && lastFailureAtValue === undefined
+    || lastSuccessAt !== undefined && lastSuccessAtValue === undefined) {
+    return undefined;
+  }
+  return {
+    failures,
+    ...(openUntilValue !== undefined ? { openUntil: openUntilValue } : {}),
+    ...(trialActiveValue !== undefined ? { trialActive: trialActiveValue } : {}),
+    ...(cooldownMultiplierValue !== undefined ? { cooldownMultiplier: cooldownMultiplierValue } : {}),
+    ...(lastFailureAtValue !== undefined ? { lastFailureAt: lastFailureAtValue } : {}),
+    ...(lastSuccessAtValue !== undefined ? { lastSuccessAt: lastSuccessAtValue } : {}),
+  };
+}
+
+function sanitizedReliabilityState(value: unknown, now: number): ReliabilityState {
   if (value === undefined) return emptyReliabilityState();
-  const isPlain = (item: unknown): item is Record<string, unknown> => !!item
-    && typeof item === "object" && !Array.isArray(item)
-    && (Object.getPrototypeOf(item) === Object.prototype || Object.getPrototypeOf(item) === null);
-  if (!isPlain(value) || value.version !== 1 || !isPlain(value.models)) {
+  if (!isPlainRecordValue(value) || value["version"] !== 1) {
     throw new Error("Invalid router reliability snapshot.");
   }
-  const models: ReliabilityState["models"] = Object.create(null) as ReliabilityState["models"];
-  for (const [key, raw] of Object.entries(value.models)) {
-    if (!safeId(key) || !isPlain(raw) || !Array.isArray(raw.failures)
-      || !raw.failures.every((time) => validEpoch(time) && time <= now)
-      || raw.openUntil !== undefined && !validEpoch(raw.openUntil)
-      || raw.trialActive !== undefined && typeof raw.trialActive !== "boolean"
-      || raw.cooldownMultiplier !== undefined && (typeof raw.cooldownMultiplier !== "number" || !Number.isFinite(raw.cooldownMultiplier) || raw.cooldownMultiplier <= 0)
-      || raw.lastFailureAt !== undefined && (!validEpoch(raw.lastFailureAt) || raw.lastFailureAt > now)
-      || raw.lastSuccessAt !== undefined && (!validEpoch(raw.lastSuccessAt) || raw.lastSuccessAt > now)) {
-      throw new Error("Invalid router reliability snapshot.");
-    }
-    models[key] = {
-      failures: [...raw.failures],
-      ...(raw.openUntil !== undefined ? { openUntil: raw.openUntil } : {}),
-      ...(raw.trialActive !== undefined ? { trialActive: raw.trialActive } : {}),
-      ...(raw.cooldownMultiplier !== undefined ? { cooldownMultiplier: raw.cooldownMultiplier } : {}),
-      ...(raw.lastFailureAt !== undefined ? { lastFailureAt: raw.lastFailureAt } : {}),
-      ...(raw.lastSuccessAt !== undefined ? { lastSuccessAt: raw.lastSuccessAt } : {}),
-    };
+  const modelsRaw: unknown = value["models"];
+  if (!isPlainRecordValue(modelsRaw)) {
+    throw new Error("Invalid router reliability snapshot.");
+  }
+  const models: ReliabilityState["models"] = nullRecord();
+  for (const [key, raw] of Object.entries(modelsRaw)) {
+    if (!safeId(key)) throw new Error("Invalid router reliability snapshot.");
+    const record = sanitizedReliabilityRecord(raw, now);
+    if (record === undefined) throw new Error("Invalid router reliability snapshot.");
+    models[key] = record;
   }
   return { version: 1, models };
 }
@@ -475,12 +574,15 @@ function registryContext(registry: InternalRegistry): RoutingHostContext {
 }
 
 function isValidJudgment(value: unknown, tiers: readonly string[]): value is ClassificationJudgment {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const judgment = value as ClassificationJudgment;
-  return tiers.includes(judgment.tier)
-    && safeId(judgment.backend, 128)
-    && (judgment.model === undefined || safeId(judgment.model, 256))
-    && (judgment.confidence === undefined || Number.isFinite(judgment.confidence) && judgment.confidence >= 0 && judgment.confidence <= 1);
+  if (!isRecordValue(value)) return false;
+  const tier: unknown = value["tier"];
+  const backend: unknown = value["backend"];
+  const model: unknown = value["model"];
+  const confidence: unknown = value["confidence"];
+  return typeof tier === "string" && tiers.includes(tier)
+    && safeId(backend, 128)
+    && (model === undefined || safeId(model, 256))
+    && (confidence === undefined || typeof confidence === "number" && Number.isFinite(confidence) && confidence >= 0 && confidence <= 1);
 }
 
 function classifierTimeout(value: number | undefined): number {
@@ -492,17 +594,19 @@ function classifierTimeout(value: number | undefined): number {
 }
 
 function classifierMethod(value: unknown): { readonly receiver: object; readonly method: RouterClassifierPort["classify"] } {
-  if (!value || typeof value !== "object" || nodeTypes.isProxy(value)) throw new Error("Invalid router options.");
+  if (typeof value !== "object" || value === null || nodeTypes.isProxy(value)) throw new Error("Invalid router options.");
   try {
     let current: object | null = value;
-    while (current && current !== Object.prototype) {
+    while (current !== null && current !== Object.prototype) {
       if (nodeTypes.isProxy(current)) throw new Error("Invalid router options.");
       const descriptor = Object.getOwnPropertyDescriptor(current, "classify");
       if (descriptor) {
-        if (!("value" in descriptor) || typeof descriptor.value !== "function") throw new Error("Invalid router options.");
-        return { receiver: value, method: descriptor.value as RouterClassifierPort["classify"] };
+        const method: unknown = "value" in descriptor ? descriptor.value : undefined;
+        if (!isClassifyMethod(method)) throw new Error("Invalid router options.");
+        return { receiver: value, method };
       }
-      current = Object.getPrototypeOf(current) as object | null;
+      const next: unknown = Object.getPrototypeOf(current);
+      current = (typeof next === "object" && next !== null) || typeof next === "function" ? next : null;
     }
   } catch {
     throw new Error("Invalid router options.");
@@ -514,22 +618,50 @@ function captureRouterOptions(value: unknown): Readonly<RouterOptions> {
   const input = ownRecord(value);
   const allowed = new Set(["networkClassifierGrant", "networkClassifier", "classifierTimeoutMs", "random"]);
   if (Object.keys(input).some((key) => !allowed.has(key))) throw new Error("Invalid router options.");
-  const grant = input.networkClassifierGrant;
-  const timeout = input.classifierTimeoutMs;
-  const random = input.random;
+  const grant: unknown = input["networkClassifierGrant"];
+  const timeout: unknown = input["classifierTimeoutMs"];
+  const random: unknown = input["random"];
   if (grant !== undefined && grant !== true || timeout !== undefined && typeof timeout !== "number"
     || random !== undefined && typeof random !== "function") throw new Error("Invalid router options.");
+  const timeoutValue = typeof timeout === "number" ? timeout : undefined;
+  const randomValue = isRandomFunction(random) ? random : undefined;
   let port: RouterClassifierPort | undefined;
-  if (input.networkClassifier !== undefined) {
-    const capability = classifierMethod(input.networkClassifier);
+  const networkClassifier: unknown = input["networkClassifier"];
+  if (networkClassifier !== undefined) {
+    const capability = classifierMethod(networkClassifier);
     port = Object.freeze({ classify: capability.method.bind(capability.receiver) });
   }
   return Object.freeze({
     ...(grant === true ? { networkClassifierGrant: true as const } : {}),
     ...(port ? { networkClassifier: port } : {}),
-    ...(timeout !== undefined ? { classifierTimeoutMs: timeout as number } : {}),
-    ...(random !== undefined ? { random: random as () => number } : {}),
+    ...(timeoutValue !== undefined ? { classifierTimeoutMs: timeoutValue } : {}),
+    ...(randomValue !== undefined ? { random: randomValue } : {}),
   });
+}
+
+function criterionFromRecord(value: unknown): TierCriterion {
+  if (!isPlainRecordValue(value)) {
+    throw new Error("Invalid router classifier criterion.");
+  }
+  const record = value;
+  const what: unknown = record["what"];
+  const notFor: unknown = record["notFor"];
+  const examples: unknown = record["examples"];
+  if (Object.keys(record).some((key) => !["what", "notFor", "examples"].includes(key))
+    || typeof what !== "string" || what.trim().length === 0 || what.length > 4096
+    || notFor !== undefined && (typeof notFor !== "string" || notFor.length > 4096)
+    || examples !== undefined && (!Array.isArray(examples) || examples.length > 16
+      || !examples.every((example: unknown) => typeof example === "string" && example.length <= 2048))) {
+    throw new Error("Invalid router classifier criterion.");
+  }
+  const exampleStrings: string[] = Array.isArray(examples)
+    ? examples.filter((example: unknown): example is string => typeof example === "string")
+    : [];
+  return {
+    what,
+    ...(typeof notFor === "string" ? { notFor } : {}),
+    ...(examples !== undefined ? { examples: exampleStrings } : {}),
+  };
 }
 
 function configuredCriteria(config: BifrostConfig, tiers: readonly string[]): Readonly<Record<string, TierCriterion>> {
@@ -540,27 +672,11 @@ function configuredCriteria(config: BifrostConfig, tiers: readonly string[]): Re
     if (!Object.hasOwn(configured, tier)) continue;
     const value: unknown = configured[tier];
     if (typeof value === "string") {
-      if (!value.trim() || value.length > 4096) throw new Error("Invalid router classifier criterion.");
+      if (value.trim().length === 0 || value.length > 4096) throw new Error("Invalid router classifier criterion.");
       criteria[tier] = value;
       continue;
     }
-    if (!value || typeof value !== "object" || Array.isArray(value)
-      || (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)) {
-      throw new Error("Invalid router classifier criterion.");
-    }
-    const record = value as Record<string, unknown>;
-    if (Object.keys(record).some((key) => !["what", "notFor", "examples"].includes(key))
-      || typeof record.what !== "string" || !record.what.trim() || record.what.length > 4096
-      || record.notFor !== undefined && (typeof record.notFor !== "string" || record.notFor.length > 4096)
-      || record.examples !== undefined && (!Array.isArray(record.examples) || record.examples.length > 16
-        || !record.examples.every((example) => typeof example === "string" && example.length <= 2048))) {
-      throw new Error("Invalid router classifier criterion.");
-    }
-    criteria[tier] = {
-      what: record.what,
-      ...(record.notFor !== undefined ? { notFor: record.notFor as string } : {}),
-      ...(record.examples !== undefined ? { examples: [...record.examples] as string[] } : {}),
-    };
+    criteria[tier] = criterionFromRecord(value);
   }
   return Object.freeze(criteria);
 }
@@ -574,7 +690,7 @@ function createClassifier(
   const timeoutMs = classifierTimeout(options.classifierTimeoutMs);
   const criteriaByTier = configuredCriteria(config, Object.keys(config.models ?? {}));
   return async (prompt, tiers, callerSignal) => {
-    if (callerSignal?.aborted) return undefined;
+    if (isAborted(callerSignal)) return undefined;
     const controller = new AbortController();
     let cancelPending: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -587,21 +703,25 @@ function createClassifier(
     };
     try {
       callerSignal?.addEventListener("abort", onAbort, { once: true });
-      if (callerSignal?.aborted) onAbort();
+      if (isAborted(callerSignal)) onAbort();
       const timedOut = new Promise<undefined>((resolve) => {
         timer = setTimeout(() => {
           controller.abort();
           resolve(undefined);
         }, timeoutMs);
       });
+      const selectedCriteria: Record<string, TierCriterion> = {};
+      for (const tier of tiers) {
+        const criterion = criteriaByTier[tier];
+        if (criterion !== undefined) selectedCriteria[tier] = criterion;
+      }
       const response = port.classify({
         prompt: prompt.slice(0, MAX_PROMPT_CHARS),
         tiers,
-        criteria: Object.freeze(Object.fromEntries(tiers.flatMap((tier) =>
-          Object.hasOwn(criteriaByTier, tier) ? [[tier, criteriaByTier[tier]]] : []))),
+        criteria: Object.freeze(selectedCriteria),
       }, controller.signal);
       const judgment = await Promise.race([response, timedOut, cancelled]);
-      if (callerSignal?.aborted || controller.signal.aborted || !isValidJudgment(judgment, tiers)) return undefined;
+      if (isAborted(callerSignal) || controller.signal.aborted || !isValidJudgment(judgment, tiers)) return undefined;
       const minConfidence = config.classifier?.minConfidence;
       if (minConfidence !== undefined && (judgment.confidence === undefined || judgment.confidence < minConfidence)) return undefined;
       return {
@@ -628,14 +748,12 @@ function checkSnapshot(snapshot: RouterSnapshot): DimoutPolicy | undefined {
     "schemaVersion", "tierPolicies", "default", "strategy", "categoryStrategies",
     "models", "rules", "classifier", "reliability", "affinity", "routingScope",
   ]);
-  if (!snapshot.config || typeof snapshot.config !== "object"
-    || Object.keys(snapshot.config).some((key) => !supportedConfigKeys.has(key))) {
+  if (Object.keys(snapshot.config).some((key) => !supportedConfigKeys.has(key))) {
     throw new Error("Unsupported router config fields.");
   }
   const reliability = snapshot.config.reliability as unknown;
   if (reliability !== undefined) {
-    const plain = !!reliability && typeof reliability === "object" && !Array.isArray(reliability)
-      && (Object.getPrototypeOf(reliability) === Object.prototype || Object.getPrototypeOf(reliability) === null);
+    const plain = isPlainRecordValue(reliability);
     const supportedReliabilityKeys = new Set(["enabled", "failureThreshold", "windowMinutes", "cooldownMinutes"]);
     if (!plain || Object.keys(reliability).some((key) => !supportedReliabilityKeys.has(key))) {
       throw new Error("Unsupported router reliability controls.");
@@ -713,24 +831,24 @@ export function createRouterWithRuleCompiler(
   }, compile(config.rules ?? []));
 
   return Object.freeze({
-    resolve: async (request: RouterResolveRequest): Promise<RouterResolveResult> => {
-      if (!request || typeof request.prompt !== "string") throw new Error("Invalid router resolve request.");
+    resolve: async (request: RouterResolveRequest | null | undefined): Promise<RouterResolveResult> => {
+      if (request === null || request === undefined || typeof request.prompt !== "string") throw new Error("Invalid router resolve request.");
       const prompt = request.prompt;
       const signal = request.signal;
       const forcedTier = request.forcedTier;
       const random = request.random;
-      if (signal?.aborted) return { version: 1, status: "aborted", asOf: now };
+      if (isAborted(signal)) return { version: 1, status: "aborted", asOf: now };
       if (forcedTier !== undefined && !Object.hasOwn(config.models ?? {}, forcedTier)) {
         throw new Error("Forced tier is not configured.");
       }
       const inline = forcedTier === undefined
         ? parseInlineOverride(prompt, config.models)
         : { forcedTier, promptText: prompt };
-      let classification: ClassificationResult = inline.forcedTier
+      let classification: ClassificationResult = inline.forcedTier !== undefined && inline.forcedTier.length > 0
         ? { kind: "classified", tier: inline.forcedTier, source: "inline" }
         : await pipeline.classify(inline.promptText, signal);
-      if (signal?.aborted) return { version: 1, status: "aborted", asOf: now };
-      if (classification.kind === "unclassified" && hasHardEconomicAdmission(economic?.policy) && config.default) {
+      if (isAborted(signal)) return { version: 1, status: "aborted", asOf: now };
+      if (classification.kind === "unclassified" && hasHardEconomicAdmission(economic?.policy) && config.default !== undefined && config.default.length > 0) {
         classification = { kind: "fallback", tier: config.default };
       }
       if (classification.kind === "unclassified") {
@@ -742,7 +860,7 @@ export function createRouterWithRuleCompiler(
         classification.tier,
         config,
         reliabilityState,
-        config.reliability as ReliabilityConfig | undefined,
+        config.reliability,
         now,
         economic && dimout ? {
           ...economic, dimout,
@@ -755,7 +873,7 @@ export function createRouterWithRuleCompiler(
           ...(affinity?.anchor ? { anchor: affinity.anchor } : {}),
         },
       );
-      if (signal?.aborted) return { version: 1, status: "aborted", asOf: now };
+      if (isAborted(signal)) return { version: 1, status: "aborted", asOf: now };
       const decision = buildRouteDecisionSummary(classification, resolved);
       return {
         version: 1,

@@ -125,7 +125,7 @@ function dimoutSnapshotCurrent(
     state.configGeneration === generation &&
     state.enabled &&
     !state.pinned &&
-    !ctx.signal?.aborted
+    ctx.signal?.aborted !== true
   );
 }
 
@@ -136,7 +136,7 @@ function previewDimoutIntent(
   classification: ClassificationResult,
   ctx: ExtensionContext,
 ): DimoutIntent {
-  if (state.isBootstrapSelectionActive?.(ctx)) return "bypass";
+  if (state.isBootstrapSelectionActive?.(ctx) === true) return "bypass";
   if (!dimoutSnapshotCurrent(state, config, generation, ctx)) return "bypass";
   return classification.kind === "classified" &&
     classification.source !== "inline" &&
@@ -153,9 +153,9 @@ async function classifyPreviewInput(
 ): Promise<ClassificationResult> {
   const forcedTier =
     state.dimoutPolicy && parseInlineOverride(prompt, state.config.models).forcedTier;
-  return forcedTier
+  return forcedTier !== undefined && forcedTier !== ""
     ? { kind: "classified", tier: forcedTier, source: "inline" }
-    : state.classifyForSession(ctx, prompt, ctx.signal, { offline });
+    : state.classifyForSession(ctx, prompt, ctx.signal, offline === undefined ? {} : { offline });
 }
 
 /** An unclassified prompt: emit the failure line or the trace, then warn. */
@@ -202,6 +202,16 @@ async function reportInvalidConfig(
   );
 }
 
+/** Drop explicitly-undefined optional maps so the resolution options stay exact. */
+function tierResolutionConfig(config: BifrostConfig): Parameters<typeof buildTierResolutionOptions>[1] {
+  const { models, categoryStrategies, ...rest } = config;
+  return {
+    ...rest,
+    ...(models !== undefined ? { models } : {}),
+    ...(categoryStrategies !== undefined ? { categoryStrategies } : {}),
+  };
+}
+
 /** Resolve the tier, then emit trace or the standard report. */
 async function reportClassified(
   ctx: ExtensionContext,
@@ -221,7 +231,7 @@ async function reportClassified(
     dimoutIntent,
   );
   if (flags.trace) {
-    const options = buildTierResolutionOptions(classification.tier, state.config);
+    const options = buildTierResolutionOptions(classification.tier, tierResolutionConfig(state.config));
     const summary = buildRouteDecisionSummary(classification, { resolution: display.resolution, options });
     await emitTraceOnly(ctx, summary, flags.json, classifierReady);
     return;
@@ -241,7 +251,7 @@ export async function handlePreview(
   resolveTierDisplay: ResolveTierDisplay,
 ): Promise<void> {
   const flags = parsePreviewArgs(args, PREVIEW_SUB);
-  const classifierReady = classifierEnablementFor(state, ctx).enabled && !flags.offline;
+  const classifierReady = classifierEnablementFor(state, ctx).enabled && flags.offline !== true;
   if (!flags.prompt) return reportMissingPrompt(ctx, flags, classifierReady);
 
   clearBifrostWidgets(ctx);

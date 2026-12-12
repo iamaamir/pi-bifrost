@@ -12,7 +12,7 @@ function matchesOmittedFailure(
   latest: boolean,
 ): failure is Extract<RetryLineageFact, { kind: "failure" }> {
   return failure?.kind === "failure" && omission?.kind === "omission"
-    && failure.model === model && !!failure.id
+    && failure.model === model && failure.id.length > 0
     && omission.target === failure.id && failure.matchesLatest === latest;
 }
 
@@ -23,9 +23,9 @@ function matchesOmittedFailure(
 export function provesNativeRetryLineage(facts: readonly RetryLineageFact[], attempted: readonly string[]): boolean {
   if (!attempted.length || new Set(attempted).size !== attempted.length || facts.length !== attempted.length * 2) return false;
   const ids = new Set<string>();
-  for (let i = 0; i < attempted.length; i++) {
+  for (const [i, model] of attempted.entries()) {
     const failure = facts[2 * i], omission = facts[2 * i + 1];
-    if (!matchesOmittedFailure(failure, omission, attempted[i], i === attempted.length - 1)) return false;
+    if (!matchesOmittedFailure(failure, omission, model, i === attempted.length - 1)) return false;
     if (ids.has(failure.id)) return false;
     ids.add(failure.id);
   }

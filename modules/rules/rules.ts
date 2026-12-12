@@ -12,12 +12,12 @@ export function rulePolicyLimitIssue(rules: readonly RouteRule[]): string | unde
   if (rules.length > MAX_RULES) return `Rule policy has ${rules.length} rules; limit is 256. All regex rules disabled. Reduce the policy and reload.`;
   for (const [index, rule] of rules.entries()) {
     const issue = ruleLengthIssue(rule);
-    if (issue) return `Rule ${index + 1}: ${issue}`;
+    if (issue !== undefined) return `Rule ${index + 1}: ${issue}`;
   }
   return undefined;
 }
 
-function ruleLengthIssue(rule: RouteRule): string | undefined {
+function ruleLengthIssue(rule: RouteRule | null | undefined): string | undefined {
   if (typeof rule?.pattern === "string" && rule.pattern.length > MAX_PATTERN_CHARS) {
     return "Pattern exceeds 4096 UTF-16 code units. All regex rules disabled. Shorten the pattern and reload.";
   }
@@ -32,7 +32,7 @@ function reportInvalidRules(indices: number[], reason: string, report: (message:
   report(`${indices.length} rule(s) skipped: ${reason} (first at rule ${indices[0]}). Fix the rule and reload. Routing uses remaining rules, classifier or default tier.`);
 }
 
-function invalidTarget(rule: RouteRule): boolean {
+function invalidTarget(rule: RouteRule | null | undefined): boolean {
   return typeof rule?.model !== "string" || rule.model.trim().length === 0;
 }
 
@@ -44,7 +44,7 @@ export function classify(text: string, rules: readonly RouteRule[]): string | un
 /** Compile and verify one effective host policy; invalid and unverifiable rules are dropped. */
 export function compileRules(rules: readonly RouteRule[], report = reportRuleIssue): CompiledRule[] {
   const limitIssue = rulePolicyLimitIssue(rules);
-  if (limitIssue) {
+  if (limitIssue !== undefined) {
     report(limitIssue);
     return [];
   }

@@ -70,7 +70,7 @@ for (const [testFile, targetFile, testName, needle, replacement, expectedRed, la
     'unsupported Codex origin must produce the grouped actionable notice'],
   ['tests/allowance-acquisition.test.ts', 'modules/allowance-acquisition/pi/providers.ts',
     'D498 foreign account response cannot establish allowance evidence',
-    'payload.account_id !== account) return "denied";', 'payload.account_id !== account) return [];',
+    'payload["account_id"] !== account) return "denied";', 'payload["account_id"] !== account) return [];',
     'foreign account must revoke binding authority'],
   ['tests/integration/d498-refresh-lifecycle.test.mjs', 'modules/allowance-acquisition/refresh.ts',
     'D498 refresh: retired unresolved work stays bounded and other providers proceed',

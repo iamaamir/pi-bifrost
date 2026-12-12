@@ -9,5 +9,5 @@ export function createPipeline<MClassifier extends { readonly id: string } = { r
   report?: (message: string) => void,
 ): ClassificationPipeline<DirectContext> {
   const compiled = compileRules(deps.regexRules, report);
-  return createPipelineFromCompiledRules(rulePolicyLimitIssue(deps.regexRules) ? { ...deps, regexRules: [] } : deps, compiled);
+  return createPipelineFromCompiledRules(rulePolicyLimitIssue(deps.regexRules) !== undefined ? { ...deps, regexRules: [] } : deps, compiled);
 }
