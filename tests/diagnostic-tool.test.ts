@@ -6,6 +6,7 @@ import { emptyEconomicSnapshot, publishEconomicEvidence } from "../modules/econo
 import { emptyReliabilityState } from "../reliability.ts";
 import { affinityEvidence } from "../affinity.ts";
 import { createDiagnosticsTool } from "../modules/pi/tools/diagnostics-tool.ts";
+import { createPiClassifierContext } from "../modules/pi/classifier-context.ts";
 
 type DiagnosticState = Parameters<typeof createDiagnosticsTool>[0];
 type DiagnosticPeeks = Parameters<typeof createDiagnosticsTool>[1];
@@ -220,4 +221,68 @@ test("classifier diagnostics project owner evidence without changing routing", a
   const report = JSON.parse(content.text);
   assert.deepEqual(report.evidence.find((item: { source: string }) => item.source === evidence.source), evidence);
   assert.equal(reads, 1);
+});
+
+
+function contextEvidenceFixture() {
+  let sessionId = "fixture-session";
+  let configGeneration = 1;
+  let classifierGeneration = 1;
+  const manager = { getSessionId: () => sessionId };
+  type Context = Parameters<ReturnType<typeof createPiClassifierContext>["forRoute"]>[0];
+  type Request = Parameters<ReturnType<typeof createPiClassifierContext>["forRoute"]>[1];
+  const ctx = { sessionManager: manager } as unknown as Context;
+  const owner = createPiClassifierContext({
+    getState: () => ({ config: {}, enabled: true, pinned: false, configGeneration }),
+    getEpochs: () => ({ branchEpoch: 0, manualGeneration: 0 }),
+    classifierEnabled: () => true,
+    classifierGeneration: () => classifierGeneration,
+    lastProof: () => undefined,
+    trace: () => {},
+  });
+  return {
+    owner, ctx, manager,
+    observe: () => owner.forRoute(ctx, { reason: "user" } as Request),
+    last: () => owner.evidence(ctx).find(entry => entry.source === "classifier_context_last"),
+    replaceSession: () => { sessionId = "replaced-session"; },
+    reload: () => { configGeneration++; },
+    override: () => { classifierGeneration++; },
+  };
+}
+
+test("missing or throwing session identity does not interrupt context routing or retain evidence", () => {
+  const fixture = contextEvidenceFixture();
+  fixture.observe();
+  assert.equal(fixture.last()?.status, "available");
+  Reflect.deleteProperty(fixture.manager, "getSessionId");
+  assert.equal(fixture.observe(), undefined);
+  assert.equal(fixture.last()?.status, "unknown");
+  fixture.manager.getSessionId = () => { throw new Error("private identity failure"); };
+  assert.equal(fixture.observe(), undefined);
+  assert.equal(fixture.last()?.status, "unknown");
+});
+
+test("context evidence labels prior generations and branch invalidation without leaking across sessions", () => {
+  const fixture = contextEvidenceFixture();
+  fixture.observe();
+  assert.equal(fixture.last()?.facts?.freshness, "current");
+  fixture.owner.invalidate(fixture.manager, "next_settlement");
+  assert.equal(fixture.last()?.facts?.freshness, "current");
+  fixture.owner.invalidate(fixture.manager, "branch_changed");
+  assert.equal(fixture.last()?.facts?.freshness, "branch_changed");
+  fixture.observe();
+  fixture.override();
+  assert.equal(fixture.last()?.facts?.freshness, "previous_classifier_generation");
+  fixture.observe();
+  fixture.reload();
+  assert.equal(fixture.last()?.facts?.freshness, "previous_configuration");
+  fixture.observe();
+  const late = fixture.owner.resultObserver(fixture.ctx);
+  fixture.replaceSession();
+  assert.equal(fixture.last()?.status, "unknown");
+  fixture.observe();
+  late({ kind: "fallback", tier: "quick" });
+  assert.equal(fixture.last()?.facts?.classification, undefined);
+  fixture.owner.invalidate(fixture.manager, "session_start");
+  assert.equal(fixture.last()?.status, "unknown");
 });

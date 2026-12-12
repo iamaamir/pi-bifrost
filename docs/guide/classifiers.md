@@ -226,6 +226,10 @@ and includes the outcome and number of guarded fetch delegations. A blocked
 guard has not delegated that attempt; a delegated fetch is not proof that
 the remote provider received the request. Unknown fields are not evidence
 of success. A previous configuration generation is historical only.
+A last observation is current only for the same session, configuration and
+classifier generation without intervening invalidation. Branch changes and
+manual controls mark previous observations as historical; session replacement
+clears them. An unknown session identity cannot establish diagnostic authority.
 The native API identifier alone does not certify arbitrary custom adapters.
 Native guard counts apply only to contextual calls that use the guard; an
 unobserved send is not proof of zero network traffic. The last decision
