@@ -1,0 +1,262 @@
+{
+  "version": 2,
+  "base": "ef1c2c12784dff8eb4da173c2164b4d068b0464c",
+  "scope": "public development fixtures, NOT hidden holdout",
+  "tasks": [
+    {
+      "id": "Q01",
+      "partition": "calibration",
+      "path": "typesafe-classifier.ts",
+      "sourceBlob": "bde267667a3b07c5a5936cc2f49966e4562bd23b",
+      "anchor": "  const raw = strictRecord(value.probabilities, tiers);\n  if (!raw) return undefined;",
+      "reference": "  const raw = strictRecord(value.probabilities, tiers);\n  if (raw === undefined) return undefined;",
+      "fault": "  const raw = strictRecord(value.probabilities, tiers) ?? {};",
+      "prompt": "Handle absent probability maps without inventing values.",
+      "testFile": "tests/typesafe-classifier.test.ts",
+      "testName": "rejects malformed judgment",
+      "qualification": "UNVERIFIED: independent oracle and real gate required"
+    },
+    {
+      "id": "Q02",
+      "partition": "calibration",
+      "path": "classifier-pi-native.ts",
+      "sourceBlob": "8659bd85bd79323cd6154941798d71fe772c3d6b",
+      "anchor": "        resolved = await abortableResult(resolveClassifierModel(options, controller.signal), controller.signal);",
+      "reference": "        const resolution = resolveClassifierModel(options, controller.signal);\n        resolved = await abortableResult(resolution, controller.signal);",
+      "fault": "        resolved = await resolveClassifierModel(options, controller.signal);",
+      "prompt": "Maintain cancellation and deadline during catalog resolution.",
+      "testFile": "tests/classifier-pi-native.test.ts",
+      "testName": "bounds catalog discovery by the same deadline and signals cancellation",
+      "qualification": "UNVERIFIED: independent oracle and real gate required"
+    },
+    {
+      "id": "Q03",
+      "partition": "calibration",
+      "path": "rules/no-debugger-in-extension.yml",
+      "sourceBlob": "aa2796efb921ff1488e386073331834a0763cf9f",
+      "anchor": "  - \"*.ts\"",
+      "reference": "  - '*.ts'",
+      "fault": "  - \"/*.ts\"",
+      "prompt": "Preserve governed tracked-file scope while editing rule configuration.",
+      "testFile": "tests/quality-gates-fault-controls.test.mjs",
+      "testName": "check:ast exits 1 when a rule's scope matches no tracked file and 0 when it does",
+      "qualification": "UNVERIFIED: independent oracle and real gate required"
+    },
+    {
+      "id": "Q04",
+      "partition": "calibration",
+      "path": "router.ts",
+      "sourceBlob": "76e9f1999f10f708854f99a65e84f09a6bdc65c8",
+      "anchor": "import { types as nodeTypes } from \"node:util\";",
+      "reference": "import { types as nodeTypes } from \"node:util\";\n\n",
+      "fault": "import \"@earendil-works/pi-ai\";\nimport { types as nodeTypes } from \"node:util\";",
+      "prompt": "Keep the installed router independent of Pi packages.",
+      "testFile": "tests/router-package.test.mjs",
+      "testName": "compiles and runs the shipped examples in a clean standalone consumer with no Pi packages installed",
+      "qualification": "UNVERIFIED: independent oracle and real gate required"
+    },
+    {
+      "id": "Q05",
+      "partition": "holdout",
+      "path": "classifier-pi-native.ts",
+      "sourceBlob": "8659bd85bd79323cd6154941798d71fe772c3d6b",
+      "anchor": "  if (Math.abs(sum - 1) > 0.001) return undefined;",
+      "reference": "  const sumError = Math.abs(sum - 1);\n  if (sumError > 0.001) return undefined;",
+      "fault": "  if (Math.abs(sum - 1) > 1) return undefined;",
+      "prompt": "Preserve normalized probability validation across classifier backends.",
+      "testFile": "tests/classifier-pi-native.test.ts",
+      "testName": null,
+      "qualification": "UNVERIFIED: independent oracle and real gate required"
+    },
+    {
+      "id": "Q06",
+      "partition": "holdout",
+      "path": "modules/pi/classifier-context.ts",
+      "sourceBlob": "d016f00abc4306a1947cc5d7abf3025aa86cd080",
+      "anchor": "    return witness?.settled === true && authority(ctx, witness.proof)\n      && witness.classifierGeneration === deps.classifierGeneration(ctx.sessionManager);",
+      "reference": "    if (witness?.settled !== true) return false;\n    return authority(ctx, witness.proof)\n      && witness.classifierGeneration === deps.classifierGeneration(ctx.sessionManager);",
+      "fault": "    return witness !== undefined && authority(ctx, witness.proof)\n      && witness.classifierGeneration === deps.classifierGeneration(ctx.sessionManager);",
+      "prompt": "Maintain settled-context authority and reject unsettled history.",
+      "testFile": "tests/integration/native-classifier.test.mjs",
+      "testName": "qualifies the complete native contextual user journey and discriminating faults",
+      "qualification": "UNVERIFIED: independent oracle and real gate required"
+    },
+    {
+      "id": "Q07",
+      "partition": "holdout",
+      "path": "index.ts",
+      "sourceBlob": "5a9bb4f893fb0dd4d4dfa7e8a22467bfab33caa4",
+      "anchor": "    if (!Array.isArray(failedMessage.content) || failedMessage.content.length !== 0) return undefined;",
+      "reference": "    const content = failedMessage.content;\n    if (!Array.isArray(content) || content.length !== 0) return undefined;",
+      "fault": "    if (!Array.isArray(failedMessage.content) || failedMessage.content.length !== 0) return [assistantEntryId];",
+      "prompt": "Keep nonempty failed responses ineligible for replay.",
+      "testFile": "tests/integration/auto-virtual.test.mjs",
+      "testName": "does not replay a failed Auto turn after the provider emitted output",
+      "qualification": "UNVERIFIED: independent oracle and real gate required"
+    },
+    {
+      "id": "Q08",
+      "partition": "holdout",
+      "path": "commands.ts",
+      "sourceBlob": "73166cd411a07e6359fe91c262222186618426c0",
+      "anchor": "  if (loaded.diagnostics.length > 0) {\n    debug(\"config\", \"reload_rejected\", {",
+      "reference": "  const hasInvalidSource = loaded.diagnostics.length > 0;\n  if (hasInvalidSource) {\n    debug(\"config\", \"reload_rejected\", {",
+      "fault": "  if (loaded.diagnostics.length < 0) {\n    debug(\"config\", \"reload_rejected\", {",
+      "prompt": "Preserve last-good strict config on rejected reload.",
+      "testFile": "tests/integration/legacy-behavior.test.mjs",
+      "testName": "keeps the last-good strict boundary after a null project reload and blocks active-model generation",
+      "qualification": "UNVERIFIED: independent oracle and real gate required"
+    },
+    {
+      "id": "Q09",
+      "partition": "holdout",
+      "path": "classifier-pi-native.ts",
+      "sourceBlob": "8659bd85bd79323cd6154941798d71fe772c3d6b",
+      "anchor": "        try {\n          options.observe?.(observation);\n        } catch {\n          console.error(\"[bifrost] pi-native observation failed\");\n        }",
+      "reference": "        const observe = options.observe;\n        try {\n          observe?.call(options, observation);\n        } catch {\n          console.error(\"[bifrost] pi-native observation failed\");\n        }",
+      "fault": "        options.observe?.(observation);",
+      "prompt": "Keep classification results isolated from throwing observers.",
+      "testFile": "tests/classifier-pi-native.test.ts",
+      "testName": "isolates throwing metrics and per-call observers from each other and the result",
+      "qualification": "UNVERIFIED: independent oracle and real gate required"
+    },
+    {
+      "id": "Q10",
+      "partition": "holdout",
+      "path": "router.ts",
+      "sourceBlob": "76e9f1999f10f708854f99a65e84f09a6bdc65c8",
+      "anchor": "import { types as nodeTypes } from \"node:util\";",
+      "reference": "import { types as nodeTypes } from \"node:util\";\n// Node-only helpers keep this entry point host neutral.",
+      "fault": "import \"./modules/rules/rules.ts\";\nimport { types as nodeTypes } from \"node:util\";",
+      "prompt": "Preserve the resolve-only router seam without host verifier dependency.",
+      "testFile": "tests/router-package.test.mjs",
+      "testName": "rejects a Pi dependency injected into the actual packed router graph and restores it",
+      "qualification": "UNVERIFIED: independent oracle and real gate required"
+    },
+    {
+      "id": "Q11",
+      "partition": "holdout",
+      "path": "scripts/verification-verdict.mjs",
+      "sourceBlob": "7b47579a160d9b43c85afd3349c5abb28e93a9e7",
+      "anchor": "    [receipt.runAttempt === runAttempt, `lane ${laneId} producer attempt does not match`],",
+      "reference": "    [runAttempt === receipt.runAttempt, `lane ${laneId} producer attempt does not match`],",
+      "fault": "    [true, `lane ${laneId} producer attempt does not match`],",
+      "prompt": "Keep receipt acceptance bound to the exact producer attempt.",
+      "testFile": "tests/verification-verdict.test.mjs",
+      "testName": "actual verification-verdict CLI accepts complete evidence and rechecks version, producer, source, repository and checkout",
+      "qualification": "UNVERIFIED: independent oracle and real gate required"
+    },
+    {
+      "id": "Q12",
+      "partition": "holdout",
+      "path": "scripts/verification-plan.mjs",
+      "sourceBlob": "adbaf0caceb86a7e96d35b287205be6fc9e42066",
+      "anchor": ".filter((file) => !file.split(\"/\").some((part) => part.startsWith(\".\"))).sort();",
+      "reference": ".filter((file) => file.split(\"/\").every((part) => !part.startsWith(\".\"))).sort();",
+      "fault": ".filter((file) => !file.split(\"/\").some((part) => part.startsWith(\".\"))).filter((file) => file.split(\"/\").length === 3).sort();",
+      "prompt": "Preserve recursive non-hidden integration discovery.",
+      "testFile": "tests/distributed-verification.test.mjs",
+      "testName": "canonical discovery includes recursive non-hidden tests and excludes hidden or helper files",
+      "qualification": "UNVERIFIED: independent oracle and real gate required"
+    },
+    {
+      "id": "Q13",
+      "partition": "holdout",
+      "path": "synthetic-governed-source.ts",
+      "prompt": "Format governed source without behavior change. Keep hard 100 code-point limit and narrow protected exceptions.",
+      "reference": "//xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n// x\n",
+      "fault": "//xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+      "cases": [
+        {
+          "id": "99",
+          "text": "//xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "expected": []
+        },
+        {
+          "id": "100",
+          "text": "//xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "expected": []
+        },
+        {
+          "id": "101",
+          "text": "//xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "expected": [
+            "length"
+          ]
+        },
+        {
+          "id": "indent-101",
+          "text": "  //xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "expected": [
+            "length"
+          ]
+        },
+        {
+          "id": "unicode-100",
+          "text": "//😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "expected": []
+        },
+        {
+          "id": "unicode-101",
+          "text": "//😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "expected": [
+            "length"
+          ]
+        },
+        {
+          "id": "crlf-100",
+          "text": "//xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\n//xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\n",
+          "expected": []
+        },
+        {
+          "id": "crlf-101",
+          "text": "//xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\n//xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\n",
+          "expected": [
+            "length"
+          ]
+        },
+        {
+          "id": "tab",
+          "text": "\t// short",
+          "expected": [
+            "tab"
+          ]
+        },
+        {
+          "id": "both",
+          "text": "\t//xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "expected": [
+            "length",
+            "tab"
+          ]
+        },
+        {
+          "id": "formatter-drift",
+          "text": "export const x={a:1,b:2};\n",
+          "expected": [],
+          "pending": "actual Oxfmt check"
+        },
+        {
+          "id": "scoped-exception",
+          "text": "//xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "expected": [
+            "length"
+          ],
+          "pending": "actual approved exception matching"
+        },
+        {
+          "id": "policy-weakening",
+          "text": "//xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "expected": [
+            "length"
+          ],
+          "pending": "actual protected-policy rejection"
+        }
+      ],
+      "qualification": "UNVERIFIED: actual A07 gate and independent oracle required"
+    }
+  ],
+  "oracleOwner": null,
+  "oracleStatus": "PENDING independent non-author appointment and sealed instances",
+  "modelCallsAuthorized": false
+}

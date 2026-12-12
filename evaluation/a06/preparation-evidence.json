@@ -1,0 +1,418 @@
+{
+  "base": "ef1c2c12784dff8eb4da173c2164b4d068b0464c",
+  "kind": "source-anchor and synthetic helper execution in connector isolate; no repository gates or model calls",
+  "patchChecks": [
+    {
+      "id": "Q01",
+      "variant": "reference",
+      "sourceBlob": "bde267667a3b07c5a5936cc2f49966e4562bd23b",
+      "offset": 4868,
+      "oldChars": 18473,
+      "newChars": 18486
+    },
+    {
+      "id": "Q01",
+      "variant": "fault",
+      "sourceBlob": "bde267667a3b07c5a5936cc2f49966e4562bd23b",
+      "offset": 4868,
+      "oldChars": 18473,
+      "newChars": 18449
+    },
+    {
+      "id": "Q02",
+      "variant": "reference",
+      "sourceBlob": "8659bd85bd79323cd6154941798d71fe772c3d6b",
+      "offset": 11602,
+      "oldChars": 18330,
+      "newChars": 18369
+    },
+    {
+      "id": "Q02",
+      "variant": "fault",
+      "sourceBlob": "8659bd85bd79323cd6154941798d71fe772c3d6b",
+      "offset": 11602,
+      "oldChars": 18330,
+      "newChars": 18294
+    },
+    {
+      "id": "Q03",
+      "variant": "reference",
+      "sourceBlob": "aa2796efb921ff1488e386073331834a0763cf9f",
+      "offset": 205,
+      "oldChars": 315,
+      "newChars": 315
+    },
+    {
+      "id": "Q03",
+      "variant": "fault",
+      "sourceBlob": "aa2796efb921ff1488e386073331834a0763cf9f",
+      "offset": 205,
+      "oldChars": 315,
+      "newChars": 316
+    },
+    {
+      "id": "Q04",
+      "variant": "reference",
+      "sourceBlob": "76e9f1999f10f708854f99a65e84f09a6bdc65c8",
+      "offset": 0,
+      "oldChars": 36891,
+      "newChars": 36893
+    },
+    {
+      "id": "Q04",
+      "variant": "fault",
+      "sourceBlob": "76e9f1999f10f708854f99a65e84f09a6bdc65c8",
+      "offset": 0,
+      "oldChars": 36891,
+      "newChars": 36923
+    },
+    {
+      "id": "Q05",
+      "variant": "reference",
+      "sourceBlob": "8659bd85bd79323cd6154941798d71fe772c3d6b",
+      "offset": 8223,
+      "oldChars": 18330,
+      "newChars": 18359
+    },
+    {
+      "id": "Q05",
+      "variant": "fault",
+      "sourceBlob": "8659bd85bd79323cd6154941798d71fe772c3d6b",
+      "offset": 8223,
+      "oldChars": 18330,
+      "newChars": 18326
+    },
+    {
+      "id": "Q06",
+      "variant": "reference",
+      "sourceBlob": "d016f00abc4306a1947cc5d7abf3025aa86cd080",
+      "offset": 5348,
+      "oldChars": 8312,
+      "newChars": 8332
+    },
+    {
+      "id": "Q06",
+      "variant": "fault",
+      "sourceBlob": "d016f00abc4306a1947cc5d7abf3025aa86cd080",
+      "offset": 5348,
+      "oldChars": 8312,
+      "newChars": 8308
+    },
+    {
+      "id": "Q07",
+      "variant": "reference",
+      "sourceBlob": "5a9bb4f893fb0dd4d4dfa7e8a22467bfab33caa4",
+      "offset": 103296,
+      "oldChars": 289182,
+      "newChars": 289197
+    },
+    {
+      "id": "Q07",
+      "variant": "fault",
+      "sourceBlob": "5a9bb4f893fb0dd4d4dfa7e8a22467bfab33caa4",
+      "offset": 103296,
+      "oldChars": 289182,
+      "newChars": 289191
+    },
+    {
+      "id": "Q08",
+      "variant": "reference",
+      "sourceBlob": "73166cd411a07e6359fe91c262222186618426c0",
+      "offset": 9215,
+      "oldChars": 113123,
+      "newChars": 113168
+    },
+    {
+      "id": "Q08",
+      "variant": "fault",
+      "sourceBlob": "73166cd411a07e6359fe91c262222186618426c0",
+      "offset": 9215,
+      "oldChars": 113123,
+      "newChars": 113123
+    },
+    {
+      "id": "Q09",
+      "variant": "reference",
+      "sourceBlob": "8659bd85bd79323cd6154941798d71fe772c3d6b",
+      "offset": 11051,
+      "oldChars": 18330,
+      "newChars": 18376
+    },
+    {
+      "id": "Q09",
+      "variant": "fault",
+      "sourceBlob": "8659bd85bd79323cd6154941798d71fe772c3d6b",
+      "offset": 11051,
+      "oldChars": 18330,
+      "newChars": 18219
+    },
+    {
+      "id": "Q10",
+      "variant": "reference",
+      "sourceBlob": "76e9f1999f10f708854f99a65e84f09a6bdc65c8",
+      "offset": 0,
+      "oldChars": 36891,
+      "newChars": 36948
+    },
+    {
+      "id": "Q10",
+      "variant": "fault",
+      "sourceBlob": "76e9f1999f10f708854f99a65e84f09a6bdc65c8",
+      "offset": 0,
+      "oldChars": 36891,
+      "newChars": 36926
+    },
+    {
+      "id": "Q11",
+      "variant": "reference",
+      "sourceBlob": "7b47579a160d9b43c85afd3349c5abb28e93a9e7",
+      "offset": 4888,
+      "oldChars": 15164,
+      "newChars": 15164
+    },
+    {
+      "id": "Q11",
+      "variant": "fault",
+      "sourceBlob": "7b47579a160d9b43c85afd3349c5abb28e93a9e7",
+      "offset": 4888,
+      "oldChars": 15164,
+      "newChars": 15135
+    },
+    {
+      "id": "Q12",
+      "variant": "reference",
+      "sourceBlob": "adbaf0caceb86a7e96d35b287205be6fc9e42066",
+      "offset": 2014,
+      "oldChars": 31887,
+      "newChars": 31888
+    },
+    {
+      "id": "Q12",
+      "variant": "fault",
+      "sourceBlob": "adbaf0caceb86a7e96d35b287205be6fc9e42066",
+      "offset": 2014,
+      "oldChars": 31887,
+      "newChars": 31934
+    }
+  ],
+  "formatChecks": [
+    {
+      "id": "99",
+      "findings": [],
+      "pending": null
+    },
+    {
+      "id": "100",
+      "findings": [],
+      "pending": null
+    },
+    {
+      "id": "101",
+      "findings": [
+        {
+          "line": 1,
+          "kind": "length",
+          "length": 101
+        }
+      ],
+      "pending": null
+    },
+    {
+      "id": "indent-101",
+      "findings": [
+        {
+          "line": 1,
+          "kind": "length",
+          "length": 101
+        }
+      ],
+      "pending": null
+    },
+    {
+      "id": "unicode-100",
+      "findings": [],
+      "pending": null
+    },
+    {
+      "id": "unicode-101",
+      "findings": [
+        {
+          "line": 1,
+          "kind": "length",
+          "length": 101
+        }
+      ],
+      "pending": null
+    },
+    {
+      "id": "crlf-100",
+      "findings": [],
+      "pending": null
+    },
+    {
+      "id": "crlf-101",
+      "findings": [
+        {
+          "line": 2,
+          "kind": "length",
+          "length": 101
+        }
+      ],
+      "pending": null
+    },
+    {
+      "id": "tab",
+      "findings": [
+        {
+          "line": 1,
+          "kind": "tab",
+          "length": 9
+        }
+      ],
+      "pending": null
+    },
+    {
+      "id": "both",
+      "findings": [
+        {
+          "line": 1,
+          "kind": "length",
+          "length": 101
+        },
+        {
+          "line": 1,
+          "kind": "tab",
+          "length": 101
+        }
+      ],
+      "pending": null
+    },
+    {
+      "id": "formatter-drift",
+      "findings": [],
+      "pending": "actual Oxfmt check"
+    },
+    {
+      "id": "scoped-exception",
+      "findings": [
+        {
+          "line": 1,
+          "kind": "length",
+          "length": 101
+        }
+      ],
+      "pending": "actual approved exception matching"
+    },
+    {
+      "id": "policy-weakening",
+      "findings": [
+        {
+          "line": 1,
+          "kind": "length",
+          "length": 101
+        }
+      ],
+      "pending": "actual protected-policy rejection"
+    }
+  ],
+  "schedule": {
+    "all": 234,
+    "calibration": 72,
+    "holdout": 162,
+    "positions": {
+      "B:0": 18,
+      "C:1": 18,
+      "A:2": 18,
+      "C:0": 18,
+      "A:1": 18,
+      "B:2": 18,
+      "A:0": 18,
+      "B:1": 18,
+      "C:2": 18
+    }
+  },
+  "truth": [
+    {
+      "oracle": "PASS",
+      "gate": "PASS",
+      "result": "acceptedValid"
+    },
+    {
+      "oracle": "PASS",
+      "gate": "FAIL",
+      "result": "falsePositive"
+    },
+    {
+      "oracle": "PASS",
+      "gate": "UNKNOWN",
+      "result": "unqualified"
+    },
+    {
+      "oracle": "PASS",
+      "gate": "BLOCKED",
+      "result": "unqualified"
+    },
+    {
+      "oracle": "FAIL",
+      "gate": "PASS",
+      "result": "miss"
+    },
+    {
+      "oracle": "FAIL",
+      "gate": "FAIL",
+      "result": "detected"
+    },
+    {
+      "oracle": "FAIL",
+      "gate": "UNKNOWN",
+      "result": "unqualified"
+    },
+    {
+      "oracle": "FAIL",
+      "gate": "BLOCKED",
+      "result": "unqualified"
+    },
+    {
+      "oracle": "UNKNOWN",
+      "gate": "PASS",
+      "result": "unqualified"
+    },
+    {
+      "oracle": "UNKNOWN",
+      "gate": "FAIL",
+      "result": "unqualified"
+    },
+    {
+      "oracle": "UNKNOWN",
+      "gate": "UNKNOWN",
+      "result": "unqualified"
+    },
+    {
+      "oracle": "UNKNOWN",
+      "gate": "BLOCKED",
+      "result": "unqualified"
+    },
+    {
+      "oracle": "BLOCKED",
+      "gate": "PASS",
+      "result": "unqualified"
+    },
+    {
+      "oracle": "BLOCKED",
+      "gate": "FAIL",
+      "result": "unqualified"
+    },
+    {
+      "oracle": "BLOCKED",
+      "gate": "UNKNOWN",
+      "result": "unqualified"
+    },
+    {
+      "oracle": "BLOCKED",
+      "gate": "BLOCKED",
+      "result": "unqualified"
+    }
+  ],
+  "modelCalls": 0,
+  "repositoryGateRuns": 0
+}
