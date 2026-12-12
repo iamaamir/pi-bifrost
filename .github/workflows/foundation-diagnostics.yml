@@ -23,13 +23,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - name: Generate the pinned typed backend lockfile
-        run: |
-          npm install --package-lock-only --ignore-scripts --save-dev --save-exact oxlint-tsgolint@7.0.2008
-          echo FOUNDATION_NPM_PATCH_BEGIN
-          git diff --no-ext-diff -- package.json package-lock.json
-          echo FOUNDATION_NPM_PATCH_END
-      - name: Install from generated lockfile
+      - name: Install from committed lockfile
         run: npm ci
       - name: Compiler, typed lint and structural diagnostics
         run: |
