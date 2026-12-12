@@ -843,6 +843,8 @@ def spawn_pi(
             "TERM": "xterm-256color",
             "COLORTERM": "truecolor",
         })
+        if log_path.name.startswith("d04-context-"):
+            env["BIFROST_UI_CONTEXT"] = "1"
         capture = spawn_anchor(
             [
                 PI,
@@ -1403,6 +1405,88 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, ag
         raise AssertionError(f"recovery or unsupported binding changed dispatch: {routes}")
 
 
+def context_status(master: int, log_path: Path, size: tuple[int, int], name: str, required: tuple[str, ...], cancel: threading.Event) -> None:
+    send(master, "/bifrost classifier status\r", cancel=cancel)
+    allowance_capture_frame(log_path, size, name, ("Bifrost · classifier status", *required), cancel)
+
+
+def context_turn(master: int, log_path: Path, port: int, prompt: str, cancel: threading.Event) -> None:
+    before = fake_stats(port)["attempts"]
+    send(master, prompt + "\r", cancel=cancel)
+    wait_for_model_attempts(port, before, ("healthy",), cancel=cancel)
+    wait_stable(log_path, cancel=cancel)
+
+
+def focus_context_row(master: int, log_path: Path, size: tuple[int, int], label: str, cancel: threading.Event) -> None:
+    for _ in range(28):
+        screen = Screen(*size)
+        screen.parse(log_path.read_text(errors="ignore"))
+        if any("›" in line and label in line for line in screen.lines()):
+            return
+        send(master, "j", cancel=cancel)
+        pause(cancel, 0.15)
+    raise AssertionError(f"context Inspect row not reachable: {label}")
+
+
+def context_inspect(master: int, log_path: Path, size: tuple[int, int], prefix: str, cancel: threading.Event) -> None:
+    send(master, "/bifrost inspect\r", cancel=cancel)
+    pause(cancel, 0.5)
+    send(master, "\r", cancel=cancel)
+    allowance_capture_frame(log_path, size, prefix + "-inspect", (
+        "Bifrost inspect", "Conversation context: Eligible on Auto", "Last context decision: History delegated",
+    ), cancel)
+    focus_context_row(master, log_path, size, "Conversation context:", cancel)
+    send(master, "\r", cancel=cancel)
+    allowance_capture_frame(log_path, size, prefix + "-context-expanded", ("Bifrost inspect", "availability: eligible"), cancel)
+    send(master, "h", cancel=cancel)
+    focus_context_row(master, log_path, size, "Last context decision:", cancel)
+    send(master, "\r", cancel=cancel)
+    pause(cancel, 0.3)
+    send(master, "\x1b[6~", cancel=cancel)
+    allowance_capture_frame(log_path, size, prefix + "-decision-scrolled", ("Bifrost inspect", "Esc close"), cancel)
+    send(master, "\x1b", cancel=cancel)
+    pause(cancel, 0.5)
+    screen = Screen(*size)
+    screen.parse(log_path.read_text(errors="ignore"))
+    if "Bifrost inspect" in " ".join(screen.lines()):
+        raise AssertionError("context Inspect did not close")
+
+
+def qualify_context_ui(master: int, log_path: Path, workspace: Path, agent_dir: Path, port: int, size: tuple[int, int], prefix: str, cancel: threading.Event) -> None:
+    context_status(master, log_path, size, prefix + "-unknown", ("unknown:", "complete an Auto user turn"), cancel)
+    context_turn(master, log_path, port, "d04 first", cancel)
+    context_turn(master, log_path, port, "d04 follow-up", cancel)
+    context_status(master, log_path, size, prefix + "-eligible", ("Eligible on Auto", "History delegated; classifier success"), cancel)
+    records = [entry for entry in fake_stats(port)["stats"] if entry["kind"] == "classifier"]
+    if [entry.get("historyIncluded") for entry in records] != [False, True]:
+        raise AssertionError("UI journey did not send one settled exchange on the follow-up")
+    context_inspect(master, log_path, size, prefix, cancel)
+
+    before = fake_stats(port)["attempts"]
+    send(master, "d04 hold\r", cancel=cancel)
+    wait_for_model_attempts(port, before, ("fixture-jev",), cancel=cancel)
+    send(master, "\x1b", cancel=cancel)
+    wait_stable(log_path, cancel=cancel)
+    send(master, "/bifrost reload\r", cancel=cancel)
+    wait_stable(log_path, cancel=cancel)
+    context_status(master, log_path, size, prefix + "-aborted", ("Historical:", "classifier aborted"), cancel)
+    context_turn(master, log_path, port, "d04 recovery", cancel)
+    context_turn(master, log_path, port, "d04 recovered follow-up", cancel)
+    context_status(master, log_path, size, prefix + "-recovered", ("Eligible on Auto", "History delegated; classifier success"), cancel)
+
+    config_path = agent_dir / "bifrost.json"
+    config = json.loads(config_path.read_text())
+    config["classifier"]["piNative"]["model"] = "fixture-opaque/fixture-jev"
+    config_path.write_text(json.dumps(config) + "\n")
+    send(master, "/bifrost reload\r", cancel=cancel)
+    wait_stable(log_path, cancel=cancel)
+    context_turn(master, log_path, port, "d04 opaque first", cancel)
+    context_turn(master, log_path, port, "d04 opaque follow-up", cancel)
+    context_status(master, log_path, size, prefix + "-unsupported", ("inactive:", "select a qualified System One adapter"), cancel)
+    if (workspace / "opaque-classifier-calls.txt").read_text().splitlines() != ["prompt-only", "prompt-only"]:
+        raise AssertionError("opaque adapter UI journey did not stay prompt-only")
+
+
 def capture(
     name: str,
     enabled: bool,
@@ -1459,7 +1543,8 @@ def capture(
             config["classifier"] = {"enabled": False, "backend": "prompt"}
             if config_override:
                 config.update(config_override)
-            config_path = (workspace / ".pi" / "bifrost.json"
+            config_path = (home / ".pi" / "agent" / "bifrost.json" if name.startswith("d04-context-")
+                           else workspace / ".pi" / "bifrost.json"
                            if name in ("init-refresh", "classifier-select-provider", "classifier-clear-pin")
                            else workspace / "bifrost.json")
             config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1495,7 +1580,7 @@ def capture(
         launch_options: dict[str, Any] = {"extension": extension} if automatic_allowance else {}
         if name in ("notice-collapsed", "notice-expanded"):
             launch_options["extension"] = ROOT / "tests/fixtures/ui-expandable-notice.mjs"
-        if name in ("classifier-select-provider", "classifier-clear-pin", "classifier-search", "classifier-search-empty"):
+        if name in ("classifier-select-provider", "classifier-clear-pin", "classifier-search", "classifier-search-empty") or name.startswith("d04-context-"):
             launch_options["classifier_fixture"] = True
         capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size,
                            fake_port=fake_port, **launch_options)
@@ -1513,6 +1598,8 @@ def capture(
         wait_for_session_ready(log_path, size, cancel=cancel)
         if automatic_allowance:
             qualify_automatic_allowance(master, log_path, workspace, agent_dir, fake_port, size, cancel)
+        if name.startswith("d04-context-"):
+            qualify_context_ui(master, log_path, workspace, agent_dir, fake_port, size, name, cancel)
         if reload_invalid_economics:
             fixture_config_path = workspace / "bifrost.json"
             fixture_config = json.loads(fixture_config_path.read_text())
@@ -1935,6 +2022,9 @@ def capture(
 
 def capture_outputs(name: str) -> list[Path]:
     paths = [OUT / f"{name}{suffix}" for suffix in (".ansi.log", ".txt", ".png")]
+    if name.startswith("d04-context-"):
+        for stage in ("unknown", "eligible", "inspect", "context-expanded", "decision-scrolled", "aborted", "recovered", "unsupported"):
+            paths.extend(OUT / f"{name}-{stage}{suffix}" for suffix in (".png", ".txt"))
     if name == "dimout-observe":
         paths.append(OUT / "dimout-observe-expired.png")
     if name == "dimout-observe-narrow":
@@ -2360,6 +2450,10 @@ def main() -> int:
         pinned = pinned_pi_version()
         if version != pinned:
             raise AssertionError(f"expected pinned Pi {pinned}, got {version}")
+        d04_context_config = {"classifier": {"enabled": True, "backend": "pi-native",
+            "piNative": {"model": "fixture-system/fixture-jev", "timeoutMs": 10000},
+            "context": {"enabled": True}, "fallback": "regex", "criteria": {"general": "General work"}},
+            "cache": {"enabled": False}, "reliability": {"enabled": False}}
         dimout_observe_config = {
             "schemaVersion": 2, "strategy": "first",
             "models": {"general": ["fake/healthy", "fake/classifier"]},
@@ -2505,6 +2599,8 @@ def main() -> int:
             False,
             (60, 36),
         ),
+        ("d04-context-wide", True, [], d04_context_config, [], False, False, True, None, None, False, (120, 40)),
+        ("d04-context-narrow", True, [], d04_context_config, [], False, False, True, None, None, False, (60, 36)),
         (
             "classifier-runtime-invalid",
             True,
