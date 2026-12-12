@@ -4,6 +4,8 @@ import { Box, Text } from "@earendil-works/pi-tui";
 import { stripConfigMetadata } from "../config-schema.ts";
 import { CLASSIFIER_BACKEND_IDS } from "../classifier-backends.ts";
 
+import { hasText } from "./report-format.ts";
+
 type InitTheme = ExtensionContext["ui"]["theme"];
 
 function stylePreviewLine(theme: InitTheme, line: string): string {
@@ -163,6 +165,10 @@ export function initSavePreviewLines(input: {
   ].filter(Boolean);
 }
 
+function hasConfiguredModel(value: string | string[] | undefined): value is string | string[] {
+  return Array.isArray(value) || hasText(value);
+}
+
 export function initClassifierSummary(
   enabled: boolean,
   detected: { backend: string; auto: boolean },
@@ -173,7 +179,7 @@ export function initClassifierSummary(
   if (detected.backend !== CLASSIFIER_BACKEND_IDS.prompt) {
     return `${detected.backend} (${detected.auto ? "detected" : "configured"})`;
   }
-  if (Boolean(configuredModel)) return `prompt (${String(configuredModel)}, configured)`;
-  if (Boolean(detectedModel)) return `prompt (${detectedModel}, detected default)`;
+  if (hasConfiguredModel(configuredModel)) return `prompt (${String(configuredModel)}, configured)`;
+  if (hasText(detectedModel)) return `prompt (${detectedModel}, detected default)`;
   return "prompt (no eligible model; regex fallback)";
 }
