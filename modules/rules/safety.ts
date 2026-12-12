@@ -27,11 +27,13 @@ const BACKTRACKING_PROBE_NODE_ENV = "BIFROST_PROBE_NODE";
 /** The binary the backtracking probe runs under. */
 function probeRuntime(): string {
   const override = process.env[BACKTRACKING_PROBE_NODE_ENV];
-  if (override) return override;
+  if (override !== undefined && override.length > 0) return override;
   const versions = process.versions as Record<string, string | undefined>;
+  const bun = versions["bun"];
+  const deno = versions["deno"];
   // Under Node, the hosting binary is the production engine. Resolving `node`
   // through PATH would let the environment choose the verifier.
-  if (!versions.bun && !versions.deno) return process.execPath;
+  if ((bun === undefined || bun.length === 0) && (deno === undefined || deno.length === 0)) return process.execPath;
   return "node";
 }
 const BACKTRACKING_CANARIES = [
@@ -129,7 +131,7 @@ function patternHasSuperlinearShape(pattern: string): boolean {
       || frame.branches.some((other, j) => j !== k && other.startsWith(branch)),
   );
   for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern[i]!;
+    const ch = pattern.charAt(i);
     if (escape) { escape = false; continue; }
     if (ch === "\\") { escape = true; continue; }
     if (inClass) { if (ch === "]") inClass = false; continue; }
@@ -147,27 +149,27 @@ function patternHasSuperlinearShape(pattern: string): boolean {
       i = bodyStart - 1;
       continue;
     }
-    if (ch === "|" && frames.length > 0) {
-      const frame = frames[frames.length - 1]!;
+    const frame = frames.at(-1);
+    if (ch === "|" && frame) {
       frame.branches.push(pattern.slice(frame.branchStart, i));
       frame.branchStart = i + 1;
       continue;
     }
-    if (ch === ")" && frames.length > 0) {
-      const frame = frames[frames.length - 1]!;
+    if (ch === ")" && frame) {
       frame.branches.push(pattern.slice(frame.branchStart, i));
       if (classifyQuantifier(pattern, i + 1) === "unbounded"
         && (frame.bodyVarQuant || (frame.branches.length > 1 && overlaps(frame)))) {
         return true;
       }
       frames.pop();
-      if (frames.length > 0) frames[frames.length - 1]!.bodyVarQuant ||= frame.bodyVarQuant;
+      const parent = frames.at(-1);
+      if (parent) parent.bodyVarQuant ||= frame.bodyVarQuant;
       continue;
     }
     if (ch === "*" || ch === "+" || ch === "?" || ch === "{") {
       const kind = classifyQuantifier(pattern, i);
       if (kind === "bounded" || kind === "unbounded") {
-        if (frames.length > 0) frames[frames.length - 1]!.bodyVarQuant = true;
+        if (frame) frame.bodyVarQuant = true;
       }
       if (ch === "{") {
         const close = pattern.indexOf("}", i + 1);
@@ -177,6 +179,12 @@ function patternHasSuperlinearShape(pattern: string): boolean {
     }
   }
   return false;
+}
+
+function spawnErrorCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const code: unknown = Reflect.get(error, "code");
+  return typeof code === "string" ? code : undefined;
 }
 
 /** Return only complete accepted verdicts for this operation. Never retain them globally. */
@@ -206,19 +214,21 @@ export function verifyRulePatterns(patterns: readonly string[], report = reportR
       maxBuffer: Math.max(1024, batch.length * 4),
       env: { ...process.env, NODE_OPTIONS: "" },
     });
-    const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
+    const code = spawnErrorCode(result.error);
     if (result.error && code !== "ETIMEDOUT" && code !== "ENOBUFS") {
       rejected.launch.push(...pending);
       pending = [];
       break;
     }
-    const lines = (result.stdout ?? "").split("\n");
+    const lines = result.stdout.split("\n");
     // A verdict is complete only after the child writes its newline.
     lines.pop();
     let completed = 0;
     for (const line of lines) {
       if (completed >= batch.length || (line !== "0" && line !== "1")) break;
-      const pattern = pending[completed++]!;
+      const pattern = pending[completed];
+      if (pattern === undefined) break;
+      completed += 1;
       if (line === "1") rejected.unsafe.push(pattern);
       else accepted.add(pattern);
     }
@@ -236,7 +246,10 @@ export function reportRuleIssue(message: string): void {
   console.error(`[bifrost] ${message}`);
 }
 
-const REJECTION_ACTIONS = {
+const REJECTION_REASONS = ["unsafe", "timeout", "malformed", "launch", "budget"] as const;
+type RejectionReason = (typeof REJECTION_REASONS)[number];
+
+const REJECTION_ACTIONS: Record<RejectionReason, string> = {
   unsafe: "Unsafe regex. Simplify the pattern",
   timeout: "Rule verification timed out. Simplify the pattern",
   malformed: "Rule verifier returned incomplete or invalid verdicts. Check the selected Node executable",
@@ -250,7 +263,7 @@ function reportRejectedPatterns(
   report: (message: string) => void,
   positions: readonly number[],
 ): void {
-  for (const reason of Object.keys(REJECTION_ACTIONS) as (keyof typeof REJECTION_ACTIONS)[]) {
+  for (const reason of REJECTION_REASONS) {
     const rejectedSet = new Set(rejected[reason]);
     const count = patterns.filter(pattern => rejectedSet.has(pattern)).length;
     if (count === 0) continue;

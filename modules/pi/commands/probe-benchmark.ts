@@ -118,11 +118,11 @@ function renderProbeNotice(
 
 function tierLines(tierName: string, display: PreviewTierDisplay): string[] {
   const lines = [reportIndented(`${tierName} (${display.strategy} → ${display.selectedTier ?? REPORT_NONE}):`)];
-  if (display.fallbackReason) lines.push(reportIndented(`fallback: ${display.fallbackReason}`, 2));
+  if (display.fallbackReason !== undefined && display.fallbackReason !== "") lines.push(reportIndented(`fallback: ${display.fallbackReason}`, 2));
   lines.push(...display.requestedCandidateLines.map((line) => reportIndented(line, 2)));
   if (
     display.fallbackCandidateLines.length > 0 &&
-    display.defaultTier &&
+    display.defaultTier !== undefined && display.defaultTier !== "" &&
     display.defaultTier !== tierName
   ) {
     lines.push(reportIndented(`fallback candidates (${display.defaultTier}):`, 2));

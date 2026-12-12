@@ -741,7 +741,7 @@ describe("classifier transport acceptance", { timeout: 120_000 }, () => {
       assertNoFallbackPromptAfterAbort(await runAbortedFallback(promptSessionIfActive), "pristine fallback");
 
       // MUTATE: drop the abort guard before the session prompt.
-      const anchor = "  try {\n    if (signal?.aborted) return undefined;\n    await session.prompt(prompt);";
+      const anchor = "  try {\n    if (isAborted(signal)) return undefined;\n    await session.prompt(prompt);";
       if (!original.includes(anchor)) throw new Error("session-fallback abort guard anchor not found");
       const mutantSource = original.replace(anchor, "  try {\n    await session.prompt(prompt);");
       assert.notEqual(mutantSource, original, "the mutation must change the source");

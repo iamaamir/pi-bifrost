@@ -22,14 +22,19 @@ const REASON_TEXT: Readonly<Record<string, string>> = {
 };
 
 export function dimoutReasonText(reason: string): string {
-  return Object.hasOwn(REASON_TEXT, reason) ? REASON_TEXT[reason]! : "Check allowance evidence in inspect.";
+  const text = Object.hasOwn(REASON_TEXT, reason) ? REASON_TEXT[reason] : undefined;
+  return text ?? "Check allowance evidence in inspect.";
 }
 
 export function escapeDimoutId(value: string, max = 256): string {
   const bounded = value.length > max ? value.slice(0, max - 1) + "…" : value;
   // Escape rather than replace unsafe characters; distinct canonical IDs
   // must remain distinguishable in the bounded agent report.
-  return bounded.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
+  return bounded.replace(/[\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) => {
+    const codePoint = char.codePointAt(0);
+    if (codePoint === undefined) throw new TypeError("Expected a matched code point");
+    return `\\u{${codePoint.toString(16)}}`;
+  });
 }
 
 type DimoutRuleLineInput = {
@@ -42,16 +47,16 @@ type DimoutRuleLineInput = {
   omittedWindowFacts?: number;
 };
 
+function acquisitionDetail(reason: string | undefined, cause: string): string {
+  return reason !== undefined && reason !== "" && cause !== reason ? ` Acquisition: ${dimoutReasonText(reason)}` : "";
+}
+
 function ruleDetail(rule: DimoutRuleLineInput): string {
   const cause = rule.reason === "missing_fact" ? rule.acquisitionReason ?? rule.reason : rule.reason;
   let detail = dimoutReasonText(cause);
   if (rule.state === "pressure") detail = "Allowance pressure.";
   else if (rule.state === "healthy") detail = "Above threshold.";
-
-  const acquisition = rule.acquisitionReason && cause !== rule.acquisitionReason
-    ? ` Acquisition: ${dimoutReasonText(rule.acquisitionReason)}`
-    : "";
-  return `${detail}${acquisition}`;
+  return `${detail}${acquisitionDetail(rule.acquisitionReason, cause)}`;
 }
 
 function percent(ratio: number): string {
@@ -63,7 +68,7 @@ export function dimoutRuleLine(rule: DimoutRuleLineInput): string {
   const readings = (rule.windowFacts ?? []).map(({ windowId, remainingRatio }) =>
     `${escapeDimoutId(windowId, 64)}=${percent(remainingRatio)}`).join(", ");
   const windows = readings ? ` Windows: ${readings}.` : "";
-  const omitted = rule.omittedWindowFacts
+  const omitted = rule.omittedWindowFacts !== undefined && rule.omittedWindowFacts !== 0 && !Number.isNaN(rule.omittedWindowFacts)
     ? ` ${rule.omittedWindowFacts} more window(s) omitted.`
     : "";
   return `${escapeDimoutId(rule.tier)} · ${rule.state}: ${ruleDetail(rule)}${threshold}${windows}${omitted}`;

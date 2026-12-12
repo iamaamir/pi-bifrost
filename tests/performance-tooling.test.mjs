@@ -327,7 +327,7 @@ test("fault control: the gate inventory reports an unregistered gate, stale evid
 
   const astStep = workflowSources.match(/^.*npm run check:ast.*$/mu)?.[0];
   assert.ok(astStep, "the ast step must exist to comment it out");
-  const commentedAst = workflowSources.replace(astStep, `# ${astStep.trim()}`);
+  const commentedAst = workflowSources.replace(/^(.*npm run check:ast.*)$/gmu, "# $1");
   assert.notEqual(commentedAst, workflowSources, "the step-comment mutation must apply");
   assert.deepEqual(uncoveredGates(checkScripts(scripts), workflowCommands(commentedAst), CI_EQUIVALENTS, ON_DEMAND_CHECKS), ["check:ast"],
     "a commented-out gate step must not count as CI coverage");

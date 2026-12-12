@@ -29,6 +29,14 @@ it("renders conditional preview lines exactly", () => {
   ]);
 });
 
+for (const bad of [[1, 2], "abc", null, 5, true] as const) {
+  it(`rejects non-object config root ${JSON.stringify(bad)} in either position`, () => {
+    assert.throws(() => initSaveSummary(bytes(bad), bytes({}), new Set()), TypeError);
+    assert.throws(() => initSaveSummary(null, bytes(bad), new Set()), TypeError);
+    assert.throws(() => initSaveSummary(bytes(bad), bytes({}), new Set()), /Expected a configuration object/);
+  });
+}
+
 it("preserves classifier fallback and configured display", () => {
   assert.equal(initClassifierSummary(true, { backend: "prompt", auto: true }, undefined, undefined), "prompt (no eligible model; regex fallback)");
   assert.equal(initClassifierSummary(true, { backend: "prompt", auto: false }, ["a", "b"], undefined), "prompt (a,b, configured)");

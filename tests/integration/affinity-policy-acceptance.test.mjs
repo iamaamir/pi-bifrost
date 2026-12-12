@@ -437,8 +437,8 @@ describe("G06 affinity policy acceptance", { timeout: 60_000 }, () => {
       const pristineRoutingModule = await import(pathToFileURL(join(pristineScratch, "routing.ts")).href);
       assertRetainedAnchorApplied(pristineRoutingModule, { available: [a, b] });
 
-      const assignment = "        resolution.selected = retainedModel;\n        targetPool.selected = retainedModel;";
-      const mutantRouting = pristineRouting.replace(assignment, "        resolution.selected = retainedModel;");
+      const assignment = "      resolution.selected = retainedModel;\n      targetPool.selected = retainedModel;";
+      const mutantRouting = pristineRouting.replace(assignment, "      resolution.selected = retainedModel;");
       assert.notEqual(mutantRouting, pristineRouting, "the retained-pool assignment anchor must exist in routing.ts");
       writeFileSync(join(mutantScratch, "routing.ts"), mutantRouting);
 

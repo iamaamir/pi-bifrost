@@ -8,14 +8,14 @@ import type {
   ReserveRule,
 } from "./contracts.ts";
 import type { EconomicHostCapabilities } from "./scope.ts";
-import { MAX_SCOPE_ALIASES, boundedId, diagnostic, validScope } from "./validation-primitives.ts";
+import { MAX_SCOPE_ALIASES, boundedId, diagnostic, validScope, objectFields } from "./validation-primitives.ts";
 
 const MAX_SOURCES = 16;
 const MAX_ADMISSION_RULES = 128;
 type Scopes = ReservePolicy["scopes"];
 
-function isObjectRecord(value: unknown): value is object {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function validateScopes(value: Scopes, capabilities: EconomicHostCapabilities, diagnostics: EconomicDiagnostic[]): Scopes {
@@ -26,7 +26,7 @@ function validateScopes(value: Scopes, capabilities: EconomicHostCapabilities, d
     if (!boundedId(scopeRef, MAX_SCOPE_ALIASES) || !validScope(scope)) {
       diagnostics.push(diagnostic("scope.invalid", "error", { scopeRef }));
     }
-    if (scope?.kind === "account" && !capabilities.accountDispatch) {
+    if (objectFields(scope)?.["kind"] === "account" && !capabilities.accountDispatch) {
       diagnostics.push(diagnostic("policy.unsupported_account_scope", "error", { scopeRef }));
     }
   }
@@ -62,12 +62,16 @@ function validReserveRatio(value: number): boolean {
   return Number.isFinite(value) && value >= 0 && value <= 1;
 }
 
+function validUnknownHandling(value: unknown): boolean {
+  return value === "block" || value === "ignore";
+}
+
 function validRuleShape(rule: ReserveRule): boolean {
   return boundedId(rule.id)
     && boundedId(rule.scopeRef, MAX_SCOPE_ALIASES)
     && boundedId(rule.windowId)
     && validReserveRatio(rule.reserveRatio)
-    && (rule.unknown === "block" || rule.unknown === "ignore");
+    && validUnknownHandling(rule.unknown);
 }
 
 function indexAdmissionRules(admission: ReservePolicy["admission"], scopes: Scopes, diagnostics: EconomicDiagnostic[]) {
@@ -90,15 +94,19 @@ function indexAdmissionRules(admission: ReservePolicy["admission"], scopes: Scop
 
 function validEconomicPreference(value: unknown): value is EconomicPreference {
   if (!isObjectRecord(value)) return false;
-  const preference = value as Record<string, unknown>;
+  const preference = value;
   return Object.keys(preference).length === 1
     && Object.hasOwn(preference, "billingClass")
-    && ["subscription", "metered", "free"].includes(String(preference.billingClass));
+    && ["subscription", "metered", "free"].includes(String(preference["billingClass"]));
+}
+
+function declaredLength(value: unknown): unknown {
+  return typeof value === "string" ? value.length : objectFields(value)?.["length"] ?? 0;
 }
 
 function missingLegacyPurpose(policy: ReservePolicy): boolean {
   // Keep the declared admission length even when the index rejected the container or entries.
-  return policy.mode === "policy" && (policy.admission?.length ?? 0) === 0 && !validEconomicPreference(policy.preference);
+  return policy.mode === "policy" && declaredLength(policy.admission) === 0 && !validEconomicPreference(policy.preference);
 }
 
 function validateScopeOrder(
@@ -141,7 +149,7 @@ type TierOverrides = NonNullable<ReservePolicy["tierOverrides"]>[string];
 
 function validOverrideFields(override: TierOverrides[string]): boolean {
   return (override.reserveRatio === undefined || validReserveRatio(override.reserveRatio))
-    && (override.unknown === undefined || override.unknown === "block" || override.unknown === "ignore")
+    && (override.unknown === undefined || validUnknownHandling(override.unknown))
     && Object.keys(override).every((key) => key === "reserveRatio" || key === "unknown");
 }
 
@@ -182,11 +190,16 @@ export function validateEconomicEvidencePolicy(
   return { valid: diagnostics.length === 0, diagnostics };
 }
 
+function validPolicyMode(value: unknown): boolean {
+  const mode = objectFields(value)?.["mode"];
+  return mode === "observe" || mode === "policy";
+}
+
 export function inspectEconomicPolicyStructure(
   policy: ReservePolicy,
   capabilities: EconomicHostCapabilities = { accountDispatch: false },
-): { beforePurpose: EconomicDiagnostic[]; missingPurpose?: EconomicDiagnostic; afterPurpose: EconomicDiagnostic[] } {
-  if (!policy || (policy.mode !== "observe" && policy.mode !== "policy")) {
+): { beforePurpose: EconomicDiagnostic[]; missingPurpose?: EconomicDiagnostic | undefined; afterPurpose: EconomicDiagnostic[] } {
+  if (!validPolicyMode(policy)) {
     return { beforePurpose: [diagnostic("policy.invalid_mode")], afterPurpose: [] };
   }
   const beforePurpose: EconomicDiagnostic[] = [];

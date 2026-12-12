@@ -193,7 +193,7 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     writeFileSync(nativePath, originalNative);
     const faultyPipeline = originalPipeline
       .replace("const abort = () => finish({ status: \"aborted\" });", "const abort = () => {};" )
-      .replace("if (classificationOutcome === \"deadline\" || (deadlineAt !== undefined && performance.now() >= deadlineAt)) {", "if (false) {")
+      .replace("if (run.outcome === \"deadline\" || (deadlineAt !== undefined && performance.now() >= deadlineAt)) {", "if (false) {")
       .replace("      if (directCancelled(signal, options?.directContext, directObservation)) return stop(\"aborted\");", "");
     const faultyNative = originalNative
       .replace("result = await abortableResult(options.registry.classify(resolved.model, context, requestOptions), controller.signal);", "result = await options.registry.classify(resolved.model, context, requestOptions);")

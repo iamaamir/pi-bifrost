@@ -23,25 +23,25 @@ interface LegacyAllowance {
 }
 
 function legacyWindow(value: Record<string, unknown>, observedAt: number): LegacyAllowance | undefined {
-  const limit = count(value.limit);
-  const used = count(value.used);
+  const limit = count(value["limit"]);
+  const used = count(value["used"]);
   if (limit === undefined || used === undefined || limit <= 0 || used > limit) return;
-  if (value.remaining !== undefined && count(value.remaining) !== limit - used) return;
-  const resetsAt = date(value.resetTime);
+  if (value["remaining"] !== undefined && count(value["remaining"]) !== limit - used) return;
+  const resetsAt = date(value["resetTime"]);
   if (resetsAt === undefined || resetsAt <= observedAt) return;
   return { window: { id: "weekly", remaining: (limit - used) / limit, resetsAt }, limit, used };
 }
 
 function weeklyMatches(value: unknown, legacy: LegacyAllowance): boolean {
-  return record(value) && date(value.reset_time) === legacy.window.resetsAt
-    && value.used_ratio === legacy.used / legacy.limit;
+  return record(value) && date(value["reset_time"]) === legacy.window.resetsAt
+    && value["used_ratio"] === legacy.used / legacy.limit;
 }
 
 /** Accept weekly usage only when both reported representations agree exactly. */
 export function decodeKimiUsage(payload: unknown, observedAt: number): readonly ReportedAllowanceWindow[] {
-  if (!record(payload) || !record(payload.usage) || !record(payload.usages)) return [];
-  const legacy = legacyWindow(payload.usage, observedAt);
-  if (!legacy || !weeklyMatches(payload.usages.limit_7d, legacy)) return [];
+  if (!record(payload) || !record(payload["usage"]) || !record(payload["usages"])) return [];
+  const legacy = legacyWindow(payload["usage"], observedAt);
+  if (!legacy || !weeklyMatches(payload["usages"]["limit_7d"], legacy)) return [];
   return [legacy.window];
 }
 

@@ -1,5 +1,6 @@
 import { classifyCompiled, type CompiledRule, type RouteRule } from "./modules/rules/compiled.ts";
 import { type CandidateDiscoveryExclusion, type RoutingModelBase, type RoutedModelResolution, type RoutingStrategy, type SkippedCandidate, type TierResolutionOptions, type UnresolvedCandidatePattern, type EconomicCandidateEvaluation } from "./routing.ts";
+import { classifierAborted } from "./classifier-semantics.ts";
 import { debug, debugMeasure } from "./debug.ts";
 import { CLASSIFIER_BACKEND_IDS, type ClassificationJudgment, type ClassifierOutput, type ClassifierBackend } from "./classifier-backends.ts";
 import type { BillingPreferenceProjection } from "./economic-preferences.ts";
@@ -47,8 +48,24 @@ function safeModelId(value: unknown): string | undefined {
     : undefined;
 }
 
+function validDirectBackend(value: unknown): boolean {
+  return value === "typesafe" || value === "pi-native";
+}
+
+function directAttemptKind(value: unknown): boolean {
+  return value === "direct-classifier-attempt";
+}
+
+function isDirectAttempt(value: DirectClassifierOutput): value is DirectClassifierAttempt {
+  return value !== undefined && "kind" in value && directAttemptKind(value.kind);
+}
+
+function nonempty(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
 function safeDirectObservation(value: DirectClassifierObservation | undefined): DirectClassifierObservation | undefined {
-  if (!value || (value.backend !== "typesafe" && value.backend !== "pi-native") || !DIRECT_CLASSIFIER_OUTCOMES.has(value.outcome)) return undefined;
+  if (!value || !validDirectBackend(value.backend) || !DIRECT_CLASSIFIER_OUTCOMES.has(value.outcome)) return undefined;
   const model = safeModelId(value.model);
   const tier = safeModelId(value.tier);
   const confidence = typeof value.confidence === "number" && Number.isFinite(value.confidence)
@@ -59,10 +76,10 @@ function safeDirectObservation(value: DirectClassifierObservation | undefined): 
   return {
     backend: value.backend,
     outcome: value.outcome,
-    ...(tier ? { tier } : {}),
-    ...(model ? { model } : {}),
+    ...(tier !== undefined ? { tier } : {}),
+    ...(model !== undefined ? { model } : {}),
     ...(confidence !== undefined ? { confidence } : {}),
-    ...(circuitOpenUntil ? { circuitOpenUntil } : {}),
+    ...(circuitOpenUntil !== undefined ? { circuitOpenUntil } : {}),
   };
 }
 
@@ -188,7 +205,7 @@ function summarizePool(
   return {
     tier,
     strategy,
-    patterns: pattern === undefined ? [] : Array.isArray(pattern) ? [...pattern] : [pattern],
+    patterns: pattern === undefined ? [] : typeof pattern === "string" ? [pattern] : [...pattern],
     candidates: [
       ...candidates.map((candidate) => {
       const model = `${candidate.provider}/${candidate.id}`;
@@ -324,7 +341,7 @@ export function buildRouteDecisionSummary<M extends RoutingModelBase>(
       ...(resolution.fallbackReason !== undefined ? { fallbackReason: resolution.fallbackReason } : {}),
     } : {}),
   };
-  if (resolution?.explicitBoundary && resolution.attemptedTiers) {
+  if (resolution?.explicitBoundary === true && resolution.attemptedTiers) {
     const attempted = resolution.attemptedTiers.map((attempt) => summarizePool(
       attempt.tier,
       attempt.strategy,
@@ -446,11 +463,11 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
     let runController: AbortController | undefined;
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     let removeCallerAbort: (() => void) | undefined;
-    let classificationOutcome: ClassificationOutcome | undefined;
+    const run: { outcome: ClassificationOutcome | undefined } = { outcome: undefined };
     let directObservation: DirectClassifierObservation | undefined;
     const markOutcome = (outcome: ClassificationOutcome): void => {
-      if (classificationOutcome === outcome) return;
-      classificationOutcome = outcome;
+      if (run.outcome === outcome) return;
+      run.outcome = outcome;
       emitDebug("pipeline", outcome === "deadline" ? "classifier.deadline" : "classifier.aborted", {
         elapsed_ms: Math.round(performance.now() - startedAt),
       });
@@ -482,26 +499,27 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
     };
     const invokeExternal = async <T>(
       operation: (attemptSignal?: AbortSignal) => Promise<T>,
-    ): Promise<{ readonly status: "completed"; readonly value: T } | { readonly status: ClassificationOutcome }> => {
-      if (signal?.aborted) return { status: "aborted" };
+    ): Promise<{ readonly status: "completed"; readonly value: T } | { readonly status: "deadline" } | { readonly status: "aborted" }> => {
+      if (classifierAborted(signal)) return { status: "aborted" };
       if (deadlineAt !== undefined && performance.now() >= deadlineAt) {
         markOutcome("deadline");
         return { status: "deadline" };
       }
       const attemptSignal = ensureSignal();
-      if (attemptSignal?.aborted) return { status: signal?.aborted ? "aborted" : "deadline" };
-      const result = Promise.resolve().then(() => {
-        if (attemptSignal?.aborted || signal?.aborted) return undefined as T;
-        return operation(attemptSignal);
+      if (classifierAborted(attemptSignal)) return { status: classifierAborted(signal) ? "aborted" : "deadline" };
+      type Attempt = { readonly status: "completed"; readonly value: T } | { readonly status: "deadline" } | { readonly status: "aborted" };
+      const result = Promise.resolve().then(async (): Promise<Attempt> => {
+        if (classifierAborted(attemptSignal) || classifierAborted(signal)) {
+          return { status: classifierAborted(signal) ? "aborted" : "deadline" };
+        }
+        return { status: "completed", value: await operation(attemptSignal) };
       });
-      if (!attemptSignal) return { status: "completed", value: await result };
+      if (!attemptSignal) return result;
       const raced = await new Promise<
-        | { readonly status: "completed"; readonly value: T }
-        | { readonly status: "rejected"; readonly error: unknown }
-        | { readonly status: "aborted" }
+        Attempt | { readonly status: "rejected"; readonly error: unknown }
       >((resolve) => {
         let settled = false;
-        const finish = (value: { readonly status: "completed"; readonly value: T } | { readonly status: "rejected"; readonly error: unknown } | { readonly status: "aborted" }) => {
+        const finish = (value: Attempt | { readonly status: "rejected"; readonly error: unknown }) => {
           if (settled) return;
           settled = true;
           attemptSignal.removeEventListener("abort", abort);
@@ -510,13 +528,13 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
         const abort = () => finish({ status: "aborted" });
         attemptSignal.addEventListener("abort", abort, { once: true });
         result.then(
-          (value) => finish({ status: "completed", value }),
-          (error) => finish({ status: "rejected", error }),
+          (value) => finish(value),
+          (error: unknown) => finish({ status: "rejected", error }),
         );
         if (attemptSignal.aborted) abort();
       });
-      if (signal?.aborted) return { status: "aborted" };
-      if (classificationOutcome === "deadline" || (deadlineAt !== undefined && performance.now() >= deadlineAt)) {
+      if (classifierAborted(signal)) return { status: "aborted" };
+      if (run.outcome === "deadline" || (deadlineAt !== undefined && performance.now() >= deadlineAt)) {
         markOutcome("deadline");
         return { status: "deadline" };
       }
@@ -524,26 +542,27 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
       if (raced.status === "rejected") throw raced.error;
       return raced;
     };
-    const withOutcome = <T extends ClassificationResult>(result: T, fallbackKind?: ClassifierFallbackKind, fallbackModel?: string): T => {
+    const withOutcome = (result: ClassificationResult, fallbackKind?: ClassifierFallbackKind, fallbackModel?: string): ClassificationResult => {
+      const safeFallbackModel = safeModelId(fallbackModel);
       const classifierAttempt = directObservation && directObservation.outcome !== "aborted"
-        ? { ...directObservation, fallbackKind: fallbackKind ?? "none", ...(safeModelId(fallbackModel) ? { fallbackModel: safeModelId(fallbackModel) } : {}) }
+        ? { ...directObservation, fallbackKind: fallbackKind ?? "none", ...(safeFallbackModel !== undefined ? { fallbackModel: safeFallbackModel } : {}) }
         : undefined;
       return {
         ...result,
-        ...(classificationOutcome ? { classificationOutcome } : {}),
+        ...(run.outcome === undefined ? {} : { classificationOutcome: run.outcome }),
         ...(classifierAttempt ? { classifierAttempt } : {}),
-      } as T;
+      };
     };
 
     try {
-      if (signal?.aborted) return stop("aborted");
+      if (classifierAborted(signal)) return stop("aborted");
     // Stage 1: pre-check regex for direct model references only.
     // Runs before tiers check — direct bindings work even with zero tiers.
     {
       const endPre = measureDebug("pipeline", "regex_pre");
       const pre = classifyCompiled(text, regexRules);
-      endPre({ match: !!pre, tier: pre });
-      if (pre && pre.includes("/") && !tiers.includes(pre)) {
+      endPre({ match: nonempty(pre), tier: pre });
+      if (nonempty(pre) && pre.includes("/") && !tiers.includes(pre)) {
         emitDebug("pipeline", "result", { source: "regex", tier: pre, direct: true });
         return { kind: "classified", tier: pre, source: "regex" };
       }
@@ -554,14 +573,14 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
     // Stage 2: cache lookup
     const endCache = measureDebug("pipeline", "cache");
     const cached = lookupEligibleCache(text, options?.cacheEligible);
-    endCache({ hit: !!cached, bypassed: options?.cacheEligible === false });
-    if (cached && tiers.includes(cached)) {
+    endCache({ hit: nonempty(cached), bypassed: options?.cacheEligible === false });
+    if (nonempty(cached) && tiers.includes(cached)) {
       emitDebug("pipeline", "result", { source: "cache", tier: cached });
       return { kind: "classified", tier: cached, source: "cache" };
     }
 
     // Stage 3: optional direct classifier (typesafe or pi-native), then prompt fallback.
-    if (!options?.offline && classifyDirect && classificationOutcome !== "deadline" && !disableExternalForInvalidTimeout) {
+    if (options?.offline !== true && classifyDirect && run.outcome !== "deadline" && !disableExternalForInvalidTimeout) {
       const endDirect = measureDebug("pipeline", "direct.attempt");
       let directMeasured = false;
       const finishDirect = (meta?: Record<string, unknown>): void => {
@@ -575,10 +594,8 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
         if (attempt.status === "aborted") return stop("aborted");
         if (attempt.status === "deadline") markOutcome("deadline");
         const directOutput = attempt.status === "completed" ? attempt.value : undefined;
-        const directAttempt = directOutput && "kind" in directOutput && directOutput.kind === "direct-classifier-attempt"
-          ? directOutput
-          : undefined;
-        const judgment = directAttempt?.judgment ?? (directOutput && !directAttempt ? directOutput as ClassificationJudgment : undefined);
+        const directAttempt = isDirectAttempt(directOutput) ? directOutput : undefined;
+        const judgment = isDirectAttempt(directOutput) ? directOutput.judgment : directOutput;
         directObservation = safeDirectObservation(directAttempt?.observation);
         const tier = judgment?.tier;
         if (attempt.status === "completed") {
@@ -589,15 +606,15 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
           return withOutcome({ kind: "classified", tier: judgment.tier, source: "classifier", judgment }, "none");
         }
       } catch {
-        finishDirect({ outcome: signal?.aborted ? "aborted" : "error" });
+        finishDirect({ outcome: classifierAborted(signal) ? "aborted" : "error" });
         emitDebug("pipeline", "direct.error", { aborted: signal?.aborted ?? false });
       }
       if (directCancelled(signal, options?.directContext, directObservation)) return stop("aborted");
     }
 
     // Existing prompt classifier — try each model in priority order.
-    for (const model of options?.offline || disableExternalForInvalidTimeout ? [] : classifierModels) {
-      if (classificationOutcome === "deadline") break;
+    for (const model of options?.offline === true || disableExternalForInvalidTimeout ? [] : classifierModels) {
+      if (run.outcome === "deadline") break;
       const endLLM = measureDebug("pipeline", "classifier.attempt");
       let llmMeasured = false;
       const finishLLM = (meta?: Record<string, unknown>): void => {
@@ -613,7 +630,6 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
           markOutcome("deadline");
           break;
         }
-        if (attempt.status !== "completed") continue;
         const output = attempt.value;
         const modelId = model.kind === "registry" ? model.model.id : model.id;
         const judgment = output === undefined ? undefined : normalizeJudgment(output, CLASSIFIER_BACKEND_IDS.prompt);
@@ -624,20 +640,20 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
           return withOutcome({ kind: "classified", tier: judgment.tier, source: "classifier", judgment: { ...judgment, model: judgment.model ?? modelId } }, "prompt", judgment.model ?? modelId);
         }
       } catch {
-        finishLLM({ outcome: signal?.aborted ? "aborted" : "error" });
+        finishLLM({ outcome: classifierAborted(signal) ? "aborted" : "error" });
         emitDebug("pipeline", "classifier.error", { category: "classifier_failure" });
         console.error("[bifrost] classifier model failed");
       }
-      if (signal?.aborted) return stop("aborted");
+      if (classifierAborted(signal)) return stop("aborted");
     }
 
-    if (signal?.aborted) return stop("aborted");
+    if (classifierAborted(signal)) return stop("aborted");
 
     // Stage 4: regex rules
     const endRegex = measureDebug("pipeline", "regex");
     const regex = classifyCompiled(text, regexRules);
-    endRegex({ match: !!regex, tier: regex });
-    if (regex) {
+    endRegex({ match: nonempty(regex), tier: regex });
+    if (nonempty(regex)) {
       if (tiers.includes(regex)) {
         // Tier name match — route through strategy.
         emitDebug("pipeline", "result", { source: "regex", tier: regex });
@@ -652,7 +668,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
 
     // Stage 4: default fallback
     emitDebug("pipeline", "result", { source: "fallback", tier: defaultTier });
-    if (defaultTier) {
+    if (nonempty(defaultTier)) {
       return withOutcome({ kind: "fallback", tier: defaultTier }, "default");
     }
 

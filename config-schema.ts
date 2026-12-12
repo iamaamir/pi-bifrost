@@ -18,15 +18,10 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import type { ErrorObject, ValidateFunction } from "ajv";
+import { Ajv, type ErrorObject, type ValidateFunction } from "ajv";
 import { DYNAMIC_CONFIG_MAP_PATHS, type ConfigIssue } from "./config.ts";
 
-// ajv is CommonJS; this project compiles without esModuleInterop, so the
-// constructor is loaded through require, which returns the class directly.
-type AjvLike = { compile(schema: object): ValidateFunction };
-const AjvConstructor = createRequire(import.meta.url)("ajv") as new (options?: object) => AjvLike;
 
 /** One dynamically keyed map nests further user-keyed data below it:
  * `economics.tierOverrides.<tier>` maps admission rule IDs, and a rule ID
@@ -59,17 +54,18 @@ export function compiledConfigSchema(): CompiledConfigSchema {
   if (compiled) return compiled;
   const path = fileURLToPath(new URL("./schema.json", import.meta.url));
   const text = readFileSync(path, "utf-8");
-  const schema = JSON.parse(text) as Record<string, unknown>;
-  const ajv = new AjvConstructor({ allErrors: true, strict: false });
+  const schema: unknown = JSON.parse(text);
+  if (!isPlainRecord(schema)) throw new Error("Invalid installed configuration schema.");
+  const ajv = new Ajv({ allErrors: true, strict: false });
   const validateEffective = ajv.compile(schema);
-  const sourceSchema = { ...schema } as Record<string, unknown>;
+  const sourceSchema = { ...schema };
   // The partial schema is derived from the authoritative document, not
   // maintained separately: `$id` must not collide, and effective-only
   // conditionals (tagged in schema.json itself) require in-document
   // information that a layered source legitimately receives elsewhere.
   delete sourceSchema["$id"];
-  sourceSchema.allOf = (Array.isArray(schema.allOf) ? schema.allOf : [])
-    .filter((entry) => !(entry && typeof entry === "object" && (entry as Record<string, unknown>)["x-bifrost-effective-only"] === true));
+  sourceSchema["allOf"] = (Array.isArray(schema["allOf"]) ? schema["allOf"] : [])
+    .filter((entry: unknown) => !isEffectiveOnly(entry));
   const validateSourceLayer = ajv.compile(sourceSchema);
   compiled = Object.freeze({
     text,
@@ -85,41 +81,50 @@ export function configSchemaDigest(): string {
   return compiledConfigSchema().digest;
 }
 
+function isEffectiveOnly(entry: unknown): boolean {
+  return isPlainRecord(entry) && entry["x-bifrost-effective-only"] === true;
+}
+
 function dottedPath(instancePath: string): string {
   return instancePath ? instancePath.slice(1).replaceAll("/", ".") : "";
 }
 
 function pathSuffix(keyword: string, params: Record<string, unknown>, parent: string): string {
-  const key = keyword === "additionalProperties" ? params.additionalProperty
-    : keyword === "required" ? params.missingProperty
+  const key = keyword === "additionalProperties" ? params["additionalProperty"]
+    : keyword === "required" ? params["missingProperty"]
       : undefined;
   if (typeof key !== "string") return parent;
   return parent ? `${parent}.${key}` : key;
+}
+
+function issueBase(path: string): Pick<ConfigIssue, "severity" | "path"> {
+  return path === "" ? { severity: "error" } : { severity: "error", path };
 }
 
 function issueFor(error: ErrorObject): ConfigIssue {
   const parent = dottedPath(error.instancePath);
   const path = pathSuffix(error.keyword, error.params as Record<string, unknown>, parent);
   const at = path ? ` at "${path}"` : "";
-  const base = { severity: "error" as const, path: path || undefined };
+  const base = issueBase(path);
   switch (error.keyword) {
     case "additionalProperties": {
       return { ...base, code: "config.schema_unsupported_field", message: `Unsupported configuration field "${path}". Check the shipped schema.json for supported fields.` };
     }
     case "required": {
-      const property = String((error.params as Record<string, unknown>).missingProperty);
+      const property = String((error.params as Record<string, unknown>)["missingProperty"]);
       return { ...base, code: "config.schema_missing_field", message: `Missing required configuration field "${property}"${parent ? ` inside "${parent}"` : ""}.` };
     }
     case "enum": {
-      const values = ((error.params as Record<string, unknown>).allowedValues ?? []) as unknown[];
+      const rawValues = (error.params as Record<string, unknown>)["allowedValues"];
+      const values: readonly unknown[] = Array.isArray(rawValues) ? rawValues : [];
       return { ...base, code: "config.schema_enum", message: `Invalid value${at}; allowed values are ${values.map((value) => JSON.stringify(value)).join(", ")}.` };
     }
     case "const": {
-      const value = (error.params as Record<string, unknown>).allowedValue;
+      const value = (error.params as Record<string, unknown>)["allowedValue"];
       return { ...base, code: "config.schema_const", message: `Invalid value${at}; it must be ${JSON.stringify(value)}.` };
     }
     case "type": {
-      const type = String((error.params as Record<string, unknown>).type);
+      const type = String((error.params as Record<string, unknown>)["type"]);
       return { ...base, code: "config.schema_type", message: `Invalid type${at}; expected ${type}.` };
     }
     default:
@@ -158,7 +163,7 @@ export function validateEffectiveConfigStructure(config: unknown): ConfigIssue[]
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 
@@ -176,10 +181,13 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
  * always preserved.
  */
 export function stripConfigMetadata(source: Record<string, unknown>): Record<string, unknown> {
-  const version = typeof source.schemaVersion === "number" ? source.schemaVersion : 1;
+  const version = typeof source["schemaVersion"] === "number" ? source["schemaVersion"] : 1;
   const walk = (value: unknown, path: string, inRuleIdMap: boolean): unknown => {
     if (Array.isArray(value)) return value.map((item, index) => walk(item, `${path}[${index}]`, inRuleIdMap));
     if (!isPlainRecord(value)) return value;
+    return walkRecord(value, path, inRuleIdMap);
+  };
+  const walkRecord = (value: Record<string, unknown>, path: string, inRuleIdMap: boolean): Record<string, unknown> => {
     const result: Record<string, unknown> = {};
     // Descending into a tier of `economics.tierOverrides` lands in its
     // rule-ID map; the tier itself is still a key of the reserved map.
@@ -190,5 +198,5 @@ export function stripConfigMetadata(source: Record<string, unknown>): Record<str
     }
     return result;
   };
-  return walk(source, "", false) as Record<string, unknown>;
+  return walkRecord(source, "", false);
 }

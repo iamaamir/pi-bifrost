@@ -81,7 +81,7 @@ describe("commands helpers", () => {
         { quick: [], general: [], frontier: [] },
         "provider/classifier",
         ".",
-      ) as { categoryStrategies: Record<string, string>; models: Record<string, string[]> };
+      ) as unknown as { categoryStrategies: Record<string, string>; models: Record<string, string[]> };
       assert.deepEqual(
         Object.keys(proposal.categoryStrategies).sort(),
         Object.keys(proposal.models).sort(),
@@ -90,18 +90,18 @@ describe("commands helpers", () => {
 
     it("default matches first populated tier", () => {
       const models = { quick: ["a"], frontier: ["b"] };
-      const proposal = buildInitProposal(models, "provider/c", ".") as { default: string };
+      const proposal = buildInitProposal(models, "provider/c", ".") as unknown as { default: string };
       assert.equal(proposal.default, "quick");
     });
 
     it("prefers general as default regardless of discovered tier order", () => {
       const models = { frontier: ["provider/frontier"], general: ["provider/general"], quick: ["provider/quick"] };
-      const proposal = buildInitProposal(models, "provider/c", ".") as { default: string };
+      const proposal = buildInitProposal(models, "provider/c", ".") as unknown as { default: string };
       assert.equal(proposal.default, "general");
     });
 
     it("default falls back to general when models are empty", () => {
-      const proposal = buildInitProposal({}, "provider/c", ".") as { default: string };
+      const proposal = buildInitProposal({}, "provider/c", ".") as unknown as { default: string };
       assert.equal(proposal.default, "general");
     });
 

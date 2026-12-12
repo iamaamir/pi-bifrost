@@ -33,7 +33,7 @@ export function normalize(text: string): string {
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .split(" ")
-    .filter(Boolean)
+    .filter((token) => token.length > 0)
     .join(" ");
 }
 
@@ -71,10 +71,10 @@ function lookupIndex(entries: CacheEntry[]): LookupIndex {
   if (!index) {
     const byToken = new Map<string, number[]>();
     const byNormalized = new Map<string, number>();
-    for (let i = 0; i < entries.length; i++) {
-      const normalized = entries[i]!.normalized;
+    for (const [i, entry] of entries.entries()) {
+      const normalized = entry.normalized;
       if (!byNormalized.has(normalized)) byNormalized.set(normalized, i);
-      for (const token of entryTokenSet(entries[i]!)) {
+      for (const token of entryTokenSet(entry)) {
         const list = byToken.get(token);
         if (list) list.push(i);
         else byToken.set(token, [i]);
@@ -86,16 +86,59 @@ function lookupIndex(entries: CacheEntry[]): LookupIndex {
   return index;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseCacheEntry(value: unknown): CacheEntry | undefined {
+  if (!isRecord(value)) return undefined;
+  const normalized: unknown = value["normalized"];
+  const category: unknown = value["category"];
+  const lastUsed: unknown = value["lastUsed"];
+  const hits: unknown = value["hits"];
+  const semanticKey: unknown = value["semanticKey"];
+  const seq: unknown = value["seq"];
+  if (typeof normalized !== "string" || typeof category !== "string"
+    || typeof lastUsed !== "number" || !Number.isFinite(lastUsed)
+    || typeof hits !== "number" || !Number.isFinite(hits)
+    || (semanticKey !== undefined && typeof semanticKey !== "string")
+    || (seq !== undefined && (typeof seq !== "number" || !Number.isFinite(seq)))) return undefined;
+  return {
+    normalized,
+    category,
+    lastUsed,
+    hits,
+    ...(semanticKey === undefined ? {} : { semanticKey }),
+    ...(seq === undefined ? {} : { seq }),
+  };
+}
+
+function entryAt(entries: CacheEntry[], index: number | undefined): CacheEntry | undefined {
+  return index === undefined ? undefined : entries[index];
+}
+
+function usableEntryAt(entries: CacheEntry[], index: number, usable: (entry: CacheEntry) => boolean): CacheEntry | undefined {
+  const entry = entries[index];
+  return entry !== undefined && usable(entry) ? entry : undefined;
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  return "unknown error";
+}
+
 export function loadCache(path: string, maxAgeMs = Number.POSITIVE_INFINITY): CacheEntry[] {
   try {
     const text = readTextFile(path);
     if (text === undefined) return [];
     const entries = text
       .split("\n")
-      .filter(Boolean)
+      .filter((line) => line.length > 0)
       .map((line: string) => {
         try {
-          return JSON.parse(line) as CacheEntry;
+          const parsed: unknown = JSON.parse(line);
+          return parseCacheEntry(parsed);
         } catch {
           return undefined;
         }
@@ -111,7 +154,7 @@ export function loadCache(path: string, maxAgeMs = Number.POSITIVE_INFINITY): Ca
 
     return freshEntries;
   } catch (err) {
-    console.error(`[bifrost] failed to load cache: ${err}`);
+    console.error(`[bifrost] failed to load cache: ${errorText(err)}`);
     return [];
   }
 }
@@ -121,7 +164,7 @@ export function saveCache(path: string, entries: CacheEntry[]) {
     const lines = entries.map((e) => JSON.stringify(e)).join("\n");
     writeTextFile(path, lines ? lines + "\n" : "");
   } catch (err) {
-    console.error(`[bifrost] failed to save cache: ${err}`);
+    console.error(`[bifrost] failed to save cache: ${errorText(err)}`);
   }
 }
 
@@ -149,7 +192,8 @@ export function lookupCache(
   // normalized->index map — O(1) instead of a full string-compare scan.
   const { byNormalized } = lookupIndex(entries);
   const exactIdx = byNormalized.get(normalized);
-  if (exactIdx !== undefined && usable(entries[exactIdx]!)) return entries[exactIdx]!;
+  const exactEntry = entryAt(entries, exactIdx);
+  if (exactEntry !== undefined && usable(exactEntry)) return exactEntry;
   if (semanticKey !== undefined) {
     const exact = entries.find((entry) => entry.normalized === normalized && usable(entry));
     if (exact) return exact;
@@ -173,8 +217,8 @@ export function lookupCache(
 
   let best: { entry: CacheEntry; score: number; index: number } | undefined;
   for (const [i, intersection] of counters) {
-    const entry = entries[i]!;
-    if (!usable(entry)) continue;
+    const entry = usableEntryAt(entries, i, usable);
+    if (entry === undefined) continue;
     const entrySize = entryTokenSet(entry).size;
     if (entrySize === 0) continue;
     if (Math.min(promptSize, entrySize) / Math.max(promptSize, entrySize) < threshold) continue;
@@ -222,21 +266,24 @@ export function updateCache(
   const idx = entries.findIndex((e) => e.normalized === normalized && (semanticKey === undefined || e.semanticKey === semanticKey));
 
   if (idx !== -1) {
-    const updated = [...entries];
-    updated[idx] = {
-      ...updated[idx],
-      category,
-      semanticKey,
-      lastUsed: Date.now(),
-      hits: updated[idx].hits + 1,
-    };
-    return evictIfNeeded(updated, maxEntries);
+    const existing = entries[idx];
+    if (existing !== undefined) {
+      const updated = [...entries];
+      const entry: CacheEntry = {
+        ...existing,
+        category,
+        lastUsed: Date.now(),
+        hits: existing.hits + 1,
+      };
+      Object.defineProperty(entry, "semanticKey", { value: semanticKey, enumerable: true, writable: true, configurable: true });
+      updated[idx] = entry;
+      return evictIfNeeded(updated, maxEntries);
+    }
   }
 
-  return evictIfNeeded(
-    [...entries, { normalized, category, semanticKey, lastUsed: Date.now(), hits: 1, seq: nextSeq++ }],
-    maxEntries,
-  );
+  const created: CacheEntry = { normalized, category, lastUsed: Date.now(), hits: 1, seq: nextSeq++ };
+  Object.defineProperty(created, "semanticKey", { value: semanticKey, enumerable: true, writable: true, configurable: true });
+  return evictIfNeeded([...entries, created], maxEntries);
 }
 
 export function cachePath(cwd: string, configuredPath?: string): string {

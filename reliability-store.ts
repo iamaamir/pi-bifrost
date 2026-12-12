@@ -24,7 +24,7 @@ export type ReliabilityOutcome =
 
 export interface ReliabilityIo {
   load(path: string): ReliabilityState;
-  save(path: string, state: ReliabilityState): void | boolean;
+  save(path: string, state: ReliabilityState): boolean | undefined;
 }
 
 const DEFAULT_IO: ReliabilityIo = {
@@ -97,7 +97,7 @@ export class ReliabilityStore {
 
   /** Policy A: success only when trial was active; failure always. */
   recordSettled(model: string, reason?: string, now?: number): void {
-    if (reason) {
+    if (reason !== undefined && reason.length > 0) {
       this.recordFailure(model, "agent_settled", reason, now);
     } else if (this.getCircuitState(model, now).trialActive) {
       this.recordSuccess(model, "agent_settled", now);
@@ -177,7 +177,7 @@ export class ReliabilityStore {
     let changed = false;
     const models: Record<string, ReliabilityRecord> = { ...state.models };
     for (const [key, record] of Object.entries(models)) {
-      if (record.trialActive && record.openUntil !== undefined && record.openUntil <= now) {
+      if (record.trialActive === true && record.openUntil !== undefined && record.openUntil <= now) {
         models[key] = { ...record, trialActive: false };
         changed = true;
       }

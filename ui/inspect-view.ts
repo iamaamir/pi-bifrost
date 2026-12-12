@@ -67,8 +67,7 @@ export class InspectView {
       return renderPanel([fit("Resize terminal · Esc closes")], width, this.theme);
     return renderPanel(
       [
-        this.theme.fg("accent", header[0]!),
-        ...header.slice(1),
+        ...header.map((line, index) => index === 0 ? this.theme.fg("accent", line) : line),
         ...this.rows.render(contentWidth, false),
         ...footer.map((line) => this.theme.fg("muted", line)),
       ],
@@ -88,13 +87,13 @@ export async function showInspectView(
   config: unknown = {},
 ): Promise<boolean> {
   if (!ctx.hasUI || ctx.mode !== "tui") return false;
-  await ctx.ui.custom<void>(
+  await ctx.ui.custom<undefined>(
     (tui, theme, _keys, done) =>
       new InspectView(
         report,
         () => tui.terminal,
         theme,
-        done,
+        () => done(undefined),
         () => tui.requestRender(),
         config,
       ),
