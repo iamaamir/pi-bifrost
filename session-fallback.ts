@@ -5,6 +5,10 @@ import { join } from "node:path";
 
 let runtimePromise: Promise<ModelRuntime> | undefined;
 
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
 interface PromptableSession {
   prompt(prompt: string): Promise<void>;
   abort(): Promise<void>;
@@ -20,13 +24,13 @@ export async function promptSessionIfActive(
   const abortSession = () => { void session.abort().catch(() => {}); };
   signal?.addEventListener("abort", abortSession, { once: true });
   try {
-    if (signal?.aborted) return undefined;
+    if (isAborted(signal)) return undefined;
     await session.prompt(prompt);
-    if (signal?.aborted) return undefined;
+    if (isAborted(signal)) return undefined;
     const text = session.getLastAssistantText()?.trim();
-    return text ? text : undefined;
+    return text !== undefined && text.length > 0 ? text : undefined;
   } catch (error) {
-    if (signal?.aborted) return undefined;
+    if (isAborted(signal)) return undefined;
     throw error;
   } finally {
     signal?.removeEventListener("abort", abortSession);
@@ -49,7 +53,7 @@ async function getRuntime(): Promise<ModelRuntime> {
 }
 
 function agentDir(): string {
-  return process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
+  return process.env["PI_CODING_AGENT_DIR"] ?? join(homedir(), ".pi", "agent");
 }
 
 export async function promptWithMinimalSession(
@@ -61,7 +65,7 @@ export async function promptWithMinimalSession(
     signal?: AbortSignal;
   } = {},
 ): Promise<string | undefined> {
-  if (options.signal?.aborted) return undefined;
+  if (isAborted(options.signal)) return undefined;
   const cwd = options.cwd ?? process.cwd();
   const systemPrompt = options.systemPrompt ?? "You are a helpful assistant.";
   const runtime = await getRuntime();
@@ -76,7 +80,7 @@ export async function promptWithMinimalSession(
     systemPrompt,
   });
   await loader.reload();
-  if (options.signal?.aborted) return undefined;
+  if (isAborted(options.signal)) return undefined;
 
   return createAndPromptSession(async () => {
     const { session } = await createAgentSession({

@@ -133,8 +133,8 @@ function validateAutomaticInput(input: AffinityObservationInput): {
 
   let anchor: { key: string; provider: string; at: number } | undefined;
   if (input.anchor !== undefined) {
-    const value = input.anchor as AffinityAnchor;
-    const parsed = parseModelKey(value?.modelKey);
+    const value = input.anchor;
+    const parsed = parseModelKey(value.modelKey);
     if (!parsed || typeof value.provider !== "string" || value.provider !== parsed.provider
       || value.provider.length > MAX_PROVIDER_LENGTH || !validEpoch(value.lastSuccessfulDispatchAt)
       || value.lastSuccessfulDispatchAt > input.snapshotAsOf) {
@@ -153,8 +153,8 @@ function validateAutomaticInput(input: AffinityObservationInput): {
 }
 
 /** Derive advisory facts from a caller-owned successful-dispatch anchor and final eligible pool. */
-export function observeAffinity(input: AffinityObservationInput): AffinityObservation {
-  if (!input || typeof input !== "object" || !validEpoch(input.snapshotAsOf)) return invalidInput();
+export function observeAffinity(input: AffinityObservationInput | null | undefined): AffinityObservation {
+  if (input === null || input === undefined || !validEpoch(input.snapshotAsOf)) return invalidInput();
   const asOf = input.snapshotAsOf;
   const origin = input.targetOrigin;
   if (origin !== "automatic") {

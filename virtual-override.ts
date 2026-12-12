@@ -28,7 +28,11 @@ export class VirtualOverride {
   private pending: { tier?: string; prompt: string; delivery: Delivery }[] = [];
 
   prepare(tier: string | undefined, prompt: string, delivery?: Delivery): void {
-    this.pending.push({ tier, prompt: prompt.trim(), delivery });
+    this.pending.push({
+      ...(tier === undefined ? {} : { tier }),
+      prompt: prompt.trim(),
+      delivery,
+    });
   }
 
   /** Consume the best matching entry; unknown text consumes nothing. */
@@ -36,13 +40,16 @@ export class VirtualOverride {
     const text = prompt.trim();
     let match = -1;
     for (let i = 0; i < this.pending.length; i += 1) {
-      if (this.pending[i].prompt !== text) continue;
-      if (match === -1 || priorityRank(this.pending[i].delivery) < priorityRank(this.pending[match].delivery)) {
+      const entry = this.pending[i];
+      if (entry === undefined || entry.prompt !== text) continue;
+      const matched = match === -1 ? undefined : this.pending[match];
+      if (matched === undefined || priorityRank(entry.delivery) < priorityRank(matched.delivery)) {
         match = i;
       }
     }
     if (match === -1) return undefined;
-    return this.pending.splice(match, 1)[0].tier;
+    const removed = this.pending.splice(match, 1)[0];
+    return removed === undefined ? undefined : removed.tier;
   }
 
   clear(): void {

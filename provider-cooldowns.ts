@@ -57,7 +57,7 @@ export function providerCooldownView(state: Readonly<ReliabilityV2State>, provid
   return {
     providerId,
     ...(activeUntil === undefined ? {} : { openUntil: activeUntil }),
-    trialActive: !!trial?.lease && trial.lease.generation === trial.generation && trial.lease.expiresAt > now,
+    trialActive: trial !== undefined && trial.lease !== undefined && trial.lease.generation === trial.generation && trial.lease.expiresAt > now,
     recoveryPending,
   };
 }
@@ -91,7 +91,7 @@ export class ProviderCooldownStore {
     const providers = new Set<string>();
     for (const key of Object.keys(state.scopes)) {
       const decoded = /^model:\d+:bifrost-provider-(?:usage|rate|trial)\/([A-Za-z0-9][A-Za-z0-9._:+@-]{0,200})$/.exec(key)?.[1];
-      if (decoded) providers.add(decoded);
+      if (decoded !== undefined && decoded.length > 0) providers.add(decoded);
     }
     return [...providers].map((providerId) => {
       const usage = scope(state, providerScopeModelKey("usage", providerId));
@@ -105,7 +105,7 @@ export class ProviderCooldownStore {
       return {
         providerId,
         ...(openUntil === undefined ? {} : { openUntil }),
-        trialActive: !!trial?.lease && trial.lease.generation === trial.generation && trial.lease.expiresAt > now,
+        trialActive: trial !== undefined && trial.lease !== undefined && trial.lease.generation === trial.generation && trial.lease.expiresAt > now,
         recoveryPending,
       };
     })
@@ -182,7 +182,7 @@ export class ProviderCooldownStore {
   }
 
   async settleTrial(claim: ProviderTrialClaim): Promise<void> {
-    if (claim.finalized || claim.finalizing) return;
+    if (claim.finalized === true || claim.finalizing === true) return;
     claim.finalizing = true;
     await this.withTrialOperation(claim, async () => {
       const result = await this.store.settleScopeTrial({
@@ -198,9 +198,9 @@ export class ProviderCooldownStore {
   }
 
   async renewTrial(claim: ProviderTrialClaim): Promise<void> {
-    if (claim.finalizing || claim.finalized) return;
+    if (claim.finalizing === true || claim.finalized === true) return;
     await this.withTrialOperation(claim, async () => {
-      if (claim.finalizing || claim.finalized) return;
+      if (claim.finalizing === true || claim.finalized === true) return;
       const result = await this.store.renew({
         ownerToken: claim.ownerToken,
         dispatchId: claim.dispatchId,
@@ -217,7 +217,7 @@ export class ProviderCooldownStore {
   }
 
   async releaseTrial(claim: ProviderTrialClaim): Promise<void> {
-    if (claim.finalized || claim.finalizing) return;
+    if (claim.finalized === true || claim.finalizing === true) return;
     claim.finalizing = true;
     await this.withTrialOperation(claim, async () => {
       const result = await this.store.abandon({
@@ -274,10 +274,13 @@ export function projectProviderCooldownsForRouting(
   includeUsagePause: boolean,
   now = Date.now(),
 ): ReliabilityState {
-  const projected: ReliabilityState["models"] = Object.assign(Object.create(null), state.models);
+  const projected: ReliabilityState["models"] = {};
+  Object.setPrototypeOf(projected, null);
+  Object.assign(projected, state.models);
   const providers = providerStore.readMany(models.map((model) => model.provider), includeUsagePause, now);
   for (const model of models) {
-    const view = providers.get(model.provider)!;
+    const view = providers.get(model.provider);
+    if (view === undefined) continue;
     if (view.openUntil === undefined && !view.trialActive) continue;
     const key = `${model.provider}/${model.id}`;
     const current = projected[key] ?? { failures: [] };

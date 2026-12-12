@@ -93,7 +93,7 @@ export interface BifrostState {
   /** Leave Bifrost's virtual selection for its last dispatched physical model. */
   selectPhysicalFromVirtual?: (ctx: ExtensionContext) => Promise<boolean>;
   /** Persist Bifrost's enabled mode while preserving legacy and unknown state fields. */
-  saveModeState: () => boolean | void;
+  saveModeState: () => boolean | undefined;
   lastRegistryRefreshAt?: number;
   forceRegistryRefresh?: boolean;
   /** Per-provider, content-free registry refresh evidence for offline reconciliation. */
