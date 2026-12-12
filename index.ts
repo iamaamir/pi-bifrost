@@ -1094,8 +1094,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     const generation = session.generation;
     const sessionSignal = classifierSignalFor(ctx, signal);
     const contextSignal = options?.directContext?.signal;
+    const observeResult = options?.cacheEligible !== undefined ? conversationContext.resultObserver(ctx) : undefined;
     const result = await getPipeline(ctx).classify(text, contextSignal ? AbortSignal.any([sessionSignal, contextSignal]) : sessionSignal, options);
-    return classifierSessionIsCurrent(ctx.sessionManager, session, generation) ? result : { kind: "unclassified", classificationOutcome: "aborted" };
+    const current: ClassificationResult = classifierSessionIsCurrent(ctx.sessionManager, session, generation)
+      ? result : { kind: "unclassified", classificationOutcome: "aborted" };
+    observeResult?.(current);
+    return current;
   }
 
   function discardClassifierPipeline(manager: ExtensionContext["sessionManager"]): void {

@@ -5,6 +5,7 @@ import { classifierContextEnabled } from "../../classifier-semantics.ts";
 import { isBifrostAuto } from "../../virtual-model.ts";
 import type { NativeContextObservation, TypeSafeContext } from "../../typesafe-classifier.ts";
 import type { Evidence, Fact } from "../diagnostics/contracts.ts";
+import type { ClassificationResult } from "../../classification-pipeline.ts";
 import { identifier } from "../diagnostics/report.ts";
 import { inspectClassifierHistory } from "../conversation-context/capture.ts";
 
@@ -25,6 +26,8 @@ type DecisionObservation = {
   history: "not_observed" | "captured" | "omitted";
   reason?: string;
   native?: Readonly<Record<string, Fact>>;
+  direct?: Readonly<Record<string, Fact>>;
+  result?: Readonly<Record<string, Fact>>;
 };
 
 function decisionEvidence(decision: DecisionObservation, currentGeneration: number): Evidence {
@@ -35,7 +38,7 @@ function decisionEvidence(decision: DecisionObservation, currentGeneration: numb
   };
   if (identifier(decision.requestId)) facts.requestCorrelationId = decision.requestId;
   if (decision.reason) facts.historyReason = decision.reason;
-  if (decision.native) Object.assign(facts, decision.native);
+  Object.assign(facts, decision.native, decision.direct, decision.result);
   return { source: "classifier_context_last", status: "available", sourceObservedAt: decision.at, facts };
 }
 
@@ -260,6 +263,10 @@ export function createPiClassifierContext(deps: Dependencies) {
       signal: controller.signal, isCurrent, capture,
       // A superseded callback can update only its detached decision object.
       observeNative: observation => recordNativeObservation(decision, observation),
+      observeDirect: (sends, history, outcome) => {
+        decision.direct = { delegatedSends: sends, delegatedHistory: sends === 0 ? "not_observed" : history ? "included" : "prompt-only", outcome };
+        decision.at = Date.now();
+      },
     };
   }
 
@@ -299,5 +306,17 @@ export function createPiClassifierContext(deps: Dependencies) {
     };
   }
 
-  return { invalidate, remember, settle, forRoute, eligibleForDecision, evidence };
+  function resultObserver(ctx: ExtensionContext): (result: ClassificationResult) => void {
+    const decision = decisions.get(ctx.sessionManager);
+    return result => {
+      if (!decision) return;
+      decision.result = {
+        classification: result.kind === "classified" ? result.source : result.kind,
+        ...(result.kind === "classified" && result.judgment ? { classificationBackend: result.judgment.backend } : {}),
+      };
+      decision.at = Date.now();
+    };
+  }
+
+  return { invalidate, remember, settle, forRoute, eligibleForDecision, evidence, resultObserver };
 }
