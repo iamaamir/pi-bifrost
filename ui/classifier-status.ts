@@ -89,8 +89,8 @@ const historyReasons: Readonly<Record<string, string>> = {
   typesafe_credential_missing: "sign in to TypeSafe or set its API key",
   native_recipient_floating: "select a native classifier model",
   native_api_not_observed: "complete an Auto user turn",
-  native_api_unsupported: "select a System One classifier",
-  native_adapter_unqualified: "select a qualified System One adapter",
+  native_api_unsupported: "select a supported native classifier",
+  native_adapter_unqualified: "select a qualified native adapter",
   session_not_observed: "start an Auto user turn",
 };
 

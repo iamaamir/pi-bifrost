@@ -13,7 +13,7 @@ import { TYPESAFE_MIN_CONFIDENCE } from "./typesafe-classifier.ts";
 /**
  * Pi-native classifier transport (ADR 0020). Wraps Pi's own classify() in
  * Bifrost deadline, retry, minConfidence, reliability, and metrics policy.
- * Context-enabled System One requests disable Pi transport retries so the
+ * Context-enabled qualified native requests disable Pi transport retries so the
  * existing Bifrost attempt cap remains the only retry policy.
  */
 export const DEFAULT_PI_NATIVE_TIMEOUT_MS = 3_000;
@@ -118,8 +118,13 @@ function buildContext(request: ClassifierRequest, history?: ClassifierHistory): 
 /** Pi 1.9 composes extension classifiers over built-in implementations.
  * Native provider objects hide their implementation maps; do not infer capability from their API names.
  */
-function qualifiedSystemOne(registry: PiClassifierRegistry, model: ClassifierModel<ClassifierApi>): boolean {
-  if (model.api !== "typesafe-system-one") return false;
+export function nativeContextApiSupported(api: string | undefined): boolean {
+  return api === "typesafe-system-one" || api === "cloudflare-workers-ai-system-one"
+    || api === "openai-decisions" || api === "pi-decision";
+}
+
+function qualifiedNativeContext(registry: PiClassifierRegistry, model: ClassifierModel<ClassifierApi>): boolean {
+  if (!nativeContextApiSupported(model.api)) return false;
   if (!registry.getRegisteredNativeProvider || !registry.getRegisteredProviderConfig) return false;
   if (registry.getRegisteredNativeProvider(model.provider)) return false;
   // Without an extension classifier map, Pi dispatches through its built-in API map.
@@ -129,7 +134,7 @@ function qualifiedSystemOne(registry: PiClassifierRegistry, model: ClassifierMod
 }
 
 /** Log the prepared registry input, not host-owned HTTP credentials or body. */
-function logSystemOneInput(resolved: ResolvedClassifierModel, context: ClassifierContext, traceId: string): void {
+function logNativeInput(resolved: ResolvedClassifierModel, context: ClassifierContext, traceId: string): void {
   bifrostDebug("classifier", "request_content", {
     backend: "pi-native", model: resolved.id, native_api: resolved.model.api,
     trace_id: traceId, stage: "registry_input", request: context,
@@ -146,7 +151,9 @@ const RATE_LIMIT = /\b(?:429|529)\b|rate.?limit/i;
 const TERMINAL_HTTP = /\b4\d\d\b|bad request|invalid[_ -]?request|validation failed/i;
 const TRANSIENT_ERROR = /\b(?:408|500|502|503|504)\b|timeout|timed out|temporar|overload|network|connection|socket|fetch failed|econnreset|econnrefused|enotfound/i;
 
-function errorPolicy(message: string | undefined, thrown: boolean): { outcome: TypeSafeOutcome; retry: boolean; quota?: boolean } {
+function errorPolicy(message: string | undefined, thrown: boolean, decisionsStatus?: number): { outcome: TypeSafeOutcome; retry: boolean; quota?: boolean } {
+  // Pi Decisions deliberately stops on a gateway 504, not on generic timeouts.
+  if (decisionsStatus === 504) return { outcome: "network", retry: false };
   if (NON_RETRYABLE_QUOTA.test(message ?? "")) return { outcome: RATE_LIMIT.test(message ?? "") ? "rate_limited" : "http", retry: false, quota: true };
   if (AUTH_ERROR.test(message ?? "")) return { outcome: "auth", retry: false };
   if (RATE_LIMIT.test(message ?? "")) return { outcome: "rate_limited", retry: true };
@@ -224,7 +231,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
 
     function qualifyContext(model: ClassifierModel<ClassifierApi>): boolean {
       try {
-        return qualifiedSystemOne(options.registry, model);
+        return qualifiedNativeContext(options.registry, model);
       } catch {
         console.error("[bifrost] pi-native adapter capability read failed");
         cancel();
@@ -258,7 +265,8 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     let sentHistory: NativeContextObservation["history"] = "not_observed";
     let api: string | undefined;
     let contextQualified: boolean | undefined;
-    function contextualRequestOptions(history: ClassifierHistory | undefined): ModelsClassifierOptions {
+    let attemptResponseStatus: number | undefined;
+    function contextualRequestOptions(history: ClassifierHistory | undefined, attempt: number): ModelsClassifierOptions {
       // Pi owns the URL, payload and credentials. Check authority immediately
       // before sending, and leave retries to Bifrost.
       const guardedFetch: typeof globalThis.fetch = async (input, init) => {
@@ -269,13 +277,16 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         controller.signal.throwIfAborted();
         init?.signal?.throwIfAborted();
         sentHistory = history ? "included" : "prompt-only";
-        const attempt = attempts;
         trace("request", { attempt, history: sentHistory });
         guard = "delegated";
         delegatedSends += 1;
         stage = "response";
         const response = await globalThis.fetch(input, { ...init, redirect: "error" });
-        trace("http_response", { attempt, status: response.status, ok: response.ok });
+        // A settled, superseded or revoked attempt cannot update current evidence.
+        if (attempt === attempts && !observed && !isCancelled() && !deadlineExpired()) {
+          attemptResponseStatus = response.status;
+          trace("http_response", { attempt, status: response.status, ok: response.ok });
+        }
         return response;
       };
       return { signal: controller.signal, maxRetries: 0, fetch: guardedFetch };
@@ -403,11 +414,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
       if (isCancelled()) return finish("aborted");
 
       const context = buildContext(request, history);
-      if (contextQualified) logSystemOneInput(resolved, context, traceId);
-      const requestOptions = contextual
-        ? contextualRequestOptions(history)
-        : { signal: controller.signal };
-
+      if (contextQualified) logNativeInput(resolved, context, traceId);
       function acceptJudgment(result: ClassifierResult, modelId: string, attempt: number): PiNativeJudgment | undefined {
         const judgment = decodePiNativeJudgment(result, request.tiers, 0, modelId);
         trace("decoded", { attempt, tier: judgment?.tier, confidence: judgment?.confidence, valid: Boolean(judgment) });
@@ -460,6 +467,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         }
         if (isCancelled()) return finish("aborted");
         attempts = attempt;
+        attemptResponseStatus = undefined;
         const remaining = deadline - performance.now();
         trace("attempt", { attempt, model: resolved.id, remaining_ms: Math.max(0, Math.round(remaining)) });
         if (remaining <= 0) { failure = "timeout"; break; }
@@ -470,6 +478,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           cancel();
           return finish("aborted");
         }
+        const requestOptions = contextual ? contextualRequestOptions(history, attempt) : { signal: controller.signal };
         stage = "native_call";
         let result: ClassifierResult | undefined;
         try {
@@ -490,7 +499,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         }
         if (result?.stopReason === "stop") return acceptJudgment(result, resolved.id, attempt);
 
-        const policy = errorPolicy(result?.errorMessage, !result);
+        const policy = errorPolicy(result?.errorMessage, !result, api === "openai-decisions" ? attemptResponseStatus : undefined);
         failure = policy.outcome;
         try {
           await abortableResult(

@@ -181,7 +181,7 @@ Detailed TypeSafe traces contain bounded operational metadata. They do not inclu
 
 When global debug is enabled, Bifrost also records the prepared TypeSafe request body as `module: "classifier", event: "request_content"`. This record is written even when `classifier.typesafe.debug` is off. It includes the current prompt, tier criteria, and `previous_exchange` when history was captured. This creates a local copy of classifier input. Treat `.pi/bifrost-debug.jsonl` and its rotated file as sensitive. Turn off global `debug.enabled` to stop recording future request bodies. Existing log files remain until deleted or replaced by rotation. Debug logging rotates at 10 MiB and keeps one previous file.
 
-For Pi-native TypeSafe System One, the same event records the prepared
+For supported Pi-native classifier APIs, the same event records the prepared
 registry input (`stage: "registry_input"`), selected model, API, and trace ID.
 This record differs from Pi's final HTTP body and doesn't prove a send.
 The input can contain the prior exchange even when request-time auth
@@ -209,7 +209,7 @@ Add these settings to `~/.pi/agent/bifrost.json` (merge with your existing globa
 
 History is off by default. Only the global configuration can enable history. The setting applies to the supported classifier implementation selected by the merged configuration. A workspace can select another supported implementation or turn off history. Only the global configuration can turn on history. Set `classifier.context.enabled` to `false` and run `/bifrost reload` to stop sending history. The first eligible turn after enable or reload can use the prompt alone until a new exchange settles. If activation fails, history stays off until you repair the configuration and reload. Use `/bifrost classifier status` to inspect the active scope.
 
-For a new Auto user turn, Bifrost may send one previous settled user/assistant exchange. The direct TypeSafe classifier uses `https://api.typesafe.ai/v1/systemone` (`jev-1.13.0`). With `classifier.backend` set to `pi-native`, the native TypeSafe System One API uses the model and endpoint that Pi selects. Other native classifier APIs receive only the current prompt.
+For a new Auto user turn, Bifrost may send one previous settled user/assistant exchange. The direct TypeSafe classifier uses `https://api.typesafe.ai/v1/systemone` (`jev-1.13.0`). With `classifier.backend` set to `pi-native`, history can also go to the built-in TypeSafe System One, Cloudflare Workers AI System One, OpenAI Decisions, and Pi Decision APIs. Pi selects the model and endpoint. OpenAI Decisions requires an API key, not ChatGPT sign-in. Other native APIs receive only the current prompt.
 
 Bifrost uses Pi's routing-time messages, before later generation-context transformations. A later transform has no effect on a classifier request already sent. Bifrost omits tool arguments/results and reasoning, bounds history, and removes some recognizable credentials and fenced code. Sensitive ordinary text can still remain. Eligible Auto context decisions bypass the prompt cache, even when history is missing or classification falls back. Physical routing and preview retain their existing prompt-only cache behavior. The classifier debug request trace reports if Bifrost sent history. The global debug log also records why history was omitted, witness changes, and cache policy. Use `request_correlation_id` to match classification and dispatch events for one Auto request. These operational records contain no conversation text; the separate `request_content` debug event can contain it. Physical routing, preview, unsupported classifier APIs, and child agents never send history.
 
@@ -240,7 +240,7 @@ A last observation is current only for the same session, configuration,
 and classifier generation without intervening invalidation. Branch changes and
 manual controls mark previous observations as historical; session replacement
 clears them. An unknown session identity can't establish diagnostic authority.
-Pi-native history uses Pi's built-in System One dispatch path. Bifrost
+Pi-native history uses Pi's built-in classifier dispatch path. Bifrost
 checks Pi's registry for native provider replacements and extension
 classifier maps. If either is present, or the registry can't establish
 the built-in path, only the current prompt is supplied. A model alias on

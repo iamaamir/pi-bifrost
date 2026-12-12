@@ -1519,7 +1519,7 @@ def qualify_context_ui(master: int, log_path: Path, workspace: Path, agent_dir: 
     wait_stable(log_path, cancel=cancel)
     context_turn(master, log_path, port, "d04 opaque first", cancel)
     context_turn(master, log_path, port, "d04 opaque follow-up", cancel)
-    context_status(master, log_path, size, prefix + "-unsupported", ("inactive:", "select a qualified System One adapter"), cancel)
+    context_status(master, log_path, size, prefix + "-unsupported", ("inactive:", "select a qualified native adapter"), cancel)
     send(master, "/bifrost inspect\r", cancel=cancel)
     pause(cancel, 0.5)
     send(master, "\r", cancel=cancel)
