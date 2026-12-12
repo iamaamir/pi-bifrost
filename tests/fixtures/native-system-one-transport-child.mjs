@@ -175,6 +175,7 @@ async function verifyExceptionalCleanup() {
     let fault = true;
     let errors = 0;
     let fallbacks = 0;
+    let listenerDelta = 0;
     const readCapability = observed.registry.getRegisteredProviderConfig;
     observed.registry.getRegisteredProviderConfig = provider => {
       if (fault && scenario === "capability-fault") {
@@ -211,13 +212,14 @@ async function verifyExceptionalCleanup() {
             attemptSignal, value => { observation = value; outcomes.push(value.outcome); }, directContext);
           return { kind: "direct-classifier-attempt", judgment, observation: { ...observation, backend: "pi-native" } };
         } finally {
-          assert.equal(getEventListeners(attemptSignal, "abort").length, listeners, "native caller abort listener must be released");
+          listenerDelta = getEventListeners(attemptSignal, "abort").length - listeners;
         }
       },
     }, []);
     const classifyTurn = prompt => pipeline.classify(prompt, signal, { directContext: context, cacheEligible: false });
     const result = await classifyTurn(scenario);
     await Promise.all(observed.pending);
+    assert.equal(listenerDelta, 0, "native caller abort listener must be released");
     assert.equal(receiverRecords().length, 0, "exceptional authority must not delegate HTTP");
     assert.equal(result.classificationOutcome, "aborted", "local read fault must stop the pipeline");
     assert.equal(fallbacks, 0, "local read fault must not invoke prompt fallback");
@@ -229,6 +231,7 @@ async function verifyExceptionalCleanup() {
     fault = false;
     authority.armed = false;
     const recovered = await classifyTurn("recovery");
+    assert.equal(listenerDelta, 0, "recovered request must release its abort listener");
     assert.equal(recovered.kind, "classified");
     assert.equal(recovered.source, "classifier");
     assert.equal(receiverRecords().length, 1, "next authorized request must recover");
