@@ -26,8 +26,10 @@ For terminal UI work, read the [terminal design system](docs/ui-design-system.md
 
 ## Engineering principles
 
-Optimize for correctness and the lifetime cost of understanding, verifying,
-debugging and changing code. Prefer the simplest sufficient resulting system,
+Adopt Bifrost's TypeScript adaptation of TigerStyle: safety first, predictable
+performance second, developer experience third. Use Carmack-inspired local
+reasoning and simplicity to achieve these goals. Optimize for the lifetime cost
+of understanding, verifying, debugging and changing code. Prefer the simplest sufficient resulting system,
 not the smallest diff. Follow the relevant examples in
 [engineering guidance](docs/engineering-guide.md) for non-trivial implementation
 and review. Examples guide judgment; they are not automatic transformations.
@@ -58,6 +60,30 @@ and review. Examples guide judgment; they are not automatic transformations.
 - **Clarity:** Use self-documenting names and structure. Explain non-obvious
   intent, invariants and trade-offs in comments; keep public-contract JSDoc.
   Remove stale, redundant or narrating comments and commented-out code.
+
+### Mandatory engineering contracts
+
+For new or affected behavior:
+
+- Enforce critical preconditions, state transitions and postconditions at their
+  responsible boundaries. Reject invalid external input; contain unexpected
+  invariant failures before unsafe effects. Never use assertions as input
+  validation or tests as the only safety mechanism.
+- Bound input-driven work, retries, concurrency, allocation and retention at
+  the actual resource owner. Identify termination or progress conditions.
+  Long-lived subscriptions and loops need a defined lifecycle and cleanup.
+- Revalidate revocable authority after asynchronous suspension and before
+  affected effects. Bound waits; do not confuse timeout with settlement.
+  Preserve host ownership and prevent late or duplicate completion.
+- Validate numeric ranges and units at relevant boundaries; use safe integer
+  checks for integral values and explicit limits for arithmetic and conversion.
+  Reject non-finite or unsafe values before they influence policy or effects.
+- Handle expected failures explicitly. Keep unexpected defects distinguishable
+  from ordinary rejection; fail safely within Bifrost's authority. Do not hide
+  defects behind fallback or terminate Pi merely to satisfy an assertion rule.
+- Verify positive and negative boundary cases, including applicable fault
+  controls. Use the existing review and verification process; evidence must
+  cover the actual affected boundary.
 
 Engineering preferences never override safety, accepted contracts or mandatory
 verification. Justify material added complexity with a concrete requirement.
