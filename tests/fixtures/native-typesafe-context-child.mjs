@@ -42,6 +42,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
   const originalFetch = globalThis.fetch;
   const requests = [];
   const generation = [];
+  const fallbackInputs = [];
   globalThis.fetch = async (input, init) => {
     if (String(input) !== endpoint) return originalFetch(input, init);
     if (nativeSystemOne) {
@@ -58,7 +59,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
   try {
     harness = await startFauxHarness({
       scratch,
-      providers: [{ provider: "faux", models: [{ id: "fast", reasoning: false }, { id: "capable", reasoning: false }], response: "unused" }],
+      providers: fixtureProviders(),
       extensionFactories: privacyScenario ? [omitFromGeneration] : [],
       startModel: "faux/fast",
       configureRuntime: nativeSystemOne ? configureNativeSystemOne : undefined,
@@ -70,7 +71,13 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     const faux = harness.providers.get("faux");
     const answers = timingScenario ? Array(timingSamples + 1).fill("synthetic timing response")
       : ["first assistant canary", "second response", "restored response", "new witness response", "sibling response", "original response"];
-    if (receiverOrigin) answers.push("different history response");
+    if (receiverOrigin) {
+      answers.push("different history response", "fallback response", "physical miss response", "physical hit response");
+      harness.providers.get("fallback").setResponses([(context) => {
+        fallbackInputs.push(JSON.stringify(context.messages));
+        return fauxAssistantMessage(fauxText("general"));
+      }]);
+    }
     faux.setResponses(answers.map((answer) =>
       (context, _options, _state, model) => {
         generation.push({ model: model.id, messages: JSON.stringify(context.messages) });
@@ -96,7 +103,10 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     assertGenerationHistory(generation[1].messages);
     assert.match(generation[1].messages, /continue native request/);
     if (branchScenario) await verifyBranchRestoration(harness, requests, generation, firstLeaf, secondLeaf);
-    if (receiverOrigin) await verifyDifferentHistory(harness, requests, generation, cachePath, seed);
+    if (receiverOrigin) {
+      await verifyDifferentHistory(harness, requests, generation, cachePath, seed);
+      await verifyFallbackAndPhysical(harness, { requests, generation, cachePath, seed, fallbackInputs });
+    }
     if (privacyScenario) await verifyPersistedOmission(harness, requests, generation, secondLeaf);
     assert.equal(readFileSync(violations, "utf8"), "");
   } finally {
@@ -104,6 +114,12 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     globalThis.fetch = originalFetch;
   }
 });
+
+function fixtureProviders() {
+  const providers = [{ provider: "faux", models: [{ id: "fast", reasoning: false }, { id: "capable", reasoning: false }], response: "unused" }];
+  if (receiverOrigin) providers.push({ provider: "fallback", models: [{ id: "classifier", reasoning: false }], response: "general" });
+  return providers;
+}
 
 function seedConfiguration(agentDir, cachePath, debugPath) {
   const config = {
@@ -113,7 +129,8 @@ function seedConfiguration(agentDir, cachePath, debugPath) {
     default: "quick",
     models: { quick: ["faux/fast"], general: ["faux/capable"] },
     classifier: {
-      enabled: true, backend, fallback: "regex",
+      enabled: true, backend, fallback: receiverOrigin ? "prompt" : "regex",
+      ...(receiverOrigin ? { model: "fallback/classifier" } : {}),
       ...(nativeSystemOne ? { piNative: { model: nativeModel } } : {}),
       ...(debugTiming ? { typesafe: { debug: debugEnabled } } : {}),
       minConfidence: 0.8, criteria: { quick: "Small task", general: "Ordinary task" },
@@ -121,7 +138,7 @@ function seedConfiguration(agentDir, cachePath, debugPath) {
     },
     affinity: { mode: "off" },
     reliability: { enabled: false },
-    cache: { enabled: enabled || timingScenario, path: cachePath },
+    cache: { enabled: enabled || timingScenario, path: cachePath, ...(receiverOrigin ? { threshold: 1 } : {}) },
     rules: [],
   };
   writeFileSync(join(agentDir, "bifrost.json"), JSON.stringify(config));
@@ -217,6 +234,35 @@ async function verifyDifferentHistory(harness, requests, generation, cachePath, 
   assert.equal(generation[6].model, "fast", "identical prompt with different history must select a different tier");
   assert.equal(requests.length, 7);
   assert.equal(readFileSync(cachePath, "utf8"), seed, "same-prompt contextual decisions must not write the prompt cache");
+}
+
+async function verifyFallbackAndPhysical(harness, { requests, generation, cachePath, seed, fallbackInputs }) {
+  const session = harness.session;
+  await session.prompt("repair native fallback");
+  assert.equal(requestState(requests[7]).previous_exchange.assistant, "different history response");
+  assert.equal(fallbackInputs.length, 1, "prompt fallback must run exactly once");
+  assert.match(fallbackInputs[0], /repair native fallback/);
+  assert.doesNotMatch(fallbackInputs[0], /different history response|original response/, "prompt fallback must never receive prior exchange");
+  assert.equal(generation[7].model, "capable");
+  assert.equal(readFileSync(cachePath, "utf8"), seed, "contextual fallback must not write the prompt cache");
+
+  await session.setModel(harness.getModel("faux/fast"));
+  await session.prompt("/bifrost unpin");
+  const prompt = "physical cache persistence witness";
+  await session.prompt(prompt);
+  assert.deepEqual(requestState(requests[8]), { prompt }, "physical miss must classify prompt only");
+  assert.equal(generation[8].model, "capable");
+  const bytes = readFileSync(cachePath, "utf8");
+  const entry = bytes.trim().split("\n").map(line => JSON.parse(line)).find(row => row.normalized === normalize(prompt));
+  assert.ok(entry, "physical miss must persist classifier cache entry");
+  assert.equal(entry.category, "general");
+  assert.equal(typeof entry.semanticKey, "string");
+  assert.doesNotMatch(bytes, /different history response|original response/);
+  await session.prompt("/bifrost reload");
+  await session.prompt(prompt);
+  assert.equal(requests.length, 9, "physical persisted cache hit must not classify");
+  assert.equal(generation[9].model, "capable");
+  console.log("D04 host receipt " + JSON.stringify({ contextualSends: 8, physicalSends: 1, physicalCacheHit: true, fallbackCalls: 1, dispatches: generation.map(item => item.model) }));
 }
 
 function omitFromGeneration(pi) {

@@ -458,6 +458,10 @@ it("qualifies the native System One contextual request through the host registry
     for await (const chunk of request) body += chunk;
     const payload = JSON.parse(body);
     received.push({ path: request.url, authorization: request.headers.authorization, body: payload });
+    if (payload.state.prompt === "repair native fallback") {
+      response.writeHead(402, { "Content-Type": "application/json" }).end(JSON.stringify({ error: { message: "Payment required" } }));
+      return;
+    }
     const choice = payload.state.previous_exchange?.assistant === "original response" ? "quick" : "general";
     response.setHeader("Content-Type", "application/json");
     response.end(JSON.stringify(systemOneAnswer(choice)));
@@ -485,7 +489,7 @@ it("qualifies the native System One contextual request through the host registry
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /D03 branch receipt/);
     assert.equal(readFileSync(violations, "utf8"), "");
-    assert.equal(received.length, 7, "native receiver must observe seven actual HTTP sends");
+    assert.equal(received.length, 9, "native receiver must observe nine actual HTTP sends");
     for (const entry of received) {
       assert.equal(entry.path, "/native/v1/systemone", "request-time Pi auth must select the endpoint");
       assert.equal(entry.authorization, "Bearer fixture-only");
@@ -498,7 +502,11 @@ it("qualifies the native System One contextual request through the host registry
     assert.deepEqual(received[2].body.state, { prompt: "restore original leaf" });
     assert.equal(received[6].body.state.prompt, received[1].body.state.prompt);
     assert.notDeepEqual(received[6].body.state.previous_exchange, received[1].body.state.previous_exchange);
-    console.log("D04 receiver receipt " + JSON.stringify({ sends: received.length, paths: received.map(entry => entry.path) }));
+    assert.deepEqual(received[8].body.state, { prompt: "physical cache persistence witness" });
+    const hostLine = result.stdout.split("\n").find(line => line.includes("D04 host receipt "));
+    assert.ok(hostLine, "missing native host journey receipt");
+    const host = JSON.parse(hostLine.slice(hostLine.indexOf("D04 host receipt ") + "D04 host receipt ".length));
+    retainTransportReceipts([{ host, sends: received.length, paths: received.map(entry => entry.path) }], "d04-native-host");
     console.log(result.stdout);
   } finally {
     server.closeAllConnections();
@@ -633,10 +641,10 @@ async function proveNativeTransportFaults(scratch, runCase, green, receipts) {
   }
 }
 
-function retainTransportReceipts(receipts) {
+function retainTransportReceipts(receipts, name = "d04-native-transport") {
   const artifactRoot = process.env.BIFROST_ACCEPTANCE_ARTIFACT_DIR;
   if (!artifactRoot) return;
-  const directory = join(artifactRoot, "cases", "d04-native-transport");
+  const directory = join(artifactRoot, "cases", name);
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "transport.json"), JSON.stringify(receipts, null, 2) + "\n");
 }
