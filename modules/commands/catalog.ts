@@ -212,6 +212,10 @@ function uniqueRoute(routes: readonly CommandRoute[], value: string): CommandRou
   return match;
 }
 
+function hasArgumentHint(spec: CommandSpec): boolean {
+  return (spec.argumentHint ?? "") !== "";
+}
+
 function recordName(names: Set<string>, value: string): void {
   if (names.has(value)) throw new Error("Bifrost: duplicate command or alias " + JSON.stringify(value));
   names.add(value);
@@ -228,7 +232,7 @@ export function assertCommandRoutes(
   for (const spec of catalog) {
     recordName(names, spec.value);
     const route = uniqueRoute(routes, spec.value);
-    if ((spec.argumentHint ?? "") === "" && route.value !== spec.value) {
+    if (!hasArgumentHint(spec) && route.value !== spec.value) {
       throw new Error("Bifrost: no direct dashboard route for " + JSON.stringify(spec.value));
     }
     used.add(route);
