@@ -65,10 +65,6 @@ async function cancelBody(response: Response): Promise<void> {
   try { await response.body?.cancel(); } catch { /* Retain the classified HTTP status. */ }
 }
 
-function bodyFailure(signal: AbortSignal): UsageReadResult {
-  return { kind: signal.aborted ? "unavailable" : "invalid" };
-}
-
 /** One read-only GET. Caller owns deadline, cancellation and credential resolution. */
 function notify(trace: UsageReadTrace | undefined, event: string, fields: Record<string, unknown> = {}): void {
   try { trace?.(event, fields); } catch { /* Diagnostics must not change acquisition. */ }

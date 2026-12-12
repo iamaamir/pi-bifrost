@@ -25,7 +25,7 @@ type BindingResult = Awaited<ReturnType<typeof resolveUsageBinding>>;
 
 function bindingSummary(auth: BindingResult): Record<string, unknown> {
   if (auth.kind === "ok" || auth.kind === "unavailable") return { kind: auth.kind };
-  return { kind: auth.kind, reason: auth.reason, ...(auth.modelId ? { modelId: auth.modelId } : {}) };
+  return { kind: auth.kind, reason: auth.reason, ...(auth.modelId !== undefined && auth.modelId.length > 0 ? { modelId: auth.modelId } : {}) };
 }
 
 function usageResultSummary(result: UsageReadResult): Record<string, unknown> {

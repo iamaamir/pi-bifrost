@@ -115,7 +115,7 @@ async function modelApiKey(ctx: ExtensionContext, provider: UsageProvider, id: s
   const { model } = supported;
   // The registry lookup accepts no abort signal; keep its slot until it settles, then stop.
   const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-  if (signal.aborted) return { kind: "unavailable" };
+  if (isAborted(signal)) return { kind: "unavailable" };
   if (!auth.ok || typeof auth.apiKey !== "string" || auth.apiKey.length === 0 || auth.apiKey.length > 8192) {
     return { kind: "denied", reason: "credential_unavailable", modelId: id };
   }
