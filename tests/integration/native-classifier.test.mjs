@@ -454,6 +454,7 @@ it("qualifies the native System One contextual request through the host registry
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-native-system-one-"));
   const violations = join(scratch, "violations.log");
   const received = [];
+  let heldResponseClosed = false;
   const server = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
@@ -466,6 +467,7 @@ it("qualifies the native System One contextual request through the host registry
     const choice = payload.state.previous_exchange?.assistant === "original response" ? "quick" : "general";
     response.setHeader("Content-Type", "application/json");
     if (payload.state.prompt === "revoke native response by model selection") {
+      response.on("close", () => { heldResponseClosed = !response.writableFinished; });
       response.flushHeaders();
       return;
     }
@@ -521,6 +523,7 @@ it("qualifies the native System One contextual request through the host registry
     assert.equal(lifecycle.navigationBlockedWhileActive, true);
     const modelSelection = transportReceiptWithPrefix(result.stdout, "D04 model selection receipt ");
     assert.deepEqual(modelSelection, { aborted: true, dispatches: 1, sends: 2 });
+    assert.equal(heldResponseClosed, true, "model selection must close the held HTTP response before recovery");
     retainTransportReceipts([{ host, agent, unsupported, opaque, lifecycle, modelSelection, sends: received.length, paths: received.map(entry => entry.path) }], "d04-native-host");
     console.log(result.stdout);
   } finally {
