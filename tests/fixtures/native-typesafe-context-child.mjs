@@ -7,6 +7,7 @@ import { assertCredentialsAbsent, startFauxHarness } from "./faux-harness.mjs";
 import { classifierCacheKey } from "../../classifier-semantics.ts";
 import { normalize } from "../../cache.ts";
 import { flushDebug } from "../../debug.ts";
+import { assertNativeTraceContract } from "./classifier-trace-contract.mjs";
 
 const scratch = process.env.BIFROST_NATIVE_CLASSIFIER_SCRATCH;
 const violations = process.env.BIFROST_TEST_NETWORK_VIOLATIONS;
@@ -41,6 +42,9 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
   const generation = [];
   globalThis.fetch = async (input, init) => {
     if (String(input) !== endpoint) return originalFetch(input, init);
+    if (nativeSystemOne) {
+      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture-only");
+    }
     requests.push({ method: init?.method, redirect: init?.redirect, body: init?.body });
     return Response.json({ model: "jev-1.13.0", answers: { tier: {
       type: "choice", choice: "general", confidence: 0.85,
@@ -255,6 +259,7 @@ async function recordDebugTiming(path) {
   }
   const raw = readFileSync(path, "utf8");
   const rows = raw.trim().split("\n").map(line => JSON.parse(line));
+  assertNativeTraceContract(rows, endpoint);
   assert.ok(rows.some(row => row.module === "classifier-context" && row.event === "history_captured"));
   assert.ok(rows.some(row => row.module === backend && row.event === "request" && row.history === "included"));
   assert.ok(rows.some(row => row.module === "pipeline" && row.event === "cache" && row.bypassed === true));
@@ -265,7 +270,17 @@ async function configureNativeSystemOne(runtime) {
   const { classify } = await import("@earendil-works/pi-ai/api/typesafe-system-one");
   const provider = createProvider({
     id: "fixture-system",
-    auth: { apiKey: { name: "fixture", resolve: async () => ({ auth: { apiKey: "fixture-only" }, baseUrl: "https://fixture.invalid/native/v1" }) } },
+    auth: {
+      apiKey: {
+        name: "fixture",
+        resolve: async () => ({
+          auth: {
+            apiKey: "fixture-only",
+            baseUrl: "https://fixture.invalid/native/v1",
+          },
+        }),
+      },
+    },
     models: [{
       type: "classifier", provider: "fixture-system", id: "fixture-jev", name: "Fixture Jev",
       api: "typesafe-system-one", baseUrl: "https://fixture.invalid/unused/v1", input: ["text"],

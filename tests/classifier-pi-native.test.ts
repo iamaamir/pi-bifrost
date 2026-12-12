@@ -651,3 +651,43 @@ it("does not capture history for an unqualified native API", async () => {
   assert.equal(result?.tier, "general");
   assert.deepEqual(h.contexts[0]?.state, { prompt: request.prompt });
 });
+
+it("cancels a native request when authority changes before its HTTP send", { timeout: 2_000 }, async () => {
+  const target = { ...model(), api: "typesafe-system-one" } as ClassifierModel<ClassifierApi>;
+  const h = harness({ listed: [target], results: [answer()] });
+  const observations: TypeSafeObservation[] = [];
+  let current = true;
+  let guardRejected = false;
+  let completeGuard!: () => void;
+  const guardCompleted = new Promise<void>(resolve => { completeGuard = resolve; });
+  let providerErrors = 0;
+  const registry: PiClassifierRegistry = {
+    ...h.registry,
+    classify: async (_model, _context, options) => {
+      assert.ok(options?.fetch);
+      current = false;
+      try {
+        await assert.rejects(options.fetch("https://fixture.invalid/systemone"), { name: "AbortError" });
+        assert.equal(options.signal?.aborted, true);
+        guardRejected = true;
+        return answer();
+      } finally {
+        completeGuard();
+      }
+    },
+  };
+  const classify = createPiNativeClassifier({
+    registry,
+    observe: observation => observations.push(observation),
+    onProviderError: () => { providerErrors++; },
+  });
+  const judgment = await classify(request, undefined, undefined, {
+    isCurrent: () => current,
+    capture: () => ({ user: "review", assistant: "reviewed" }),
+  });
+  assert.equal(judgment, undefined);
+  await guardCompleted;
+  assert.equal(guardRejected, true);
+  assert.equal(providerErrors, 0);
+  assert.equal(observations[0]?.outcome, "aborted");
+});

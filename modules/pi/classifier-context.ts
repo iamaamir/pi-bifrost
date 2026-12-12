@@ -159,7 +159,8 @@ export function createPiClassifierContext(deps: Dependencies) {
       }
       return !controller.signal.aborted;
     };
-    if (!isCurrent()) return undefined;
+    const initiallyCurrent = isCurrent();
+    if (!initiallyCurrent && config.classifier?.backend !== CLASSIFIER_BACKEND_IDS.piNative) return undefined;
     const capture = () => {
       if (!boundary || !exchange) return undefined;
       const result = inspectClassifierHistory(request.messages, boundary.message, { user: exchange.user, assistant: exchange.assistant });
