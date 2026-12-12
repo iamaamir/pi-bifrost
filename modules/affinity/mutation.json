@@ -3,14 +3,14 @@
     {
       "file": "mode.ts",
       "mutants": 42,
-      "secondsPerMutant": 0.071,
+      "secondsPerMutant": 0.067,
       "timeoutFactor": 2,
       "timeoutMS": 20000
     },
     {
       "file": "retention.ts",
-      "mutants": 38,
-      "secondsPerMutant": 0.069,
+      "mutants": 34,
+      "secondsPerMutant": 0.067,
       "timeoutFactor": 2,
       "timeoutMS": 20000
     }
