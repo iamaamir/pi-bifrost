@@ -3776,6 +3776,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             ? { kind: "classified", tier: forcedTier, source: "inline" }
             : await withDebugRequest(requestCorrelationId, () => classifyForSession(ctx, prompt, signal, { cacheEligible, directContext: (contextualRoute = conversationContext.forRoute(ctx, request, autoBoundary, requestCorrelationId)) }));
           assertClassifierCurrent();
+          if (classification.classificationOutcome === "aborted") {
+            terminalRouteCategory = "request_cancelled";
+            throw new Error("Bifrost: route aborted");
+          }
           if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
             terminalRouteCategory = "classifier_state_changed";
             throw new Error("Bifrost classifier settings changed during routing; no model was dispatched. Resubmit after repair.");

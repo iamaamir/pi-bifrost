@@ -397,7 +397,9 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         failure = policy.outcome;
         try {
           await abortableResult(
-            Promise.resolve().then(() => isCancelled() ? undefined : options.onProviderError?.(resolved.model, result?.errorMessage)),
+            Promise.resolve().then(() => {
+              if (!isCancelled() && !deadlineExpired()) return options.onProviderError?.(resolved.model, result?.errorMessage);
+            }),
             controller.signal,
           );
         } catch {

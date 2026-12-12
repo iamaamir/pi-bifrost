@@ -693,3 +693,17 @@ it("cancels a native request when authority changes before its HTTP send", async
   assert.equal(providerErrors, 0);
   assert.equal(observations[0]?.outcome, "aborted");
 });
+
+it("treats failed history capture as cancellation, not a provider miss", async () => {
+  const target = { ...model(), api: "typesafe-system-one" } as ClassifierModel<ClassifierApi>;
+  const h = harness({ listed: [target], results: [answer()] });
+  const observations: TypeSafeObservation[] = [];
+  const classify = createPiNativeClassifier({ registry: h.registry, observe: value => observations.push(value) });
+  const result = await classify(request, undefined, undefined, {
+    isCurrent: () => true,
+    capture: () => { throw new Error("capture failed"); },
+  });
+  assert.equal(result, undefined);
+  assert.equal(h.calls(), 0);
+  assert.equal(observations[0]?.outcome, "aborted");
+});
