@@ -77,7 +77,7 @@ function validateWindow(window: Fields, detail: DiagnosticDetail, accepted: bool
 function validateSignalBinding(signal: Fields, policy: EconomicEvidencePolicy, detail: DiagnosticDetail): EconomicDiagnostic[] {
   const { sourceId, scopeRef } = signal;
   const sources = arrayItems(objectFields(policy)?.["sources"]);
-  const source = sources.map(objectFields).find((entry) => entry?.["id"] === sourceId);
+  const source = objectFields(sources.find((entry) => objectFields(entry)?.["id"] === sourceId));
   const scopes = objectFields(objectFields(policy)?.["scopes"]);
   const diagnostics: EconomicDiagnostic[] = [];
   if (!source || source["scopeRef"] !== scopeRef || typeof scopeRef !== "string" || !Object.hasOwn(scopes ?? {}, scopeRef)) {

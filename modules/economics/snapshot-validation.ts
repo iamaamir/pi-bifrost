@@ -21,8 +21,10 @@ function record(value: unknown): Fields | undefined {
 }
 
 function registeredWatermark(watermark: Fields, policy: EconomicEvidencePolicy): boolean {
-  return arrayItems(policy.sources).map(objectFields).some((source) =>
-    source?.["id"] === watermark["sourceId"] && source?.["scopeRef"] === watermark["scopeRef"]);
+  return arrayItems(policy.sources).some((value) => {
+    const source = objectFields(value);
+    return source?.["id"] === watermark["sourceId"] && source?.["scopeRef"] === watermark["scopeRef"];
+  });
 }
 
 function malformedWatermark(watermark: Fields): boolean {
@@ -61,7 +63,11 @@ function validateWatermarks(snapshot: Fields, policy: EconomicEvidencePolicy): E
 
 function matchingWatermark(signal: Fields, window: Fields, watermarks: readonly unknown[]) {
   const key = JSON.stringify([signal["sourceId"], signal["scopeRef"], window["id"]]);
-  return watermarks.map(record).find((item) => item !== undefined && rawWatermarkKey(item) === key);
+  for (const value of watermarks) {
+    const item = record(value);
+    if (item !== undefined && rawWatermarkKey(item) === key) return item;
+  }
+  return undefined;
 }
 
 function missingWatermark(signal: Fields, window: Fields, watermarks: readonly unknown[]): boolean {

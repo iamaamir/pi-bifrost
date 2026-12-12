@@ -10,7 +10,7 @@ import { modelV2Evidence } from "../../../reliability-v2.ts";
 import { providerCooldownView, providerEvidence } from "../../../provider-cooldowns.ts";
 import { dimoutEvidence } from "../../dimout/diagnostics.ts";
 import { diagnosticReport, unavailable, type Evidence } from "../../diagnostics/report.ts";
-import { parseRequest, subjects, type Request } from "./diagnostics-request.ts";
+import { parseRequest, subjects, type ParsedRequest } from "./diagnostics-request.ts";
 
 type DiagnosticState = Pick<BifrostState, "enabled" | "pinned" | "config" | "configGeneration" | "bootstrapModelsInMemory" |
   "legacyClassifierEnabled" | "classifierRuntimeStateIssue" | "reliabilityV2Store" | "reliabilityV2ConfigValid" |
@@ -106,7 +106,7 @@ function economics(state: DiagnosticState, tier: string, now: number): Evidence[
   return dimoutEvidence(dimout, policy, snapshot, tier, rule, now, diagnostics);
 }
 
-function reliability(state: DiagnosticState, ctx: ExtensionContext, request: Extract<Request, { subject: "reliability" }>, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {
+function reliability(state: DiagnosticState, ctx: ExtensionContext, request: Extract<ParsedRequest, { subject: "reliability" }>, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {
   const cachedSignIn = exclusion(state, ctx, request.provider, now, peeks);
   if (state.config.reliability?.enabled === false) return [cachedSignIn, { source: "reliability", status: "disabled" }];
   const evidence = [cachedSignIn];
@@ -122,7 +122,7 @@ function affinity(state: DiagnosticState, ctx: ExtensionContext): Evidence {
   return affinityEvidence(mode.mode, mode.source);
 }
 
-function collect(state: DiagnosticState, ctx: ExtensionContext, request: Request, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {
+function collect(state: DiagnosticState, ctx: ExtensionContext, request: ParsedRequest, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {
   switch (request.subject) {
     case "summary": return [authority(state, ctx)];
     case "classifier": return [classifier(state, ctx, peeks)];

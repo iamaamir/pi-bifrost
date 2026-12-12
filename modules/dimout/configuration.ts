@@ -65,10 +65,14 @@ function validWindowId(value: unknown): value is string | undefined {
   return value === undefined || boundedId(value);
 }
 
+function hasScope(scopes: unknown, scopeRef: string): boolean {
+  return scopes !== null && scopes !== undefined && Object.hasOwn(Object(scopes), scopeRef);
+}
+
 function normalizeRule(raw: unknown, scopes: EconomicEvidencePolicy["scopes"]): NormalizedRule | undefined {
   if (!ruleRecord(raw)) return;
   const { scopeRef, windowId, alternatives, allowSameScope, remainingRatioAtOrBelow = 0.25, minimumAuthority = "declared", maxAgeMs } = raw;
-  if (!boundedId(scopeRef, MAX_SCOPE_ALIASES) || !Object.hasOwn(scopes, scopeRef) || !validWindowId(windowId)) return;
+  if (!boundedId(scopeRef, MAX_SCOPE_ALIASES) || !hasScope(scopes, scopeRef) || !validWindowId(windowId)) return;
   const keys = normalizeAlternatives(alternatives);
   if (!keys || !validThreshold(remainingRatioAtOrBelow) || !validAuthority(minimumAuthority) || !validMaxAge(maxAgeMs)) return;
   return Object.freeze({ scopeRef, windowId, alternatives: keys, allowSameScope, remainingRatioAtOrBelow, minimumAuthority, maxAgeMs });
