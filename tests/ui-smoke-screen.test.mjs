@@ -122,7 +122,7 @@ sys.modules["ui_smoke"] = module
 spec.loader.exec_module(module)
 notice = "Notice expansion fixture\\nMain message stays visible.\\n"
 fixtures = [
-    ("dashboard-scrolled", "→ /bifrost validate (12/27)", "(12/27)"),
+    ("dashboard-scrolled", "→ /bifrost validate (12/28)", "(12/28)"),
     ("dashboard-selected", "Bifrost validate: validation (loaded effective config)", "Bifrost validate"),
     ("dashboard-cancelled", "picker-returned-control", "picker-returned-control"),
     ("notice-collapsed", notice + "Collapsed fixture summary (ctrl+o to expand)", "(ctrl+o to expand)"),
