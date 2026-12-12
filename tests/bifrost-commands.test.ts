@@ -596,6 +596,38 @@ describe("classifier test modes", () => {
     assert.equal(typeof directContext.capture, "function");
     assert.equal(directContext.capture().user, "Synthetic prior request for classifier transport verification.");
   });
+
+  it("reports the exact rejected vector, threshold and diagnostic detail from request-bound facts", () => {
+    const metrics = {
+      version: 1 as const, model: "jev-1.13.0", total: 0, outcomes: {}, tiers: {}, confidenceBands: {}, latencyBuckets: {}, totalLatencyMs: 0, totalAttempts: 0,
+    };
+    const lines = buildClassifierTestReport({
+      classifier: { backend: "typesafe", minConfidence: 0.8 },
+      effectiveBackend: { backend: "typesafe", reason: "configured", auto: false },
+      mode: "context",
+      requestId: "req-9",
+      elapsedMs: 42,
+      tiers: ["quick", "general", "frontier"],
+      result: {
+        kind: "fallback", tier: "general",
+        classifierAttempt: {
+          backend: "typesafe", outcome: "low_confidence", fallbackKind: "default",
+          model: "jev-1.13.0", confidence: 0.34,
+          rejectedProbabilities: { quick: 0.34, general: 0.33, frontier: 0.33 },
+          credentialSource: "supplied", credentialAcquisition: "bifrost",
+          delegatedSends: 1, historyObservation: "included", requestId: "req-9",
+        },
+      },
+      before: metrics, after: metrics,
+    });
+    assert(lines.includes("threshold: 0.8"));
+    assert(lines.includes("probabilities: quick=0.34 general=0.33 frontier=0.33"));
+    assert(lines.includes("reason: low_confidence"));
+    assert(lines.includes("history: included"));
+    assert(lines.includes("delegated sends: 1"));
+    assert(lines.includes("cache: bypassed (diagnostic)"));
+    assert(lines.includes("credential: supplied"));
+  });
 });
 
 function writeRecentProbeCache(path: string, results: unknown): void {
