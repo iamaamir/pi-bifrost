@@ -21,10 +21,10 @@ export interface TypeSafeObservation {
   readonly outcome: TypeSafeOutcome;
   readonly latencyMs: number;
   readonly attempts: number;
-  readonly tier?: string;
-  readonly confidence?: number;
+  readonly tier?: string | undefined;
+  readonly confidence?: number | undefined;
   /** Resolved provider/model id when available. */
-  readonly model?: string;
+  readonly model?: string | undefined;
 }
 
 /** Metrics record only for direct backends (typesafe, pi-native), per their nested metrics.enabled. */
@@ -63,6 +63,10 @@ export interface ClassifierMetricsStoreOptions {
   readonly enabled?: boolean;
   readonly io?: ClassifierMetricsIo;
   readonly now?: () => number;
+}
+
+function nonempty(value: string | undefined): value is string {
+  return value !== undefined && value.length > 0;
 }
 
 function emptyState(): ClassifierMetricsState {
@@ -143,12 +147,12 @@ export class ClassifierMetricsStore {
 
   record(observation: TypeSafeObservation): void {
     if (!this.enabled) return;
-    const base = observation.model !== undefined && observation.model.length > 0 && observation.model.length <= 200 && observation.model !== this.state.model
+    const base = nonempty(observation.model) && observation.model.length <= 200 && observation.model !== this.state.model
       ? { ...emptyState(), model: observation.model }
       : this.state;
     const outcome = observation.outcome;
     const outcomes = { ...base.outcomes, [outcome]: (base.outcomes[outcome] ?? 0) + 1 };
-    const tiers = observation.tier !== undefined && observation.tier !== ""
+    const tiers = nonempty(observation.tier)
       ? { ...base.tiers, [observation.tier]: (base.tiers[observation.tier] ?? 0) + 1 }
       : base.tiers;
     const confidenceBand = observation.confidence === undefined

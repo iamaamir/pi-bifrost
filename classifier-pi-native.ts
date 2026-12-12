@@ -5,7 +5,7 @@ import type { ReliabilityStore } from "./reliability-store.ts";
 import { debug as bifrostDebug } from "./debug.ts";
 import type { TypeSafeObservation, TypeSafeOutcome } from "./classifier-metrics.ts";
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_API_KEY_ENV, type ClassificationJudgment, type ClassifierRequest } from "./classifier-backends.ts";
-import { abortableDelay, criterionText, DIRECT_CLASSIFIER_INSTRUCTIONS, finite, sleep } from "./classifier-semantics.ts";
+import { abortableDelay, criterionText, DIRECT_CLASSIFIER_INSTRUCTIONS, finite, sleep, classifierAborted, winningChoice } from "./classifier-semantics.ts";
 import { TYPESAFE_MIN_CONFIDENCE } from "./typesafe-classifier.ts";
 
 /**
@@ -35,8 +35,9 @@ export interface PiClassifierRegistry {
 
 /** Feature-detect host classification support. Structural only — no host-name checks. */
 export function piClassificationSupported(registry: unknown): boolean {
-  const candidate = registry as Partial<PiClassifierRegistry> | undefined;
-  return typeof candidate?.classify === "function" && typeof candidate?.getAvailableOfType === "function";
+  return registry !== null && (typeof registry === "object" || typeof registry === "function")
+    && "classify" in registry && typeof registry.classify === "function"
+    && "getAvailableOfType" in registry && typeof registry.getAvailableOfType === "function";
 }
 
 export interface PiNativeOptions {
@@ -66,9 +67,9 @@ function catalogError(cause: "missing_credential" | "missing_catalog"): string {
 }
 
 async function resolveClassifierModel(options: PiNativeOptions, signal: AbortSignal): Promise<ModelResolution> {
-  const cause = (): "missing_credential" | "missing_catalog" => (options.credentialMissing?.() ? "missing_credential" : "missing_catalog");
+  const cause = (): "missing_credential" | "missing_catalog" => (options.credentialMissing?.() === true ? "missing_credential" : "missing_catalog");
   const configured = options.model;
-  if (configured) {
+  if (configured !== undefined && configured !== "") {
     const slash = configured.indexOf("/");
     const model = slash > 0 && slash < configured.length - 1
       ? options.registry.getModelOfType("classifier", configured.slice(0, slash), configured.slice(slash + 1))
@@ -88,7 +89,7 @@ function abortableResult<T>(promise: Promise<T>, signal: AbortSignal): Promise<T
     signal.addEventListener("abort", abort, { once: true });
     promise.then(
       (value) => { signal.removeEventListener("abort", abort); resolve(value); },
-      (error) => { signal.removeEventListener("abort", abort); reject(error); },
+      (error: unknown) => { signal.removeEventListener("abort", abort); reject(error); },
     );
     // Always attach rejection handling, even if the registry aborted synchronously.
     if (signal.aborted) abort();
@@ -120,6 +121,10 @@ const RATE_LIMIT = /\b(?:429|529)\b|rate.?limit/i;
 const TERMINAL_HTTP = /\b4\d\d\b|bad request|invalid[_ -]?request|validation failed/i;
 const TRANSIENT_ERROR = /\b(?:408|500|502|503|504)\b|timeout|timed out|temporar|overload|network|connection|socket|fetch failed|econnreset|econnrefused|enotfound/i;
 
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object";
+}
+
 function errorPolicy(message: string | undefined, thrown: boolean): { outcome: TypeSafeOutcome; retry: boolean; quota?: boolean } {
   if (NON_RETRYABLE_QUOTA.test(message ?? "")) return { outcome: RATE_LIMIT.test(message ?? "") ? "rate_limited" : "http", retry: false, quota: true };
   if (AUTH_ERROR.test(message ?? "")) return { outcome: "auth", retry: false };
@@ -131,12 +136,14 @@ function errorPolicy(message: string | undefined, thrown: boolean): { outcome: T
 
 /** Decode only provider data needed for routing. Invalid data is a classifier miss. */
 export function decodePiNativeJudgment(result: ClassifierResult, tiers: readonly string[], minConfidence = 0, resolvedId?: string): PiNativeJudgment | undefined {
-  const answer = result.answers?.tier;
-  if (!answer || answer.type !== "choice") return undefined;
-  if (typeof answer.choice !== "string" || !tiers.includes(answer.choice)) return undefined;
-  if (!finite(answer.confidence) || answer.confidence < minConfidence || answer.confidence > 1) return undefined;
-  const raw = answer.probabilities;
-  if (!raw || typeof raw !== "object") return undefined;
+  const answers: unknown = result.answers;
+  if (!record(answers)) return undefined;
+  const answer = answers["tier"];
+  if (!record(answer) || answer["type"] !== "choice") return undefined;
+  if (typeof answer["choice"] !== "string" || !tiers.includes(answer["choice"])) return undefined;
+  if (!finite(answer["confidence"]) || answer["confidence"] < minConfidence || answer["confidence"] > 1) return undefined;
+  const raw = answer["probabilities"];
+  if (!record(raw)) return undefined;
   const keys = Object.keys(raw);
   if (keys.length !== tiers.length || tiers.some((tier) => !Object.prototype.hasOwnProperty.call(raw, tier)) || keys.some((key) => !tiers.includes(key))) return undefined;
   const probabilities: Record<string, number> = {};
@@ -148,11 +155,10 @@ export function decodePiNativeJudgment(result: ClassifierResult, tiers: readonly
     sum += probability;
   }
   if (Math.abs(sum - 1) > 0.001) return undefined;
-  const max = Math.max(...tiers.map((tier) => probabilities[tier]));
-  if (Math.abs(probabilities[answer.choice] - max) > 1e-9) return undefined;
+  if (!winningChoice(probabilities, answer["choice"])) return undefined;
   return {
-    tier: answer.choice,
-    confidence: answer.confidence,
+    tier: answer["choice"],
+    confidence: answer["confidence"],
     probabilities,
     backend: CLASSIFIER_BACKEND_IDS.piNative,
     model: resolvedId ?? `${result.provider}/${result.model}`,
@@ -175,11 +181,11 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     const controller = new AbortController();
     const abort = () => controller.abort(new DOMException("Aborted", "AbortError"));
     signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) abort();
+    if (classifierAborted(signal)) abort();
     const timer = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), timeoutMs);
     const traceId = randomUUID();
     const trace = (event: string, meta: Record<string, unknown> = {}) => {
-      if (options.debug) bifrostDebug(CLASSIFIER_BACKEND_IDS.piNative, event, { trace_id: traceId, model: options.model, ...meta });
+      if (options.debug === true) bifrostDebug(CLASSIFIER_BACKEND_IDS.piNative, event, { trace_id: traceId, model: options.model, ...meta });
     };
     trace("start", { tiers: request.tiers, prompt_length: request.prompt.length, timeout_ms: timeoutMs, max_attempts: maxAttempts });
     let attempts = 0;
@@ -226,13 +232,13 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
 
     try {
       if (!piClassificationSupported(options.registry)) return finish("unsupported");
-      if (signal?.aborted) return finish("aborted");
+      if (classifierAborted(signal)) return finish("aborted");
       let resolved: ModelResolution;
       try {
         resolved = await abortableResult(resolveClassifierModel(options, controller.signal), controller.signal);
       } catch {
-        if (signal?.aborted) return finish("aborted");
-        if (controller.signal.aborted) return finish("timeout");
+        if (classifierAborted(signal)) return finish("aborted");
+        if (classifierAborted(controller.signal)) return finish("timeout");
         trace("discovery_error", { outcome: "network" });
         return finish("network");
       }
@@ -255,8 +261,8 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         }
       };
       if (!await providerAvailable()) {
-        if (signal?.aborted) return finish("aborted");
-        if (controller.signal.aborted) return finish("timeout");
+        if (classifierAborted(signal)) return finish("aborted");
+        if (classifierAborted(controller.signal)) return finish("timeout");
         trace("provider_circuit_open", { provider: resolved.model.provider });
         return finish("circuit_open");
       }
@@ -282,10 +288,10 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
       const context = buildContext(request);
       let failure: TypeSafeOutcome = "network";
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        if (signal?.aborted) return finish("aborted");
+        if (classifierAborted(signal)) return finish("aborted");
         if (attempt > 1 && !await providerAvailable()) {
-          if (signal?.aborted) return finish("aborted");
-          if (controller.signal.aborted) {
+          if (classifierAborted(signal)) return finish("aborted");
+          if (classifierAborted(controller.signal)) {
             recordFailure("timeout");
             return finish("timeout");
           }
@@ -303,16 +309,16 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         try {
           result = await abortableResult(options.registry.classify(resolved.model, context, { signal: controller.signal }), controller.signal);
         } catch {
-          if (signal?.aborted) return finish("aborted");
-          if (controller.signal.aborted) {
+          if (classifierAborted(signal)) return finish("aborted");
+          if (classifierAborted(controller.signal)) {
             recordFailure("timeout");
             return finish("timeout");
           }
           // Defensive: classify() never rejects. A thrown error is a transport miss.
           result = undefined;
         }
-        if (signal?.aborted) return finish("aborted");
-        if (controller.signal.aborted) {
+        if (classifierAborted(signal)) return finish("aborted");
+        if (classifierAborted(controller.signal)) {
           recordFailure("timeout");
           return finish("timeout");
         }
@@ -346,15 +352,15 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
             controller.signal,
           );
         } catch {
-          if (signal?.aborted) return finish("aborted");
-          if (controller.signal.aborted) {
+          if (classifierAborted(signal)) return finish("aborted");
+          if (classifierAborted(controller.signal)) {
             recordFailure("timeout");
             return finish("timeout");
           }
           // Provider pause recording is handled by the enclosing router; classifier fallback remains bounded.
         }
-        if (signal?.aborted) return finish("aborted");
-        if (controller.signal.aborted) {
+        if (classifierAborted(signal)) return finish("aborted");
+        if (classifierAborted(controller.signal)) {
           recordFailure("timeout");
           return finish("timeout");
         }
@@ -365,7 +371,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
             if (trialClaimed) options.reliability?.abandonTrial(key);
             trialClaimed = false;
           } else {
-            recordFailure(policy.quota ? "quota" : failure);
+            recordFailure(policy.quota === true ? "quota" : failure);
           }
           return finish(failure);
         }
@@ -377,7 +383,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           }
           const continued = await abortableDelay(delay, sleepImpl, controller.signal);
           if (!continued) {
-            if (signal?.aborted) return finish("aborted");
+            if (classifierAborted(signal)) return finish("aborted");
             recordFailure("timeout");
             return finish("timeout");
           }

@@ -2,7 +2,10 @@ import { identifier } from "../../diagnostics/report.ts";
 
 export const subjects = ["summary", "reliability", "classifier", "economics", "affinity", "inventory", "history"] as const;
 type Subject = typeof subjects[number];
-export type Request = { subject: Subject; provider?: string | undefined; model?: string | undefined; tier?: string | undefined };
+export type Request =
+  | { subject: "reliability"; provider: string; model: string | undefined; tier: undefined }
+  | { subject: "economics"; provider: undefined; model: undefined; tier: string }
+  | { subject: Exclude<Subject, "reliability" | "economics">; provider: undefined; model: undefined; tier: undefined };
 
 function validSelectors(raw: Record<string, unknown>, subject: Subject): boolean {
   if ([raw["provider"], raw["model"], raw["tier"]].some(value => value !== undefined && !identifier(value))) return false;
@@ -19,6 +22,20 @@ function selector(value: unknown): string | undefined {
   return identifier(value) ? value : undefined;
 }
 
+function scopedRequest(raw: Record<string, unknown>, subject: Subject): Request | undefined {
+  if (subject === "reliability") {
+    const provider = selector(raw["provider"]);
+    if (provider === undefined) return undefined;
+    return { subject, provider, model: selector(raw["model"]), tier: undefined };
+  }
+  if (subject === "economics") {
+    const tier = selector(raw["tier"]);
+    if (tier === undefined) return undefined;
+    return { subject, provider: undefined, model: undefined, tier };
+  }
+  return { subject, provider: undefined, model: undefined, tier: undefined };
+}
+
 export function parseRequest(value: unknown): Request | undefined {
   if (!record(value)) return undefined;
   const raw = value;
@@ -28,5 +45,5 @@ export function parseRequest(value: unknown): Request | undefined {
   const claimed = raw["subject"] === undefined ? "summary" : raw["subject"];
   const subject = subjects.find((candidate) => candidate === claimed);
   if (subject === undefined || !validSelectors(raw, subject)) return undefined;
-  return { subject, provider: selector(raw["provider"]), model: selector(raw["model"]), tier: selector(raw["tier"]) };
+  return scopedRequest(raw, subject);
 }

@@ -27,7 +27,7 @@ type Peeks = {
 function exclusion(state: DiagnosticState, ctx: ExtensionContext, provider: string, now: number, peeks: Peeks): Evidence {
   try {
     return cachedExclusionEvidence(peeks.signInEntry(ctx), provider, now, peeks.signInTtlMs,
-      state.configGeneration ?? 0, !state.bootstrapModelsInMemory && !peeks.bootstrapActive(ctx) && state.config.signInEligibility === "exclude");
+      state.configGeneration ?? 0, state.bootstrapModelsInMemory !== true && !peeks.bootstrapActive(ctx) && state.config.signInEligibility === "exclude");
   } catch { return unavailable("cached_sign_in"); }
 }
 
@@ -68,7 +68,7 @@ function sharedProviderEvidence(state: DiagnosticState, provider: string, now: n
 function providerAfterV2Failure(state: DiagnosticState, provider: string, now: number, signal?: AbortSignal): Evidence {
   const store = state.reliabilityV2Store;
   const providerStore = state.providerCooldownStore?.store;
-  if (signal?.aborted || (store && providerStore?.path === store.path)) return unavailable("provider_cooldown");
+  if (signal?.aborted === true || (store && providerStore?.path === store.path)) return unavailable("provider_cooldown");
   return providerCircuit(state, provider, now);
 }
 
@@ -84,7 +84,7 @@ function v2Circuits(state: DiagnosticState, provider: string, model: string, now
   try { snapshot = store.readSnapshot(); }
   catch { return [unavailable("model_v2"), providerAfterV2Failure(state, provider, now, signal)]; }
   const evidence = [modelV2Circuit(snapshot, provider + "/" + model, now)];
-  if (signal?.aborted) return evidence;
+  if (signal?.aborted === true) return evidence;
   const providerStore = state.providerCooldownStore?.store;
   if (providerStore === store) return [...evidence, sharedProviderEvidence(state, provider, now, snapshot)];
   if (providerStore?.path === store.path) return [...evidence, unavailable("provider_cooldown", "store_identity_uncertain")];
@@ -95,26 +95,26 @@ function economics(state: DiagnosticState, tier: string, now: number): Evidence[
   const source = "economics";
   const { economicPolicy: policy, economicSnapshot: snapshot, dimoutPolicy: dimout } = state;
   if (state.economicPolicyValid === false) return [unavailable(source, "invalid_policy")];
-  if (!dimout?.enabled) return [{ source, status: "disabled" }];
+  if (dimout?.enabled !== true) return [{ source, status: "disabled" }];
   const rule = Object.hasOwn(dimout.tiers, tier) ? dimout.tiers[tier] : undefined;
   if (!rule || !policy || !snapshot) return [unavailable(source, "missing_rule_or_evidence")];
   const diagnostics = state.getAllowanceDiagnostics?.() ?? state.economicDiagnostics ?? [];
   return dimoutEvidence(dimout, policy, snapshot, tier, rule, now, diagnostics);
 }
 
-function reliability(state: DiagnosticState, ctx: ExtensionContext, request: Request, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {
-  const cachedSignIn = exclusion(state, ctx, request.provider!, now, peeks);
+function reliability(state: DiagnosticState, ctx: ExtensionContext, request: Extract<Request, { subject: "reliability" }>, now: number, peeks: Peeks, signal?: AbortSignal): Evidence[] {
+  const cachedSignIn = exclusion(state, ctx, request.provider, now, peeks);
   if (state.config.reliability?.enabled === false) return [cachedSignIn, { source: "reliability", status: "disabled" }];
   const evidence = [cachedSignIn];
-  if (signal?.aborted) return evidence;
-  if (request.model && state.config.reliability?.stateVersion === 2) return [...evidence, ...v2Circuits(state, request.provider!, request.model, now, signal)];
-  if (request.model) evidence.push(modelCircuit(state, request.provider + "/" + request.model, now));
-  if (!signal?.aborted) evidence.push(providerCircuit(state, request.provider!, now));
+  if (signal?.aborted === true) return evidence;
+  if (request.model !== undefined && state.config.reliability?.stateVersion === 2) return [...evidence, ...v2Circuits(state, request.provider, request.model, now, signal)];
+  if (request.model !== undefined) evidence.push(modelCircuit(state, request.provider + "/" + request.model, now));
+  if (signal?.aborted !== true) evidence.push(providerCircuit(state, request.provider, now));
   return evidence;
 }
 
 function affinity(state: DiagnosticState, ctx: ExtensionContext): Evidence {
-  const mode = resolvePiAffinityMode(state.config.affinity?.mode, isBifrostAuto(ctx.model) && state.enabled && !state.pinned ? "auto" : "physical");
+  const mode = resolvePiAffinityMode(state.config.affinity?.mode, isBifrostAuto(ctx.model) && state.enabled && state.pinned !== true ? "auto" : "physical");
   return affinityEvidence(mode.mode, mode.source);
 }
 
@@ -122,7 +122,7 @@ function collect(state: DiagnosticState, ctx: ExtensionContext, request: Request
   switch (request.subject) {
     case "summary": return [authority(state, ctx)];
     case "classifier": return [classifier(state, ctx, peeks)];
-    case "economics": return economics(state, request.tier!, now);
+    case "economics": return economics(state, request.tier, now);
     case "affinity": {
       return [affinity(state, ctx)];
     }
@@ -146,9 +146,9 @@ export function createDiagnosticsTool(state: DiagnosticState, peeks: Peeks) {
       if (!request) return { content: [{ type: "text" as const, text: "Invalid diagnostic subject or selectors." }], details: {}, isError: true };
       const now = Date.now(), generation = state.configGeneration ?? 0;
       let evidence: Evidence[];
-      try { evidence = signal?.aborted ? [unavailable("request", "cancelled")] : collect(state, ctx, request, now, peeks, signal); }
+      try { evidence = signal?.aborted === true ? [unavailable("request", "cancelled")] : collect(state, ctx, request, now, peeks, signal); }
       catch { evidence = [unavailable("request")]; }
-      if (signal?.aborted || generation !== (state.configGeneration ?? 0)) evidence = [unavailable("request", signal?.aborted ? "cancelled" : "scope_changed")];
+      if (signal?.aborted === true || generation !== (state.configGeneration ?? 0)) evidence = [unavailable("request", signal?.aborted === true ? "cancelled" : "scope_changed")];
       const report = diagnosticReport(request, now, generation, evidence);
       return { content: [{ type: "text" as const, text: JSON.stringify(report) }], details: report };
     },

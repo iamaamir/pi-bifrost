@@ -29,6 +29,17 @@ export function finite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+/** Re-read the live cancellation signal across host awaits. */
+export function classifierAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+/** A reported choice must be among the maximum-probability tiers. */
+export function winningChoice(probabilities: Readonly<Record<string, number>>, choice: string): boolean {
+  const selected = probabilities[choice];
+  return selected !== undefined && Math.abs(selected - Math.max(...Object.values(probabilities))) <= 1e-9;
+}
+
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
