@@ -206,6 +206,25 @@ import {
 } from "./modules/pi/commands/classifier.ts";
 export { buildClassifierTestReport } from "./ui/classifier-test-report.ts";
 
+function hasText(value: string | null | undefined): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function requireReceiptDigest(digest: string | null): string {
+  if (digest === null) throw new Error("missing receipt digest");
+  return digest;
+}
+
+function parseConfigRecord(text: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(text);
+  if (!isRecord(value)) throw new Error("invalid config root");
+  return value;
+}
+
 function installConfigIfTierPoliciesValid(
   state: BifrostState,
   config: BifrostConfig,
@@ -218,8 +237,8 @@ function installConfigIfTierPoliciesValid(
     ...validateConfig(config).filter(
       (issue) =>
         issue.severity === "error" &&
-        (issue.code?.startsWith("config.reliability_") ||
-          issue.code?.startsWith("config.affinity_")),
+        (issue.code?.startsWith("config.reliability_") === true ||
+          issue.code?.startsWith("config.affinity_") === true),
     ),
   );
   const totalTimeoutIssue = classifierTotalTimeoutIssue(config);
@@ -251,9 +270,12 @@ function installConfigIfTierPoliciesValid(
   state.tierPolicyValid = true;
   state.affinityConfigValid = true;
   state.economicSnapshot = reconciled.snapshot;
-  state.economicPolicy = reconciled.policy;
-  state.economicHistoryPolicy = reconciled.historyPolicy;
-  state.dimoutPolicy = reconciled.dimout;
+  if (reconciled.policy === undefined) delete state.economicPolicy;
+  else state.economicPolicy = reconciled.policy;
+  if (reconciled.historyPolicy === undefined) delete state.economicHistoryPolicy;
+  else state.economicHistoryPolicy = reconciled.historyPolicy;
+  if (reconciled.dimout === undefined) delete state.dimoutPolicy;
+  else state.dimoutPolicy = reconciled.dimout;
   const economicIssues = validateEconomicConfig(config);
   state.economicPolicyValid = economicIssues.every((issue) => issue.severity !== "error");
   state.economicDiagnostics = reconciled.diagnostics;
@@ -352,7 +374,7 @@ function formatCandidateLines(
       // "open circuit until unknown" for them was a lie in the old code.
       if (skippedCandidate.reason === "sign_in_unavailable" || skippedCandidate.reason === "request_attempted")
         return `xx ${key} (${reasonLabel(skippedCandidate.reason)})`;
-      const until = skippedCandidate.openUntil
+      const until = (skippedCandidate.openUntil ?? 0) !== 0
         ? new Date(skippedCandidate.openUntil).toISOString()
         : "unknown";
       return `xx ${key} (open circuit until ${until})`;
@@ -442,10 +464,10 @@ export function resolveTierDisplay(
     state.config.reliability,
     undefined,
     state.config.economics &&
-      state.economicPolicyValid &&
+      state.economicPolicyValid === true &&
       state.economicPolicy &&
       state.economicSnapshot
-      ? { policy: state.economicPolicy, snapshot: state.economicSnapshot, dimout: state.dimoutPolicy, dimoutIntent }
+      ? { policy: state.economicPolicy, snapshot: state.economicSnapshot, ...(state.dimoutPolicy !== undefined ? { dimout: state.dimoutPolicy } : {}), ...(dimoutIntent !== undefined ? { dimoutIntent } : {}) }
       : undefined,
     undefined,
     affinity,
@@ -466,7 +488,7 @@ export function resolveTierDisplay(
   const fallbackCandidateLines = fallbackResolution
     ? formatCandidateLines(
         fallbackResolution,
-        resolved.selectedTier && resolved.selectedTier !== tier ? selectedKey : undefined,
+        hasText(resolved.selectedTier) && resolved.selectedTier !== tier ? selectedKey : undefined,
       )
     : [];
 
@@ -518,7 +540,7 @@ export function buildInitProposal(
   )?.[0];
   // Prefer general regardless of discovery order; otherwise use first populated tier.
   const defaultTier =
-    (models.general?.length ?? 0) > 0
+    (models["general"]?.length ?? 0) > 0
       ? "general"
       : (firstPopulatedTier ??
         (tierKeys.includes("general") ? "general" : (tierKeys[0] ?? "general")));
@@ -530,12 +552,12 @@ export function buildInitProposal(
     $schema: `${extensionDir.replace(/\/$/, "")}/schema.json`,
     enabled: true,
     default: defaultTier,
-    strategy: "first" as RoutingStrategy,
+    strategy: "first",
     categoryStrategies,
     classifier: {
       enabled: true,
       ...(classifierBackend ? { backend: classifierBackend } : {}),
-      ...(classifierBackend !== CLASSIFIER_BACKEND_IDS.typesafe && classifierModel
+      ...(classifierBackend !== CLASSIFIER_BACKEND_IDS.typesafe && hasText(classifierModel)
         ? { model: classifierModel, method: "auto" as const }
         : {}),
       ...(classifierBackend === CLASSIFIER_BACKEND_IDS.typesafe
@@ -549,7 +571,7 @@ export function buildInitProposal(
 
 // ── Command handlers ────────────────────────────────────────
 
-const isForced = (args: string): boolean => args?.split(/\s+/).includes("-f");
+const isForced = (args: string): boolean => args.split(/\s+/).includes("-f");
 
 async function runInitProbe(
   ctx: ExtensionContext,
@@ -579,7 +601,7 @@ async function runInitProbe(
       setProbeProgress(ctx, { done: 0, total: available.length, okCount, errCount }, cancellable);
       return runProbe(ctx, {
         ...probeOptionsFromConfig(initConfig.probe),
-        signal,
+        ...(signal !== undefined ? { signal } : {}),
         onProgress: (done, total, last) => {
           if (last.status === "ok") okCount++;
           else if (last.status === "error" || last.status === "timeout") errCount++;
@@ -590,17 +612,17 @@ async function runInitProbe(
   } catch {
     initLog(
       ctx,
-      probeSignal?.aborted
+      probeSignal?.aborted === true
         ? "Init probing was cancelled; no configuration was changed."
         : "Init probing failed; no configuration was changed.",
-      probeSignal?.aborted ? "warning" : "error",
+      probeSignal?.aborted === true ? "warning" : "error",
     );
     return undefined;
   } finally {
     uiDone(ctx);
     clearProbeProgress(ctx);
   }
-  if (probeRun.cancelled || ctx.signal?.aborted) {
+  if (probeRun.cancelled || ctx.signal?.aborted === true) {
     initLog(ctx, "Init probing was cancelled; no configuration was changed.", "warning");
     return undefined;
   }
@@ -669,7 +691,7 @@ function inspectJournalState(path: string): JournalState {
     lstatSync(path);
     return "present";
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "unknown";
+    return isRecord(error) && error["code"] === "ENOENT" ? "absent" : "unknown";
   }
 }
 
@@ -1057,8 +1079,8 @@ function receiptGeneratedKeys(text: string | null): ReadonlyMap<string, Readonly
     const receipt = JSON.parse(text) as { sources?: unknown };
     if (!isJsonObject(receipt.sources)) return byTier;
     for (const source of Object.values(receipt.sources)) {
-      if (!isJsonObject(source) || !isJsonObject(source.generated)) continue;
-      for (const [tier, keys] of Object.entries(source.generated))
+      if (!isJsonObject(source) || !isJsonObject(source["generated"])) continue;
+      for (const [tier, keys] of Object.entries(source["generated"]))
         mergeTierKeys(byTier, tier, keys);
     }
   } catch {
@@ -1082,7 +1104,7 @@ function readInheritedLayerPools(layer: ReconciliationConfigSource): {
   const paths = reconciliationPaths(layer);
   const text = readInheritedConfigSnapshot(paths.configPath);
   const parsed = text === null ? {} : parseInheritedConfig(text);
-  const rawPools = isJsonObject(parsed.models) ? parsed.models : {};
+  const rawPools = isJsonObject(parsed["models"]) ? parsed["models"] : {};
   // No pools to protect, so the receipt cannot change the decision and is not read or tracked.
   const hasPools = Object.keys(rawPools).length > 0;
   const receiptText = hasPools ? readInheritedReceiptSnapshot(paths.ownershipPath) : null;
@@ -1132,7 +1154,11 @@ function findShadowedTiers(
 ): string[] {
   return Object.keys(proposed)
     .filter((tier) => !Object.hasOwn(ownedTiers, tier) && inherited.has(tier))
-    .filter((tier) => isShadowedTier(proposed[tier], inherited.get(tier)!));
+    .filter((tier) => {
+      const pool = proposed[tier];
+      const previous = inherited.get(tier);
+      return pool !== undefined && previous !== undefined && isShadowedTier(pool, previous);
+    });
 }
 
 function selectInitSource(): ReconciliationSourceSnapshot {
@@ -1158,11 +1184,11 @@ function reconciliationReportLines(report: ReconciliationCommandReport): string[
     `source: ${report.source}`,
     `status: ${report.status}`,
   ];
-  if (report.provider) lines.push(`provider: ${report.provider}`);
-  if (report.tier) lines.push(`tier: ${report.tier}`);
+  if (hasText(report.provider)) lines.push(`provider: ${report.provider}`);
+  if (hasText(report.tier)) lines.push(`tier: ${report.tier}`);
   if (report.inventoryStatus) lines.push(`inventory: ${report.inventoryStatus}`);
   if (report.reason) lines.push(`reason: ${report.reason}`);
-  if (report.proposalDigest) lines.push(`proposal: ${report.proposalDigest}`);
+  if (hasText(report.proposalDigest)) lines.push(`proposal: ${report.proposalDigest}`);
   if (report.changes.length) {
     lines.push(
       "changes:",
@@ -1172,9 +1198,9 @@ function reconciliationReportLines(report: ReconciliationCommandReport): string[
     );
   } else lines.push("changes: none");
   if (report.warnings.length) lines.push(`warnings: ${report.warnings.join(", ")}`);
-  if (report.applyResult?.configBackupPath)
+  if (hasText(report.applyResult?.configBackupPath))
     lines.push(`config backup: ${report.applyResult.configBackupPath}`);
-  if (report.applyResult?.ownershipBackupPath)
+  if (hasText(report.applyResult?.ownershipBackupPath))
     lines.push(`ownership backup: ${report.applyResult.ownershipBackupPath}`);
   if (report.reason === "operator_repair_required") {
     lines.push(
@@ -1290,7 +1316,7 @@ async function handleReconciliationCommand(
             allowNetwork: true,
             force: true,
             providers: [request.provider],
-            signal,
+            ...(signal !== undefined ? { signal } : {}),
           }),
         ctx.signal,
         (result) =>
@@ -1573,7 +1599,7 @@ async function handleInitInner(
   }
 
   let refreshRemainsCurrent = false;
-  if (ranProbe && initRefreshReceipt && !ctx.signal?.aborted && !state.forceRegistryRefresh) {
+  if (ranProbe && initRefreshReceipt && ctx.signal?.aborted !== true && state.forceRegistryRefresh !== true) {
     try {
       const currentKeys = ctx.modelRegistry
         .getAll()
@@ -1582,7 +1608,7 @@ async function handleInitInner(
         .sort();
       refreshRemainsCurrent =
         currentKeys.length === initRefreshReceipt.catalogKeys.length &&
-        currentKeys.every((key, index) => key === initRefreshReceipt!.catalogKeys[index]) &&
+        currentKeys.every((key, index) => key === initRefreshReceipt.catalogKeys[index]) &&
         [...initRefreshReceipt.evidence].every(
           ([provider, evidence]) => state.registryInventoryEvidence?.[provider] === evidence,
         );
@@ -1630,8 +1656,8 @@ async function handleInitInner(
   // Sort each tier by probe response time (fastest first) so "first"
   // strategy picks the fastest model.
   const speedMap = new Map(workingModels.map((w) => [`${w.provider}/${w.model}`, w.duration_ms]));
-  for (const tier of Object.keys(models)) {
-    models[tier].sort((a, b) => (speedMap.get(a) ?? Infinity) - (speedMap.get(b) ?? Infinity));
+  for (const pool of Object.values(models)) {
+    pool.sort((a, b) => (speedMap.get(a) ?? Infinity) - (speedMap.get(b) ?? Infinity));
   }
 
   let source: ReconciliationSourceSnapshot;
@@ -1649,9 +1675,9 @@ async function handleInitInner(
   if (source.configBytes !== null) {
     try {
       const parsed: unknown = JSON.parse(Buffer.from(source.configBytes).toString("utf8"));
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      if (!isRecord(parsed))
         throw new Error("invalid config root");
-      sourceConfig = parsed as Record<string, unknown>;
+      sourceConfig = parsed;
     } catch {
       initLog(
         ctx,
@@ -1663,10 +1689,8 @@ async function handleInitInner(
   }
   const semanticSource = stripConfigMetadata(sourceConfig);
   const sourceModels =
-    semanticSource.models &&
-    typeof semanticSource.models === "object" &&
-    !Array.isArray(semanticSource.models)
-      ? (semanticSource.models as Record<string, unknown>)
+    isRecord(semanticSource["models"])
+      ? semanticSource["models"]
       : {};
   let inheritedSources: readonly InheritedPoolSnapshot[] = [];
   if (selectedSource === "project") {
@@ -1692,13 +1716,11 @@ async function handleInitInner(
     }
   }
   const sourceClassifier =
-    sourceConfig.classifier &&
-    typeof sourceConfig.classifier === "object" &&
-    !Array.isArray(sourceConfig.classifier)
-      ? (sourceConfig.classifier as Record<string, unknown>)
+    isRecord(sourceConfig["classifier"])
+      ? sourceConfig["classifier"]
       : {};
   const configLayers = loadConfigForReload(process.cwd(), state.extensionDir);
-  const publicDefaults = BUNDLED_PUBLIC_INIT_DEFAULTS as unknown as Record<string, unknown>;
+  const publicDefaults = { ...BUNDLED_PUBLIC_INIT_DEFAULTS };
   const layerOrder = ["global", "workspace", "project"] as const;
   const targetLayer =
     source.source === "project"
@@ -1756,7 +1778,7 @@ async function handleInitInner(
     classifierModel = probeChoices[0]
       ? `${probeChoices[0].provider}/${probeChoices[0].model}`
       : undefined;
-    if (!classifierModel) {
+    if (!hasText(classifierModel)) {
       initLog(
         ctx,
         "No working models found for classifier. Init will omit classifier.model; regex fallback remains available.",
@@ -1770,23 +1792,23 @@ async function handleInitInner(
 
   const proposal = buildInitProposal(
     models,
-    inheritedFields.has("classifier") || sourceConfig.classifier !== undefined
+    inheritedFields.has("classifier") || sourceConfig["classifier"] !== undefined
       ? undefined
       : classifierModel,
     state.extensionDir,
-    sourceClassifier.backend as ClassifierBackend | undefined,
+    sourceClassifier["backend"] as ClassifierBackend | undefined,
   ) as Record<string, unknown> & { classifier: Record<string, unknown> };
-  proposal.cache = publicDefaults.cache ?? {
+  proposal["cache"] = publicDefaults["cache"] ?? {
     enabled: true,
     maxEntries: DEFAULT_MAX_ENTRIES,
     threshold: DEFAULT_THRESHOLD,
   };
   proposal.classifier = {
-    ...(publicDefaults.classifier as Record<string, unknown> | undefined),
+    ...(publicDefaults["classifier"] as Record<string, unknown> | undefined),
     ...proposal.classifier,
   };
-  proposal.reliability = publicDefaults.reliability ?? resolveReliabilityConfig(undefined);
-  proposal.debug = publicDefaults.debug ?? { enabled: false };
+  proposal["reliability"] = publicDefaults["reliability"] ?? resolveReliabilityConfig(undefined);
+  proposal["debug"] = publicDefaults["debug"] ?? { enabled: false };
   for (const key of [
     "schemaVersion",
     "tierPolicies",
@@ -1798,25 +1820,25 @@ async function handleInitInner(
     if (sourceConfig[key] !== undefined) proposal[key] = sourceConfig[key];
     else if (publicDefaults[key] !== undefined) proposal[key] = publicDefaults[key];
   }
-  proposal.enabled = sourceConfig.enabled ?? publicDefaults.enabled ?? true;
-  proposal.strategy = sourceConfig.strategy ?? publicDefaults.strategy ?? "first";
-  const proposedStrategies = proposal.categoryStrategies as Record<string, RoutingStrategy>;
-  proposal.categoryStrategies = Object.fromEntries(
+  proposal["enabled"] = sourceConfig["enabled"] ?? publicDefaults["enabled"] ?? true;
+  proposal["strategy"] = sourceConfig["strategy"] ?? publicDefaults["strategy"] ?? "first";
+  const proposedStrategies = proposal["categoryStrategies"] as Record<string, RoutingStrategy>;
+  proposal["categoryStrategies"] = Object.fromEntries(
     Object.keys(models).map((tier) => [
       tier,
-      (sourceConfig.categoryStrategies as Record<string, RoutingStrategy> | undefined)?.[tier] ??
-        (publicDefaults.categoryStrategies as Record<string, RoutingStrategy> | undefined)?.[
+      (sourceConfig["categoryStrategies"] as Record<string, RoutingStrategy> | undefined)?.[tier] ??
+        (publicDefaults["categoryStrategies"] as Record<string, RoutingStrategy> | undefined)?.[
           tier
         ] ??
         proposedStrategies[tier] ??
         "first",
     ]),
   );
-  if (sourceConfig.rules !== undefined) proposal.rules = sourceConfig.rules;
-  else delete proposal.rules;
-  const defaultTier = sourceConfig.default ?? publicDefaults.default;
-  if (typeof defaultTier === "string" && models[defaultTier]?.length)
-    proposal.default = defaultTier;
+  if (sourceConfig["rules"] !== undefined) proposal["rules"] = sourceConfig["rules"];
+  else delete proposal["rules"];
+  const defaultTier = sourceConfig["default"] ?? publicDefaults["default"];
+  if (typeof defaultTier === "string" && (models[defaultTier]?.length ?? 0) > 0)
+    proposal["default"] = defaultTier;
   let transaction: Parameters<typeof applyReconciliationTransaction>[0];
   let receiptOnly = false;
   if (source.configBytes !== null) {
@@ -1835,7 +1857,7 @@ async function handleInitInner(
       const evidence = state.registryInventoryEvidence?.[provider];
       let authConfigured: boolean | undefined;
       try {
-        authConfigured = ctx.modelRegistry.getProviderAuthStatus(provider)?.configured;
+        authConfigured = ctx.modelRegistry.getProviderAuthStatus(provider).configured;
       } catch {
         authConfigured = undefined;
       }
@@ -1845,7 +1867,7 @@ async function handleInitInner(
         now >= evidence.refreshedAt &&
         (now - evidence.refreshedAt < REGISTRY_REFRESH_TTL_MS ||
           (refreshRemainsCurrent && initRefreshReceipt?.evidence.get(provider) === evidence));
-      const status = state.forceRegistryRefresh
+      const status = state.forceRegistryRefresh === true
         ? ("stale" as const)
         : authConfigured === false
           ? ("auth_failed" as const)
@@ -1862,10 +1884,7 @@ async function handleInitInner(
     );
     if (plan.status !== "ready" || !plan.transaction) {
       if (plan.reason === "no_changes" && plan.status === "blocked") {
-        const existing = JSON.parse(Buffer.from(source.configBytes!).toString("utf8")) as Record<
-          string,
-          unknown
-        >;
+        const existing = parseConfigRecord(Buffer.from(source.configBytes).toString("utf8"));
         let addedSetting = false;
         const addSchemaPointer = Object.keys(existing).length === 0;
         for (const [key, value] of Object.entries(proposal)) {
@@ -1897,7 +1916,7 @@ async function handleInitInner(
             configPath: source.configPath,
             ownershipPath: source.ownershipPath,
             journalPath: source.journalPath,
-            expectedConfigDigest: createHash("sha256").update(source.configBytes!).digest("hex"),
+            expectedConfigDigest: createHash("sha256").update(source.configBytes).digest("hex"),
             expectedOwnershipDigest: source.ownershipBytes
               ? createHash("sha256").update(source.ownershipBytes).digest("hex")
               : null,
@@ -1918,9 +1937,9 @@ async function handleInitInner(
             configPath: source.configPath,
             ownershipPath: source.ownershipPath,
             journalPath: source.journalPath,
-            expectedConfigDigest: createHash("sha256").update(source.configBytes!).digest("hex"),
+            expectedConfigDigest: createHash("sha256").update(source.configBytes).digest("hex"),
             expectedOwnershipDigest: null,
-            nextConfigBytes: source.configBytes!,
+            nextConfigBytes: source.configBytes,
             nextOwnershipBytes: Buffer.from(
               JSON.stringify({ version: 1, sources: {} }, null, 2) + "\n",
               "utf8",
@@ -1936,10 +1955,10 @@ async function handleInitInner(
         return;
       }
     } else {
-      const reconciled = JSON.parse(
+      const reconciled = parseConfigRecord(
         Buffer.from(plan.transaction.nextConfigBytes).toString("utf8"),
-      ) as Record<string, unknown>;
-      const sourceConfig = JSON.parse(Buffer.from(source.configBytes!).toString("utf8")) as Record<string, unknown>;
+      );
+      const sourceConfig = parseConfigRecord(Buffer.from(source.configBytes).toString("utf8"));
       const addSchemaPointer = Object.keys(sourceConfig).length === 0;
       for (const [key, value] of Object.entries(proposal)) {
         if (
@@ -2045,7 +2064,7 @@ async function handleInitInner(
     return;
   }
 
-  if (ctx.signal?.aborted) {
+  if (ctx.signal?.aborted === true) {
     initLog(ctx, "Init was cancelled before the reviewed update could be saved.", "warning");
     return;
   }
@@ -2069,7 +2088,7 @@ async function handleInitInner(
       refreshReceiptChanged =
         state.forceRegistryRefresh === true ||
         currentCatalogKeys.length !== initRefreshReceipt.catalogKeys.length ||
-        currentCatalogKeys.some((key, index) => key !== initRefreshReceipt!.catalogKeys[index]) ||
+        currentCatalogKeys.some((key, index) => key !== initRefreshReceipt.catalogKeys[index]) ||
         [...initRefreshReceipt.evidence].some(
           ([provider, evidence]) => state.registryInventoryEvidence?.[provider] !== evidence,
         );
@@ -2133,7 +2152,7 @@ async function handleInitInner(
         configPath: transaction.configPath,
         ownershipPath: transaction.ownershipPath,
         journalPath: transaction.journalPath,
-        expectedConfigDigest: transaction.expectedConfigDigest!,
+        expectedConfigDigest: requireReceiptDigest(transaction.expectedConfigDigest),
         ownershipBytes: transaction.nextOwnershipBytes,
       });
     } else {
@@ -2169,8 +2188,10 @@ async function handleInitInner(
     classifierSource: "configuration",
   });
   state.enabled = runtimeState.enabled;
-  state.legacyClassifierEnabled = runtimeState.legacyClassifierEnabled;
-  state.classifierRuntimeStateIssue = runtimeState.runtimeStateIssue;
+  if (runtimeState.legacyClassifierEnabled === undefined) delete state.legacyClassifierEnabled;
+  else state.legacyClassifierEnabled = runtimeState.legacyClassifierEnabled;
+  if (runtimeState.runtimeStateIssue === undefined) delete state.classifierRuntimeStateIssue;
+  else state.classifierRuntimeStateIssue = runtimeState.runtimeStateIssue;
   state.reliabilityStore.reload(state.config.reliability, process.cwd());
   state.classifierMetricsStore.reload({
     cwd: process.cwd(),
@@ -2236,7 +2257,7 @@ function spaced(word: string, handler: CommandFn): CommandEntry {
 }
 
 function formatBifrostCommandChoice(command: CommandSpec): string {
-  const hint = command.argumentHint ? ` ${command.argumentHint}` : "";
+  const hint = hasText(command.argumentHint) ? ` ${command.argumentHint}` : "";
   return `/bifrost ${command.value}${hint} — ${command.description}`;
 }
 
@@ -2299,7 +2320,7 @@ function readBoundedRegularSnapshot(
 
 function dashboardCommands(state: Pick<BifrostState, "enabled" | "pinned">): CommandSpec[] {
   return commandSurface(state).map(({ spec, note }) =>
-    note ? { ...spec, description: spec.description + " (" + note + ")" } : spec,
+    hasText(note) ? { ...spec, description: spec.description + " (" + note + ")" } : spec,
   );
 }
 
@@ -2310,7 +2331,7 @@ async function pickBifrostCommand(
 ): Promise<CommandSpec | undefined> {
   if (!ctx.hasUI) return undefined;
   const selected = await ctx.ui.select(title, options.map(formatBifrostCommandChoice));
-  if (!selected) return undefined;
+  if (!hasText(selected)) return undefined;
   return options.find((command) => formatBifrostCommandChoice(command) === selected);
 }
 
@@ -2318,35 +2339,35 @@ export function nextClassifierConfig(
   current: Record<string, unknown>,
   choice: {
     backend: ClassifierBackend;
-    promptModel?: string | null;
-    piNativeModel?: string | null;
+    promptModel?: string | null | undefined;
+    piNativeModel?: string | null | undefined;
   },
 ): Record<string, unknown> {
   const next: Record<string, unknown> = { ...current, backend: choice.backend };
   if (choice.backend === CLASSIFIER_BACKEND_IDS.prompt) {
-    if (choice.promptModel === null) delete next.model;
-    else if (choice.promptModel !== undefined) next.model = choice.promptModel;
+    if (choice.promptModel === null) delete next["model"];
+    else if (choice.promptModel !== undefined) next["model"] = choice.promptModel;
     return next;
   }
   for (const field of PROMPT_ONLY_FIELDS) delete next[field];
   if (choice.backend === CLASSIFIER_BACKEND_IDS.typesafe) {
     const existing =
-      next.typesafe && typeof next.typesafe === "object" && !Array.isArray(next.typesafe)
-        ? (next.typesafe as Record<string, unknown>)
+      isRecord(next["typesafe"])
+        ? next["typesafe"]
         : {};
-    next.typesafe = { ...existing, model: TYPE_SAFE_MODEL };
+    next["typesafe"] = { ...existing, model: TYPE_SAFE_MODEL };
   } else {
     const existing =
-      next.piNative && typeof next.piNative === "object" && !Array.isArray(next.piNative)
-        ? (next.piNative as Record<string, unknown>)
+      isRecord(next["piNative"])
+        ? next["piNative"]
         : {};
     const piNative = { ...existing };
-    if (choice.piNativeModel === null) delete piNative.model;
-    else if (choice.piNativeModel !== undefined) piNative.model = choice.piNativeModel;
-    next.piNative = piNative;
+    if (choice.piNativeModel === null) delete piNative["model"];
+    else if (choice.piNativeModel !== undefined) piNative["model"] = choice.piNativeModel;
+    next["piNative"] = piNative;
   }
-  next.criteria ??= DEFAULT_CLASSIFIER_CRITERIA;
-  next.fallback ??= next.model ? "prompt" : "regex";
+  next["criteria"] ??= DEFAULT_CLASSIFIER_CRITERIA;
+  next["fallback"] ??= next["model"] ? "prompt" : "regex";
   return next;
 }
 
@@ -2356,12 +2377,12 @@ function persistBootstrapConfig(
   sourceAtStart: ReconciliationSourceSnapshot,
   classifierChoice?: {
     backend: ClassifierBackend;
-    promptModel?: string | null;
-    piNativeModel?: string | null;
+    promptModel?: string | null | undefined;
+    piNativeModel?: string | null | undefined;
   },
   configGenerationAtStart = state.configGeneration ?? 0,
 ): boolean {
-  if (!state.bootstrapModelsInMemory) return true;
+  if (state.bootstrapModelsInMemory !== true) return true;
   let source: ReconciliationSourceSnapshot;
   try {
     source = selectInitSource();
@@ -2383,10 +2404,8 @@ function persistBootstrapConfig(
     if (!bytes) return false;
     try {
       const parsed: unknown = JSON.parse(Buffer.from(bytes).toString("utf8"));
-      return Boolean(
-        parsed &&
-        typeof parsed === "object" &&
-        !Array.isArray(parsed) &&
+      return (
+        isRecord(parsed) &&
         Object.getPrototypeOf(parsed) === Object.prototype &&
         Object.keys(parsed).length === 0,
       );
@@ -2395,15 +2414,15 @@ function persistBootstrapConfig(
     }
   };
   const freshEmptyConfig =
+    sourceAtStart.configBytes !== null && source.configBytes !== null &&
     isEmptyConfig(sourceAtStart.configBytes) &&
     isEmptyConfig(source.configBytes) &&
-    Buffer.from(sourceAtStart.configBytes!).equals(Buffer.from(source.configBytes!));
+    Buffer.from(sourceAtStart.configBytes).equals(Buffer.from(source.configBytes));
   const stillFresh =
     ((sourceAtStart.configBytes === null && source.configBytes === null) || freshEmptyConfig) &&
     sourceAtStart.ownershipBytes === null &&
     source.ownershipBytes === null &&
     sourceAtStart.source === source.source &&
-    state.bootstrapModelsInMemory &&
     (state.configGeneration ?? 0) === configGenerationAtStart &&
     !userFiles.userConfig &&
     !userFiles.routeFile &&
@@ -2417,13 +2436,11 @@ function persistBootstrapConfig(
     try {
       const parsed: unknown = JSON.parse(Buffer.from(source.configBytes).toString("utf8"));
       if (
-        !parsed ||
-        typeof parsed !== "object" ||
-        Array.isArray(parsed) ||
+        !isRecord(parsed) ||
         Object.getPrototypeOf(parsed) !== Object.prototype
       )
         throw new Error("invalid config object");
-      current = parsed as Record<string, unknown>;
+      current = parsed;
     } catch {
       log(
         ctx,
@@ -2441,15 +2458,13 @@ function persistBootstrapConfig(
     return false;
   }
   const currentClassifier =
-    current.classifier &&
-    typeof current.classifier === "object" &&
-    !Array.isArray(current.classifier)
-      ? (current.classifier as Record<string, unknown>)
+    isRecord(current["classifier"])
+      ? current["classifier"]
       : source.configBytes === null && state.config.classifier
-        ? (state.config.classifier as unknown as Record<string, unknown>)
+        ? { ...state.config.classifier }
         : {};
   if (classifierChoice)
-    current.classifier = nextClassifierConfig(currentClassifier, classifierChoice);
+    current["classifier"] = nextClassifierConfig(currentClassifier, classifierChoice);
   const generatedModels = Object.fromEntries(
     Object.entries(state.config.models ?? {}).map(([tier, pool]) => [
       tier,
@@ -2458,7 +2473,7 @@ function persistBootstrapConfig(
   ) as Record<string, readonly string[]>;
   if (stillFresh) {
     const generatedDefault = state.config.default;
-    if (!generatedDefault || Object.keys(generatedModels).length === 0) {
+    if (!hasText(generatedDefault) || Object.keys(generatedModels).length === 0) {
       if (!classifierChoice) {
         state.bootstrapModelsInMemory = false;
         return true;
@@ -2473,8 +2488,8 @@ function persistBootstrapConfig(
         );
         return false;
       }
-      current.models = generatedModels;
-      current.default = generatedDefault;
+      current["models"] = generatedModels;
+      current["default"] = generatedDefault;
     }
   }
   if (!stillFresh && source.configBytes === null && !classifierChoice) {
@@ -2483,7 +2498,7 @@ function persistBootstrapConfig(
   }
   if (stillFresh) {
     if (!Object.hasOwn(current, "$schema"))
-      current.$schema = `${state.extensionDir.replace(/\/$/, "")}/schema.json`;
+      current["$schema"] = `${state.extensionDir.replace(/\/$/, "")}/schema.json`;
   }
   const configBytes = Buffer.from(JSON.stringify(current, null, 2) + "\n", "utf8");
   const ownership = stillFresh
@@ -2561,7 +2576,7 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
   }
   let bootstrapSourceAtStart: ReconciliationSourceSnapshot | undefined;
   const configGenerationAtStart = state.configGeneration ?? 0;
-  if (state.bootstrapModelsInMemory) {
+  if (state.bootstrapModelsInMemory === true) {
     try {
       bootstrapSourceAtStart = selectInitSource();
     } catch {
@@ -2579,7 +2594,7 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
     );
   }
   const selected = await ctx.ui.select("Classifier backend", backendOptions);
-  if (!selected) return;
+  if (!hasText(selected)) return;
   const backend = selected.startsWith(CLASSIFIER_BACKEND_IDS.typesafe)
     ? CLASSIFIER_BACKEND_IDS.typesafe
     : selected.startsWith(CLASSIFIER_BACKEND_IDS.piNative)
@@ -2598,7 +2613,7 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
       );
     } else {
       selectedPromptModel = (await requestPromptClassifierModel(ctx)) ?? undefined;
-      if (!selectedPromptModel) {
+      if (!hasText(selectedPromptModel)) {
         log(ctx, "Prompt classifier model selection cancelled", "warning");
         return;
       }
@@ -2642,17 +2657,15 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
   let current: Record<string, unknown> = {};
   try {
     current = existsSync(path)
-      ? (JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>)
+      ? parseConfigRecord(readFileSync(path, "utf8"))
       : {};
   } catch {
     log(ctx, "Cannot update classifier: .pi/bifrost.json is invalid JSON", "error");
     return;
   }
   const classifier =
-    current.classifier &&
-    typeof current.classifier === "object" &&
-    !Array.isArray(current.classifier)
-      ? (current.classifier as Record<string, unknown>)
+    isRecord(current["classifier"])
+      ? current["classifier"]
       : {};
   const choice = {
     backend,
@@ -2689,7 +2702,7 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
     }
     return;
   }
-  current.classifier = nextClassifierConfig(classifier, choice);
+  current["classifier"] = nextClassifierConfig(classifier, choice);
   mkdirSync(join(process.cwd(), CONFIG_DIR_NAME), { recursive: true });
   writeFileSync(path, JSON.stringify(current, null, 2) + "\n");
   const loadedConfig = loadConfigForReload(process.cwd(), state.extensionDir);
@@ -2742,8 +2755,10 @@ export function reloadBifrostConfig(state: BifrostState, ctx: ExtensionContext):
     classifierSource: "configuration",
   });
   state.enabled = runtimeState.enabled;
-  state.legacyClassifierEnabled = runtimeState.legacyClassifierEnabled;
-  state.classifierRuntimeStateIssue = runtimeState.runtimeStateIssue;
+  if (runtimeState.legacyClassifierEnabled === undefined) delete state.legacyClassifierEnabled;
+  else state.legacyClassifierEnabled = runtimeState.legacyClassifierEnabled;
+  if (runtimeState.runtimeStateIssue === undefined) delete state.classifierRuntimeStateIssue;
+  else state.classifierRuntimeStateIssue = runtimeState.runtimeStateIssue;
   state.cacheEntries = loadCache(
     cachePath(process.cwd(), state.config.cache?.path),
     (state.config.cache?.ttlHours ?? 720) * 60 * 60 * 1000,
@@ -2813,7 +2828,7 @@ export function createCommandRouter(
           );
           return runProbe(ctx, {
             ...probeOptionsFromConfig(state.config.probe),
-            signal,
+            ...(signal !== undefined ? { signal } : {}),
             onProgress: (done, total, last) => {
               if (last.status === "ok") okCount++;
               else if (last.status === "error" || last.status === "timeout") errCount++;
@@ -2824,18 +2839,18 @@ export function createCommandRouter(
       } catch {
         logNotice(
           ctx,
-          probeSignal?.aborted ? "Probe was cancelled." : "Probe failed unexpectedly",
-          probeSignal?.aborted
+          probeSignal?.aborted === true ? "Probe was cancelled." : "Probe failed unexpectedly",
+          probeSignal?.aborted === true
             ? "partial results were not saved."
             : "check the configuration before retrying.",
-          probeSignal?.aborted ? "warning" : "error",
+          probeSignal?.aborted === true ? "warning" : "error",
         );
         return;
       } finally {
         uiDone(ctx);
         clearProbeProgress(ctx);
       }
-      if (probeRun.cancelled || ctx.signal?.aborted) {
+      if (probeRun.cancelled || ctx.signal?.aborted === true) {
         logNotice(ctx, "Probe was cancelled", "partial results were not saved.", "warning");
         return;
       }
@@ -2898,8 +2913,8 @@ export function createCommandRouter(
         `strategy: ${state.config.strategy}`,
         `tiers: ${tiers.join(", ")}`,
         `debug: ${debugLog.enabled ? "on" : "off"}`,
-        `debugLog: ${debugLog.path ? displayPath(debugLog.path) : "(not initialized)"}`,
-        `debugRotation: ${debugLog.maxBytes / (1024 * 1024)} MiB per file${debugLog.rotatedPath ? ` → ${displayPath(debugLog.rotatedPath)}` : ""} (replaced at each rotation)`,
+        `debugLog: ${hasText(debugLog.path) ? displayPath(debugLog.path) : "(not initialized)"}`,
+        `debugRotation: ${debugLog.maxBytes / (1024 * 1024)} MiB per file${hasText(debugLog.rotatedPath) ? ` → ${displayPath(debugLog.rotatedPath)}` : ""} (replaced at each rotation)`,
         `Registry refresh threshold: ${REGISTRY_REFRESH_TTL_MS / 1000}s`,
         `cache: ${state.cacheEntries.length} entries (retention ${state.config.cache?.ttlHours ?? 720}h)`,
         `reliability: ${JSON.stringify(state.config.reliability ?? {})}`,
@@ -2941,9 +2956,9 @@ export function createCommandRouter(
         `Bifrost · ${mode} · model ${modelKey(ctx.model)}${openCircuitCount(state) > 0 ? ` · circuits ${openCircuitCount(state)} open` : ""}`,
         dashboardCommands(state),
       );
-      if (!selected) return;
+      if (!hasText(selected)) return;
 
-      if (selected.argumentHint) {
+      if (hasText(selected.argumentHint)) {
         ctx.ui.setEditorText(`/bifrost ${selected.value} `);
         return;
       }
@@ -2969,9 +2984,9 @@ export function createCommandRouter(
     }
 
     const selected = await pickBifrostCommand(ctx);
-    if (!selected) return;
+    if (!hasText(selected)) return;
 
-    if (selected.argumentHint) {
+    if (hasText(selected.argumentHint)) {
       ctx.ui.setEditorText(`/bifrost ${selected.value} `);
       log(ctx, `Prefilled /bifrost ${selected.value}`);
       return;
