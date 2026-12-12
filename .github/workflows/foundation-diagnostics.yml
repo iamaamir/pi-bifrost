@@ -9,7 +9,16 @@ permissions:
 
 jobs:
   diagnostics:
-    if: github.head_ref == 'quality/562-strict-foundation-a' && github.event.pull_request.head.repo.full_name == github.repository
+    # Run on the integration PR and the four assigned child PRs only.
+    # This is a candidate diagnostic job, not a protected verdict.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.head_ref == 'quality/562-strict-foundation-a' ||
+       (github.base_ref == 'quality/562-strict-foundation-a' &&
+        (github.head_ref == 'quality/562-r1' ||
+         github.head_ref == 'quality/562-r2' ||
+         github.head_ref == 'quality/562-r3' ||
+         github.head_ref == 'quality/562-r4')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
