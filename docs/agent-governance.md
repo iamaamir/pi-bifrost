@@ -90,9 +90,9 @@ No extra reviewer round solely for bounded corrections.
 
 ## Tools and evidence
 
-Verify effective agent definitions and tool availability. Use shell and codemode
-only within role authority: Crux inspects; Axiom and Prism inspect, verify and
-make eligible edits. Tool availability grants no additional authority.
+Verify effective agent definitions and tools. Crux uses read-only tools.
+Axiom and Prism may use bash and codemode to inspect, verify and make eligible
+edits. Tool availability grants no additional authority.
 No delegation, unauthorized issue edits, paid calls or merges. Host tool access
 is not a sandbox; do not bypass restrictions through another tool.
 
