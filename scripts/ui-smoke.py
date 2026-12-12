@@ -1526,6 +1526,11 @@ def qualify_context_ui(master: int, log_path: Path, workspace: Path, agent_dir: 
     allowance_capture_frame(log_path, size, prefix + "-unsupported-inspect",
         ("Bifrost inspect", "Conversation context: Configured on; inactive:"), cancel)
     send(master, "\x1b", cancel=cancel)
+    wait_stable(log_path, cancel=cancel)
+    screen = Screen(*size)
+    screen.parse(log_path.read_text(errors="ignore"))
+    if "Bifrost inspect" in " ".join(screen.lines()):
+        raise AssertionError("opaque adapter Inspect did not close")
     if (workspace / "opaque-classifier-calls.txt").read_text().splitlines() != ["prompt-only", "prompt-only"]:
         raise AssertionError("opaque adapter UI journey did not stay prompt-only")
     qualify_d05_context_ui(master, log_path, config_path, port, size, prefix, cancel)
@@ -2524,10 +2529,11 @@ def consolidate_interaction_evidence() -> None:
     if not (OUT / "dashboard.ansi.log").is_file():
         return  # Focused integration callers may capture unrelated scenarios only.
     target = OUT / "interaction-evidence.ansi.log"
-    # Retain every terminal stream in the existing bundle. Keep all new
-    # context stage texts and screenshots individually addressable.
+    # Retain every terminal stream and context stage text in the existing
+    # labelled bundle. Keep every PNG individually addressable.
     paths = sorted(path for path in OUT.glob("*.ansi.log") if path != target)
     paths.extend(OUT / f"{name}.txt" for name in names[1:])
+    paths.extend(sorted(OUT.glob("d04-context-*.txt")))
     with target.open("wb") as output:
         for path in paths:
             output.write(f"\n--- {path.name} ---\n".encode())
