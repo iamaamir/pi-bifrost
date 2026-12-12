@@ -284,7 +284,7 @@ const finish = (result: "completed" | "aborted") => {
 ### E09. Keep resource limits at the actual effect boundary
 
 Source: [reliability-v2-store.ts](../reliability-v2-store.ts),
-readBoundedBytes, lines 172–186.
+readBoundedBytes, lines 172–192.
 
 Enforce a file size limit while reading, not after full allocation.
 
@@ -295,11 +295,22 @@ let output = Buffer.allocUnsafe(Math.max(1, Math.min(maxBytes + 1, sizeHint + 1)
 let total = 0;
 while (true) {
   if (total > maxBytes) throw new ReliabilityV2StoreError(sizeError, message);
-  // Read only available capacity; grow within maxBytes + 1.
+  if (total < output.length) {
+    const count = fs.readSync(fd, output, total, output.length - total, null);
+    if (count === 0) break;
+    total += count;
+  } else if (output.length === maxBytes + 1) {
+    throw new ReliabilityV2StoreError(sizeError, message);
+  } else {
+    const expanded = Buffer.allocUnsafe(Math.min(maxBytes + 1, output.length * 2));
+    output.copy(expanded, 0, 0, total);
+    output = expanded;
+  }
 }
+return output.subarray(0, total);
 ~~~
 
-**Preserve:** The excerpt omits growth, EOF and errors. File metadata alone does not bound a live read.
+**Preserve:** Validate size bounds at the owner. File metadata alone does not bound a live read.
 
 **Verify:** Exact limit, over-limit, short reads and file safety.
 
@@ -313,10 +324,12 @@ Inspect own data descriptors instead of casting unknown records or reading acces
 Prefer (excerpt):
 
 ~~~typescript
-const descriptor = Object.getOwnPropertyDescriptor(record, key);
-return descriptor && "value" in descriptor
-  ? descriptor.value
-  : undefined;
+try {
+  const descriptor = Object.getOwnPropertyDescriptor(record, key);
+  return descriptor && "value" in descriptor ? descriptor.value : undefined;
+} catch {
+  return undefined;
+}
 ~~~
 
 **Preserve:** Keep exception containment; proxies are not inert. Avoid repeated validation inside trusted domains.
