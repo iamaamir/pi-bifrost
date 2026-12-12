@@ -147,6 +147,53 @@ function classifierOutcomeLabel(outcome: TypeSafeObservation["outcome"]): string
   }
 }
 
+function classifierAttemptSummary(
+  attempt: ClassificationResult["classifierAttempt"],
+): string | undefined {
+  if (!attempt) return undefined;
+
+  const backend = attempt.backend === "typesafe" ? "TypeSafe" : "Pi-native";
+  const outcome = attempt.outcome === "success"
+    ? "returned no usable tier"
+    : attempt.outcome.replaceAll("_", " ");
+  return `${backend} ${outcome}`;
+}
+
+function autoRouteClassificationLabel(
+  result: ClassificationResult,
+  configuredFallback: "prompt" | "regex" | undefined,
+): string {
+  if (result.kind === "unclassified") {
+    return "fallback: no tier selected";
+  }
+
+  const attempt = result.classifierAttempt;
+  const cause = classifierAttemptSummary(attempt);
+  const prefix = cause ? `fallback: ${cause} → ` : "fallback: ";
+  const regexPrefix = configuredFallback === "prompt"
+    ? `${prefix}prompt fallback did not select a tier → `
+    : prefix;
+
+  if (result.kind === "classified") {
+    if (attempt?.fallbackKind === "regex") {
+      return `${regexPrefix}regex matched`;
+    }
+
+    if (attempt?.fallbackKind === "prompt") {
+      const model = attempt.fallbackModel;
+      return `${prefix}prompt classifier${model ? ` (${model})` : ""}`;
+    }
+
+    return result.source;
+  }
+
+  if (attempt?.fallbackKind === "default") {
+    return `${regexPrefix}regex no match → default ${result.tier}`;
+  }
+
+  return `${prefix}default ${result.tier}`;
+}
+
 function hasRecentCompleteFailedProbeReport(path: string, catalog: readonly Model<Api>[]): boolean {
   const report = readRecentCompleteProbeReportCacheHit(path, catalog);
   return !!report && report.results.every((result) => result.status === "error" || result.status === "timeout");
@@ -3927,7 +3974,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           assertClassifierCurrent();
           saveClassifierDecision(prompt, classification, cacheEligible);
           const dimoutDetail = dimoutRouteDetail(resolved);
-          log(ctx, `Bifrost auto: ${activeRouteTier ?? classification.tier} → ${modelKey(model)} (${activeRecoveryToken ? "allowance recovery" : classification.kind === "classified" ? classification.source : "fallback"}${resolved.fallbackReason ? `; ${resolved.fallbackReason}` : ""}${resolved.skipped.length > 0 ? `; ${resolved.skipped.length} skipped: ${resolved.skipped.map((s) => s.key).join(", ")}` : ""}${dimoutDetail ? `; ${dimoutDetail}` : ""})`);
+          const classificationLabel = activeRecoveryToken
+            ? "allowance recovery"
+            : autoRouteClassificationLabel(classification, state.config.classifier?.fallback);
+          log(ctx, `Bifrost auto: ${activeRouteTier ?? classification.tier} → ${modelKey(model)} (${classificationLabel}${resolved.fallbackReason ? `; ${resolved.fallbackReason}` : ""}${resolved.skipped.length > 0 ? `; ${resolved.skipped.length} skipped: ${resolved.skipped.map((s) => s.key).join(", ")}` : ""}${dimoutDetail ? `; ${dimoutDetail}` : ""})`);
           return model;
         },
         onDispatch: (model, thinkingLevel, intent) => {
