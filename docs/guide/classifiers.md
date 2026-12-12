@@ -50,7 +50,9 @@ Set `classifier.totalTimeoutMs` to an integer from `1` to `60000` to cap all ext
 }
 ```
 
-## TypeSafe classifier
+<a id="typesafe-classifier"></a>
+
+## Direct classifier
 
 TypeSafe/Jev is an optional hosted tier-classification backend and requires a TypeSafe credential. Set `"backend": "typesafe"` to select Bifrost's direct TypeSafe transport.
 
