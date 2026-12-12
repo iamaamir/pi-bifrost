@@ -465,7 +465,7 @@ module.consolidate_interaction_evidence()
 bundle = (module.OUT / "interaction-evidence.ansi.log").read_bytes()
 for name, body in originals.items():
     path = module.OUT / name
-    if path.exists():
+    if name.endswith(".png") or path.exists():
         assert path.read_bytes() == body, name
     else:
         assert b"\\n--- " + name.encode() + b" ---\\n" + body in bundle, name
@@ -474,8 +474,12 @@ for name, body in originals.items():
     const generated = spawnSync("python3", ["-B", "-c", fixture, join(root, "scripts", "ui-smoke.py"), temporary], { encoding: "utf8" });
     assert.equal(generated.status, 0, generated.stderr);
     const inventory = captureInventory(temporary);
-    assert.equal(inventory.length, 200, "all UI journeys must fit the unchanged distributed receipt budget");
+    assert.ok(inventory.length <= 200, "all UI journeys must fit the unchanged distributed receipt budget");
     assert.ok(inventory.some(({ name }) => name === "interaction-evidence.ansi.log"));
+    for (let index = inventory.length; index < 200; index++) {
+      writeFileSync(join(temporary, "screenshots", "ui-smoke", `budget-${index}.txt`), "witness");
+    }
+    assert.equal(captureInventory(temporary).length, 200);
     writeFileSync(join(temporary, "screenshots", "ui-smoke", "overflow.txt"), "overflow");
     assert.throws(() => captureInventory(temporary), /capture artifact inventory exceeds its file bound/u);
   } finally { rmSync(temporary, { recursive: true, force: true }); }

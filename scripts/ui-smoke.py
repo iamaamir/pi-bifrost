@@ -2441,11 +2441,13 @@ def consolidate_interaction_evidence() -> None:
     # Preserve all successful witness text and terminal streams in one bounded
     # inventory entry; keep each screenshot separately for review.
     names = ("dashboard", "dashboard-scrolled", "dashboard-selected", "dashboard-cancelled", "notice-collapsed", "notice-expanded")
-    paths = [OUT / "dashboard.ansi.log"]
-    paths.extend(OUT / f"{name}{suffix}" for name in names[1:] for suffix in (".txt", ".ansi.log"))
-    if not any(path.exists() for path in paths):
+    if not (OUT / "dashboard.ansi.log").is_file():
         return  # Focused integration callers may capture unrelated scenarios only.
     target = OUT / "interaction-evidence.ansi.log"
+    # Retain every terminal stream in the existing bundle. Keep all new
+    # context stage texts and screenshots individually addressable.
+    paths = sorted(path for path in OUT.glob("*.ansi.log") if path != target)
+    paths.extend(OUT / f"{name}.txt" for name in names[1:])
     with target.open("wb") as output:
         for path in paths:
             output.write(f"\n--- {path.name} ---\n".encode())
