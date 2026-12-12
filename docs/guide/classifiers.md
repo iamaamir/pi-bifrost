@@ -181,6 +181,16 @@ Detailed TypeSafe traces contain bounded operational metadata. They do not inclu
 
 When global debug is enabled, Bifrost also records the prepared TypeSafe request body as `module: "classifier", event: "request_content"`. This record is written even when `classifier.typesafe.debug` is off. It includes the current prompt, tier criteria, and `previous_exchange` when history was captured. This creates a local copy of classifier input. Treat `.pi/bifrost-debug.jsonl` and its rotated file as sensitive. Turn off global `debug.enabled` to stop recording future request bodies. Existing log files remain until deleted or replaced by rotation. Debug logging rotates at 10 MiB and keeps one previous file.
 
+For Pi-native TypeSafe System One, the same event records the prepared
+registry input (`stage: "registry_input"`), selected model, API and trace ID.
+It is not a copy of Pi's final HTTP body and does not prove a send.
+The input can contain the prior exchange even when request-time auth
+or cancellation prevents delegation. Other native APIs do not get a
+request-content record. Native operational traces include actual guarded
+HTTP response status, retry delay, final lifecycle stage, guard state and
+delegated-send count. An unguarded call has no observed HTTP status.
+No auth headers, endpoint overrides or raw response bodies are logged.
+
 Bifrost's separate classification cache may store normalized prompt words and selected tiers. Treat those terms as sensitive. Set `cache.enabled` to `false` to stop cache use. Saved entries remain until `/bifrost cache clear`; see [the local cache](reliability-and-cache.md#local-classification-cache). The selected generation provider receives the prompt.
 
 
@@ -201,7 +211,7 @@ History is off by default. Only the global configuration can enable history. Set
 
 For a new Auto user turn, Bifrost may send one previous settled user/assistant exchange. The direct TypeSafe backend uses `https://api.typesafe.ai/v1/systemone` (`jev-1.13.0`). With `classifier.backend` set to `pi-native`, the native TypeSafe System One API uses the model and endpoint that Pi selects. Other native classifier APIs receive only the current prompt.
 
-Bifrost uses Pi's routing-time messages, before later generation-context transformations. A later transform has no effect on a classifier request already sent. Bifrost omits tool arguments/results and reasoning, bounds history, and removes some recognizable credentials and fenced code. Sensitive ordinary text can still remain. Eligible Auto context decisions bypass the prompt cache, even when history is missing or classification falls back. Physical routing and preview retain their existing prompt-only cache behavior. The classifier debug request trace reports if Bifrost sent history. The global debug log also records why history was omitted, witness changes, and cache policy. Use `request_correlation_id` to match classification and dispatch events for one Auto request. These records contain no conversation text. Physical routing, preview, unsupported classifier APIs, and child agents never send history.
+Bifrost uses Pi's routing-time messages, before later generation-context transformations. A later transform has no effect on a classifier request already sent. Bifrost omits tool arguments/results and reasoning, bounds history, and removes some recognizable credentials and fenced code. Sensitive ordinary text can still remain. Eligible Auto context decisions bypass the prompt cache, even when history is missing or classification falls back. Physical routing and preview retain their existing prompt-only cache behavior. The classifier debug request trace reports if Bifrost sent history. The global debug log also records why history was omitted, witness changes, and cache policy. Use `request_correlation_id` to match classification and dispatch events for one Auto request. These operational records contain no conversation text; the separate debug request-content event described above can contain it. Physical routing, preview, unsupported classifier APIs, and child agents never send history.
 
 
 ### Verify native context in a running session
@@ -234,4 +244,6 @@ The native API identifier alone does not certify arbitrary custom adapters.
 Native guard counts apply only to contextual calls that use the guard; an
 unobserved send is not proof of zero network traffic. The last decision
 records only the most recent Auto observation, not physical or test commands.
-No conversation text, payload, credentials or raw error is retained.
+These diagnostic evidence records retain no conversation text, payload,
+credentials or raw error. The separate global debug request-content record
+can retain classifier input as described above.

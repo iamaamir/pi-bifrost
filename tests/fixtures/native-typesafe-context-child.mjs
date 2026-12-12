@@ -88,7 +88,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       }));
     if (timingScenario) {
       await measureNativeTurns(harness, requests, generation);
-      if (debugTiming) await recordDebugTiming(debugPath);
+      if (debugTiming) await recordDebugTiming(debugPath, requests);
       assert.equal(readFileSync(violations, "utf8"), "");
       return;
     }
@@ -588,7 +588,7 @@ async function measureNativeTurns(harness, requests, generation) {
   console.log("D03_NATIVE_TIMING " + JSON.stringify({ enabled, debugEnabled, samplesMs, classifierCalls: requests.length, generationCalls: generation.length }));
 }
 
-async function recordDebugTiming(path) {
+async function recordDebugTiming(path, requests) {
   const start = performance.now();
   await flushDebug(1_000);
   const drainMs = performance.now() - start;
@@ -600,10 +600,26 @@ async function recordDebugTiming(path) {
   const raw = readFileSync(path, "utf8");
   const rows = raw.trim().split("\n").map(line => JSON.parse(line));
   assertNativeTraceContract(rows, endpoint);
+  assertPreparedRequestTraces(rows, requests);
   assert.ok(rows.some(row => row.module === "classifier-context" && row.event === "history_captured"));
   assert.ok(rows.some(row => row.module === backend && row.event === "request" && row.history === "included"));
   assert.ok(rows.some(row => row.module === "pipeline" && row.event === "cache" && row.bypassed === true));
   console.log("D03_DEBUG_TIMING " + JSON.stringify({ debugEnabled, drainMs, bytes: Buffer.byteLength(raw), events: rows.length }));
+}
+
+function assertPreparedRequestTraces(rows, requests) {
+  const prepared = rows.filter(row => row.module === "classifier" && row.event === "request_content");
+  assert.equal(prepared.length, requests.length, "global debug records each prepared classifier decision");
+  for (const [index, row] of prepared.entries()) {
+    assert.equal(row.backend, backend);
+    assert.ok(row.request_correlation_id, "prepared input must correlate with the Auto decision");
+    assert.deepEqual(row.request.state, requestState(requests[index]));
+    const finish = rows.find(event => event.module === backend && event.event === "finish" && event.trace_id === row.trace_id);
+    assert.equal(finish?.request_correlation_id, row.request_correlation_id);
+  }
+  assert.doesNotMatch(JSON.stringify(rows), /fixture-only/);
+  const operational = rows.filter(row => !(row.module === "classifier" && row.event === "request_content"));
+  assert.doesNotMatch(JSON.stringify(operational), /synthetic timing response|continue native request/);
 }
 
 async function configureNativeSystemOne(runtime) {

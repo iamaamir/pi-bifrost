@@ -6,6 +6,8 @@ import { createProvider } from "@earendil-works/pi-ai";
 import { classify as classifySystemOne } from "@earendil-works/pi-ai/api/typesafe-system-one";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createPiNativeClassifier } from "../../classifier-pi-native.ts";
+import { setupDebug, flushDebug } from "../../debug.ts";
+import { assertNativeTraceContract } from "./classifier-trace-contract.mjs";
 import { assertCredentialsAbsent } from "./faux-harness.mjs";
 
 const scratch = process.env.BIFROST_NATIVE_CLASSIFIER_SCRATCH;
@@ -117,6 +119,33 @@ function assertReceipt(observed, records) {
   }
 }
 
+async function assertDebugReceipt(path, observed, records, outcome) {
+  await flushDebug(1_000);
+  const raw = readFileSync(path, "utf8");
+  const rows = raw.trim().split("\n").map(line => JSON.parse(line));
+  assertNativeTraceContract(rows, origin);
+  const content = rows.filter(row => row.module === "classifier" && row.event === "request_content");
+  assert.equal(content.length, observed.calls.length > 0 ? 1 : 0, "one prepared record per admitted decision");
+  if (content.length > 0) {
+    assert.equal(content[0].stage, "registry_input");
+    assert.equal(content[0].backend, "pi-native");
+    assert.equal(content[0].model, providerId + "/" + modelId);
+    assert.deepEqual(content[0].request, observed.calls[0].context);
+    for (const record of records) assert.deepEqual(content[0].request.state, record.body.state);
+  }
+  const finish = rows.find(row => row.module === "pi-native" && row.event === "finish");
+  assert.equal(finish.outcome, outcome);
+  assert.equal(finish.delegated_sends, scenario === "off" ? 0 : records.length);
+  if (content.length > 0) assert.equal(content[0].trace_id, finish.trace_id);
+  const responses = rows.filter(row => row.module === "pi-native" && row.event === "http_response");
+  const expectedStatuses = { missing: [200], "retry-success": [503, 200], exhausted: [503, 503],
+    "retry-revoked": [503], "late-revoked": [200] }[scenario] ?? [];
+  assert.deepEqual(responses.map(row => row.status), expectedStatuses, "HTTP status must reflect actual guarded responses");
+  assert.doesNotMatch(raw, /fixture-only|authorization|errorMessage/);
+  const operational = rows.filter(row => !(row.module === "classifier" && row.event === "request_content"));
+  assert.doesNotMatch(JSON.stringify(operational), /"previous_exchange"|"prompt"|"questions"/);
+}
+
 it("proves actual native System One transport: " + scenario, async () => {
   const authority = { current: true, armed: false, revokeOnAuth: scenario === "auth-revoked" };
   const runtime = await createRuntime(authority);
@@ -125,9 +154,12 @@ it("proves actual native System One transport: " + scenario, async () => {
   const outcomes = [];
   const observations = [];
   let errors = 0;
+  const debugPath = join(scratch, "trace.jsonl");
+  setupDebug({ enabled: true, path: debugPath }, scratch);
   try {
     const classify = createPiNativeClassifier({
       registry: observed.registry,
+      debug: true,
       model: providerId + "/" + modelId,
       maxAttempts: scenario === "redirect" ? 1 : 2,
       timeoutMs: scenario === "deadline" ? 1_000 : 5_000,
@@ -171,6 +203,7 @@ it("proves actual native System One transport: " + scenario, async () => {
     assert.deepEqual(claims, expected.claim ? ["claim", expected.claim] : [], "exact trial disposition");
     assert.equal(outcomes.length, 1);
     if (expected.outcome) assert.equal(outcomes[0].outcome, expected.outcome);
+    await assertDebugReceipt(debugPath, observed, records, outcomes[0].outcome);
     const receipt = {
       scenario, registryCalls: observed.calls.length, httpSends: records.length,
       outcome: outcomes[0].outcome, errors, claims: [...claims], elapsedMs,
@@ -189,6 +222,8 @@ it("proves actual native System One transport: " + scenario, async () => {
     }
     console.log("D04_TRANSPORT " + JSON.stringify(receipt));
   } finally {
+    await flushDebug(1_000);
+    setupDebug({ enabled: false }, scratch);
     runtime.unregisterProvider(providerId);
   }
 });
