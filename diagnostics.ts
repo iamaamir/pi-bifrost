@@ -156,7 +156,7 @@ export function safeInteractiveDiagnosticPath(value: unknown): string | undefine
 
 function safeConfigIssuePath(value: unknown): string | undefined {
   const interactivePath = safeInteractiveDiagnosticPath(value);
-  if (interactivePath) return interactivePath;
+  if (interactivePath !== undefined) return interactivePath;
   if (value === "requirements") return value;
   if (value === "routingScope" || value === "routingScope.providers" || value === "routingScope.tiers") return value;
   if (value === "routingScope.tiers.*" || value === "routingScope.tiers.*.providers") return value;
@@ -216,7 +216,7 @@ function safeClassifierErrors(config: BifrostConfig, effectiveClassifierBackend?
 
 function issueDiagnostics(config: BifrostConfig, effectiveClassifierBackend?: ClassifierBackend, classifierEnabled?: boolean): BifrostDiagnostic[] {
   try {
-    return validateConfig(config, { effectiveClassifierBackend, classifierEnabled }).map((issue) => {
+    return validateConfig(config, { ...(effectiveClassifierBackend === undefined ? {} : { effectiveClassifierBackend }), ...(classifierEnabled === undefined ? {} : { classifierEnabled }) }).map((issue) => {
       // Messages can contain user regexes, names, or arbitrary invalid values.
       // Only consume static codes and separately sanitized field paths.
       const metadata = issue as typeof issue & { readonly code?: unknown; readonly path?: unknown };
@@ -226,7 +226,7 @@ function issueDiagnostics(config: BifrostConfig, effectiveClassifierBackend?: Cl
         code: mapped?.code ?? (issue.severity === "error" ? "config.invalid" : "config.warning"),
         severity: issue.severity,
         repair: mapped?.repair ?? CONFIG_REPAIR,
-        ...(path ? { path } : {}),
+        ...(path !== undefined ? { path } : {}),
       };
     });
   } catch {
@@ -234,11 +234,15 @@ function issueDiagnostics(config: BifrostConfig, effectiveClassifierBackend?: Cl
   }
 }
 
+function poolEntries(value: unknown): readonly unknown[] {
+  return Array.isArray(value) ? value : value === undefined ? [] : [value];
+}
+
 function registryPoolDiagnostics(config: BifrostConfig, registry: DiagnosticRegistry): BifrostDiagnostic[] {
   const diagnostics: BifrostDiagnostic[] = [];
   const ctx = registryContext(registry);
   for (const [tier, rawPool] of Object.entries(config.models ?? {})) {
-    const rawEntries = Array.isArray(rawPool) ? rawPool : rawPool === undefined ? [] : [rawPool];
+    const rawEntries = poolEntries(rawPool);
     const entries = modelPoolEntries(config, tier);
     if (entries.length === 0) {
       diagnostics.push({ code: "pool.empty", severity: "warning", tier, repair: "Add a model pattern to this tier or leave it intentionally unused." });
@@ -313,7 +317,7 @@ export function validateDiagnostics(input: ValidateDiagnosticsInput): ValidateDi
       source: input.classifierEnablementSource ?? (input.classifierConflict ? "legacy-conflict" : input.classifierEnabled === undefined ? "diagnostic" : "configuration"),
       ...(input.effectiveClassifierBackend ? { backend: input.effectiveClassifierBackend } : {}),
       readiness: classifierReadiness(
-        { enabled: classifierEnabled, runtimeStateIssue: input.classifierRuntimeStateIssue },
+        { enabled: classifierEnabled, ...(input.classifierRuntimeStateIssue === undefined ? {} : { runtimeStateIssue: input.classifierRuntimeStateIssue }) },
         classifierErrors,
       ),
       errors: classifierErrors,
@@ -324,11 +328,15 @@ export function validateDiagnostics(input: ValidateDiagnosticsInput): ValidateDi
   };
 }
 
+function observedAuthStatus(status: unknown): AuthObservability {
+  if (status === null || typeof status !== "object" || !("configured" in status) || typeof status.configured !== "boolean") return "unknown";
+  return status.configured ? "configured" : "not_configured";
+}
+
 function authStatus(registry: DiagnosticRegistry, provider: string): AuthObservability {
   try {
     const status = registry.getProviderAuthStatus(provider);
-    if (!status || typeof status.configured !== "boolean") return "unknown";
-    return status.configured ? "configured" : "not_configured";
+    return observedAuthStatus(status);
   } catch {
     return "unknown";
   }
@@ -343,9 +351,9 @@ function circuitStatus(
   if (reliabilityConfig?.enabled === false) return { status: "disabled" };
   try {
     const state = getCircuitState(reliabilityState, key, now, reliabilityConfig);
-    if (state.open) return { status: "open", ...(state.openUntil ? { openUntil: state.openUntil } : {}) };
+    if (state.open) return { status: "open", ...(state.openUntil !== undefined && state.openUntil !== 0 ? { openUntil: state.openUntil } : {}) };
     if (state.trialActive) return { status: "trial_active" };
-    if (state.halfOpen) return { status: "half_open", ...(state.openUntil ? { openUntil: state.openUntil } : {}) };
+    if (state.halfOpen) return { status: "half_open", ...(state.openUntil !== undefined && state.openUntil !== 0 ? { openUntil: state.openUntil } : {}) };
     return { status: "closed" };
   } catch {
     return { status: "unknown" };
@@ -432,7 +440,7 @@ export function inspectDiagnostics(input: InspectDiagnosticsInput): InspectDiagn
       source: input.classifierEnablementSource ?? (input.classifierConflict ? "legacy-conflict" : input.classifierEnabled === undefined ? "diagnostic" : "configuration"),
       ...(input.effectiveClassifierBackend ? { backend: input.effectiveClassifierBackend } : {}),
       readiness: classifierReadiness(
-        { enabled: classifierEnabled, runtimeStateIssue: input.classifierRuntimeStateIssue },
+        { enabled: classifierEnabled, ...(input.classifierRuntimeStateIssue === undefined ? {} : { runtimeStateIssue: input.classifierRuntimeStateIssue }) },
         classifierErrors,
       ),
       errors: classifierErrors,

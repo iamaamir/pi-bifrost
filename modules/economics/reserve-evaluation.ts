@@ -2,7 +2,7 @@ import { isRuntimeEconomicSignal } from "./immutability.ts";
 import { allowanceRatio, selectWindowFact } from "./allowance-window-selection.ts";
 import { validateEconomicPolicy } from "./policy-validation.ts";
 import { validateEconomicSnapshotShape } from "./snapshot-validation.ts";
-import { MAX_ID, boundedId, canonicalModelId, safeDiagnosticId, safeEpoch, validScope } from "./validation-primitives.ts";
+import { MAX_ID, boundedId, canonicalModelId, safeDiagnosticId, safeEpoch, validScope, objectFields, arrayItems } from "./validation-primitives.ts";
 import {
   type EvaluateReservesInput,
   type ReserveEvaluation,
@@ -12,7 +12,7 @@ import {
   type ReserveRuleResult,
   type UnknownHandling,
 } from "./contracts.ts";
-import { matchScope, type DispatchScope, type EconomicScope } from "./scope.ts";
+import { matchScope, type DispatchScope } from "./scope.ts";
 
 export function hasHardEconomicAdmission(policy: ReservePolicy | undefined): boolean {
   return policy?.mode === "policy" && Array.isArray(policy.admission) && policy.admission.length > 0;
@@ -27,34 +27,36 @@ function safeResultId(value: unknown): string {
 }
 
 function validDispatchScope(value: unknown): value is DispatchScope {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const candidate = value as DispatchScope;
-  if (!canonicalModelId(candidate.model) || !boundedId(candidate.provider, MAX_ID)
-    || candidate.model.slice(0, candidate.model.indexOf("/")) !== candidate.provider) return false;
-  if (candidate.accountBinding === undefined) return true;
-  return validAccountBinding(candidate.accountBinding);
+  const candidate = objectFields(value);
+  if (!candidate || Array.isArray(value)) return false;
+  const { model, provider, accountBinding } = candidate;
+  if (!canonicalModelId(model) || !boundedId(provider, MAX_ID)
+    || model.slice(0, model.indexOf("/")) !== provider) return false;
+  if (accountBinding === undefined) return true;
+  return validAccountBinding(accountBinding);
 }
 
-function validAccountBinding(binding: DispatchScope["accountBinding"]): boolean {
-  return Boolean(binding && typeof binding === "object" && !Array.isArray(binding)
-    && boundedId(binding.accountRef) && boundedId(binding.epoch));
+function validAccountBinding(value: unknown): boolean {
+  const binding = objectFields(value);
+  return binding !== undefined && !Array.isArray(value)
+    && boundedId(binding["accountRef"]) && boundedId(binding["epoch"]);
 }
 
 function invalidRuleResults(
-  policy: ReservePolicy | undefined,
-  reason: (rule: ReserveRule) => ReserveRuleReason,
+  policy: unknown,
+  reason: (rule: Record<string, unknown>) => ReserveRuleReason,
 ): ReserveRuleResult[] {
-  return (Array.isArray(policy?.admission) ? policy.admission : []).filter((rule) => rule && typeof rule === "object").map((rule): ReserveRuleResult => ({
-    ruleId: safeResultId(rule.id),
-    scopeRef: safeResultId(rule.scopeRef),
-    windowId: safeResultId(rule.windowId),
+  return arrayItems(objectFields(policy)?.["admission"]).map(objectFields).filter((rule): rule is Record<string, unknown> => rule !== undefined).map((rule): ReserveRuleResult => ({
+    ruleId: safeResultId(rule["id"]),
+    scopeRef: safeResultId(rule["scopeRef"]),
+    windowId: safeResultId(rule["windowId"]),
     status: "unknown",
     reason: reason(rule),
-    unknownHandling: rule.unknown === "ignore" ? "ignore" : "block",
+    unknownHandling: rule["unknown"] === "ignore" ? "ignore" : "block",
   }));
 }
 
-function invalidEvaluation(mode: ReservePolicy["mode"], policy?: ReservePolicy): ReserveEvaluation {
+function invalidEvaluation(mode: ReservePolicy["mode"], policy?: unknown): ReserveEvaluation {
   const results = invalidRuleResults(policy, () => "context.invalid");
   return { mode, disposition: mode === "observe" ? "observed" : "rejected", wouldReject: true, results };
 }
@@ -116,8 +118,9 @@ function evaluateRule(
 /** Pure reserve evaluation; observation mode never changes route admission. */
 export function evaluateReserves(input: EvaluateReservesInput): ReserveEvaluation {
   if (!hasReserveInputs(input)) {
-    const mode = input?.policy?.mode === "observe" ? "observe" : "policy";
-    return invalidEvaluation(mode, input?.policy);
+    const policy = objectFields(input)?.["policy"];
+    const mode = objectFields(policy)?.["mode"] === "observe" ? "observe" : "policy";
+    return invalidEvaluation(mode, policy);
   }
   const mode = input.policy.mode === "observe" ? "observe" : "policy";
   if (!validReserveContext(input)) return invalidEvaluation(mode, input.policy);
@@ -148,10 +151,7 @@ function aggregateResults(mode: ReservePolicy["mode"], results: ReserveRuleResul
 }
 
 function invalidFactsEvaluation(policy: ReservePolicy): ReserveEvaluation {
-  const failed = invalidRuleResults(policy, (rule) => policy.scopes && typeof policy.scopes === "object"
-    && !Array.isArray(policy.scopes)
-    && Object.hasOwn(policy.scopes, rule.scopeRef)
-    && !validScope(ownValue(policy.scopes, rule.scopeRef) as EconomicScope)
+  const failed = invalidRuleResults(policy, (rule) => invalidScopeReference(policy.scopes, rule["scopeRef"])
     ? "scope.invalid" : "context.invalid");
   const wouldReject = policy.mode === "policy" || failed.some((rule) => rule.unknownHandling === "block");
   return {
@@ -162,13 +162,19 @@ function invalidFactsEvaluation(policy: ReservePolicy): ReserveEvaluation {
   };
 }
 
-function hasReserveInputs(input: EvaluateReservesInput): boolean {
-  return Boolean(input && typeof input === "object" && input.policy && typeof input.policy === "object" && input.snapshot);
+function invalidScopeReference(value: unknown, ref: unknown): boolean {
+  const scopes = objectFields(value);
+  return scopes !== undefined && !Array.isArray(value) && typeof ref === "string"
+    && Object.hasOwn(scopes, ref) && !validScope(scopes[ref]);
+}
+
+function hasReserveInputs(value: unknown): boolean {
+  const input = objectFields(value);
+  return input !== undefined && objectFields(input["policy"]) !== undefined && Boolean(input["snapshot"]);
 }
 
 function validReserveContext(input: EvaluateReservesInput): boolean {
   return validDispatchScope(input.candidate)
-    && Boolean(input.hostCapabilities && typeof input.hostCapabilities === "object"
-      && typeof input.hostCapabilities.accountDispatch === "boolean")
+    && typeof objectFields(input.hostCapabilities)?.["accountDispatch"] === "boolean"
     && boundedId(input.requestedTier) && boundedId(input.evaluatedTier);
 }

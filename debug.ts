@@ -125,7 +125,7 @@ export function debugLogInfo(): DebugLogInfo {
 export async function flushDebug(timeoutMs = 250): Promise<void> {
   if (!debugEnabled || !hasPath(debugPath) || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return;
   const deadline = performance.now() + Math.min(timeoutMs, 5_000);
-  while (debugEnabled && hasPath(debugPath) && (buffer.length > 0 || flushing || flushScheduled)) {
+  while (isDebugEnabled() && hasPath(debugPath) && (buffer.length > 0 || flushing || flushScheduled)) {
     if (!activeFlush && buffer.length > 0) startFlush().catch(() => { /* Debug logging must not interrupt routing. */ });
     const remaining = deadline - performance.now();
     if (remaining <= 0) return;

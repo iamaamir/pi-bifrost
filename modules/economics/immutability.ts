@@ -22,9 +22,9 @@ function copyRuntimeBinding(binding: RuntimeAllowanceBinding): RuntimeAllowanceB
 
 /** Scope and expected windows belong to the registered source, not the sample. */
 export function runtimeAllowanceBinding(source: EconomicSource): RuntimeAllowanceBinding | undefined { return runtimeSources.get(source); }
-export function isRuntimeEconomicSource(source: EconomicSource): boolean { return runtimeSources.has(source); }
+export function isRuntimeEconomicSource(source: unknown): boolean { return typeof source === "object" && source !== null && runtimeSources.has(source); }
 export function retireRuntimeEconomicSource(source: EconomicSource): void { runtimeSources.delete(source); }
-export function isRuntimeEconomicSignal(signal: EconomicSignal): signal is AcceptedEconomicSignal { return runtimeSignals.has(signal); }
+export function isRuntimeEconomicSignal(signal: unknown): signal is AcceptedEconomicSignal { return typeof signal === "object" && signal !== null && runtimeSignals.has(signal); }
 export function acceptRuntimeEconomicSignal(signal: AcceptedEconomicSignal): AcceptedEconomicSignal {
   runtimeSignals.add(signal);
   return signal;

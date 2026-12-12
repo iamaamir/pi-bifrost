@@ -5,10 +5,21 @@ export const MAX_ID = 128;
 const MAX_PROVIDER_MODEL_ID = 256;
 const REPAIR_POLICY = "Check the local economic source, scope, and admission policy.";
 
+export type DiagnosticDetail = Partial<Record<"sourceId" | "scopeRef" | "windowId" | "ruleId", unknown>>;
+
+/** Read untrusted object properties without treating them as validated facts. */
+export function objectFields(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" ? value : undefined;
+}
+
+export function arrayItems(value: unknown): readonly unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
 export function diagnostic(
   code: string,
   severity: EconomicDiagnostic["severity"] = "error",
-  detail: Partial<Pick<EconomicDiagnostic, "sourceId" | "scopeRef" | "windowId" | "ruleId">> = {},
+  detail: DiagnosticDetail = {},
   repair = REPAIR_POLICY,
 ): EconomicDiagnostic {
   const safeDetail: { sourceId?: string; scopeRef?: string; windowId?: string; ruleId?: string } = {};
