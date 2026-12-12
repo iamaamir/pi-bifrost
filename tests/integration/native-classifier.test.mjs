@@ -634,7 +634,8 @@ async function proveNativeTransportFaults(scratch, runCase, green, receipts) {
     { scenario: "auth-revoked", from: 'controller.abort(new DOMException("Aborted", "AbortError"));', to: "", assertion: /actual HTTP send count/ },
     { scenario: "capability-fault", from: 'console.error("[bifrost] pi-native adapter capability read failed");\n        cancel();', to: 'console.error("[bifrost] pi-native adapter capability read failed");', assertion: /exceptional authority must not delegate HTTP|local read fault must stop the pipeline/ },
     { scenario: "capability-fault", from: "options.reliability?.abandonTrial(key);", to: "", assertion: /owned half-open trial must be released/ },
-    { scenario: "initial-authority-fault", from: 'callerSignal?.removeEventListener("abort", cancel);', to: "", assertion: /local read fault must stop the pipeline/ },
+    { scenario: "initial-authority-fault", from: 'callerSignal?.removeEventListener("abort", cancel);', to: "", assertion: /native caller abort listener must be released/ },
+    { scenario: "authority-fault", from: 'console.error("[bifrost] pi-native context authority read failed");\n        cancel();', to: 'console.error("[bifrost] pi-native context authority read failed");', assertion: /exceptional authority must not delegate HTTP/ },
   ];
   for (const fault of faults) {
     const changed = original.replace(fault.from, fault.to);
