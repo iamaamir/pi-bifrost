@@ -173,10 +173,7 @@ export function initClassifierSummary(
   if (detected.backend !== CLASSIFIER_BACKEND_IDS.prompt) {
     return `${detected.backend} (${detected.auto ? "detected" : "configured"})`;
   }
-  if (configuredModel !== undefined && configuredModel !== "") {
-    const models = Array.isArray(configuredModel) ? configuredModel.join(",") : configuredModel;
-    return `prompt (${models}, configured)`;
-  }
-  if (detectedModel !== undefined && detectedModel !== "") return `prompt (${detectedModel}, detected default)`;
+  if (Boolean(configuredModel)) return `prompt (${String(configuredModel)}, configured)`;
+  if (Boolean(detectedModel)) return `prompt (${detectedModel}, detected default)`;
   return "prompt (no eligible model; regex fallback)";
 }
