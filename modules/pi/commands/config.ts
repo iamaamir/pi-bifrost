@@ -309,7 +309,7 @@ function applyMigration(
         source: request.source,
         status: "blocked",
         reason: migrationError?.code ?? "apply_failed",
-        ...(hasText(migrationError?.backupPath) ? { backupPath: migrationError?.backupPath } : {}),
+        ...(hasText(migrationError?.backupPath) ? { backupPath: migrationError.backupPath } : {}),
       },
       request.json,
     );
