@@ -27,7 +27,7 @@ export function warningRows(report: InspectDiagnosticsReport): ExpandableRow[] {
           "Diagnostic details",
           {
             code: d.code,
-            ...(Boolean(safeInteractiveDiagnosticPath(d.path)) ? { path: d.path } : {}),
+            ...(safeInteractiveDiagnosticPath(d.path) !== undefined ? { path: d.path } : {}),
             entryIndex: d.entryIndex,
             ruleIndex: d.ruleIndex,
             model: d.model,
@@ -264,7 +264,7 @@ export function diagnosticsRow(report: InspectReport): ExpandableRow {
               "Diagnostic details",
               {
                 code: d.code,
-                ...(Boolean(safeInteractiveDiagnosticPath(d.path)) ? { path: d.path } : {}),
+                ...(safeInteractiveDiagnosticPath(d.path) !== undefined ? { path: d.path } : {}),
                 tier: d.tier,
                 entryIndex: d.entryIndex,
                 ruleIndex: d.ruleIndex,
