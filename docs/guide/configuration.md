@@ -159,7 +159,7 @@ To disable Dimout, change only `economics.dimout.enabled` to `false` at the laye
 
 ### Affinity observation and retention
 
-In the Pi extension, Auto uses `retain-within-tier` when the `affinity` namespace is absent. It keeps a proven successful Auto model only when that model remains in the chosen tier's final selection pool. Physical selection stays off by default. The resolve-only API also stays off when affinity is omitted; it uses only the mode explicitly passed in its config.
+In the Pi extension, Auto uses `sticky` when the `affinity` namespace is absent. `retain-within-tier` is accepted as a legacy alias and keeps its authored spelling in diagnostics. It keeps a proven successful Auto model only when that model remains in the chosen tier's final selection pool. Physical selection stays off by default. The resolve-only API also stays off when affinity is omitted; it uses only the mode explicitly passed in its config.
 
 The optional `affinity` namespace requires `schemaVersion: 2` or later and overrides the Pi defaults. Set `{"schemaVersion":2,"affinity":{"mode":"off"}}` to opt out in Auto, or use `mode: "observe"` to report the proven anchor without changing selection. `/bifrost inspect` and `/bifrost preview --trace` show the effective mode and whether it comes from the Auto default, physical default, or config. Init writes the version-1 config shape and leaves the affinity namespace out.
 

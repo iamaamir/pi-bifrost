@@ -12,7 +12,7 @@
 import { discoverCapabilityTargets } from "./enrollment.mjs";
 
 /**
- * Normalized capability-owned enrollment. Only the three extracted capability
+ * Normalized capability-owned enrollment. Only the four extracted capability
  * targets are enrolled this way; the seven non-capability targets below stay
  * central because they do not belong to a capability. See
  * ../docs/mutation-testing.md for the descriptor contract.

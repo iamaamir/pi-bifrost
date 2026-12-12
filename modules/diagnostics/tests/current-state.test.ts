@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { authorityEvidence, classifierEvidence } from "../../../runtime-state.ts";
-import { affinityEvidence } from "../../../affinity.ts";
+import { affinityEvidence } from "../../affinity/evidence.ts";
 import { modelV1Evidence } from "../../../reliability.ts";
 import { modelV2Evidence } from "../../../reliability-v2.ts";
 import { providerEvidence } from "../../../provider-cooldowns.ts";

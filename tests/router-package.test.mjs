@@ -185,6 +185,12 @@ const LEGACY_TYPES_CONSUMER = `
   } from "pi-bifrost/economic-signals.ts";
   import type { EconomicSnapshotReconciliation } from "pi-bifrost/economic-config.ts";
   import type { BillingPreferenceInput, BillingPreferenceProjection, PreferredBillingClass } from "pi-bifrost/economic-preferences.ts";
+  import {
+    affinityEvidence, affinityInspectEvidence, inspectAffinityFacts, observeAffinity, resolvePiAffinityMode,
+    type AffinityAnchor, type AffinityInspectEvidence, type AffinityMode, type AffinityObservation,
+    type AffinityObservationInput, type AffinityRouteObservation, type AffinitySelection,
+    type AffinityTargetOrigin, type PiAffinityModeSource, type PiAffinitySurface,
+  } from "pi-bifrost/affinity.ts";
   declare const legacyPreference: [BillingPreferenceInput, BillingPreferenceProjection, PreferredBillingClass];
   void legacyPreference;
   declare const legacyReconciliation: EconomicSnapshotReconciliation;
@@ -200,7 +206,25 @@ const LEGACY_TYPES_CONSUMER = `
     mode: "observe", scopes: { selected: legacyScope }, sources: [], admission: [],
   };
   const legacySnapshot: EconomicSnapshot = { revision: 0, signals: [legacySignal], watermarks: [] };
-  void [legacyCandidate, legacyAuthority, legacyPolicy, legacySnapshot];
+  const affinityMode: AffinityMode = "sticky";
+  const affinitySource: PiAffinityModeSource = "config";
+  const affinitySurface: PiAffinitySurface = "auto";
+  const affinityOrigin: AffinityTargetOrigin = "automatic";
+  const affinityAnchor: AffinityAnchor = { modelKey: "fixture/small", provider: "fixture", lastSuccessfulDispatchAt: 0 };
+  const affinityInput: AffinityObservationInput = { targetOrigin: affinityOrigin, eligibleModelKeys: ["fixture/small"], snapshotAsOf: 1 };
+  const affinityObservation: AffinityObservation = observeAffinity(affinityInput);
+  const affinitySelection: AffinitySelection = "strategy";
+  declare const affinityRoute: AffinityRouteObservation;
+  declare const affinityInspect: AffinityInspectEvidence;
+  const affinityResolved = resolvePiAffinityMode(affinityMode, affinitySurface);
+  void [
+    legacyCandidate, legacyAuthority, legacyPolicy, legacySnapshot,
+    affinitySource, affinitySelection, affinityAnchor, affinityRoute, affinityInspect,
+    affinityObservation, affinityResolved,
+    inspectAffinityFacts(affinityMode, affinitySource, affinityAnchor),
+    affinityEvidence(affinityMode, affinitySource, affinityAnchor),
+    affinityInspectEvidence(affinityInspect),
+  ];
 `;
 
 const TYPES_CONSUMER = `
@@ -211,7 +235,7 @@ const TYPES_CONSUMER = `
   } from "pi-bifrost/dist/router/routing.js";
   // Canonical economic types moved into modules/economics. The packed declaration
   // graph must still expose them through config.ts and economic-signals.ts.
-  import type { EconomicConfig } from "pi-bifrost/dist/router/config.js";
+  import type { AffinityConfig, EconomicConfig } from "pi-bifrost/dist/router/config.js";
   import type {
     DispatchScope, EconomicAuthority, EconomicScope,
     EconomicSignal, EconomicSnapshot, ReservePolicy,
@@ -231,6 +255,8 @@ const TYPES_CONSUMER = `
     observations: [legacySignal],
   };
   const legacyPolicy: ReservePolicy = legacyConfig;
+  const affinityConfig: AffinityConfig = { mode: "sticky" };
+  void affinityConfig;
   const legacySnapshot: EconomicSnapshot = { revision: 0, signals: [], watermarks: [] };
   void [legacyCandidate, legacyPolicy, legacySnapshot];
   const model = { provider: "fixture", id: "small", cost: { input: 0.1, output: 0.2 }, contextWindow: 32000 };

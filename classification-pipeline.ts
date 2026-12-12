@@ -3,7 +3,7 @@ import { type CandidateDiscoveryExclusion, type RoutingModelBase, type RoutedMod
 import { debug, debugMeasure } from "./debug.ts";
 import { CLASSIFIER_BACKEND_IDS, type ClassificationJudgment, type ClassifierOutput, type ClassifierBackend } from "./classifier-backends.ts";
 import type { BillingPreferenceProjection } from "./economic-preferences.ts";
-import type { AffinityRouteObservation } from "./affinity.ts";
+import type { AffinityRouteObservation } from "./modules/affinity/retention.ts";
 import type { TypeSafeOutcome } from "./classifier-metrics.ts";
 import { performance } from "node:perf_hooks";
 

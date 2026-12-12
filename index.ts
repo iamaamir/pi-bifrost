@@ -75,7 +75,8 @@ import { projectReliabilityV2ForRouting } from "./reliability-v2-routing.ts";
 import { projectProviderCooldownsForRouting, type ProviderTrialClaim } from "./provider-cooldowns.ts";
 import { hasExplicit429StatusText, normalizeFailureObservation, providerPauseIntent, runtimeAllowanceEvidence, type ProviderPauseIntent } from "./failure-observations.ts";
 import { createRuntimeAffinityStore, type RuntimeAffinitySuccessProof, type RuntimeAffinityStore } from "./runtime-affinity.ts";
-import { resolvePiAffinityMode, type AffinityAnchor } from "./affinity.ts";
+import { affinityObservationEnabled, affinityRetentionEnabled, resolvePiAffinityMode } from "./modules/affinity/mode.ts";
+import type { AffinityAnchor } from "./modules/affinity/observation.ts";
 import {
   AutoDispatchReceiptBook,
   createReliabilityV2Store,
@@ -849,7 +850,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     successObservedAt?: number;
   }
   const usesRuntimeAffinity = (value: BifrostConfig): boolean =>
-    value.affinity?.mode === "observe" || value.affinity?.mode === "retain-within-tier";
+    affinityObservationEnabled(value.affinity?.mode);
   let affinityStore: RuntimeAffinityStore | undefined = usesRuntimeAffinity(config) ? createRuntimeAffinityStore() : undefined;
   let pendingAffinityBySession = new WeakMap<object, Map<string, PendingAffinityProof>>();
   function pendingAffinity(session: IdentityObject, create = false): Map<string, PendingAffinityProof> | undefined {
@@ -3466,7 +3467,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       }
       if (request.reason === "user" && canProveAffinityBoundary
         && state.enabled && !state.pinned
-        && resolvePiAffinityMode(state.config.affinity?.mode, "auto").mode !== "off"
+        && affinityObservationEnabled(resolvePiAffinityMode(state.config.affinity?.mode, "auto").mode)
         && !affinityStore) affinityStore = createRuntimeAffinityStore();
       if (!v2Active && affinityStore && canProveAffinityBoundary && request.reason === "user") {
         autoBoundary = findAutoUserBoundary(ctx, request);
@@ -4813,8 +4814,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       return { action: "continue" };
     }
     await joinAutoBootstrap(ctx);
-    if (state.config.affinity?.mode === "retain-within-tier" && !isBifrostAuto(ctx.model)) {
-      return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost retain-within-tier is supported for Auto user turns only; select bifrost/auto, or use affinity mode observe for physical routing. The turn was not sent.");
+    if (affinityRetentionEnabled(state.config.affinity?.mode) && !isBifrostAuto(ctx.model)) {
+      return strictInputHandled(ctx, state, originalText, editorTextAtInput, `Bifrost ${state.config.affinity?.mode} is supported for Auto user turns only; select bifrost/auto, or use affinity mode observe for physical routing. The turn was not sent.`);
     }
     if (routingPolicyInvalid(state)) {
       return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost routing is blocked by an invalid routing or economic policy config; fix the config and run /bifrost reload.");

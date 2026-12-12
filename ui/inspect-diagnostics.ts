@@ -4,7 +4,7 @@ import type {
   InspectReport,
 } from "../diagnostics.ts";
 import { classifierEvidence } from "../runtime-state.ts";
-import { affinityInspectEvidence } from "../affinity.ts";
+import { affinityInspectEvidence } from "../modules/affinity/evidence.ts";
 import { reliabilityPolicyEvidence } from "../reliability.ts";
 import { reliabilityV2SectionEvidence } from "../reliability-v2-inspect.ts";
 import { economicsSectionEvidence } from "../modules/dimout/diagnostics.ts";
