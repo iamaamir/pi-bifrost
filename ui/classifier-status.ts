@@ -41,7 +41,7 @@ export interface ClassifierStatusFacts {
 }
 
 function onOff(value: boolean): string {
-  return value ? "On" : "Off";
+  return value !== undefined && value !== "" ? "On" : "Off";
 }
 
 /** A row appears only when its value exists, so callers list settings declaratively. */
@@ -66,7 +66,7 @@ function outcomeSummary(outcomes: Readonly<Record<string, number>>): string {
 function averageLatency(activity: ClassifierActivityFacts): string | undefined {
   if (activity.averageLatencyMs === undefined) return undefined;
   const { attempts } = activity;
-  return attempts ? `${activity.averageLatencyMs} ms (${attempts} ${attempts === 1 ? "attempt" : "attempts"})` : `${activity.averageLatencyMs} ms`;
+  return Boolean(attempts) ? `${activity.averageLatencyMs} ms (${attempts} ${attempts === 1 ? "attempt" : "attempts"})` : `${activity.averageLatencyMs} ms`;
 }
 
 function activityBlocks(activity: ClassifierActivityFacts | undefined): SummaryBlock[] {
@@ -85,7 +85,7 @@ function diagnosticBlocks(facts: ClassifierStatusFacts): SummaryBlock[] {
     blocks.push({
       kind: "message",
       tone: "warning",
-      text: `Legacy saved classifierEnabled=${conflict.saved} conflicts with configured=${conflict.configured}${facts.conflictNote ? `; ${facts.conflictNote}` : ""}`,
+      text: `Legacy saved classifierEnabled=${conflict.saved} conflicts with configured=${conflict.configured}${facts.conflictNote !== undefined && facts.conflictNote !== "" ? `; ${facts.conflictNote}` : ""}`,
     });
   }
   if (facts.enablement.runtimeStateIssue) {
