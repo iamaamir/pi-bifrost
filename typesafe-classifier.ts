@@ -4,7 +4,7 @@ import type { ReliabilityStore } from "./reliability-store.ts";
 import { debug as bifrostDebug } from "./debug.ts";
 import type { TypeSafeObservation, TypeSafeOutcome } from "./classifier-metrics.ts";
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_API_KEY_ENV, TYPE_SAFE_CREDENTIAL_KEY, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, type ClassificationJudgment, type ClassifierRequest } from "./classifier-backends.ts";
-import { abortableDelay, criterionText, CONTEXT_CLASSIFIER_INSTRUCTIONS, DIRECT_CLASSIFIER_INSTRUCTIONS, finite, sleep } from "./classifier-semantics.ts";
+import { abortableDelay, criterionText, CONTEXT_CLASSIFIER_INSTRUCTIONS, DIRECT_CLASSIFIER_INSTRUCTIONS, finite, sleep, classifierAborted, winningChoice } from "./classifier-semantics.ts";
 import type { ClassifierHistory } from "./modules/conversation-context/capture.ts";
 
 /** Compatibility exports for the TypeSafe provider seam and benchmark. */
@@ -68,10 +68,18 @@ export function buildTypeSafeRequest(input: TypeSafeInput, history?: ClassifierH
   };
 }
 
+function objectRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function nonempty(value: string | null | undefined): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
 function strictRecord(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  if (!objectRecord(value)) return undefined;
   try {
-    const prototype = Object.getPrototypeOf(value);
+    const prototype: unknown = Object.getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null) return undefined;
     const descriptors = Object.getOwnPropertyDescriptors(value);
     const allowed = new Set([...required, ...optional]);
@@ -82,10 +90,11 @@ function strictRecord(value: unknown, required: readonly string[], optional: rea
       if (!descriptor || !("value" in descriptor)) return undefined;
     }
     for (const key of ownKeys) {
-      const descriptor = descriptors[key as string];
+      if (typeof key !== "string") return undefined;
+      const descriptor = descriptors[key];
       if (!descriptor || !("value" in descriptor)) return undefined;
     }
-    return value as Record<string, unknown>;
+    return value;
   } catch {
     return undefined;
   }
@@ -94,13 +103,13 @@ function strictRecord(value: unknown, required: readonly string[], optional: rea
 /** Decode only provider data needed for routing. Invalid data is a classifier miss. */
 export function decodeTypeSafeJudgment(payload: unknown, tiers: readonly string[], minConfidence = TYPESAFE_MIN_CONFIDENCE): TypeSafeJudgment | undefined {
   const body = strictRecord(payload, ["model", "answers"], ["usage"]);
-  if (!body || body.model !== TYPESAFE_MODEL) return undefined;
-  const answers = strictRecord(body.answers, ["tier"]);
+  if (!body || body["model"] !== TYPESAFE_MODEL) return undefined;
+  const answers = strictRecord(body["answers"], ["tier"]);
   if (!answers) return undefined;
-  const value = strictRecord(answers.tier, ["type", "choice", "confidence", "probabilities"]);
-  if (!value || value.type !== "choice" || typeof value.choice !== "string" || !tiers.includes(value.choice)) return undefined;
-  if (!finite(value.confidence) || value.confidence < minConfidence || value.confidence > 1) return undefined;
-  const raw = strictRecord(value.probabilities, tiers);
+  const value = strictRecord(answers["tier"], ["type", "choice", "confidence", "probabilities"]);
+  if (!value || value["type"] !== "choice" || typeof value["choice"] !== "string" || !tiers.includes(value["choice"])) return undefined;
+  if (!finite(value["confidence"]) || value["confidence"] < minConfidence || value["confidence"] > 1) return undefined;
+  const raw = strictRecord(value["probabilities"], tiers);
   if (!raw) return undefined;
   const keys = Object.keys(raw);
   if (keys.length !== tiers.length || tiers.some((tier) => !Object.prototype.hasOwnProperty.call(raw, tier)) || keys.some((key) => !tiers.includes(key))) return undefined;
@@ -113,9 +122,8 @@ export function decodeTypeSafeJudgment(payload: unknown, tiers: readonly string[
     sum += probability;
   }
   if (Math.abs(sum - 1) > 0.001) return undefined;
-  const max = Math.max(...tiers.map((tier) => probabilities[tier]));
-  if (Math.abs(probabilities[value.choice] - max) > 1e-9) return undefined;
-  return { tier: value.choice, confidence: value.confidence, probabilities, backend: CLASSIFIER_BACKEND_IDS.typesafe, model: TYPESAFE_MODEL };
+  if (!winningChoice(probabilities, value["choice"])) return undefined;
+  return { tier: value["choice"], confidence: value["confidence"], probabilities, backend: CLASSIFIER_BACKEND_IDS.typesafe, model: TYPESAFE_MODEL };
 }
 
 function retryable(status: number | undefined): boolean {
@@ -124,7 +132,7 @@ function retryable(status: number | undefined): boolean {
 
 function retryAfterMs(response: Response): number | undefined {
   const raw = response.headers.get("retry-after");
-  if (!raw) return undefined;
+  if (!nonempty(raw)) return undefined;
   const seconds = Number(raw);
   if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1_000;
   const date = Date.parse(raw);
@@ -160,7 +168,7 @@ async function readResponseJson(response: Response, signal: AbortSignal): Promis
     else signal.addEventListener("abort", abort, { once: true });
   });
   try {
-    while (true) {
+    for (;;) {
       const result = await Promise.race([reader.read(), aborted]);
       if (result.done) break;
       // Bound the decode buffer before retaining the chunk: a hostile or stuck
@@ -193,7 +201,10 @@ export type TypeSafeCredentialSource = "auth-file" | "environment" | "missing";
 function resolveCredentialKey(value: unknown): string | undefined {
   if (typeof value !== "string" || !value) return undefined;
   const match = value.match(/^\$\{?([A-Z][A-Z0-9_]*)\}?$/);
-  if (match) return process.env[match[1]];
+  if (match) {
+    const name = match[1];
+    return name === undefined ? undefined : process.env[name];
+  }
   return value;
 }
 
@@ -202,13 +213,13 @@ export function resolveTypeSafeApiKey(): { apiKey?: string; source: TypeSafeCred
     const credential = readStoredCredential(TYPE_SAFE_CREDENTIAL_KEY);
     if (credential && credential.type === "api_key") {
       const key = resolveCredentialKey(credential.key);
-      if (key) return { apiKey: key, source: "auth-file" };
+      if (nonempty(key)) return { apiKey: key, source: "auth-file" };
     }
   } catch {
     console.error("[bifrost] failed to read TypeSafe credential");
   }
   const apiKey = process.env[TYPE_SAFE_API_KEY_ENV];
-  return apiKey ? { apiKey, source: "environment" } : { source: "missing" };
+  return nonempty(apiKey) ? { apiKey, source: "environment" } : { source: "missing" };
 }
 
 function circuitKey(): string { return `classifier/${CLASSIFIER_BACKEND_IDS.typesafe}/${TYPESAFE_MODEL}`; }
@@ -229,12 +240,12 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
     context?: TypeSafeContext,
   ): Promise<TypeSafeJudgment | undefined> {
     const activeSignal = signal ?? options.signal;
-    const cancelled = () => activeSignal?.aborted || (context !== undefined && !context.isCurrent());
+    const cancelled = () => classifierAborted(activeSignal) || (context !== undefined && !context.isCurrent());
     const contextStale = () => context !== undefined && cancelled();
     const startedAt = performance.now();
     const traceId = `ts-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const trace = (event: string, meta: Record<string, unknown> = {}) => {
-      if (options.debug) bifrostDebug(CLASSIFIER_BACKEND_IDS.typesafe, event, { trace_id: traceId, model: TYPESAFE_MODEL, ...meta });
+      if (options.debug === true) bifrostDebug(CLASSIFIER_BACKEND_IDS.typesafe, event, { trace_id: traceId, model: TYPESAFE_MODEL, ...meta });
     };
     trace("start", { tiers: input.tiers, prompt_length: input.prompt.length, timeout_ms: timeoutMs, max_attempts: maxAttempts });
     let attempts = 0;
@@ -275,7 +286,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       }
       return judgment;
     };
-    if (!apiKey) {
+    if (!nonempty(apiKey)) {
       trace("credential_missing");
       if (!warnedMissingKey) { warnedMissingKey = true; console.error(`[bifrost] TypeSafe classifier disabled: configure ~/.pi/agent/auth.json or ${TYPE_SAFE_API_KEY_ENV}`); }
       return finish("missing_key");
@@ -346,7 +357,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
           const payload = await readResponseJson(response, controller.signal);
           if (contextStale()) return done("aborted");
           const judgment = decodeTypeSafeJudgment(payload, input.tiers, 0);
-          trace("decoded", { attempt, tier: judgment?.tier, confidence: judgment?.confidence, valid: Boolean(judgment) });
+          trace("decoded", { attempt, tier: judgment?.tier, confidence: judgment?.confidence, valid: judgment !== undefined });
           if (!judgment) {
             recordFailure("decoder");
             return done("invalid_response");
@@ -372,7 +383,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
         }
         return { kind: "retry", failure: "rate_limited", delay: retryAfterMs(response) ?? 100 * (2 ** (attempt - 1)) };
       } catch {
-        const callerAborted = Boolean(cancelled());
+        const callerAborted = cancelled();
         const timedOut = controller.signal.aborted && !callerAborted;
         trace(phase === "fetch" ? "transport_error" : "decode_error", {
           attempt,
@@ -391,7 +402,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       } finally {
         clearTimeout(timer);
         activeSignal?.removeEventListener("abort", abort);
-        void cancelResponseBody(response);
+        cancelResponseBody(response).catch(() => { /* Best-effort body cancellation. */ });
       }
     }
 
