@@ -34,7 +34,6 @@ import {
   validateTierPolicyConfig,
   type BifrostConfig,
 } from "./config.ts";
-import type { ClassifierBackend } from "./classifier-backends.ts";
 import { validateConfigSourceStructure } from "./config-schema.ts";
 import { inspectEconomicComposition, reconcileComposedEconomics } from "./economic-composition.ts";
 import { compileRules, rulePolicyLimitIssue } from "./modules/rules/rules.ts";
@@ -1132,7 +1131,7 @@ function issuesOf(
   classifierRuntime?: ConfigAgentClassifierRuntime,
 ): ConfigAgentIssueSummary[] {
   const issues: ConfigAgentIssueSummary[] = [...validateConfig(config, {
-    ...(hasText(classifierRuntime?.backend) ? { effectiveClassifierBackend: classifierRuntime.backend as ClassifierBackend } : {}),
+    ...(hasText(classifierRuntime?.backend) ? { effectiveClassifierBackend: classifierRuntime.backend } : {}),
     ...(classifierRuntime ? { classifierEnabled: classifierRuntime.enabled } : {}),
   }), ...validateTierPolicyConfig(config)]
     .map((issue) => ({
@@ -2251,13 +2250,17 @@ export interface ConfigAgentToolDeps {
   readonly render: (result: ConfigAgentToolResult) => string;
 }
 
+function readRegistryModels(read: () => Model<Api>[] | undefined): Model<Api>[] {
+  return read() ?? [];
+}
+
 function catalogFromContext(ctx: ExtensionContext): ConfigAgentCatalog {
   const registry = ctx.modelRegistry;
   let available: Model<Api>[] = [];
   let known: Model<Api>[] = [];
-  try { available = registry.getAvailable() ?? []; } catch { available = []; }
+  try { available = readRegistryModels(() => registry.getAvailable()); } catch { available = []; }
   try {
-    known = typeof registry.getAll === "function" ? registry.getAll() ?? [] : available;
+    known = typeof registry.getAll === "function" ? readRegistryModels(() => registry.getAll()) : available;
   } catch {
     known = available;
   }
