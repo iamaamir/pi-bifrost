@@ -70,6 +70,18 @@ describe("diagnostic fault-control matrix", { concurrency: 1, timeout: 180_000 }
     console.error("D04 classifier context projection fault proof", JSON.stringify(result));
   });
 
+  it("missing context session identity guard is detected", async () => {
+    const result = await prove({
+      testFile: "tests/diagnostic-tool.test.ts",
+      targetFile: "modules/pi/classifier-context.ts",
+      testName: "missing or throwing session identity does not interrupt context routing or retain evidence",
+      expectedRed: "getSessionId",
+      mutation: source => mutateOnce(source, 'return manager.getSessionId?.();', 'return manager.getSessionId();').replace(
+        '  } catch {\n    return undefined;\n  }', '  } catch (error) {\n    throw error;\n  }'),
+    });
+    console.error("D04 diagnostic session identity fault proof", JSON.stringify(result));
+  });
+
   it("missing serialized bounds are detected", async () => {
     const result = await prove({
       testFile: "modules/diagnostics/tests/report.test.ts",
