@@ -76,7 +76,7 @@ const DEBUG_KEY_ALLOWLIST = new Set([
   "classifierBackend", "classifierModel", "thinkingLevel", "fallback",
   "fallbackReason", "selectedTier", "decision", "request_correlation_id",
   "backend", "attribution", "category", "pool", "errorCategory",
-  "command", "resultCount", "failedModels",
+  "command", "resultCount", "failedModels", "force", "dimoutEnabled", "childAgent",
 ]);
 
 // A sensitive channel is any key whose value could carry raw user/provider
