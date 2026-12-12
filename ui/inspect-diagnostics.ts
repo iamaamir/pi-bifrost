@@ -75,19 +75,11 @@ export function classifierRow(report: InspectDiagnosticsReport): ExpandableRow {
   const classifier = report.classifier;
   // Diagnostic-provenance backend still reflects the configured enablement source.
   const source = classifier.source === "diagnostic" ? "configuration" : classifier.source;
-  return diagnosticSection({
+  const row = diagnosticSection({
     row: {
       id: "classifier",
       label: `Classification · ${classifier.readiness === "blocked" ? "paused" : classifier.enabled ? "on" : "off"}`,
       children: [
-        ...(report.classifierContext ?? []).map(evidence => diagnosticSection({
-          row: {
-            id: evidence.source,
-            label: evidence.source === "classifier_context" ? "Conversation context" : "Last context decision",
-            children: Object.entries(evidence.facts ?? {}).map(([key, value]) => ({ id: evidence.source + "-" + key, label: key + ": " + value })),
-          },
-          evidence, observedAt: report.observedAt,
-        })),
         { id: "classifier-enabled", label: `Runtime setting: ${classifier.enabled ? "on" : "off"}` },
         { id: "classifier-source", label: `Setting source: ${classifier.source}` },
         {
@@ -104,6 +96,15 @@ export function classifierRow(report: InspectDiagnosticsReport): ExpandableRow {
     domainState: classifier.readiness,
     observedAt: report.observedAt,
   });
+  const contextRows = (report.classifierContext ?? []).map(evidence => diagnosticSection({
+    row: {
+      id: evidence.source,
+      label: evidence.source === "classifier_context" ? "Conversation context" : "Last context decision",
+      children: Object.entries(evidence.facts ?? {}).map(([key, value]) => ({ id: evidence.source + "-" + key, label: key + ": " + value })),
+    },
+    evidence, observedAt: report.observedAt,
+  }));
+  return { ...row, children: [...(row.children ?? []), ...contextRows] };
 }
 
 function diagnosticTimestamp(timestamp: number): string {
