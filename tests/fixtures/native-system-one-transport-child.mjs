@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
-import { classify as classifySystemOne } from "@earendil-works/pi-ai/api/typesafe-system-one";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createPiNativeClassifier } from "../../classifier-pi-native.ts";
 import { setupDebug, flushDebug } from "../../debug.ts";
@@ -13,7 +12,7 @@ const scratch = process.env.BIFROST_NATIVE_CLASSIFIER_SCRATCH;
 const origin = process.env.BIFROST_NATIVE_RECEIVER_ORIGIN;
 const wirePath = process.env.BIFROST_NATIVE_WIRE;
 const scenario = process.env.BIFROST_NATIVE_TRANSPORT_CASE;
-const providerId = "fixture-system";
+const providerId = "typesafe";
 const modelId = "fixture-jev";
 const key = "classifier/pi-native/" + providerId + "/" + modelId;
 assert.ok(scratch && origin && wirePath && scenario);
@@ -45,7 +44,6 @@ async function createRuntime(authority) {
       api: "typesafe-system-one", input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32_768,
     }],
-    classifiers: { "typesafe-system-one": { classify: classifySystemOne } },
   });
   const getAuth = runtime.getAuth.bind(runtime);
   runtime.getAuth = async (model, options) => {

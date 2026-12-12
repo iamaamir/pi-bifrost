@@ -510,10 +510,12 @@ it("qualifies the native System One contextual request through the host registry
     assert.equal(agent.sends, 2);
     const unsupported = transportReceiptWithPrefix(result.stdout, "D04 unsupported diagnostic receipt ");
     assert.equal(unsupported.calls, 2);
+    const opaque = transportReceiptWithPrefix(result.stdout, "D04 opaque adapter receipt ");
+    assert.equal(opaque.calls, 2);
     const lifecycle = transportReceiptWithPrefix(result.stdout, "D04 native lifecycle receipt ");
     assert.equal(lifecycle.sends, 3);
     assert.equal(lifecycle.navigationBlockedWhileActive, true);
-    retainTransportReceipts([{ host, agent, unsupported, lifecycle, sends: received.length, paths: received.map(entry => entry.path) }], "d04-native-host");
+    retainTransportReceipts([{ host, agent, unsupported, opaque, lifecycle, sends: received.length, paths: received.map(entry => entry.path) }], "d04-native-host");
     console.log(result.stdout);
   } finally {
     server.closeAllConnections();

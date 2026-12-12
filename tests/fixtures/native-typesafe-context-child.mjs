@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
-import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import { createProvider, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { assertCredentialsAbsent, startFauxHarness } from "./faux-harness.mjs";
 import { classifierCacheKey } from "../../classifier-semantics.ts";
 import { normalize } from "../../cache.ts";
@@ -115,6 +115,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       await verifyAgentDiagnostic(harness, requests, cachePath);
       await verifyNativeLifecycle(harness, requests, cachePath);
       await verifyUnsupportedDiagnostic(harness, requests);
+      await verifyOpaqueDiagnostic(harness, requests);
     }
     if (privacyScenario) await verifyPersistedOmission(harness, requests, generation, secondLeaf);
     assert.equal(readFileSync(violations, "utf8"), "");
@@ -302,7 +303,7 @@ async function verifyUnknownRecipient(session, requests) {
   assert.equal(current.facts.availability, "unknown");
   assert.equal(current.reason, "native_api_not_observed");
   const status = await captureCommand(session, "/bifrost classifier status");
-  assert.match(status, /History\s+Unknown: complete an Auto user turn/);
+  assert.match(status, /History\s+Configured on; unknown: complete an Auto user turn/);
   assert.equal(requests.length, before);
 }
 
@@ -619,6 +620,47 @@ function assertPreparedRequestTraces(rows, requests) {
   assert.doesNotMatch(JSON.stringify(operational), /synthetic timing response|continue native request/);
 }
 
+async function verifyOpaqueDiagnostic(harness, requests) {
+  const session = harness.session;
+  const configPath = join(harness.paths.agentDir, "bifrost.json");
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  config.classifier.piNative.model = "fixture-opaque/fixture-jev";
+  writeFileSync(configPath, JSON.stringify(config));
+  await session.prompt("/bifrost reload");
+  const before = requests.length;
+  harness.providers.get("faux").setResponses([
+    () => fauxAssistantMessage(fauxText("opaque witness")),
+    () => fauxAssistantMessage(fauxText("opaque response")),
+  ]);
+  await session.prompt("establish opaque witness");
+  await session.prompt("verify opaque adapter");
+  assert.deepEqual(unsupportedRequests.slice(-2), [
+    { prompt: "establish opaque witness" }, { prompt: "verify opaque adapter" },
+  ], "opaque same-API adapter must never receive history");
+  const records = await inspectContext(session);
+  const last = records.find(record => record.source === "classifier_context_last").facts;
+  assert.equal(last.nativeApi, "typesafe-system-one");
+  assert.equal(last.systemOneApi, true);
+  assert.equal(last.contextQualified, false);
+  assert.equal(last.historyReason, "native_adapter_unqualified");
+  assert.equal(records[0].facts.availability, "inactive");
+  assert.equal(requests.length, before);
+  assert.match(await captureCommand(session, "/bifrost classifier status"), /History\s+Configured on; inactive: select a qualified System One adapter/);
+  console.log("D04 opaque adapter receipt " + JSON.stringify({ evidence: records, calls: 2 }));
+}
+
+async function promptOnlyFixtureClassifier(model, context, options) {
+  unsupportedRequests.push(context.state);
+  assert.equal(options.fetch, undefined);
+  assert.equal(options.maxRetries, undefined);
+  return {
+    api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
+    answers: { tier: { type: "choice", choice: "general", confidence: 0.85,
+      probabilities: { quick: 0.15, general: 0.85 } } },
+    stopReason: "stop",
+  };
+}
+
 async function configureNativeSystemOne(runtime) {
   const { classify } = await import("@earendil-works/pi-ai/api/typesafe-system-one");
   const otherModel = {
@@ -635,17 +677,7 @@ async function configureNativeSystemOne(runtime) {
     }, ...receiverOrigin ? [otherModel] : []],
     classifiers: {
       "typesafe-system-one": { classify },
-      "fixture-classify": { classify: async (model, context, options) => {
-        unsupportedRequests.push(context.state);
-        assert.equal(options.fetch, undefined);
-        assert.equal(options.maxRetries, undefined);
-        return {
-          api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
-          answers: { tier: { type: "choice", choice: "general", confidence: 0.85,
-            probabilities: { quick: 0.15, general: 0.85 } } },
-          stopReason: "stop",
-        };
-      } },
+      "fixture-classify": { classify: promptOnlyFixtureClassifier },
     },
   });
   const getAuth = runtime.getAuth.bind(runtime);
@@ -662,6 +694,13 @@ async function configureNativeSystemOne(runtime) {
   };
   await runtime.setRuntimeApiKey("fixture-system", "fixture-only");
   if (receiverOrigin) {
+    runtime.registerNativeProvider(createProvider({
+      id: "fixture-opaque",
+      auth: { apiKey: { name: "fixture", resolve: async () => ({ auth: {} }) } },
+      models: [{ ...otherModel, provider: "fixture-opaque", id: "fixture-jev", api: "typesafe-system-one" }],
+      classifiers: { "typesafe-system-one": { classify: promptOnlyFixtureClassifier } },
+    }));
+    await runtime.setRuntimeApiKey("fixture-opaque", "fixture-only");
     const original = runtime.classify.bind(runtime);
     runtime.classify = async (model, context, options) => {
       const gate = authGate;

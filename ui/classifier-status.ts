@@ -100,7 +100,7 @@ export function historySummary(current: Evidence | undefined): string {
   if (availability === "eligible") return "Eligible on Auto (up to one settled exchange)";
   const reason = historyReasons[current?.reason ?? "session_not_observed"] ?? "check classifier settings";
   if (availability === "inactive") return "Configured on; inactive: " + reason;
-  return "Unknown: " + reason;
+  return (current?.facts?.configured === true ? "Configured on; unknown: " : "Unknown: ") + reason;
 }
 
 function historyUse(facts: NonNullable<Evidence["facts"]>): string {
