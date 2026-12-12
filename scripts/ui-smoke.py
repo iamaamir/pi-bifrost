@@ -1407,6 +1407,7 @@ def qualify_automatic_allowance(master: int, log_path: Path, workspace: Path, ag
 
 def context_status(master: int, log_path: Path, size: tuple[int, int], name: str, required: tuple[str, ...], cancel: threading.Event) -> None:
     send(master, "/bifrost classifier status\r", cancel=cancel)
+    wait_stable(log_path, cancel=cancel)
     allowance_capture_frame(log_path, size, name, ("Bifrost · classifier status", *required), cancel)
 
 
@@ -1467,9 +1468,22 @@ def qualify_context_ui(master: int, log_path: Path, workspace: Path, agent_dir: 
     wait_for_model_attempts(port, before, ("fixture-jev",), cancel=cancel)
     send(master, "\x1b", cancel=cancel)
     wait_stable(log_path, cancel=cancel)
+    after_abort = fake_stats(port)
+    if after_abort["attempts"].get("healthy") != before.get("healthy"):
+        raise AssertionError("aborted context classifier dispatched generation")
+    held = [entry for entry in after_abort["stats"] if entry["model"] == "fixture-jev"][-1]
+    if not held.get("clientClosed") or held.get("completed"):
+        raise AssertionError("held classifier transport was not cancelled")
     send(master, "/bifrost reload\r", cancel=cancel)
     wait_stable(log_path, cancel=cancel)
     context_status(master, log_path, size, prefix + "-aborted", ("Historical:", "classifier aborted"), cancel)
+    send(master, "/bifrost inspect\r", cancel=cancel)
+    pause(cancel, 0.5)
+    send(master, "\r", cancel=cancel)
+    allowance_capture_frame(log_path, size, prefix + "-aborted-inspect",
+        ("Bifrost inspect", "Last context decision: Historical:"), cancel)
+    send(master, "\x1b", cancel=cancel)
+    pause(cancel, 0.5)
     context_turn(master, log_path, port, "d04 recovery", cancel)
     context_turn(master, log_path, port, "d04 recovered follow-up", cancel)
     context_status(master, log_path, size, prefix + "-recovered", ("Eligible on Auto", "History delegated; classifier success"), cancel)
@@ -1483,6 +1497,12 @@ def qualify_context_ui(master: int, log_path: Path, workspace: Path, agent_dir: 
     context_turn(master, log_path, port, "d04 opaque first", cancel)
     context_turn(master, log_path, port, "d04 opaque follow-up", cancel)
     context_status(master, log_path, size, prefix + "-unsupported", ("inactive:", "select a qualified System One adapter"), cancel)
+    send(master, "/bifrost inspect\r", cancel=cancel)
+    pause(cancel, 0.5)
+    send(master, "\r", cancel=cancel)
+    allowance_capture_frame(log_path, size, prefix + "-unsupported-inspect",
+        ("Bifrost inspect", "Conversation context: Configured on; inactive:"), cancel)
+    send(master, "\x1b", cancel=cancel)
     if (workspace / "opaque-classifier-calls.txt").read_text().splitlines() != ["prompt-only", "prompt-only"]:
         raise AssertionError("opaque adapter UI journey did not stay prompt-only")
 
@@ -2023,7 +2043,7 @@ def capture(
 def capture_outputs(name: str) -> list[Path]:
     paths = [OUT / f"{name}{suffix}" for suffix in (".ansi.log", ".txt", ".png")]
     if name.startswith("d04-context-"):
-        for stage in ("unknown", "eligible", "inspect", "context-expanded", "decision-scrolled", "aborted", "recovered", "unsupported"):
+        for stage in ("unknown", "eligible", "inspect", "context-expanded", "decision-scrolled", "aborted", "aborted-inspect", "recovered", "unsupported", "unsupported-inspect"):
             paths.extend(OUT / f"{name}-{stage}{suffix}" for suffix in (".png", ".txt"))
     if name == "dimout-observe":
         paths.append(OUT / "dimout-observe-expired.png")
