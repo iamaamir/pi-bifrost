@@ -214,7 +214,7 @@ async function checkActivation(harness, config, paths, requests, dispatches, hel
   fs.rmSync(paths.project, { force: true });
   fs.writeFileSync(paths.global, JSON.stringify(config));
   const repaired = await outputFor(session, "/bifrost reload", notices);
-  assert.match(repaired, /Classifier history: On/);
+  assert.match(repaired, /Classifier history: Eligible on Auto \(up to one settled exchange\)/);
   await session.prompt(repairPrompt);
   assert.equal(requests.at(-1), repairPrompt, scenario + ": repair must not reuse old witness");
   await session.prompt("continue after repaired activation");
