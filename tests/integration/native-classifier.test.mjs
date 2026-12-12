@@ -489,7 +489,8 @@ it("qualifies the native System One contextual request through the host registry
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /D03 branch receipt/);
     assert.equal(readFileSync(violations, "utf8"), "");
-    assert.equal(received.length, 11, "native receiver must observe nine host journey sends and two agent diagnostic turns");
+    assert.equal(received.length, 14, "receiver must observe eleven existing sends and three authorized lifecycle turns");
+    assert.ok(received.every(entry => !["revoke native auth by reload", "cancel native auth before branch"].includes(entry.body.state.prompt)), "revoked prompts must never reach the HTTP receiver");
     for (const entry of received) {
       assert.equal(entry.path, "/native/v1/systemone", "request-time Pi auth must select the endpoint");
       assert.equal(entry.authorization, "Bearer fixture-only");
@@ -516,7 +517,10 @@ it("qualifies the native System One contextual request through the host registry
     assert.ok(unsupportedLine, "missing unsupported native diagnostic receipt");
     const unsupported = JSON.parse(unsupportedLine.slice(unsupportedLine.indexOf(unsupportedPrefix) + unsupportedPrefix.length));
     assert.equal(unsupported.calls, 2);
-    retainTransportReceipts([{ host, agent, unsupported, sends: received.length, paths: received.map(entry => entry.path) }], "d04-native-host");
+    const lifecycle = transportReceiptWithPrefix(result.stdout, "D04 native lifecycle receipt ");
+    assert.equal(lifecycle.sends, 3);
+    assert.equal(lifecycle.navigationBlockedWhileActive, true);
+    retainTransportReceipts([{ host, agent, unsupported, lifecycle, sends: received.length, paths: received.map(entry => entry.path) }], "d04-native-host");
     console.log(result.stdout);
   } finally {
     server.closeAllConnections();
@@ -568,7 +572,10 @@ function transportReceiver(wirePath) {
 }
 
 function transportReceipt(stdout) {
-  const prefix = "D04_TRANSPORT ";
+  return transportReceiptWithPrefix(stdout, "D04_TRANSPORT ");
+}
+
+function transportReceiptWithPrefix(stdout, prefix) {
   const line = stdout.split("\n").find(value => value.includes(prefix));
   assert.ok(line, "missing actual native transport receipt");
   return JSON.parse(line.slice(line.indexOf(prefix) + prefix.length));
