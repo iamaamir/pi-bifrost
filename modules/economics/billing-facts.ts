@@ -112,7 +112,8 @@ function traceSignal(
 }
 
 function combineScopeFacts(facts: readonly ScopeFact[]): ScopeFact {
-  if (facts.length === 0) return statusFact("missing");
+  const [first, ...rest] = facts;
+  if (first === undefined) return statusFact("missing");
   const unresolved = facts.find((fact) => fact.freshness !== "fresh");
   if (unresolved) {
     return {
@@ -128,7 +129,6 @@ function combineScopeFacts(facts: readonly ScopeFact[]): ScopeFact {
       authorities: facts.flatMap((fact) => fact.authorities),
     };
   }
-  const [first, ...rest] = facts;
   if (rest.some((fact) => fact.billingClass !== first.billingClass)) {
     return {
       ...statusFact("conflict"),
@@ -146,8 +146,7 @@ function combineScopeFacts(facts: readonly ScopeFact[]): ScopeFact {
 
 export function candidateFact(candidate: DispatchScope, input: BillingFactContext, capabilities: EconomicHostCapabilities): ScopeFact {
   const facts: ScopeFact[] = [];
-  for (const scopeRef of Object.keys(input.policy.scopes)) {
-    const scope = input.policy.scopes[scopeRef];
+  for (const [scopeRef, scope] of Object.entries(input.policy.scopes)) {
     const matches = matchScope(scope, candidate, capabilities);
     if (matches === false) continue;
     facts.push(matches === "unsupported" ? statusFact("unsupported_scope") : resolveScopeFact(scopeRef, candidate, input, capabilities));

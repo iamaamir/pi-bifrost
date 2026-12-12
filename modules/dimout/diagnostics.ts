@@ -12,7 +12,7 @@ function inspectDimoutRule(policy: ReservePolicy, snapshot: EconomicSnapshot, ti
   const fact = assessDimoutRule({ policy, snapshot, now }, rule);
   const acquisitionReason = allowanceScopeReason(diagnostics, rule.scopeRef);
   return { tier, scopeRef: rule.scopeRef, state: fact.state, reason: fact.reason,
-    ...(acquisitionReason ? { acquisitionReason } : {}), windowIds: fact.windowIds,
+    ...(acquisitionReason !== undefined && acquisitionReason !== "" ? { acquisitionReason } : {}), windowIds: fact.windowIds,
     triggeringWindowIds: fact.pressured.map(({ fact }) => fact.window.id), windowFacts: fact.windowFacts, validUntil: fact.validUntil };
 }
 
@@ -63,7 +63,7 @@ export function economicsSectionEvidence(
 ): Evidence {
   if (mode === "invalid") return unavailable("economics", "invalid_policy");
   if (mode === "off") return { source: "economics", status: "disabled", facts: { state: "disabled" } };
-  const rules = dimout?.enabled ? dimout.rules ?? [] : [];
+  const rules = dimout?.enabled === true ? dimout.rules ?? [] : [];
   const state = rules[0]?.state ?? "missing_fact";
   const status = rules.some(rule => rule.state === "pressure" || rule.state === "healthy") ? "available" : "partial";
   const reason = rules[0]?.reason ?? reserveReason(reserve);
@@ -79,7 +79,7 @@ export function dimoutEvidence(dimout: DimoutPolicy, policy: ReservePolicy, snap
   const acquisition = fact.acquisitionReason;
   const summary: Evidence = { source: "economics", status: fact.state === "pressure" || fact.state === "healthy" ? "available" : "partial",
     reason: fact.reason, facts: { state: fact.state, mode: dimout.mode, revision: snapshot.revision, validUntil: fact.validUntil,
-      ...(acquisition && identifier(acquisition) ? { acquisition } : {}) } };
+      ...(acquisition !== undefined && acquisition !== "" && identifier(acquisition) ? { acquisition } : {}) } };
   const windows = fact.windowFacts.slice(0, MAX_DIAGNOSTIC_WINDOWS).map((window): Evidence => ({
     source: "economics_window",
     status: "available",

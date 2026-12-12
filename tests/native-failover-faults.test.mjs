@@ -44,8 +44,8 @@ const proofs = [
     guard: "nativeQueuedActivity",
     testFile: adapter,
     testName: "native adapter stops on queuedActivity during A settlement",
-    before: "&& !ctx.signal?.aborted && !request.signal?.aborted && !ctx.hasPendingMessages?.()",
-    after: "&& !ctx.signal?.aborted && !request.signal?.aborted",
+    before: "&& !signalAborted(ctx.signal) && !signalAborted(request.signal) && !hasPendingMessages(ctx)",
+    after: "&& !signalAborted(ctx.signal) && !signalAborted(request.signal)",
     redAssertionMessage: "native retry must stop after queuedActivity invalidates authority",
   },
   {

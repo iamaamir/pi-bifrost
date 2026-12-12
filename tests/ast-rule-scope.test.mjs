@@ -105,9 +105,12 @@ test("committed ast-grep rules match their intended scope through the real scann
     writeFileSync(join(dir, "tests", "probe.test.mjs"), 'test.skip("x", () => {});\n');
     writeFileSync(join(dir, "tests", "probe.test.ts"), 'test.skip("x", () => {});\n');
     mkdirSync(join(dir, "ui"));
-    writeFileSync(join(dir, "ui", "probe.ts"), "export const bad = value as any;\n");
+    writeFileSync(join(dir, "ui", "probe.ts"), 'export const bad = value as any;\ndebugger;\nconsole.log("x");\nprocess.exit(1);\n');
+    writeFileSync(join(dir, "ui", "abort.ts"), 'process["abort"]();\n');
+    writeFileSync(join(dir, "ui", "valid.ts"), 'export const value = 1;\n');
     mkdirSync(join(dir, "scripts"));
     writeFileSync(join(dir, "scripts", "probe.mjs"), 'console.log("x");\n');
+    writeFileSync(join(dir, "scripts", "probe.ts"), 'const bad = value as any;\ndebugger;\nconsole.log("x");\nprocess.exit(1);\n');
     // Adopted capability fixtures: production source is scanned by production
     // rules; direct tests are scanned by test rules only; a nested fixture is
     // deliberately not an executable test.
@@ -142,7 +145,14 @@ test("committed ast-grep rules match their intended scope through the real scann
       "no-console-log-in-extension",
       "no-process-exit-in-extension",
     ]) {
-      assert.deepEqual(filesFor(ruleId), ["modules/alpha/widget.ts", "probe.ts"], `${ruleId} must scan root and module sources only`);
+      const common = ["modules/alpha/widget.ts", "probe.ts", "ui/probe.ts"];
+      const expected = {
+        "no-as-any-in-extension": common,
+        "no-debugger-in-extension": common,
+        "no-console-log-in-extension": common,
+        "no-process-exit-in-extension": ["modules/alpha/widget.ts", "probe.ts", "ui/abort.ts", "ui/probe.ts"],
+      }[ruleId];
+      assert.deepEqual(filesFor(ruleId), expected, `${ruleId} must scan root, module and UI sources`);
     }
     assert.deepEqual(filesFor("no-focused-or-skipped-test-typescript"), ["modules/alpha/tests/widget.test.ts", "tests/probe.test.ts"],
       "the TypeScript skipped-test rule must reach module-local tests and not nested fixtures");

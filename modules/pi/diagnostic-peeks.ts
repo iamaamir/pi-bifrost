@@ -23,9 +23,13 @@ export function cachedExclusionEvidence(entry: CachedExclusion | undefined, prov
 /** No initialization, pipeline creation, detection or stale-cache cleanup. */
 export function currentClassifierEvidence(session: ObservedClassifier | undefined, sessionId: string | undefined,
   generation: number | undefined, configured: boolean, legacy?: boolean, issue?: RuntimeStateIssue): Evidence {
-  if (!session || !sessionId || session.sessionId !== sessionId || session.controller.signal.aborted) return classifierEvidence(configured);
+  const hasSessionId = sessionId !== undefined && sessionId.length > 0;
+  if (!session || !hasSessionId || session.sessionId !== sessionId || session.controller.signal.aborted) return classifierEvidence(configured);
   const effective = resolveClassifierEnablement(configured, legacy, session.override, issue);
-  const backend = session.pipelineConfigGeneration === generation && session.pipelineEnabled === effective.enabled
+  return classifierEvidence(configured, effective, currentPipelineBackend(session, generation, effective.enabled));
+}
+
+function currentPipelineBackend(session: ObservedClassifier, generation: number | undefined, enabled: boolean): string | undefined {
+  return session.pipelineConfigGeneration === generation && session.pipelineEnabled === enabled
     ? session.pipelineBackend : undefined;
-  return classifierEvidence(configured, effective, backend);
 }

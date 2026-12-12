@@ -169,10 +169,12 @@ function projectSupportedScope(input: PressureInput, rule: Rule, scope: Economic
   const { pressured, modelKeys } = scanPool(input.candidates, rule, scope);
   if (!pressured) return neutral("no_pressured_candidate");
   const assessment = assessDimoutRule(input, rule);
-  if (!assessment.pressured.length) return neutral(assessment.reason as NeutralReason);
+  if (assessment.reason !== "pressure_reached") return neutral(assessment.reason);
+  const [pressure] = assessment.pressured;
+  if (pressure === undefined) return neutral("invalid_projection");
   if (!modelKeys.length) return neutral("no_eligible_alternative");
   if (input.policy.mode === "policy" && input.dimout.mode === "policy") return { status: "preferred", reason: "pressure_reached", modelKeys };
-  const evidence = observationEvidence(input, rule, assessment.pressured[0]!);
+  const evidence = observationEvidence(input, rule, pressure);
   return { status: "would_prefer", reason: "pressure_reached", modelKeys, evidence: rule.windowId === undefined
     ? { ...evidence, triggeringWindowIds: assessment.pressured.map(({ fact }) => fact.window.id), validUntil: assessment.validUntil } : evidence };
 }

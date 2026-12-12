@@ -119,16 +119,25 @@ function validateBaseWinner(value: unknown, eligible: readonly ParsedModelKey[])
   return parsed.key;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function validAnchorEpoch(value: unknown, snapshotAsOf: number): value is number {
+  return validEpoch(value) && value <= snapshotAsOf;
+}
+
 function validateAnchor(value: unknown, snapshotAsOf: number): ParsedAnchor | undefined {
   if (value === undefined) return undefined;
-  const anchor = value as AffinityAnchor;
-  const parsed = parseModelKey(anchor?.modelKey);
-  if (!parsed || typeof anchor.provider !== "string" || anchor.provider !== parsed.provider
-    || anchor.provider.length > MAX_PROVIDER_LENGTH || !validEpoch(anchor.lastSuccessfulDispatchAt)
-    || anchor.lastSuccessfulDispatchAt > snapshotAsOf) {
+  if (!isRecord(value)) return invalidInput();
+  const provider: unknown = value["provider"];
+  const lastSuccessfulDispatchAt: unknown = value["lastSuccessfulDispatchAt"];
+  const parsed = parseModelKey(value["modelKey"]);
+  if (!parsed || typeof provider !== "string" || provider !== parsed.provider
+    || provider.length > MAX_PROVIDER_LENGTH || !validAnchorEpoch(lastSuccessfulDispatchAt, snapshotAsOf)) {
     return invalidInput();
   }
-  return { key: parsed.key, provider: parsed.provider, at: anchor.lastSuccessfulDispatchAt };
+  return { key: parsed.key, provider: parsed.provider, at: lastSuccessfulDispatchAt };
 }
 
 function validateAutomaticInput(input: AffinityObservationInput): {
@@ -189,10 +198,15 @@ function anchoredObservation(
   });
 }
 
+function snapshotAsOfOf(input: AffinityObservationInput): number {
+  const candidate: unknown = input;
+  if (!isRecord(candidate) || !validEpoch(candidate["snapshotAsOf"])) return invalidInput();
+  return candidate["snapshotAsOf"];
+}
+
 /** Derive advisory facts from a caller-owned successful-dispatch anchor and final eligible pool. */
 export function observeAffinity(input: AffinityObservationInput): AffinityObservation {
-  if (!input || typeof input !== "object" || !validEpoch(input.snapshotAsOf)) return invalidInput();
-  const asOf = input.snapshotAsOf;
+  const asOf = snapshotAsOfOf(input);
   if (input.targetOrigin !== "automatic") {
     return Object.freeze({ version: 1, status: "not_applicable", snapshotAsOf: asOf });
   }

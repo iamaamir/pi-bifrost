@@ -97,7 +97,7 @@ export function createSelfSelectTracker() {
     /** True when the event is this session's own programmatic activation. */
     consume(session: object, source: ModelSelectSource, modelKey: string): boolean {
       const key = keys.get(session);
-      if (key && source === "set" && modelKey === key) {
+      if (key !== undefined && key.length > 0 && source === "set" && modelKey === key) {
         keys.delete(session);
         return true;
       }
@@ -113,11 +113,35 @@ export function runtimeStatePath(cwd: string): string {
   return resolveStoragePath(cwd, undefined, ".pi/bifrost-state.json");
 }
 
+function hasText(value: string | undefined): value is string {
+  return value !== undefined && value.length > 0;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function errorCode(error: unknown): string | undefined {
+  if (!isRecord(error) || !("code" in error)) return undefined;
+  const code: unknown = error["code"];
+  return typeof code === "string" ? code : undefined;
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  return "unknown error";
+}
+
+function booleanField(record: Record<string, unknown>, key: string): boolean | undefined {
+  const value: unknown = record[key];
+  return typeof value === "boolean" ? value : undefined;
+}
+
 function validRuntimeState(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  return (!Object.hasOwn(record, "enabled") || typeof record.enabled === "boolean")
-    && (!Object.hasOwn(record, "classifierEnabled") || typeof record.classifierEnabled === "boolean");
+  if (!isRecord(value)) return false;
+  return (!Object.hasOwn(value, "enabled") || typeof value["enabled"] === "boolean")
+    && (!Object.hasOwn(value, "classifierEnabled") || typeof value["classifierEnabled"] === "boolean");
 }
 
 export function loadRuntimeState(path: string, fallback: RuntimeModeState = DEFAULT_RUNTIME_STATE): RuntimeModeState {
@@ -125,7 +149,7 @@ export function loadRuntimeState(path: string, fallback: RuntimeModeState = DEFA
   try {
     stat = lstatSync(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ...fallback };
+    if (errorCode(error) === "ENOENT") return { ...fallback };
     return invalidRuntimeState(fallback, "unreadable");
   }
   if (!stat.isFile()) return invalidRuntimeState(fallback, "invalid-shape");
@@ -138,10 +162,10 @@ export function loadRuntimeState(path: string, fallback: RuntimeModeState = DEFA
   }
   if (!validRuntimeState(parsed)) return invalidRuntimeState(fallback, "invalid-shape");
   const record = parsed;
-  const legacyClassifierEnabled = record.classifierEnabled as boolean | undefined;
+  const legacyClassifierEnabled = booleanField(record, "classifierEnabled");
   const classifier = resolveClassifierEnablement(fallback.classifierEnabled, legacyClassifierEnabled);
   return {
-    enabled: record.enabled as boolean | undefined ?? fallback.enabled,
+    enabled: booleanField(record, "enabled") ?? fallback.enabled,
     pinned: false, // pinned is ephemeral — session-local, never inherit from file
     classifierEnabled: classifier.enabled,
     classifierSource: classifier.source,
@@ -163,7 +187,7 @@ function invalidRuntimeState(fallback: RuntimeModeState, issue: RuntimeStateIssu
 
 export function saveRuntimeState(path: string, state: PersistedModeState): boolean {
   try {
-    const current = readJsonFile<unknown>(path);
+    const current = readJsonFile(path);
     if (current !== undefined && !validRuntimeState(current)) {
       throw new Error("runtime state has invalid shape");
     }
@@ -176,7 +200,7 @@ export function saveRuntimeState(path: string, state: PersistedModeState): boole
     writeJsonFile(path, next);
     return true;
   } catch (err) {
-    console.error(`[bifrost] failed to save runtime state: ${err}`);
+    console.error(`[bifrost] failed to save runtime state: ${errorText(err)}`);
     return false;
   }
 }
@@ -200,7 +224,8 @@ export function authorityEvidence(enabled: boolean, pinned: boolean, auto: boole
 export function classifierEvidence(configured: boolean, effective?: ClassifierEnablement, observedBackend?: string): Evidence {
   if (!effective) return { source: "classifier", status: "unknown", reason: "session_not_observed", facts: { configured } };
   const backend = identifier(observedBackend) ? observedBackend : undefined;
-  return { source: "classifier", status: backend ? "available" : "partial",
-    ...(!backend ? { reason: "backend_not_observed" } : {}),
-    facts: { configured, enabled: effective.enabled, enablementSource: effective.source, ...(backend ? { backend } : {}) } };
+  const hasBackend = hasText(backend);
+  return { source: "classifier", status: hasBackend ? "available" : "partial",
+    ...(hasBackend ? {} : { reason: "backend_not_observed" }),
+    facts: { configured, enabled: effective.enabled, enablementSource: effective.source, ...(hasBackend ? { backend } : {}) } };
 }

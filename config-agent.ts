@@ -34,11 +34,10 @@ import {
   validateTierPolicyConfig,
   type BifrostConfig,
 } from "./config.ts";
-import type { ClassifierBackend } from "./classifier-backends.ts";
 import { validateConfigSourceStructure } from "./config-schema.ts";
 import { inspectEconomicComposition, reconcileComposedEconomics } from "./economic-composition.ts";
 import { compileRules, rulePolicyLimitIssue } from "./modules/rules/rules.ts";
-import { findCandidates } from "./routing.ts";
+import { findCandidates, type RoutingHostContext } from "./routing.ts";
 import { checkProviderScope, compileRoutingScope } from "./routing-scope.ts";
 import { createRouterWithRuleCompiler } from "./router.ts";
 import type { RouterModel, RouterRegistrySnapshot, RouterSnapshot } from "./router.ts";
@@ -136,7 +135,7 @@ export interface ConfigAgentClassifierRuntimeSnapshot {
   readonly enabled: boolean;
   readonly configuredEnabled: boolean;
   readonly source: "configuration" | "session" | "legacy-conflict" | "runtime-state-invalid";
-  readonly backend?: string;
+  readonly backend?: string | undefined;
   readonly criteriaTiers?: readonly string[];
   readonly legacyConflict?: { readonly saved: boolean; readonly configured: boolean };
   readonly runtimeStateIssue?: "unreadable" | "invalid-json" | "invalid-shape";
@@ -191,8 +190,8 @@ export interface ConfigAgentIssueSummary {
 
 export interface ConfigAgentInspectResult {
   readonly operation: "inspect";
-  readonly dimoutObservation?: DimoutObservationReport;
-  readonly loadedEconomics?: ConfigAgentRoutingSummary["economics"];
+  readonly dimoutObservation?: DimoutObservationReport | undefined;
+  readonly loadedEconomics?: ConfigAgentRoutingSummary["economics"] | undefined;
   readonly status: "ok" | "usage" | "blocked";
   readonly layers: readonly ConfigAgentLayer[];
   readonly effectiveConfig: Record<string, unknown>;
@@ -258,7 +257,7 @@ export interface ConfigAgentRoutingSummary {
     readonly spendCap: false;
     readonly mode?: "observe" | "policy" | "invalid";
     readonly reserveRules?: number;
-    readonly billingPreference?: "subscription" | "metered" | "free";
+    readonly billingPreference?: "subscription" | "metered" | "free" | undefined;
     readonly dimout?: { readonly enabled: boolean; readonly mode: "observe" | "policy"; readonly modeSource: "inherited" | "explicit" };
   };
 }
@@ -271,7 +270,7 @@ export interface ConfigAgentProbeResult {
 }
 
 export interface ConfigAgentCheckResult {
-  readonly loadedEconomics?: ConfigAgentRoutingSummary["economics"];
+  readonly loadedEconomics?: ConfigAgentRoutingSummary["economics"] | undefined;
   readonly operation: "check";
   readonly status: ConfigAgentStatus;
   readonly source: ConfigAgentSource;
@@ -286,8 +285,8 @@ export interface ConfigAgentCheckResult {
    * a partial patch shows the exact nested fields it touched.
    */
   readonly nestedChanges: readonly ConfigAgentChange[];
-  readonly effectiveAfter: Record<string, unknown> | null;
-  readonly effectiveBefore: Record<string, unknown> | null;
+  readonly effectiveAfter: (BifrostConfig & Record<string, unknown>) | null;
+  readonly effectiveBefore: (BifrostConfig & Record<string, unknown>) | null;
   readonly issues: readonly ConfigAgentIssueSummary[];
   readonly diagnostics: readonly ConfigLoadDiagnostic[];
   readonly references: readonly ConfigAgentReferenceIssue[];
@@ -345,8 +344,8 @@ export interface ConfigAgentPreviewTier {
 }
 
 export interface ConfigAgentPreviewResult {
-  readonly loadedEconomics?: ConfigAgentRoutingSummary["economics"];
-  readonly diskEconomics?: ConfigAgentRoutingSummary["economics"];
+  readonly loadedEconomics?: ConfigAgentRoutingSummary["economics"] | undefined;
+  readonly diskEconomics?: ConfigAgentRoutingSummary["economics"] | undefined;
   readonly operation: "preview";
   readonly status: ConfigAgentStatus;
   readonly source: ConfigAgentSource;
@@ -402,18 +401,34 @@ function sameRequestField(left: unknown, right: unknown): boolean {
 }
 
 /** Stable JSON encoding: object keys sorted at every level, so digests survive key order. */
+function signalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+function hasText(value: string | null | undefined): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function encodeJson(value: unknown): string | undefined {
+  return JSON.stringify(value);
+}
+
 function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  const record = value as Record<string, unknown>;
+  if (!isRecord(value)) return encodeJson(value) ?? "null";
+  const record = value;
   const keys = Object.keys(record).sort();
   return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  if (!isRecord(value)) return false;
   try {
-    const prototype = Object.getPrototypeOf(value);
+    const prototype: unknown = Object.getPrototypeOf(value);
     return prototype === Object.prototype || prototype === null;
   } catch {
     return false;
@@ -455,7 +470,7 @@ function readSourceLayer(path: string): { bytes: number | null; text: string | n
   try {
     stats = lstatSync(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { bytes: null, text: null, object: null };
+    if (isRecord(error) && error["code"] === "ENOENT") return { bytes: null, text: null, object: null };
     return { bytes: null, text: null, object: null, error: "is not readable" };
   }
   if (stats.isSymbolicLink()) return { bytes: null, text: null, object: null, error: "is a symlink, so Bifrost will not write it" };
@@ -507,7 +522,7 @@ function inspectLayers(cwd: string, extensionDir: string): ConfigAgentLayer[] {
       bytes: read.bytes,
       digest: read.text === null ? null : sha256(read.text),
       fields: read.object ? Object.keys(read.object).sort() : [],
-      ...(read.error ? { readError: read.error } : {}),
+      ...(hasText(read.error) ? { readError: read.error } : {}),
     };
   });
 }
@@ -607,7 +622,7 @@ async function withTimeout<T>(
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<T | typeof AUTH_WAIT_ENDED> {
-  if (signal?.aborted) {
+  if (signalAborted(signal)) {
     // The resolver has already started and may still reject after cancellation.
     void Promise.resolve(promise).catch(() => {});
     return AUTH_WAIT_ENDED;
@@ -655,7 +670,7 @@ export const SIGN_IN_TOTAL_BUDGET_MS = 8_000;
 export async function resolveProviderAuth(
   registry: ConfigAgentAuthRegistry,
   providers: readonly string[],
-  options: { signal?: AbortSignal; timeoutMs?: number; totalBudgetMs?: number } = {},
+  options: { signal?: AbortSignal | undefined; timeoutMs?: number; totalBudgetMs?: number } = {},
 ): Promise<ConfigAgentProviderAuth[]> {
   const timeoutMs = options.timeoutMs ?? SIGN_IN_RESOLUTION_TIMEOUT_MS;
   const totalBudgetMs = options.totalBudgetMs ?? SIGN_IN_TOTAL_BUDGET_MS;
@@ -664,7 +679,7 @@ export async function resolveProviderAuth(
   for (const provider of [...new Set(providers)].sort()) {
     // A cancelled tool call must not keep waiting on providers it has not
     // started. An unasked provider is unknown, never dead.
-    if (options.signal?.aborted) {
+    if (signalAborted(options.signal)) {
       resolved.push({ provider, state: "unknown", reason: "the request was cancelled before sign-in could be resolved" });
       continue;
     }
@@ -691,14 +706,14 @@ export async function resolveProviderAuth(
           resolved.push({ provider, state: "not_configured" });
           continue;
         }
-        stored = status.configured === true;
+        stored = status.configured;
         source = status.source;
       }
     } catch {
       // A throwing status is not evidence either way; try to resolve instead.
     }
     if (typeof registry.getProviderAuth !== "function") {
-      resolved.push({ provider, state: "unknown", ...(source ? { source } : {}) });
+      resolved.push({ provider, state: "unknown", ...(hasText(source) ? { source } : {}) });
       continue;
     }
     try {
@@ -709,8 +724,8 @@ export async function resolveProviderAuth(
         resolved.push({
           provider,
           state: "unknown",
-          ...(source ? { source } : {}),
-          reason: options.signal?.aborted
+          ...(hasText(source) ? { source } : {}),
+          reason: signalAborted(options.signal)
             ? "the request was cancelled before sign-in could be resolved"
             : `sign-in did not resolve within ${waitMs}ms`,
         });
@@ -720,32 +735,32 @@ export async function resolveProviderAuth(
         // No usable credential came back: a stored one is broken, and without
         // one there is nothing to report beyond a name the catalog does not know.
         resolved.push(stored
-          ? { provider, state: "invalid", ...(source ? { source } : {}), reason: "the stored sign-in cannot be used for this provider" }
-          : { provider, state: "unknown", ...(source ? { source } : {}) });
+          ? { provider, state: "invalid", ...(hasText(source) ? { source } : {}), reason: "the stored sign-in cannot be used for this provider" }
+          : { provider, state: "unknown", ...(hasText(source) ? { source } : {}) });
         continue;
       }
-      resolved.push({ provider, state: "ready", ...(source ? { source } : {}) });
+      resolved.push({ provider, state: "ready", ...(hasText(source) ? { source } : {}) });
     } catch {
-      resolved.push({ provider, state: "invalid", ...(source ? { source } : {}), reason: "the stored sign-in cannot be used for this provider" });
+      resolved.push({ provider, state: "invalid", ...(hasText(source) ? { source } : {}), reason: "the stored sign-in cannot be used for this provider" });
     }
   }
   return resolved;
 }
 
-function registryContext(catalog: ConfigAgentCatalog, source: readonly ConfigAgentModel[] = catalog.available): ExtensionContext {
+function registryContext(catalog: ConfigAgentCatalog, source: readonly ConfigAgentModel[] = catalog.available): RoutingHostContext {
   const models = source.map((model) => ({
     provider: model.provider,
     id: model.id,
     cost: { input: model.inputCost, output: model.outputCost },
     contextWindow: model.contextWindow,
-  })) as unknown as Model<Api>[];
+  }));
   const byKey = new Map(models.map((model) => [`${model.provider}/${model.id}`, model]));
   return {
     modelRegistry: {
       getAvailable: () => [...models],
       find: (provider: string, id: string) => byKey.get(`${provider}/${id}`),
     },
-  } as unknown as ExtensionContext;
+  };
 }
 
 /** Reuse the production pool matcher so a reference check cannot drift from routing. */
@@ -758,7 +773,7 @@ function knownPoolMatches(catalog: ConfigAgentCatalog, entry: string): string[] 
   return findCandidates(registryContext(catalog, catalog.known), entry).map((model) => `${model.provider}/${model.id}`);
 }
 
-function poolEntries(pool: string | string[] | undefined): string[] {
+function poolEntries(pool: unknown): string[] {
   if (typeof pool === "string") return [pool];
   return Array.isArray(pool) ? pool.filter((entry): entry is string => typeof entry === "string") : [];
 }
@@ -822,7 +837,7 @@ function providerAuthIssues(
       const slash = entry.indexOf("/");
       const named = slash > 0 ? entry.slice(0, slash) : undefined;
       const providers = new Set(keys.map((key) => providerOfModel.get(key)).filter((provider): provider is string => provider !== undefined));
-      if (named) providers.add(named);
+      if (hasText(named)) providers.add(named);
       for (const provider of providers) {
         const auth = problem.get(provider);
         if (!auth) continue;
@@ -831,7 +846,7 @@ function providerAuthIssues(
         // matched; a bare entry prefix could also just be a typo. A stored
         // credential Pi cannot resolve is evidence on its own: Pi hides those
         // models from the catalog, so the name is all that is left.
-        if (!matched && auth.state !== "invalid") continue;
+        if (!hasText(matched) && auth.state !== "invalid") continue;
         if (!checkProviderScope(scope, provider, { tier }).allowed) continue;
         const dedupe = `${tier}:${provider}:${auth.state}`;
         if (reported.has(dedupe)) continue;
@@ -1005,7 +1020,7 @@ type ProbeConsent = "ui" | "delegated" | "declined";
  * the result says so rather than implying a user approved it.
  */
 async function requestProbeConsent(ctx: ExtensionContext, models: readonly string[]): Promise<ProbeConsent> {
-  if (!ctx.hasUI || ctx.mode !== "tui" || typeof ctx.ui?.confirm !== "function") return "delegated";
+  if (!ctx.hasUI || ctx.mode !== "tui" || typeof ctx.ui.confirm !== "function") return "delegated";
   try {
     return await ctx.ui.confirm("Run the live probe?", probeConsentText(models)) ? "ui" : "declined";
   } catch {
@@ -1045,7 +1060,7 @@ async function applyLiveProbe(
   }
   // A cancelled call must not start more provider requests; the transport gets
   // the same signal so it can stop queued work it already owns.
-  if (signal?.aborted) {
+  if (signalAborted(signal)) {
     return { ...result, notes: [...result.notes, "Live probe cancelled before it started; nothing was sent."] };
   }
   // Spending a request needs an answer, not an assumption. Where a dialog exists
@@ -1067,7 +1082,7 @@ async function applyLiveProbe(
   if (probed.length === 0) {
     return { ...result, notes: [...result.notes, "Live probe returned no result; nothing was written."] };
   }
-  const cancelled = signal?.aborted === true;
+  const cancelled = signalAborted(signal);
   return {
     ...result,
     liveProbe: probed,
@@ -1101,7 +1116,7 @@ function effectiveConfig(cwd: string, extensionDir: string): LoadedConfig {
 }
 
 function effectiveDigest(config: BifrostConfig): string {
-  return sha256(canonicalJson(config as unknown as Record<string, unknown>));
+  return sha256(canonicalJson(config));
 }
 
 /** Stable config fingerprint shared with the Pi adapter for loaded-vs-disk reporting. */
@@ -1116,17 +1131,17 @@ function issuesOf(
   classifierRuntime?: ConfigAgentClassifierRuntime,
 ): ConfigAgentIssueSummary[] {
   const issues: ConfigAgentIssueSummary[] = [...validateConfig(config, {
-    ...(classifierRuntime?.backend ? { effectiveClassifierBackend: classifierRuntime.backend as ClassifierBackend } : {}),
+    ...(hasText(classifierRuntime?.backend) ? { effectiveClassifierBackend: classifierRuntime.backend } : {}),
     ...(classifierRuntime ? { classifierEnabled: classifierRuntime.enabled } : {}),
   }), ...validateTierPolicyConfig(config)]
     .map((issue) => ({
       severity: issue.severity,
-      ...(issue.code ? { code: issue.code } : {}),
-      ...(issue.path ? { path: issue.path } : {}),
+      ...(hasText(issue.code) ? { code: issue.code } : {}),
+      ...(hasText(issue.path) ? { path: issue.path } : {}),
       message: issue.message,
     }));
   const timeout = classifierTotalTimeoutIssue(config);
-  if (timeout) issues.push({ severity: timeout.severity, ...(timeout.code ? { code: timeout.code } : {}), ...(timeout.path ? { path: timeout.path } : {}), message: timeout.message });
+  if (timeout) issues.push({ severity: timeout.severity, ...(hasText(timeout.code) ? { code: timeout.code } : {}), ...(hasText(timeout.path) ? { path: timeout.path } : {}), message: timeout.message });
   // Loader messages already name their layer ("project config …"), so they are
   // reported verbatim rather than re-prefixed. Warnings carry no code: the
   // de-duplication below keys on the code when present, and distinct structural
@@ -1155,7 +1170,7 @@ export function summarizeEconomicConfig(config: BifrostConfig): ConfigAgentRouti
   const economics = config.economics;
   if (economics === undefined) return { configured: false, spendCap: false };
   const invalid = { configured: true, spendCap: false, mode: "invalid" } as const;
-  if (!economics || typeof economics !== "object" || Array.isArray(economics)) return invalid;
+  if (!isRecord(economics)) return invalid;
   const inspection = inspectEconomicComposition(economics, config.models ?? {});
   if (inspection.invalidDimout || inspection.diagnostics.length) return invalid;
   const dimout = inspection.dimout;
@@ -1169,9 +1184,9 @@ export function summarizeEconomicConfig(config: BifrostConfig): ConfigAgentRouti
 export function economicModeLine(value: ConfigAgentRoutingSummary["economics"]): string {
   if (!value.configured) return "Economics: off";
   if (value.mode === "invalid") return "Economics: invalid";
-  const reserves = value.reserveRules ? `${value.mode === "policy" ? "enforce" : "observe"} (${value.reserveRules} rules)` : "not configured";
+  const reserves = (value.reserveRules ?? 0) !== 0 ? `${value.mode === "policy" ? "enforce" : "observe"} (${value.reserveRules} rules)` : "not configured";
   const billing = value.billingPreference ? `${value.mode === "policy" ? "apply" : "observe"} (${value.billingPreference})` : "not configured";
-  const dimout = value.dimout?.enabled ? `${value.dimout.mode} (${value.dimout.modeSource})` : "off";
+  const dimout = value.dimout?.enabled === true ? `${value.dimout.mode} (${value.dimout.modeSource})` : "off";
   return `Economics: ${value.mode}; reserves: ${reserves}; billing: ${billing}; Dimout: ${dimout}`;
 }
 
@@ -1182,7 +1197,7 @@ export function economicModeLines(
   beforeLabel: string,
   afterLabel: string,
 ): string[] {
-  if (!before?.configured && !after?.configured) return [];
+  if (before?.configured !== true && after?.configured !== true) return [];
   return [
     ...(before ? [`${beforeLabel}: ${economicModeLine(before)}`] : []),
     ...(after ? [`${afterLabel}: ${economicModeLine(after)}`] : []),
@@ -1196,7 +1211,7 @@ export function economicTransitionLines(
   candidate: ConfigAgentRoutingSummary["economics"] | undefined,
   candidateLabel: string,
 ): string[] {
-  if (![loaded, disk, candidate].some((value) => value?.configured)) return [];
+  if (![loaded, disk, candidate].some((value) => value?.configured === true)) return [];
   return [
     ...(loaded ? [`Loaded now: ${economicModeLine(loaded)}`] : []),
     ...(disk ? [`Effective disk before: ${economicModeLine(disk)}`] : []),
@@ -1272,11 +1287,11 @@ function authoredStructureIssues(
 ): ConfigAgentIssueSummary[] {
   const changed = changedFields ? new Set(changedFields) : undefined;
   return validateConfigSourceStructure(candidate)
-    .filter((issue) => !changed || (issue.path !== undefined && changed.has(issue.path.split(".")[0]!)))
+    .filter((issue) => !changed || (issue.path !== undefined && changed.has(issue.path.split(".", 1).join(""))))
     .map((issue) => ({
       severity: "error",
-      ...(issue.code ? { code: issue.code } : {}),
-      ...(issue.path ? { path: issue.path } : {}),
+      ...(hasText(issue.code) ? { code: issue.code } : {}),
+      ...(hasText(issue.path) ? { path: issue.path } : {}),
       message: issue.message,
     }));
 }
@@ -1311,7 +1326,7 @@ function readSelectedSource(cwd: string, extensionDir: string, source: ConfigAge
     text: read.text,
     object: read.object,
     digest: read.text === null ? null : sha256(read.text),
-    ...(read.error ? { readError: read.error } : {}),
+    ...(hasText(read.error) ? { readError: read.error } : {}),
   };
 }
 
@@ -1466,7 +1481,7 @@ function planCandidate(
   if (remove.length > 0 && patch === undefined) return fail("remove requires patch");
   if (candidate !== undefined && remove.length > 0) return fail("remove applies only to patch");
   if (remove.some((key) => typeof key !== "string" || key.length === 0)) return fail("remove entries must be non-empty strings");
-  if (current.readError) return fail(`the selected source ${current.readError}`);
+  if (hasText(current.readError)) return fail(`the selected source ${current.readError}`);
   const composed = composeNextSource(base, request);
   if ("reason" in composed) return fail(composed.reason);
   const { nextSource } = composed;
@@ -1500,7 +1515,7 @@ function diffFields(before: Record<string, unknown>, after: Record<string, unkno
 // ── check ──────────────────────────────────────────────────────
 
 export interface ConfigAgentCheckInput {
-  readonly loadedEconomics?: () => ConfigAgentRoutingSummary["economics"];
+  readonly loadedEconomics?: (() => ConfigAgentRoutingSummary["economics"]) | undefined;
   readonly request: ConfigAgentRequest;
   readonly catalog: ConfigAgentCatalog;
   readonly cwd: string;
@@ -1621,8 +1636,8 @@ export function checkConfigCandidate(input: ConfigAgentCheckInput): ConfigAgentC
     changes: plan.changes,
     nestedChanges: plan.nestedChanges,
     nextSource: plan.nextSource,
-    effectiveAfter: after.config as unknown as Record<string, unknown>,
-    effectiveBefore: before.config as unknown as Record<string, unknown>,
+    effectiveAfter: { ...after.config },
+    effectiveBefore: { ...before.config },
     issues,
     diagnostics: after.diagnostics,
     references,
@@ -1662,17 +1677,17 @@ const ROUTER_RELIABILITY_KEYS = ["enabled", "failureThreshold", "windowMinutes",
 
 /** Project a full config onto the subset the resolve-only router accepts. */
 function projectRouterConfig(config: BifrostConfig): RouterSnapshot["config"] {
-  const source = config as unknown as Record<string, unknown>;
+  const source = config;
   const projected: Record<string, unknown> = {};
   for (const key of ROUTER_CONFIG_KEYS) if (source[key] !== undefined) projected[key] = source[key];
-  const reliability = projected.reliability;
+  const reliability = projected["reliability"];
   if (isPlainRecord(reliability)) {
     const filtered: Record<string, unknown> = {};
     for (const key of ROUTER_RELIABILITY_KEYS) if (reliability[key] !== undefined) filtered[key] = reliability[key];
-    if (Object.keys(filtered).length > 0) projected.reliability = filtered;
-    else delete projected.reliability;
+    if (Object.keys(filtered).length > 0) projected["reliability"] = filtered;
+    else delete projected["reliability"];
   }
-  return projected as RouterSnapshot["config"];
+  return projected;
 }
 
 export interface ConfigAgentPreviewInput extends ConfigAgentCheckInput {
@@ -1782,7 +1797,7 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
   const checked = checkConfigCandidate({
     ...input,
     allowUnchanged: true,
-    request: request.candidate === undefined && request.patch === undefined && !request.remove?.length
+    request: request.candidate === undefined && request.patch === undefined && (request.remove?.length ?? 0) === 0
       ? { ...request, patch: {} }
       : request,
   });
@@ -1809,7 +1824,7 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
       notes: ["Preview needs a candidate that passes validation; run check and fix the reported errors.", ...checked.notes],
     };
   }
-  const afterConfig = checked.effectiveAfter as unknown as BifrostConfig;
+  const afterConfig = checked.effectiveAfter;
   // Preview must route like the active router: rules resolve from the
   // bifrost-routes.json override first, and the candidate's economic policy
   // and declared facts join the snapshot through the same offline helper.
@@ -1817,13 +1832,13 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
   const routerConfig = { ...projectRouterConfig(afterConfig), rules: policy.rules };
   const economics = reconcileComposedEconomics(undefined, undefined, afterConfig.economics, afterConfig.models ?? {});
   const economic = economics.policy ? {
-    policy: { ...economics.policy, dimout: afterConfig.economics?.dimout },
+    policy: { ...economics.policy, ...(afterConfig.economics?.dimout !== undefined ? { dimout: afterConfig.economics.dimout } : {}) },
     snapshot: economics.snapshot,
   } : undefined;
   let router;
   try {
     const limitIssue = rulePolicyLimitIssue(routerConfig.rules);
-    if (limitIssue) {
+    if (hasText(limitIssue)) {
       policy.report(limitIssue);
       throw new Error("The effective rule policy exceeds a host limit; fix the reported source.");
     }
@@ -1860,11 +1875,11 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
       tiers.push({
         tier,
         ...(decision.dimout ? { dimout: decision.dimout } : {}),
-        ...(requested?.tier ? { requestedTier: requested.tier } : {}),
+        ...(hasText(requested?.tier) ? { requestedTier: requested.tier } : {}),
         strategy: requested?.strategy ?? "first",
         patterns: requested?.patterns ?? [],
-        ...(decision.selected ? { selected: decision.selected } : {}),
-        ...(decision.selectedTier ? { selectedTier: decision.selectedTier } : {}),
+        ...(hasText(decision.selected) ? { selected: decision.selected } : {}),
+        ...(hasText(decision.selectedTier) ? { selectedTier: decision.selectedTier } : {}),
         ...(decision.fallbackReason ? { fallbackReason: decision.fallbackReason } : {}),
         excluded: (requested?.candidates ?? []).filter((candidate) => candidate.status === "excluded")
           .map((candidate) => ({ model: candidate.model, exclusion: candidate.exclusion ?? "excluded" })),
@@ -1893,7 +1908,7 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
       decidedBy,
       confidence: previewCaseConfidence(decision, decidedBy, tierNames, classifiersCanChangeRoutes, afterConfig.signInEligibility),
       ...(decision.classification.tier !== undefined ? { tier: decision.classification.tier } : {}),
-      ...(decision.selected ? { selected: decision.selected } : {}),
+      ...(hasText(decision.selected) ? { selected: decision.selected } : {}),
       ...(decision.selectedTier !== undefined ? { selectedTier: decision.selectedTier } : {}),
       ...(decision.fallbackReason !== undefined ? { fallbackReason: decision.fallbackReason } : {}),
       excluded: (decision.requested?.candidates ?? [])
@@ -1928,7 +1943,7 @@ export async function previewConfigCandidate(input: ConfigAgentPreviewInput): Pr
 // ── apply ──────────────────────────────────────────────────────
 
 export interface ConfigAgentApplyInput extends ConfigAgentCheckInput {
-  readonly signal?: AbortSignal;
+  readonly signal?: AbortSignal | undefined;
   /** Warnings from the checked proposal, such as a live probe failure. */
   readonly checkedIssues?: readonly ConfigAgentIssueSummary[];
   readonly write?: (path: string, text: string) => void;
@@ -1968,7 +1983,7 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
     reason,
     notes: [note],
   });
-  if (checked.status !== "ok" || checked.proposalDigest === null || checked.guards === null) {
+  if (checked.status !== "ok" || checked.proposalDigest === null || checked.guards === null || checked.effectiveAfter === null) {
     return {
       ...withCheck,
       status: checked.status === "usage" ? "usage" : "rejected",
@@ -1993,7 +2008,7 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
     return stale("the candidate or prospective effective configuration no longer matches the checked proposal", "Nothing was written. Run check again against the current proposal.");
   }
   const liveSource = readSelectedSource(cwd, extensionDir, checked.source);
-  if (liveSource.readError) {
+  if (hasText(liveSource.readError)) {
     return { ...withCheck, status: "rejected", reason: `the selected source ${liveSource.readError}`, notes: ["Nothing was written."] };
   }
   if (sourceDigestText(liveSource.digest) !== sourceDigestText(request.sourceDigest)) {
@@ -2009,7 +2024,7 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
   if (checked.guards.classifierRuntimeDigest !== null) {
     const runtimeDigest = classifierRuntimeDigest(
       input.classifierRuntime?.(liveEffective.config),
-      input.classifierRuntime?.(checked.effectiveAfter as unknown as BifrostConfig),
+      input.classifierRuntime?.(checked.effectiveAfter),
       input.loadedEconomics?.(),
     );
     if (runtimeDigest !== request.classifierRuntimeDigest) {
@@ -2019,7 +2034,7 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
 
   // Re-read all guarded inputs immediately before composing and writing.
   const confirmedSource = readSelectedSource(cwd, extensionDir, checked.source);
-  if (confirmedSource.readError) {
+  if (hasText(confirmedSource.readError)) {
     return stale(`the selected source ${confirmedSource.readError}`, "Nothing was written. Run check again against the current source.");
   }
   if (sourceDigestText(confirmedSource.digest) !== sourceDigestText(request.sourceDigest)) {
@@ -2036,7 +2051,7 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
   if (checked.guards.classifierRuntimeDigest !== null) {
     const runtimeDigest = classifierRuntimeDigest(
       input.classifierRuntime?.(confirmedEffective.config),
-      input.classifierRuntime?.(checked.effectiveAfter as unknown as BifrostConfig),
+      input.classifierRuntime?.(checked.effectiveAfter),
       input.loadedEconomics?.(),
     );
     if (runtimeDigest !== request.classifierRuntimeDigest) {
@@ -2054,13 +2069,13 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
     || recomposed.effectiveAfter === null
       || (checked.guards.classifierRuntimeDigest !== null
         && recomposed.guards?.classifierRuntimeDigest !== request.classifierRuntimeDigest)
-    || effectiveDigest(recomposed.effectiveAfter as unknown as BifrostConfig)
-      !== effectiveDigest(checked.effectiveAfter as unknown as BifrostConfig)
+    || effectiveDigest(recomposed.effectiveAfter)
+      !== effectiveDigest(checked.effectiveAfter)
   ) {
     return stale("the configuration layers no longer compose to the checked result", "Nothing was written. Run check again against the current layers.");
   }
 
-  if (signal?.aborted) {
+  if (signalAborted(signal)) {
     return { ...withCheck, status: "cancelled", reason: "cancelled before write", notes: ["Nothing was written."] };
   }
 
@@ -2085,7 +2100,8 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
   const economicsNote = afterWrite.config.economics
     ? ["Saving and reload do not confirm acceptance of authored economic observations. Run /bifrost inspect to check reconciliation diagnostics and source freshness, then preview the effect; prior accepted facts may remain active."]
     : [];
-  if (errors.length > 0) {
+  const firstError = errors[0];
+  if (firstError !== undefined) {
     // The atomic write already replaced the file; report the real state rather
     // than claiming success. Validation ran before the write, so this means an
     // unrelated layer changed in between.
@@ -2093,8 +2109,8 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
       ...withCheck,
       status: "blocked",
       applied: true,
-      reason: `the file was written but the effective configuration is now invalid: ${errors[0]!.message}`,
-      effectiveConfig: afterWrite.config as unknown as Record<string, unknown>,
+      reason: `the file was written but the effective configuration is now invalid: ${firstError.message}`,
+      effectiveConfig: { ...afterWrite.config },
       routing: routingSummary(afterWrite.config, cwd, runtimeAfterWrite),
       notes: ["Repair the reported issue and run /bifrost reload; Bifrost did not activate the invalid configuration.", ...warnings, ...economicsNote],
     };
@@ -2116,7 +2132,7 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
     applied: true,
     reloaded,
     verified: reloaded,
-    effectiveConfig: afterWrite.config as unknown as Record<string, unknown>,
+    effectiveConfig: { ...afterWrite.config },
     routing: routingSummary(afterWrite.config, cwd, input.classifierRuntime?.(afterWrite.config)),
     notes,
   };
@@ -2125,8 +2141,8 @@ export async function applyConfigCandidate(input: ConfigAgentApplyInput): Promis
 // ── inspect ────────────────────────────────────────────────────
 
 export interface ConfigAgentInspectInput {
-  readonly dimoutObservation?: DimoutObservationReport;
-  readonly loadedEconomics?: ConfigAgentRoutingSummary["economics"];
+  readonly dimoutObservation?: DimoutObservationReport | undefined;
+  readonly loadedEconomics?: ConfigAgentRoutingSummary["economics"] | undefined;
   readonly catalog: ConfigAgentCatalog;
   readonly cwd: string;
   readonly extensionDir: string;
@@ -2153,11 +2169,11 @@ export function inspectConfigAgent(input: ConfigAgentInspectInput): ConfigAgentI
     "Economic settings are annotated/declared facts. They do not enforce a spend cap.",
     "Bifrost does not manage provider prompt caches and cannot promise cache reuse.",
   ];
-  if (routeFile) restrictions.push(`route file present: ${routeFile} (config rules are ignored while it exists)`);
+  if (hasText(routeFile)) restrictions.push(`route file present: ${routeFile} (config rules are ignored while it exists)`);
   if (catalog.metadataIncomplete.length > 0) {
     restrictions.push(`${catalog.metadataIncomplete.length} catalog model(s) report unusable cost or context metadata and cannot be routed: ${catalog.metadataIncomplete.slice(0, 8).join(", ")}`);
   }
-  const filtered = provider ? catalog.available.filter((model) => model.provider === provider) : catalog.available;
+  const filtered = hasText(provider) ? catalog.available.filter((model) => model.provider === provider) : catalog.available;
   // Routing keeps Pi's registry order (see buildConfigAgentCatalog); inspect
   // sorts a copy only so the report reads in a stable, predictable order.
   const sorted = [...filtered].sort((left, right) => left.key.localeCompare(right.key));
@@ -2174,7 +2190,7 @@ export function inspectConfigAgent(input: ConfigAgentInspectInput): ConfigAgentI
     else if (auth.state === "invalid") notes.push(`Provider "${auth.provider}" sign-in cannot be resolved: ${auth.reason ?? "unknown error"}. Its models stay listed but fail when selected until the provider is signed in again; check reports this as a warning.`);
     else if (auth.state === "unknown") notes.push(`Pi did not expose sign-in state for provider "${auth.provider}"; availability is unverified.`);
   }
-  if (provider) {
+  if (hasText(provider)) {
     notes.push(inventory.length > 0
       ? `The reported inventory is filtered to provider "${provider}" for display only.`
       : `No available model belongs to provider "${provider}"; the reported inventory is empty.`);
@@ -2188,7 +2204,7 @@ export function inspectConfigAgent(input: ConfigAgentInspectInput): ConfigAgentI
     ...(input.dimoutObservation ? { dimoutObservation: input.dimoutObservation } : {}),
     ...(input.loadedEconomics ? { loadedEconomics: input.loadedEconomics } : {}),
     layers,
-    effectiveConfig: loaded.config as unknown as Record<string, unknown>,
+    effectiveConfig: { ...loaded.config },
     issues: issuesOf(loaded.config, loaded.diagnostics, loaded.warnings, input.classifierRuntime?.(loaded.config)),
     diagnostics: loaded.diagnostics,
     routing: routingSummary(loaded.config, cwd, input.classifierRuntime?.(loaded.config)),
@@ -2196,7 +2212,7 @@ export function inspectConfigAgent(input: ConfigAgentInspectInput): ConfigAgentI
     restrictions,
     inventory,
     availableModelCount: catalog.available.length,
-    ...(provider ? { inventoryProvider: provider } : {}),
+    ...(hasText(provider) ? { inventoryProvider: provider } : {}),
     ...(offset > 0 ? { inventoryOffset: offset } : {}),
     knownUnavailableCount,
     notes,
@@ -2213,7 +2229,7 @@ export interface ConfigAgentToolDeps {
   /** Re-read the config layers and install them through Bifrost's existing reload path. */
   readonly reload: (ctx: ExtensionToolContext) => boolean;
   readonly dimoutObservation?: (ctx: ExtensionToolContext) => DimoutObservationReport;
-  readonly loadedEconomics?: () => ConfigAgentRoutingSummary["economics"];
+  readonly loadedEconomics?: (() => ConfigAgentRoutingSummary["economics"]) | undefined;
   readonly cwd?: () => string;
   readonly now?: () => number;
   readonly write?: (path: string, text: string) => void;
@@ -2234,13 +2250,17 @@ export interface ConfigAgentToolDeps {
   readonly render: (result: ConfigAgentToolResult) => string;
 }
 
+function readRegistryModels(read: () => Model<Api>[] | undefined): Model<Api>[] {
+  return read() ?? [];
+}
+
 function catalogFromContext(ctx: ExtensionContext): ConfigAgentCatalog {
   const registry = ctx.modelRegistry;
   let available: Model<Api>[] = [];
   let known: Model<Api>[] = [];
-  try { available = registry.getAvailable() ?? []; } catch { available = []; }
+  try { available = readRegistryModels(() => registry.getAvailable()); } catch { available = []; }
   try {
-    known = typeof registry.getAll === "function" ? registry.getAll() ?? [] : available;
+    known = typeof registry.getAll === "function" ? readRegistryModels(() => registry.getAll()) : available;
   } catch {
     known = available;
   }
@@ -2307,10 +2327,10 @@ function poolProviders(pools: Iterable<string>, catalog: ConfigAgentCatalog): Se
 /** Tier entries a request names, before it is merged with the loaded config. */
 function requestEntries(request: ConfigAgentRequest): string[] {
   const entries: string[] = [];
-  for (const pools of [request.candidate?.models, request.patch?.models]) {
-    if (!pools || typeof pools !== "object" || Array.isArray(pools)) continue;
-    for (const value of Object.values(pools as Record<string, unknown>)) {
-      entries.push(...poolEntries(value as string | string[] | undefined));
+  for (const pools of [request.candidate?.["models"], request.patch?.["models"]]) {
+    if (!isRecord(pools)) continue;
+    for (const value of Object.values(pools)) {
+      entries.push(...poolEntries(value));
     }
   }
   return entries;
@@ -2382,15 +2402,15 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
     parameters: ConfigAgentParameters,
     executionMode: "sequential",
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-      const operation = params.operation as ConfigAgentOperation;
+      const operation = params.operation;
       let request = readRequest(params);
       const sessionManager = ctx.sessionManager;
-      const sessionId = typeof sessionManager?.getSessionId === "function" ? sessionManager.getSessionId() : undefined;
+      const sessionId = typeof sessionManager.getSessionId === "function" ? sessionManager.getSessionId() : undefined;
       const saved = sessionId === undefined ? undefined : proposals.get(sessionManager);
       const handleOnly = Object.keys(params).every((key) => key === "operation" || key === "proposalHandle");
-      const handleMatch = !!saved && saved.sessionId === sessionId
-        && operation === "apply" && !!params.proposalHandle && saved.handle === params.proposalHandle && handleOnly;
-      if (handleMatch) request = saved!.request;
+      const handleMatch = saved !== undefined && saved.sessionId === sessionId
+        && operation === "apply" && hasText(params.proposalHandle) && saved.handle === params.proposalHandle && handleOnly;
+      if (handleMatch) request = saved.request;
       // The caller may also apply the checked candidate by copying its digests
       // instead of the handle; that request names the same candidate, so the
       // warnings the check showed still describe it. Compare the candidate, not
@@ -2400,12 +2420,12 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
       // check and the apply must not count that default as a different candidate,
       // or the probe warning the user approved silently disappears.
       const sameSource = (value: ConfigAgentSource | undefined): ConfigAgentSource => value ?? "project";
-      const sameCandidate = !!saved && saved.sessionId === sessionId && operation === "apply"
+      const sameCandidate = saved !== undefined && saved.sessionId === sessionId && operation === "apply"
         && sameSource(saved.request.source) === sameSource(request.source)
         && sameRequestField(saved.request.candidate ?? null, request.candidate ?? null)
         && sameRequestField(saved.request.patch ?? null, request.patch ?? null)
         && sameRequestField(saved.request.remove ?? null, request.remove ?? null);
-      const savedProbeIssues = (handleMatch || sameCandidate) && saved ? saved.probeIssues : [];
+      const savedProbeIssues = (handleMatch || sameCandidate) ? saved.probeIssues : [];
       const cwd = cwdOf();
       const catalog = catalogFromContext(ctx);
       // Resolve sign-in for every provider the inventory offers, plus every
@@ -2444,7 +2464,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
       const addRuleProviders = (rules: unknown): void => {
         if (!Array.isArray(rules)) return;
         for (const entry of rules) {
-          const model = (entry as { model?: unknown } | null)?.model;
+          const model = isRecord(entry) ? entry["model"] : undefined;
           if (typeof model !== "string") continue;
           const slash = model.indexOf("/");
           if (slash <= 0) continue;
@@ -2462,14 +2482,15 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
       if (operation === "check") {
         const prospective = checkConfigCandidate({ request, catalog, cwd, extensionDir: deps.extensionDir });
         if (prospective.effectiveAfter) {
-          const config = prospective.effectiveAfter as unknown as BifrostConfig;
+          const config = prospective.effectiveAfter;
           for (const provider of configProviders(config, catalog)) resolvedProviders.add(provider);
           addRuleProviders(loadRules(cwd, config, () => {}));
         }
       }
       const providerAuth = await resolveProviderAuth(ctx.modelRegistry, [...resolvedProviders], { signal });
-      const classifierRuntime = deps.classifierRuntime
-        ? (config: BifrostConfig) => deps.classifierRuntime!(config, ctx)
+      const runtimeProvider = deps.classifierRuntime;
+      const classifierRuntime = runtimeProvider
+        ? (config: BifrostConfig) => runtimeProvider(config, ctx)
         : undefined;
       const input: ConfigAgentCheckInput = {
         request, catalog, cwd, extensionDir: deps.extensionDir, providerAuth,
@@ -2524,7 +2545,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
           result = await previewConfigCandidate({ ...input, now: nowOf() });
           break;
         case "apply": {
-          if (params.proposalHandle && (!saved || saved.sessionId !== sessionId || saved.handle !== params.proposalHandle || !handleOnly)) {
+          if (hasText(params.proposalHandle) && (!saved || saved.sessionId !== sessionId || saved.handle !== params.proposalHandle || !handleOnly)) {
             result = {
               operation: "apply", status: "usage", source: null, sourcePath: "", applied: false, reloaded: false,
               verified: false, changes: [], nestedChanges: [], effectiveConfig: null, routing: null,
@@ -2557,7 +2578,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
         };
       }
       let handleNote = "";
-      if (sessionId !== undefined && result.operation === "check" && result.status === "ok" && result.writeEligible && result.proposalDigest && result.guards) {
+      if (sessionId !== undefined && result.operation === "check" && result.status === "ok" && result.writeEligible && hasText(result.proposalDigest) && result.guards) {
         const handle = randomBytes(6).toString("hex");
         proposals.set(sessionManager, {
           sessionId, handle,

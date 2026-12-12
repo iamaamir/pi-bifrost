@@ -16,7 +16,7 @@ const guard = join(root, "scripts", "test-outbound-guard.cjs");
 const credentials = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "HF_TOKEN", "HUGGINGFACE_HUB_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"];
 const DEADLINE_MS = 120_000;
 const PRODUCTION_SHA256 = createHash("sha256").update(readFileSync(join(root, "index.ts"), "utf8")).digest("hex");
-const LATE_ABORT_GUARD = `      if (ctx.signal?.aborted) {
+const LATE_ABORT_GUARD = `      if (signalAborted(ctx.signal)) {
         endClassify({ kind: classification.kind, outcome: "aborted" });
         endInput({ outcome: "aborted" });
         return routeBoundary
@@ -265,9 +265,9 @@ it("cancels real AgentSession activation behind a proven deny-all fence", async 
 
     // (3) Throw handling: swallowing the real host throw and treating it as
     // success would send the turn on the stale seed model.
-    const THROW_SWALLOW_ANCHOR = "        setModelError = err;";
+    const THROW_SWALLOW_ANCHOR = "        setModelThrew = true;";
     assert.ok(original.includes(THROW_SWALLOW_ANCHOR), "the setModel catch branch must exist in production source");
-    const throwMutantSource = original.replace(THROW_SWALLOW_ANCHOR, "        setModelError = err;\n        ok = true;");
+    const throwMutantSource = original.replace(THROW_SWALLOW_ANCHOR, "        setModelThrew = true;\n        ok = true;");
     assert.notEqual(throwMutantSource, original, "throw-activation fault injection must change the production source");
     const throwRed = await runScenario("activation-throw", { BIFROST_NATIVE_ACTIVATION_EXTENSION: prepareMutant("activation-throw", throwMutantSource) });
     assert.equal(throwRed.deadlineExceeded, false, `throw-activation mutant run must finish inside its bounded deadline\n${throwRed.stdout}\n${throwRed.stderr}`);

@@ -1,0 +1,51 @@
+name: Foundation diagnostics
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostics:
+    # Run on the integration PR and the assigned child PRs and Boolean enforcement PR only.
+    # This is a candidate diagnostic job, not a protected verdict.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.head_ref == 'quality/562-strict-foundation-a' ||
+       (github.base_ref == 'quality/562-strict-foundation-a' &&
+        (github.head_ref == 'quality/562-r1' ||
+         github.head_ref == 'quality/562-r2' ||
+         github.head_ref == 'quality/562-r3' ||
+         github.head_ref == 'quality/562-r4' ||
+         github.head_ref == 'quality/562-boolean-enforcement')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install from committed lockfile
+        run: npm ci
+      - name: Compiler, typed lint and structural diagnostics
+        run: |
+          set -uo pipefail
+          result=0
+          echo FOUNDATION_COMPILER_BEGIN
+          npm run typecheck -- --pretty false || result=1
+          echo FOUNDATION_COMPILER_END
+          echo FOUNDATION_LINT_BEGIN
+          npm run lint || result=1
+          echo FOUNDATION_LINT_END
+          echo FOUNDATION_AST_BEGIN
+          npm run check:ast || result=1
+          echo FOUNDATION_AST_END
+          exit "$result"

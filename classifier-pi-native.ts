@@ -5,7 +5,7 @@ import type { ReliabilityStore } from "./reliability-store.ts";
 import { debug as bifrostDebug } from "./debug.ts";
 import type { TypeSafeObservation, TypeSafeOutcome } from "./classifier-metrics.ts";
 import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_API_KEY_ENV, type ClassificationJudgment, type ClassifierRequest } from "./classifier-backends.ts";
-import { abortableDelay, criterionText, CONTEXT_CLASSIFIER_INSTRUCTIONS, DIRECT_CLASSIFIER_INSTRUCTIONS, finite, sleep } from "./classifier-semantics.ts";
+import { abortableDelay, criterionText, CONTEXT_CLASSIFIER_INSTRUCTIONS, DIRECT_CLASSIFIER_INSTRUCTIONS, finite, sleep, winningChoice } from "./classifier-semantics.ts";
 import type { ClassifierHistory } from "./modules/conversation-context/capture.ts";
 import type { NativeContextObservation, TypeSafeContext } from "./typesafe-classifier.ts";
 import { TYPESAFE_MIN_CONFIDENCE } from "./typesafe-classifier.ts";
@@ -40,8 +40,9 @@ export interface PiClassifierRegistry {
 
 /** Feature-detect host classification support. Structural only — no host-name checks. */
 export function piClassificationSupported(registry: unknown): boolean {
-  const candidate = registry as Partial<PiClassifierRegistry> | undefined;
-  return typeof candidate?.classify === "function" && typeof candidate?.getAvailableOfType === "function";
+  return registry !== null && (typeof registry === "object" || typeof registry === "function")
+    && "classify" in registry && typeof registry.classify === "function"
+    && "getAvailableOfType" in registry && typeof registry.getAvailableOfType === "function";
 }
 
 export interface PiNativeOptions {
@@ -71,9 +72,9 @@ function catalogError(cause: "missing_credential" | "missing_catalog"): string {
 }
 
 async function resolveClassifierModel(options: PiNativeOptions, signal: AbortSignal): Promise<ModelResolution> {
-  const cause = (): "missing_credential" | "missing_catalog" => (options.credentialMissing?.() ? "missing_credential" : "missing_catalog");
+  const cause = (): "missing_credential" | "missing_catalog" => (options.credentialMissing?.() === true ? "missing_credential" : "missing_catalog");
   const configured = options.model;
-  if (configured) {
+  if (configured !== undefined && configured !== "") {
     const slash = configured.indexOf("/");
     const model = slash > 0 && slash < configured.length - 1
       ? options.registry.getModelOfType("classifier", configured.slice(0, slash), configured.slice(slash + 1))
@@ -93,7 +94,7 @@ function abortableResult<T>(promise: Promise<T>, signal: AbortSignal): Promise<T
     signal.addEventListener("abort", abort, { once: true });
     promise.then(
       (value) => { signal.removeEventListener("abort", abort); resolve(value); },
-      (error) => { signal.removeEventListener("abort", abort); reject(error); },
+      (error: unknown) => { signal.removeEventListener("abort", abort); reject(error); },
     );
     // Always attach rejection handling, even if the registry aborted synchronously.
     if (signal.aborted) abort();
@@ -121,7 +122,8 @@ function buildContext(request: ClassifierRequest, history?: ClassifierHistory): 
 function qualifiedSystemOne(registry: PiClassifierRegistry, model: ClassifierModel<ClassifierApi>): boolean {
   if (model.api !== "typesafe-system-one") return false;
   if (!registry.getRegisteredNativeProvider || !registry.getRegisteredProviderConfig) return false;
-  if (registry.getRegisteredNativeProvider(model.provider)) return false;
+  const registered: unknown = registry.getRegisteredNativeProvider(model.provider);
+  if (registered !== undefined && registered !== null) return false;
   // Without an extension classifier map, Pi dispatches through its built-in API map.
   // A missing API implementation fails inside Pi without delegating a request.
   if (registry.getRegisteredProviderConfig(model.provider)?.classifiers) return false;
@@ -146,6 +148,10 @@ const RATE_LIMIT = /\b(?:429|529)\b|rate.?limit/i;
 const TERMINAL_HTTP = /\b4\d\d\b|bad request|invalid[_ -]?request|validation failed/i;
 const TRANSIENT_ERROR = /\b(?:408|500|502|503|504)\b|timeout|timed out|temporar|overload|network|connection|socket|fetch failed|econnreset|econnrefused|enotfound/i;
 
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object";
+}
+
 function errorPolicy(message: string | undefined, thrown: boolean): { outcome: TypeSafeOutcome; retry: boolean; quota?: boolean } {
   if (NON_RETRYABLE_QUOTA.test(message ?? "")) return { outcome: RATE_LIMIT.test(message ?? "") ? "rate_limited" : "http", retry: false, quota: true };
   if (AUTH_ERROR.test(message ?? "")) return { outcome: "auth", retry: false };
@@ -157,12 +163,14 @@ function errorPolicy(message: string | undefined, thrown: boolean): { outcome: T
 
 /** Decode only provider data needed for routing. Invalid data is a classifier miss. */
 export function decodePiNativeJudgment(result: ClassifierResult, tiers: readonly string[], minConfidence = 0, resolvedId?: string): PiNativeJudgment | undefined {
-  const answer = result.answers?.tier;
-  if (!answer || answer.type !== "choice") return undefined;
-  if (typeof answer.choice !== "string" || !tiers.includes(answer.choice)) return undefined;
-  if (!finite(answer.confidence) || answer.confidence < minConfidence || answer.confidence > 1) return undefined;
-  const raw = answer.probabilities;
-  if (!raw || typeof raw !== "object") return undefined;
+  const answers: unknown = result.answers;
+  if (!record(answers)) return undefined;
+  const answer = answers["tier"];
+  if (!record(answer) || answer["type"] !== "choice") return undefined;
+  if (typeof answer["choice"] !== "string" || !tiers.includes(answer["choice"])) return undefined;
+  if (!finite(answer["confidence"]) || answer["confidence"] < minConfidence || answer["confidence"] > 1) return undefined;
+  const raw = answer["probabilities"];
+  if (!record(raw)) return undefined;
   const keys = Object.keys(raw);
   if (keys.length !== tiers.length || tiers.some((tier) => !Object.prototype.hasOwnProperty.call(raw, tier)) || keys.some((key) => !tiers.includes(key))) return undefined;
   const probabilities: Record<string, number> = {};
@@ -174,11 +182,10 @@ export function decodePiNativeJudgment(result: ClassifierResult, tiers: readonly
     sum += probability;
   }
   if (Math.abs(sum - 1) > 0.001) return undefined;
-  const max = Math.max(...tiers.map((tier) => probabilities[tier]));
-  if (Math.abs(probabilities[answer.choice] - max) > 1e-9) return undefined;
+  if (!winningChoice(probabilities, answer["choice"])) return undefined;
   return {
-    tier: answer.choice,
-    confidence: answer.confidence,
+    tier: answer["choice"],
+    confidence: answer["confidence"],
     probabilities,
     backend: CLASSIFIER_BACKEND_IDS.piNative,
     model: resolvedId ?? `${result.provider}/${result.model}`,
@@ -214,7 +221,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     function isCancelled(): boolean {
       if (cancelled) return true;
       try {
-        if (callerSignal?.aborted || directContext?.isCurrent() === false) cancel();
+        if (callerSignal?.aborted === true || directContext?.isCurrent() === false) cancel();
       } catch {
         console.error("[bifrost] pi-native context authority read failed");
         cancel();
@@ -250,7 +257,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const traceId = randomUUID();
     const trace = (event: string, meta: Record<string, unknown> = {}) => {
-      if (options.debug) bifrostDebug(CLASSIFIER_BACKEND_IDS.piNative, event, { trace_id: traceId, model: options.model, ...meta });
+      if (options.debug === true) bifrostDebug(CLASSIFIER_BACKEND_IDS.piNative, event, { trace_id: traceId, model: options.model, ...meta });
     };
     let stage: NativeContextObservation["stage"] = "discovery";
     let guard: NativeContextObservation["guard"] = "not_observed";
@@ -363,7 +370,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
       const providerAvailable = async (): Promise<boolean> => {
         try {
           return !options.onProviderSelected || await abortableResult(
-            Promise.resolve().then(() => options.onProviderSelected!(resolved.model)), controller.signal,
+            Promise.resolve().then(() => options.onProviderSelected?.(resolved.model) ?? false), controller.signal,
           );
         } catch {
           return false;
@@ -513,7 +520,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
             // New credentials can make the next attempt succeed; do not poison a circuit.
             abandonOwnedTrial();
           } else {
-            recordFailure(policy.quota ? "quota" : failure);
+            recordFailure(policy.quota === true ? "quota" : failure);
           }
           return finish(failure);
         }

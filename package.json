@@ -96,7 +96,7 @@
     "check:pr-evidence": "node scripts/check-pr-evidence.mjs",
     "check:docs-style": "vale --config=.vale.ini docs/guide",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint",
+    "lint": "oxlint --deny-warnings",
     "benchmark:jev": "node --experimental-strip-types scripts/jev-benchmark.ts",
     "release": "node --experimental-strip-types scripts/release.mjs",
     "acceptance": "node scripts/acceptance.mjs",
@@ -170,6 +170,7 @@
     "jscpd": "5.4.3",
     "knip": "^6.42.1",
     "oxlint": "1.94.0",
+    "oxlint-tsgolint": "7.0.2008",
     "publint": "0.3.25",
     "typescript": "6.0.3",
     "ws": "8.22.0"

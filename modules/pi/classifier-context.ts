@@ -35,19 +35,22 @@ type DecisionObservation = {
   readonly sessionId: string | undefined;
   readonly configGeneration: number;
   readonly classifierGeneration: number;
-  readonly requestId?: string;
+  readonly requestId?: string | undefined;
   at: number;
-  invalidatedBy?: string;
+  invalidatedBy?: string | undefined;
   history: "not_observed" | "captured" | "omitted";
-  reason?: string;
-  transport?: Readonly<TransportEvidence>;
-  result?: Readonly<Record<string, Fact>>;
+  reason?: string | undefined;
+  transport?: Readonly<TransportEvidence> | undefined;
+  result?: Readonly<Record<string, Fact>> | undefined;
 };
 
 /** Missing or unreadable host identity cannot establish diagnostic authority. */
 export function observedClassifierSessionId(manager: Manager): string | undefined {
   try {
-    return manager.getSessionId?.();
+    const getSessionId: unknown = manager.getSessionId;
+    if (typeof getSessionId !== "function") return undefined;
+    const sessionId: unknown = getSessionId.call(manager);
+    return typeof sessionId === "string" ? sessionId : undefined;
   } catch {
     return undefined;
   }
@@ -67,8 +70,8 @@ function decisionEvidence(decision: DecisionObservation, configGeneration: numbe
     freshness: observationFreshness(decision, configGeneration, classifierGeneration),
     history: decision.history,
   };
-  if (identifier(decision.requestId)) facts.requestCorrelationId = decision.requestId;
-  if (decision.reason) facts.historyReason = decision.reason;
+  if (identifier(decision.requestId)) facts["requestCorrelationId"] = decision.requestId;
+  if (decision.reason !== undefined && decision.reason.length > 0) facts["historyReason"] = decision.reason;
   Object.assign(facts, decision.transport, decision.result);
   return { source: "classifier_context_last", status: "available", sourceObservedAt: decision.at, facts };
 }
@@ -96,15 +99,15 @@ function nativeEvidenceFacts(native: NativeContextObservation): TransportEvidenc
 }
 
 function nativeAvailability(last: DecisionObservation | undefined, model: string | undefined, configGeneration: number, classifierGeneration: number): Pick<Evidence, "status" | "reason"> {
-  if (!model) return { status: "unknown", reason: "native_recipient_floating" };
+  if (model === undefined || model.length === 0) return { status: "unknown", reason: "native_recipient_floating" };
   if (!last || observationFreshness(last, configGeneration, classifierGeneration) !== "current") {
     return { status: "unknown", reason: "native_api_not_observed" };
   }
   if (last.transport?.model !== model || last.transport.contextQualified === undefined) {
     return { status: "unknown", reason: "native_api_not_observed" };
   }
-  if (last.transport.contextQualified) return { status: "available", reason: "native_api_last_observed" };
-  return { status: "disabled", reason: last.transport.systemOneApi ? "native_adapter_unqualified" : "native_api_unsupported" };
+  if (last.transport.contextQualified === true) return { status: "available", reason: "native_api_last_observed" };
+  return { status: "disabled", reason: last.transport.systemOneApi === true ? "native_adapter_unqualified" : "native_api_unsupported" };
 }
 
 function availabilityLabel(status: Evidence["status"], configured: boolean): string {
@@ -138,13 +141,13 @@ function inactiveScope(state: HistoryScope, ctx: ExtensionContext, classifierEna
   if (!classifierContextEnabled(state.config)) return state.config.classifier?.context?.enabled === true ? "recipient_inactive" : "opt_in_off";
   if (!state.enabled || state.pinned) return "routing_inactive";
   if (!isBifrostAuto(ctx.model)) return "physical_model";
-  if (process.env.PI_SUBAGENT_CHILD === "1") return "child_agent";
+  if (process.env["PI_SUBAGENT_CHILD"] === "1") return "child_agent";
   return classifierEnabled ? undefined : "classifier_inactive";
 }
 
 function completed(event: AgentBeforeSettleEvent, ctx: ExtensionContext): boolean {
   return event.outcome === "completed" && !event.continue && !event.context.canContinue
-    && event.context.pendingMessages.length === 0 && !ctx.signal?.aborted;
+    && event.context.pendingMessages.length === 0 && ctx.signal?.aborted !== true;
 }
 
 /** One content-free settlement witness per host session. Epochs belong to the existing dispatch owner. */
@@ -194,13 +197,17 @@ export function createPiClassifierContext(deps: Dependencies) {
       && (deps.getState().configGeneration ?? 0) === boundary.configGeneration && enabled(ctx);
   }
 
-  function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
+  function nonemptyLeaf(leaf: string | null | undefined): leaf is string {
+  return typeof leaf === "string" && leaf.length > 0;
+}
+
+function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
     invalidate(ctx.sessionManager, "next_settlement");
     if (!enabled(ctx) || !completed(event, ctx)) return;
     const proof = deps.lastProof(ctx.sessionManager);
     const assistant = event.context.llmMessages.at(-1);
     const leaf = ctx.sessionManager.getLeafId();
-    if (!proof || !leaf || assistant?.role !== "assistant" || assistant.stopReason !== "stop") return;
+    if (!proof || !nonemptyLeaf(leaf) || assistant?.role !== "assistant" || assistant.stopReason !== "stop") return;
     if (!authority(ctx, proof) || !proof.userMessage.deref() || !entryMatches(ctx, leaf, assistant)) return;
     witnesses.set(ctx.sessionManager, { proof, assistant: new WeakRef(assistant), leaf, settled: false,
       classifierGeneration: deps.classifierGeneration(ctx.sessionManager) });
@@ -235,7 +242,7 @@ export function createPiClassifierContext(deps: Dependencies) {
       requestId, at: Date.now(), history: "not_observed",
     };
     // Unobserved identity must not retain a record or affect routing.
-    if (decision.sessionId) decisions.set(ctx.sessionManager, decision);
+    if (decision.sessionId !== undefined && decision.sessionId.length > 0) decisions.set(ctx.sessionManager, decision);
     else decisions.delete(ctx.sessionManager);
     return decision;
   }
@@ -251,7 +258,7 @@ export function createPiClassifierContext(deps: Dependencies) {
     };
     if (request.reason !== "user") return omit("non_user_request");
     const inactive = inactiveScope(deps.getState(), ctx, deps.classifierEnabled(ctx));
-    if (inactive) return omit(inactive);
+    if (inactive !== undefined) return omit(inactive);
     const native = deps.getState().config.classifier?.backend === CLASSIFIER_BACKEND_IDS.piNative;
     const missing = (reason: string): TypeSafeContext | undefined => {
       omit(reason);
@@ -259,7 +266,8 @@ export function createPiClassifierContext(deps: Dependencies) {
     };
     if (!boundary) return missing("boundary_unproved");
     const witness = witnesses.get(ctx.sessionManager);
-    if (!eligibleWitness(ctx, witness)) return missing(witness ? "witness_stale_or_unsettled" : "witness_missing");
+    const witnessPresent = witness !== undefined;
+    if (!eligibleWitness(ctx, witness)) return missing(witnessPresent ? "witness_stale_or_unsettled" : "witness_missing");
     const user = witness.proof.userMessage.deref();
     const assistant = witness.assistant.deref();
     if (!user || !assistant) return missing("witness_collected");
@@ -288,7 +296,7 @@ export function createPiClassifierContext(deps: Dependencies) {
       if (deps.classifierGeneration(manager) !== generation) return false;
       if (exchange && witnesses.get(manager) !== exchange.witness) return false;
       if (boundary && !currentBoundary(ctx, boundary)) return false;
-      return !request.signal?.aborted && !ctx.signal?.aborted;
+      return request.signal?.aborted !== true && ctx.signal?.aborted !== true;
     };
     const isCurrent = () => {
       if (!current() && !controller.signal.aborted) {
@@ -347,7 +355,7 @@ export function createPiClassifierContext(deps: Dependencies) {
   function currentObservation(ctx: ExtensionContext): DecisionObservation | undefined {
     const observed = decisions.get(ctx.sessionManager);
     const sessionId = observedClassifierSessionId(ctx.sessionManager);
-    return sessionId && observed?.sessionId === sessionId ? observed : undefined;
+    return sessionId !== undefined && sessionId.length > 0 && observed?.sessionId === sessionId ? observed : undefined;
   }
 
   function effectiveInactiveReason(state: HistoryScope): string | undefined {
@@ -365,7 +373,7 @@ export function createPiClassifierContext(deps: Dependencies) {
     const model = classifier?.piNative?.model;
     // Effective availability is diagnostic-only: keep routing/cache eligibility unchanged.
     const inactive = inactiveScope(state, ctx, deps.classifierEnabled(ctx)) ?? effectiveInactiveReason(state);
-    const availability = inactive ? { status: "disabled" as const, reason: inactive }
+    const availability = inactive !== undefined ? { status: "disabled" as const, reason: inactive }
       : native ? nativeAvailability(last, model, state.configGeneration ?? 0, generation)
         : { status: "available" as const };
     return {

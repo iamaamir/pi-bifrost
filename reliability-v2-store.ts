@@ -117,15 +117,41 @@ const MAX_LOCK_BYTES = 4096;
 const MAX_TIMESTAMP = 8.64e15;
 const OWNER_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
-function plainRecord(value: unknown): DataRecord | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
+function isPlainRecord(value: unknown): value is DataRecord {
+  if (typeof value !== "object" || value === null) return false;
   try {
-    if (Array.isArray(value)) return undefined;
-    const prototype = Object.getPrototypeOf(value);
-    return prototype === Object.prototype || prototype === null ? value as DataRecord : undefined;
+    if (Array.isArray(value)) return false;
+    const prototype: unknown = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
   } catch {
-    return undefined;
+    return false;
   }
+}
+
+function plainRecord(value: unknown): DataRecord | undefined {
+  return isPlainRecord(value) ? value : undefined;
+}
+
+function requireRecord(value: unknown): DataRecord {
+  const record = plainRecord(value);
+  if (record === undefined) throw new Error("Invalid reliability v2 record entry");
+  return record;
+}
+
+function nullRecord(): DataRecord {
+  const record: DataRecord = {};
+  Object.setPrototypeOf(record, null);
+  return record;
+}
+
+function noFollowFlag(): number {
+  const flag: unknown = Reflect.get(constants, "O_NOFOLLOW");
+  return typeof flag === "number" ? flag : 0;
+}
+
+function throwFailure(failure: unknown): never {
+  if (failure instanceof Error) throw failure;
+  throw new Error("Reliability v2 operation failed", { cause: failure });
 }
 
 function ownData(record: DataRecord, key: string): unknown {
@@ -145,7 +171,7 @@ function exactKeys(record: DataRecord, required: readonly string[], optional: re
       && keys.every((key) => permitted.has(key))
       && keys.every((key) => {
         const descriptor = Object.getOwnPropertyDescriptor(record, key);
-        return !!descriptor && "value" in descriptor;
+        return descriptor !== undefined && "value" in descriptor;
       });
   } catch {
     return false;
@@ -159,10 +185,15 @@ function timestamp(value: unknown): value is number {
 function errorCode(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
   try {
-    return String((error as { code: unknown }).code);
+    const code: unknown = error.code;
+    return typeof code === "string" ? code : undefined;
   } catch {
     return undefined;
   }
+}
+
+function aliasesFile(existing: FileIdentity | undefined, other: FileIdentity | undefined): boolean {
+  return existing !== undefined && other !== undefined && sameIdentity(existing, other);
 }
 
 function sameIdentity(left: FileIdentity, right: FileIdentity): boolean {
@@ -174,7 +205,7 @@ function readBoundedBytes(fd: number, maxBytes: number, kind: "state" | "lock", 
   const message = "Reliability v2 file exceeds its size limit";
   let output = Buffer.allocUnsafe(Math.max(1, Math.min(maxBytes + 1, sizeHint + 1)));
   let total = 0;
-  while (true) {
+  for (;;) {
     if (total > maxBytes) throw new ReliabilityV2StoreError(sizeError, message);
     if (total < output.length) {
       const count = fs.readSync(fd, output, total, output.length - total, null);
@@ -209,7 +240,7 @@ function readRegularFile(path: string, kind: "state" | "lock"): { text: string; 
   if (!before) return undefined;
   let fd: number | undefined;
   try {
-    const noFollow = constants.O_NOFOLLOW ?? 0;
+    const noFollow = noFollowFlag();
     fd = fs.openSync(path, constants.O_RDONLY | noFollow);
     const opened = fs.fstatSync(fd);
     if (!opened.isFile() || !sameIdentity(before, opened)) {
@@ -307,7 +338,7 @@ function sameOwner(lockPath: string, owner: LockOwner): boolean {
   const file = readRegularFile(lockPath, "lock");
   if (!file || !sameIdentity(file.identity, owner)) return false;
   const parsed = lockData(file);
-  return !!parsed && parsed.ownerToken === owner.ownerToken;
+  return parsed !== undefined && parsed.ownerToken === owner.ownerToken;
 }
 
 function unlinkCreatedLock(owner: LockOwner): void {
@@ -360,7 +391,7 @@ function writeMigrationBackup(path: string, snapshot: Buffer): void {
     if (errorCode(error) === "EEXIST") {
       try {
         const existing = readRegularFile(path, "state");
-        if (existing?.bytes.equals(snapshot)) return;
+        if (existing !== undefined && existing.bytes.equals(snapshot)) return;
       } catch { /* mismatch, unsafe target, or read failure all require explicit backup repair */ }
       throw new ReliabilityV2StoreError("backup_conflict", "Reliability migration backup exists with different or unsafe bytes");
     }
@@ -386,11 +417,11 @@ function safeRequest(value: unknown, required: readonly string[], optional: read
     const keys = Object.keys(record);
     const permitted = new Set([...required, ...optional]);
     if (required.some((key) => !keys.includes(key)) || keys.some((key) => !permitted.has(key))) return undefined;
-    const result: DataRecord = Object.create(null) as DataRecord;
+    const result: DataRecord = nullRecord();
     for (const key of keys) {
       const descriptor = Object.getOwnPropertyDescriptor(record, key);
       if (!descriptor || !("value" in descriptor)) return undefined;
-      const item = descriptor.value;
+      const item: unknown = descriptor.value;
       if (key === "modelKeys" || key === "cooldownModelKeys") {
         const copied = safeDataArray(item, (entry) => typeof entry === "string");
         if (!copied) return undefined;
@@ -398,12 +429,12 @@ function safeRequest(value: unknown, required: readonly string[], optional: read
       } else if (key === "leaseReferences") {
         const copied = safeDataArray(item, (entry) => {
           const reference = plainRecord(entry);
-          return !!reference && exactKeys(reference, ["scopeKey", "generation", "leaseId", "expiresAt", "maxExpiresAt"]);
+          return reference !== undefined && exactKeys(reference, ["scopeKey", "generation", "leaseId", "expiresAt", "maxExpiresAt"]);
         });
         if (!copied) return undefined;
         result[key] = copied.map((entry) => {
-          const source = entry as DataRecord;
-          return Object.assign(Object.create(null) as DataRecord, {
+          const source = requireRecord(entry);
+          return Object.assign(nullRecord(), {
             scopeKey: ownData(source, "scopeKey"),
             generation: ownData(source, "generation"),
             leaseId: ownData(source, "leaseId"),
@@ -414,12 +445,12 @@ function safeRequest(value: unknown, required: readonly string[], optional: read
       } else if (key === "legacyAllowanceMarkers") {
         const copied = safeDataArray(item, (entry) => {
           const marker = plainRecord(entry);
-          return !!marker && exactKeys(marker, ["modelKey", "openUntil", "generation", "observedAt"]);
+          return marker !== undefined && exactKeys(marker, ["modelKey", "openUntil", "generation", "observedAt"]);
         });
         if (!copied) return undefined;
         result[key] = copied.map((entry) => {
-          const marker = entry as DataRecord;
-          return Object.assign(Object.create(null) as DataRecord, {
+          const marker = requireRecord(entry);
+          return Object.assign(nullRecord(), {
             modelKey: ownData(marker, "modelKey"),
             openUntil: ownData(marker, "openUntil"),
             generation: ownData(marker, "generation"),
@@ -429,19 +460,19 @@ function safeRequest(value: unknown, required: readonly string[], optional: read
       } else if (key === "recoveredScopes") {
         const copied = safeDataArray(item, (entry) => {
           const recovered = plainRecord(entry);
-          return !!recovered && exactKeys(recovered, ["modelKey", "generation"]);
+          return recovered !== undefined && exactKeys(recovered, ["modelKey", "generation"]);
         });
         if (!copied) return undefined;
         result[key] = copied.map((entry) => {
-          const source = entry as DataRecord;
-          return Object.assign(Object.create(null) as DataRecord, {
+          const source = requireRecord(entry);
+          return Object.assign(nullRecord(), {
             modelKey: ownData(source, "modelKey"), generation: ownData(source, "generation"),
           });
         });
       } else if (key === "settlement") {
         const settlement = plainRecord(item);
         if (!settlement || !exactKeys(settlement, ["kind"], ["observation", "allowanceExhaustion"])) return undefined;
-        const copied: DataRecord = Object.assign(Object.create(null) as DataRecord, { kind: ownData(settlement, "kind") });
+        const copied: DataRecord = Object.assign(nullRecord(), { kind: ownData(settlement, "kind") });
         for (const key of ["observation", "allowanceExhaustion"] as const) {
           if (Object.prototype.hasOwnProperty.call(settlement, key)) {
             const observation = safeObservation(ownData(settlement, key));
@@ -468,12 +499,12 @@ function safeObservation(value: unknown): DataRecord | undefined {
     ["outcomeId", "modelKey", "category", "categoryEvidence", "scope", "scopeEvidence", "observedAt", "source"], ["retryAt"])) return undefined;
   const scope = plainRecord(ownData(source, "scope"));
   if (!scope || !exactKeys(scope, ["kind", "modelKey"])) return undefined;
-  const result: DataRecord = Object.assign(Object.create(null) as DataRecord, {
+  const result: DataRecord = Object.assign(nullRecord(), {
     outcomeId: ownData(source, "outcomeId"),
     modelKey: ownData(source, "modelKey"),
     category: ownData(source, "category"),
     categoryEvidence: ownData(source, "categoryEvidence"),
-    scope: Object.assign(Object.create(null) as DataRecord, {
+    scope: Object.assign(nullRecord(), {
       kind: ownData(scope, "kind"),
       modelKey: ownData(scope, "modelKey"),
     }),
@@ -481,7 +512,7 @@ function safeObservation(value: unknown): DataRecord | undefined {
     observedAt: ownData(source, "observedAt"),
     source: ownData(source, "source"),
   });
-  if (Object.prototype.hasOwnProperty.call(source, "retryAt")) result.retryAt = ownData(source, "retryAt");
+  if (Object.prototype.hasOwnProperty.call(source, "retryAt")) result["retryAt"] = ownData(source, "retryAt");
   const scalars = ["outcomeId", "modelKey", "category", "categoryEvidence", "scopeEvidence", "observedAt", "source"]
     .map((key) => ownData(result, key));
   if (Object.prototype.hasOwnProperty.call(source, "retryAt")) scalars.push(ownData(result, "retryAt"));
@@ -494,8 +525,9 @@ function safeDataArray(value: unknown, validItem: (item: unknown) => boolean): u
   if (!Array.isArray(value)) return undefined;
   try {
     if (Object.getPrototypeOf(value) !== Array.prototype) return undefined;
-    const length = Object.getOwnPropertyDescriptor(value, "length")?.value;
-    if (!Number.isSafeInteger(length) || length < 0 || length > 10_000) return undefined;
+    const lengthRaw: unknown = Object.getOwnPropertyDescriptor(value, "length")?.value;
+    if (typeof lengthRaw !== "number" || !Number.isSafeInteger(lengthRaw) || lengthRaw < 0 || lengthRaw > 10_000) return undefined;
+    const length = lengthRaw;
     const result: unknown[] = [];
     for (let index = 0; index < length; index += 1) {
       const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
@@ -531,8 +563,8 @@ export class ReliabilityV2Store {
   private readonly lockPollMs: number;
   private readonly requireInitialized: boolean;
 
-  constructor(options: ReliabilityV2StoreOptions) {
-    if (!options || typeof options.path !== "string" || options.path.length === 0
+  constructor(options: ReliabilityV2StoreOptions | null | undefined) {
+    if (options === null || options === undefined || typeof options.path !== "string" || options.path.length === 0
       || !validateReliabilityV2State(emptyReliabilityV2State(), options.config)) {
       throw new ReliabilityV2StoreError("invalid_options", "Reliability v2 store needs an explicit path and valid configuration");
     }
@@ -733,10 +765,10 @@ export class ReliabilityV2Store {
         let existingBackup: fs.Stats | undefined;
         try { existingBackup = targetStat(backupPath); }
         catch { throw new ReliabilityV2StoreError("backup_conflict", "Reliability migration backup path is unsafe or unavailable."); }
-        const aliasesSource = !!existingBackup && !!sourceProof && sameIdentity(existingBackup, sourceProof);
-        const aliasesSourceLock = !!existingBackup && !!sourceOwner && sameIdentity(existingBackup, sourceOwner);
+        const aliasesSource = aliasesFile(existingBackup, sourceProof);
+        const aliasesSourceLock = aliasesFile(existingBackup, sourceOwner);
         const currentV2Lock = targetStat(this.lockPath, "lock");
-        const aliasesV2Lock = !!existingBackup && !!currentV2Lock && sameIdentity(existingBackup, currentV2Lock);
+        const aliasesV2Lock = aliasesFile(existingBackup, currentV2Lock);
         if (aliasesSource || aliasesSourceLock || aliasesV2Lock) {
           throw new ReliabilityV2StoreError("invalid_migration", "Reliability migration paths must refer to separate files.");
         }
@@ -794,8 +826,9 @@ export class ReliabilityV2Store {
         }
       }
     }
-    if (failure !== undefined) throw failure;
-    return result!;
+    if (failure !== undefined) throwFailure(failure);
+    if (result === undefined) throw new ReliabilityV2StoreError("corrupt_state", "Reliability v2 migration produced no result");
+    return result;
   }
 
   private async transact(mutate: (state: ReliabilityV2State, now: number) => ReliabilityV2Result): Promise<ReliabilityV2Result> {
@@ -834,8 +867,9 @@ export class ReliabilityV2Store {
         try { Object.defineProperty(failure, "releaseError", { value: releaseError, enumerable: false }); } catch { /* preserve the original transaction failure */ }
       }
     }
-    if (failure !== undefined) throw failure;
-    return result!;
+    if (failure !== undefined) throwFailure(failure);
+    if (result === undefined) throw new ReliabilityV2StoreError("corrupt_state", "Reliability v2 transition produced no result");
+    return result;
   }
 
   private loadState(allowMissing = false): ReliabilityV2State {
@@ -867,7 +901,7 @@ export class ReliabilityV2Store {
   private async acquireLock(): Promise<LockOwner> {
     fs.mkdirSync(dirname(this.path), { recursive: true });
     const started = performance.now();
-    while (true) {
+    for (;;) {
       const ownerToken = randomUUID();
       let fd: number | undefined;
       let owner: LockOwner | undefined;

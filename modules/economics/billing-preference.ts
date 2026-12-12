@@ -1,3 +1,4 @@
+import { objectFields, arrayItems } from "./validation-primitives.ts";
 import { candidateFact, statusFact, type ScopeFact, type BillingPreferenceFreshness } from "./billing-facts.ts";
 import { validateEconomicPolicy } from "./policy-validation.ts";
 import { validateEconomicSnapshot } from "./snapshot-validation.ts";
@@ -53,9 +54,10 @@ function safeIdentifier(value: unknown, max: number): value is string {
     && !/[\s\u0000-\u001f\u007f]/.test(value);
 }
 
-function safeModelKey(candidate: DispatchScope): string | undefined {
-  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return undefined;
-  const { model, provider } = candidate;
+function safeModelKey(candidate: unknown): string | undefined {
+  const fields = objectFields(candidate);
+  if (!fields || Array.isArray(candidate)) return undefined;
+  const { model, provider } = fields;
   if (!safeIdentifier(model, 256) || !safeIdentifier(provider, 128) || provider.includes("/")) return undefined;
   const separator = model.indexOf("/");
   if (separator <= 0 || separator === model.length - 1 || model.slice(0, separator) !== provider) return undefined;
@@ -66,8 +68,13 @@ function candidateScopeValid(candidate: DispatchScope, key: string): boolean {
   if (key !== candidate.model) return false;
   if (candidate.accountBinding === undefined) return true;
   const binding = candidate.accountBinding;
-  return Boolean(binding && typeof binding === "object" && !Array.isArray(binding)
-    && validBindingPart(binding.accountRef) && validBindingPart(binding.epoch));
+  return validAccountBinding(binding);
+}
+
+function validAccountBinding(value: unknown): boolean {
+  const binding = objectFields(value);
+  return binding !== undefined && !Array.isArray(value)
+    && validBindingPart(binding["accountRef"]) && validBindingPart(binding["epoch"]);
 }
 
 function freezeProjection(value: BillingPreferenceProjection): BillingPreferenceProjection {
@@ -83,13 +90,15 @@ function freezeProjection(value: BillingPreferenceProjection): BillingPreference
   return Object.freeze(value);
 }
 
-function invalidProjection(input: BillingPreferenceInput): BillingPreferenceProjection {
-  const candidates = Array.isArray(input?.candidates) ? input.candidates : [];
-  const keys = candidates.map((candidate) => safeModelKey(candidate)).filter((key): key is string => key !== undefined);
+function invalidProjection(input: unknown): BillingPreferenceProjection {
+  const fields = objectFields(input);
+  const candidates = arrayItems(fields?.["candidates"]);
+  const keys = candidates.map(safeModelKey).filter((key): key is string => key !== undefined);
+  const preferredClass = fields?.["preferredClass"];
   return freezeProjection({
-    mode: input?.policy?.mode === "observe" ? "observe" : "policy",
-    ...(input?.preferredClass === "subscription" || input?.preferredClass === "metered" || input?.preferredClass === "free"
-      ? { preferredClass: input.preferredClass } : {}),
+    mode: objectFields(fields?.["policy"])?.["mode"] === "observe" ? "observe" : "policy",
+    ...(preferredClass === "subscription" || preferredClass === "metered" || preferredClass === "free"
+      ? { preferredClass } : {}),
     eligibleModelKeys: [...keys],
     preferredModelKeys: [],
     selectionModelKeys: [...keys],
@@ -131,7 +140,7 @@ export function projectBillingPreference(input: BillingPreferenceInput): Billing
 
   const capabilities = input.hostCapabilities ?? { accountDispatch: false };
   if (!validBillingFacts(input, capabilities)) return invalidProjection(input);
-  return projectEligibleBilling(input, eligibleModelKeys, mode, capabilities);
+  return projectEligibleBilling(input, eligibleModelKeys, mode, capabilities, input.preferredClass);
 }
 
 function projectEligibleBilling(
@@ -139,17 +148,18 @@ function projectEligibleBilling(
   eligibleModelKeys: readonly string[],
   mode: BillingPreferenceProjection["mode"],
   capabilities: EconomicHostCapabilities,
+  preferredClass: PreferredBillingClass,
 ): BillingPreferenceProjection {
   const facts = input.candidates.map((candidate) => candidateFact(candidate, input, capabilities));
   const preferredModelKeys = eligibleModelKeys.filter((_, index) => facts[index]?.freshness === "fresh"
-    && facts[index]?.billingClass === input.preferredClass);
+    && facts[index].billingClass === preferredClass);
   const selectionModelKeys = mode === "policy" && preferredModelKeys.length > 0
     ? [...preferredModelKeys]
     : [...eligibleModelKeys];
-  const traces = eligibleModelKeys.map((model, index) => billingTrace(model, facts[index] ?? statusFact("invalid_context"), input.preferredClass, mode));
+  const traces = eligibleModelKeys.map((model, index) => billingTrace(model, facts[index] ?? statusFact("invalid_context"), preferredClass, mode));
   return freezeProjection({
     mode,
-    preferredClass: input.preferredClass,
+    preferredClass,
     eligibleModelKeys: [...eligibleModelKeys],
     preferredModelKeys,
     selectionModelKeys,
@@ -160,18 +170,26 @@ function projectEligibleBilling(
   });
 }
 
-function validProjectionInput(input: BillingPreferenceInput): boolean {
-  return Boolean(input && typeof input === "object" && Array.isArray(input.candidates)
-    && input.snapshot && input.policy && Number.isSafeInteger(input.now) && input.now >= 0 && input.now <= MAX_EPOCH
-    && (input.preferredClass === undefined || ["subscription", "metered", "free"].includes(input.preferredClass)));
+function validPreferredClass(value: unknown): boolean {
+  return value === undefined || value === "subscription" || value === "metered" || value === "free";
+}
+
+function validProjectionInput(value: unknown): boolean {
+  const input = objectFields(value);
+  if (!input || !Array.isArray(input["candidates"])) return false;
+  const now = input["now"];
+  const preferred = input["preferredClass"];
+  return objectFields(input["snapshot"]) !== undefined && objectFields(input["policy"]) !== undefined && typeof now === "number"
+    && Number.isSafeInteger(now) && now >= 0 && now <= MAX_EPOCH
+    && validPreferredClass(preferred);
 }
 
 function eligibleKeys(input: BillingPreferenceInput): readonly string[] | undefined {
   const keys = input.candidates.map((candidate) => safeModelKey(candidate));
-  if (keys.some((key) => key === undefined)
+  if (!keys.every((key): key is string => key !== undefined)
     || new Set(keys).size !== keys.length
     || input.candidates.some((candidate, index) => !candidateScopeValid(candidate, keys[index] ?? ""))) return undefined;
-  return keys as string[];
+  return keys;
 }
 
 function validBillingFacts(input: BillingPreferenceInput, capabilities: EconomicHostCapabilities): boolean {

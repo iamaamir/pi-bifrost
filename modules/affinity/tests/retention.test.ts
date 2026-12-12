@@ -13,13 +13,17 @@ const currentEligible: AffinityObservation = Object.freeze({
 });
 const notApplicable: AffinityObservation = Object.freeze({ version: 1, status: "not_applicable", snapshotAsOf: 250 });
 
+const decideInputBase: AffinityRetentionInput = {
+  mode: "retain-within-tier",
+  observation: currentEligible,
+  anchorModelKey: "fixture/a",
+  eligibleModelKeys: ["fixture/a", "fixture/b"],
+  strategyWinner: "fixture/b",
+};
+
 function decide(overrides: Partial<AffinityRetentionInput>) {
   return decideAffinityRetention({
-    mode: "retain-within-tier",
-    observation: currentEligible,
-    anchorModelKey: "fixture/a",
-    eligibleModelKeys: ["fixture/a", "fixture/b"],
-    strategyWinner: "fixture/b",
+    ...decideInputBase,
     ...overrides,
   });
 }
@@ -34,7 +38,8 @@ describe("affinity retention decision", () => {
   });
 
   it("does not retain without a strategy selection", () => {
-    assert.deepEqual(decide({ strategyWinner: undefined }), { selection: "strategy" });
+    const { strategyWinner: _omitted, ...withoutWinner } = { ...decideInputBase };
+    assert.deepEqual(decideAffinityRetention(withoutWinner), { selection: "strategy" });
   });
 
   it("rejects an anchor outside the final eligible pool", () => {
@@ -43,7 +48,8 @@ describe("affinity retention decision", () => {
   });
 
   it("reports no anchor and not-applicable observations without retaining", () => {
-    assert.deepEqual(decide({ anchorModelKey: undefined }), { selection: "no_anchor" });
+    const { anchorModelKey: _omitted, ...withoutAnchor } = { ...decideInputBase };
+    assert.deepEqual(decideAffinityRetention(withoutAnchor), { selection: "no_anchor" });
     assert.deepEqual(decide({ observation: notApplicable }), { selection: "not_applicable" });
   });
 
