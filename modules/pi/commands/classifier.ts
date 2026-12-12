@@ -78,7 +78,7 @@ export async function handleClassifierTest(
       result,
       before,
       after,
-      credential,
+      ...(credential !== undefined ? { credential } : {}),
       effectiveBackend: effective,
     }),
   );
@@ -90,7 +90,7 @@ function classifierModelId(classifier: ClassifierConfig | undefined): string {
 }
 
 function classifierFallback(
-  configured: ClassifierConfig["fallback"],
+  configured: ClassifierConfig["fallback"] | null,
   backend: ClassifierBackend,
   modelId: string,
 ): "prompt" | "regex" {
@@ -123,7 +123,7 @@ function typeSafeBackendDetails(
     minConfidence: fallbackFacts.minConfidence,
     credential: resolveTypeSafeApiKey().source,
     fallback: fallbackFacts.fallback,
-    fallbackModel: fallbackFacts.fallbackModel,
+    ...(fallbackFacts.fallbackModel !== undefined ? { fallbackModel: fallbackFacts.fallbackModel } : {}),
   };
 }
 
@@ -135,7 +135,7 @@ function piNativeBackendDetails(
     model: classifier?.piNative?.model ?? "auto-pick",
     minConfidence: fallbackFacts.minConfidence,
     fallback: fallbackFacts.fallback,
-    fallbackModel: fallbackFacts.fallbackModel,
+    ...(fallbackFacts.fallbackModel !== undefined ? { fallbackModel: fallbackFacts.fallbackModel } : {}),
   };
 }
 
@@ -257,18 +257,14 @@ export function handleClassifierOff(ctx: ExtensionContext, state: BifrostState):
   log(ctx, "Classifier disabled for this Pi session; configuration was not changed.");
 }
 
-function hasLegacyConflict(enablement: ClassifierEnablement): boolean {
-  return enablement.source === "legacy-conflict" && Boolean(enablement.legacyConflict);
-}
-
 function classifierEnabledWord(enablement: ClassifierEnablement): string {
   return enablement.enabled ? "enabled" : "disabled";
 }
 
 function classifierInheritNotice(enablement: ClassifierEnablement): { message: string; level?: "warning" | "error" } {
-  if (hasLegacyConflict(enablement)) {
+  if (enablement.source === "legacy-conflict" && enablement.legacyConflict !== undefined) {
     return {
-      message: `Classifier session override cleared; ${classifierConflictNote(enablement.legacyConflict!, enablement.source)}.`,
+      message: `Classifier session override cleared; ${classifierConflictNote(enablement.legacyConflict, enablement.source)}.`,
       level: "warning",
     };
   }
