@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { appendFileSync } from "node:fs";
-import { classify as classifySystemOne } from "@earendil-works/pi-ai/api/typesafe-system-one";
 import { createProvider } from "@earendil-works/pi-ai";
 
 function contextProviders(pi) {
@@ -10,9 +9,8 @@ function contextProviders(pi) {
     api: "typesafe-system-one", input: ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32768,
   };
-  pi.registerProvider("fixture-system", {
+  pi.registerProvider("typesafe", {
     apiKey: "fixture-only", baseUrl, models: [model],
-    classifiers: { "typesafe-system-one": { classify: classifySystemOne } },
   });
   pi.registerProvider(createProvider({
     id: "fixture-opaque",
@@ -32,11 +30,7 @@ function contextProviders(pi) {
   }));
 }
 
-export default function (pi) {
-  if (process.env.BIFROST_UI_CONTEXT === "1") {
-    contextProviders(pi);
-    return;
-  }
+function pickerProviders(pi) {
   for (const id of ["fixture-class-a", "fixture-class-b"]) {
     pi.registerProvider(createProvider({
       id,
@@ -60,4 +54,9 @@ export default function (pi) {
       },
     }));
   }
+}
+
+export default function (pi) {
+  if (process.env.BIFROST_UI_CONTEXT === "1") contextProviders(pi);
+  else pickerProviders(pi);
 }

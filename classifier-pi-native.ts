@@ -1,8 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
 import type { AuthOperationOptions, ClassifierApi, ClassifierContext, ClassifierModel, ClassifierResult, ModelsClassifierOptions } from "@earendil-works/pi-ai";
-import { classify as classifySystemOne } from "@earendil-works/pi-ai/api/typesafe-system-one";
-import { getBuiltinClassifierModels, type BuiltinProvider } from "@earendil-works/pi-ai/providers/all";
 import type { ReliabilityStore } from "./reliability-store.ts";
 import { debug as bifrostDebug } from "./debug.ts";
 import type { TypeSafeObservation, TypeSafeOutcome } from "./classifier-metrics.ts";
@@ -36,7 +34,8 @@ export interface PiClassifierRegistry {
   getAvailableOfType(type: "classifier", provider?: string, options?: AuthOperationOptions): Promise<readonly ClassifierModel<ClassifierApi>[]>;
   classify(model: ClassifierModel<ClassifierApi>, context: ClassifierContext, options?: ModelsClassifierOptions): Promise<ClassifierResult>;
   getRegisteredNativeProvider?(provider: string): unknown;
-  getRegisteredProviderConfig?(provider: string): { classifiers?: Partial<Record<ClassifierApi, { classify: unknown }>> } | undefined;
+  getRegisteredProviderConfig?(provider: string): { classifiers?: object } | undefined;
+  getProvider?(provider: string): { classify?: unknown } | undefined;
 }
 
 /** Feature-detect host classification support. Structural only — no host-name checks. */
@@ -123,10 +122,10 @@ function qualifiedSystemOne(registry: PiClassifierRegistry, model: ClassifierMod
   if (model.api !== "typesafe-system-one") return false;
   if (!registry.getRegisteredNativeProvider || !registry.getRegisteredProviderConfig) return false;
   if (registry.getRegisteredNativeProvider(model.provider)) return false;
-  const override = registry.getRegisteredProviderConfig(model.provider)?.classifiers?.[model.api];
-  if (override) return override.classify === classifySystemOne;
-  // The Pi catalog lookup returns an empty array for unknown providers.
-  return getBuiltinClassifierModels(model.provider as BuiltinProvider).some(entry => entry.api === model.api);
+  // Without an extension classifier map, Pi dispatches through its built-in API map.
+  // A missing API implementation fails inside Pi without delegating a request.
+  if (registry.getRegisteredProviderConfig(model.provider)?.classifiers) return false;
+  return typeof registry.getProvider?.(model.provider)?.classify === "function";
 }
 
 /** Log the prepared registry input, not host-owned HTTP credentials or body. */
@@ -407,19 +406,25 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         return finish("success", judgment);
       }
 
+      async function retryAdmission(attempt: number, model: ClassifierModel<ClassifierApi>): Promise<TypeSafeOutcome | undefined> {
+        if (await providerAvailable()) return undefined;
+        if (isCancelled()) return "aborted";
+        if (deadlineExpired()) {
+          recordFailure("timeout");
+          return "timeout";
+        }
+        if (trialClaimed) options.reliability?.abandonTrial(key);
+        trialClaimed = false;
+        trace("provider_circuit_open", { provider: model.provider, attempt });
+        return "circuit_open";
+      }
+
       let failure: TypeSafeOutcome = "network";
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         if (isCancelled()) return finish("aborted");
-        if (attempt > 1 && !await providerAvailable()) {
-          if (isCancelled()) return finish("aborted");
-          if (deadlineExpired()) {
-            recordFailure("timeout");
-            return finish("timeout");
-          }
-          if (trialClaimed) options.reliability?.abandonTrial(key);
-          trialClaimed = false;
-          trace("provider_circuit_open", { provider: resolved.model.provider, attempt });
-          return finish("circuit_open");
+        if (attempt > 1) {
+          const rejection = await retryAdmission(attempt, resolved.model);
+          if (rejection) return finish(rejection);
         }
         if (isCancelled()) return finish("aborted");
         attempts = attempt;

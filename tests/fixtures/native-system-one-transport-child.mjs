@@ -82,6 +82,7 @@ function observeRegistry(runtime, authority) {
     registry: {
       getRegisteredNativeProvider: runtime.getRegisteredNativeProvider.bind(runtime),
       getRegisteredProviderConfig: runtime.getRegisteredProviderConfig.bind(runtime),
+      getProvider: runtime.getProvider.bind(runtime),
       getModelOfType: runtime.getModelOfType.bind(runtime),
       getAvailableOfType: runtime.getAvailableOfType.bind(runtime),
       classify(model, context, options) {

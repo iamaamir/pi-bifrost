@@ -58,6 +58,7 @@ function harness(impl: {
   const registry: PiClassifierRegistry = {
     getRegisteredNativeProvider: () => undefined,
     getRegisteredProviderConfig: () => undefined,
+    getProvider: () => ({ classify: () => {} }),
     getModelOfType: (_type, provider, id) => {
       lookups.push(`${provider}/${id}`);
       return impl.byId?.find((entry) => entry.provider === provider && entry.id === id);
