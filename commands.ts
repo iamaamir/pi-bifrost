@@ -219,6 +219,15 @@ function requireReceiptDigest(digest: string | null): string {
   return digest;
 }
 
+function workingProbeModel(result: { provider: string; model: string; cost_input?: number; cost_output?: number; duration_ms?: number }) {
+  return {
+    provider: result.provider,
+    model: result.model,
+    cost: { input: result.cost_input ?? 0, output: result.cost_output ?? 0 },
+    duration_ms: result.duration_ms ?? 0,
+  };
+}
+
 function classifierModelConfigured(model: unknown): boolean {
   return (typeof model === "string" && model.length > 0) || Array.isArray(model);
 }
@@ -680,12 +689,7 @@ async function runInitProbe(
   return {
     workingModels: results
       .filter((r) => r.status === "ok")
-      .map((r) => ({
-        provider: r.provider,
-        model: r.model,
-        cost: { input: r.cost_input ?? 0, output: r.cost_output ?? 0 },
-        duration_ms: r.duration_ms ?? 0,
-      })),
+      .map(workingProbeModel),
   };
 }
 
@@ -1600,12 +1604,7 @@ async function handleInitInner(
   let workingModels = reused
     ? reused.results
         .filter((r) => r.status === "ok")
-        .map((r) => ({
-          provider: r.provider,
-          model: r.model,
-          cost: { input: r.cost_input ?? 0, output: r.cost_output ?? 0 },
-          duration_ms: r.duration_ms ?? 0,
-        }))
+        .map(workingProbeModel)
     : [];
   let ranProbe = false;
   const probeAge = reused ? describeProbeReportCacheAge(reused) : "";
@@ -2611,7 +2610,7 @@ async function handleClassifierChoose(ctx: ExtensionContext, state: BifrostState
     );
   }
   const selected = await ctx.ui.select("Classifier backend", backendOptions);
-  if (!selected) return;
+  if (!hasText(selected)) return;
   const backend = selected.startsWith(CLASSIFIER_BACKEND_IDS.typesafe)
     ? CLASSIFIER_BACKEND_IDS.typesafe
     : selected.startsWith(CLASSIFIER_BACKEND_IDS.piNative)
