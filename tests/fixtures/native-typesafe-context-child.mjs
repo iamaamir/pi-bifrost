@@ -32,7 +32,9 @@ const endpoint = nativeSystemOne
 const timingScenario = process.env.BIFROST_CONTEXT_TIMING === "1";
 const debugTiming = process.env.BIFROST_DEBUG_TIMING === "1";
 const debugEnabled = process.env.BIFROST_DEBUG_ENABLED === "1";
-const timingSamples = 5;
+const timingSamples = Number(process.env.BIFROST_CONTEXT_TIMING_SAMPLES ?? "5");
+const uncachedTiming = process.env.BIFROST_CONTEXT_TIMING_UNCACHED === "1";
+const adapterTiming = process.env.BIFROST_CONTEXT_TIMING_SAMPLES !== undefined;
 assert.ok(scratch);
 assert.ok(violations);
 assertCredentialsAbsent("typesafe-context");
@@ -63,10 +65,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       if (responseGate && responseGate.prompt === requestState({ body: init.body }).prompt) responseGate.entered.resolve(init.signal);
       return response;
     }
-    return Response.json({ model: "jev-1.13.0", answers: { tier: {
-      type: "choice", choice: "general", confidence: 0.85,
-      probabilities: { quick: 0.15, general: 0.85 },
-    } } });
+    return Response.json(fixtureNativeAnswer());
   };
   let harness;
   try {
@@ -131,6 +130,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       await verifyModelSelectionCancellation(harness, requests, cachePath);
       await verifyUnsupportedDiagnostic(harness, requests);
       await verifyOpaqueDiagnostic(harness, requests);
+      await verifyPreviewAndChild(harness, requests, cachePath);
     }
     if (privacyScenario) await verifyPersistedOmission(harness, requests, generation, secondLeaf);
     assert.equal(readFileSync(violations, "utf8"), "");
@@ -163,7 +163,7 @@ function seedConfiguration(agentDir, cachePath, debugPath) {
     },
     affinity: { mode: "off" },
     reliability: { enabled: false },
-    cache: { enabled: enabled || timingScenario, path: cachePath, ...(receiverOrigin ? { threshold: 1 } : {}) },
+    cache: { enabled: !uncachedTiming && (enabled || timingScenario), path: cachePath, ...(receiverOrigin ? { threshold: 1 } : {}) },
     rules: [],
   };
   writeFileSync(join(agentDir, "bifrost.json"), JSON.stringify(config));
@@ -205,6 +205,16 @@ function assertWireRequests(requests, prompts) {
       } } }),
     }, "default-off TypeSafe request must retain prompt-only bytes");
   }
+}
+
+function fixtureNativeAnswer() {
+  const answer = { type: "choice", choice: "general", confidence: 0.85,
+    probabilities: { quick: 0.15, general: 0.85 } };
+  const result = { model: "jev-1.13.0", answers: { tier: answer } };
+  if (nativeApi === "cloudflare-workers-ai-system-one") return { success: true, result };
+  if (nativeApi === "openai-decisions") return { answers: [{ ...answer, name: "tier",
+    probabilities: Object.entries(answer.probabilities).map(([value, probability]) => ({ value, probability })) }] };
+  return result;
 }
 
 function promptState(prompt) {
@@ -406,6 +416,55 @@ async function verifyFallbackAndPhysical(harness, { requests, generation, cacheP
   assert.equal(requests.length, 9, "physical persisted cache hit must not classify");
   assert.equal(generation[9].model, "capable");
   console.log("D04 host receipt " + JSON.stringify({ contextualSends: 8, physicalSends: 1, physicalCacheHit: true, fallbackCalls: 1, dispatches: generation.map(item => item.model) }));
+}
+
+async function previewSource(session, prompt, offline = "") {
+  const output = await captureCommand(session, "/bifrost preview " + offline + "--json " + prompt);
+  const report = output.split("\n").find(line => line.startsWith("[bifrost-json] "));
+  assert.ok(report, output);
+  return JSON.parse(report.slice("[bifrost-json] ".length)).source;
+}
+
+async function verifyPreviewAndChild(harness, requests, cachePath) {
+  const session = harness.session;
+  const path = join(harness.paths.agentDir, "bifrost.json");
+  const config = JSON.parse(readFileSync(path, "utf8"));
+  config.classifier.piNative.model = nativeModel;
+  writeFileSync(path, JSON.stringify(config));
+  await captureCommand(session, "/bifrost reload");
+  const before = requests.length;
+  const dispatches = [];
+  harness.providers.get("faux").setResponses(Array.from({ length: 3 }, () =>
+    (_context, _options, _state, model) => {
+      dispatches.push(model.id);
+      return fauxAssistantMessage(fauxText("scope witness"));
+    }));
+  await session.prompt("establish preview and child witness");
+  assert.deepEqual(requestState(requests.at(-1)), { prompt: "establish preview and child witness" });
+  assert.equal((await inspectContext(session))[0].facts.witness, "settled");
+  assert.equal(await previewSource(session, "continue native request", "--offline "), "cache");
+  assert.equal(requests.length, before + 1);
+  assert.equal(await previewSource(session, "preview scope miss"), "classifier");
+  assert.deepEqual(requestState(requests.at(-1)), { prompt: "preview scope miss" });
+  assert.equal(requests.length, before + 2);
+  assert.deepEqual(dispatches, ["capable"], "preview must not dispatch generation");
+  process.env.PI_SUBAGENT_CHILD = "1";
+  try {
+    await session.prompt("child scope miss");
+    assert.deepEqual(requestState(requests.at(-1)), { prompt: "child scope miss" });
+    assert.equal(requests.length, before + 3);
+    const bytes = readFileSync(cachePath, "utf8");
+    const entry = bytes.trim().split("\n").map(line => JSON.parse(line)).find(row => row.normalized === normalize("child scope miss"));
+    assert.equal(entry?.category, "general", "child prompt-only miss must persist the decision");
+    await session.prompt("child scope miss");
+    assert.equal(requests.length, before + 3, "child cache hit must not send");
+    assert.deepEqual(dispatches, ["capable", "capable", "capable"]);
+    assert.equal((await inspectContext(session))[0].reason, "child_agent");
+  } finally {
+    delete process.env.PI_SUBAGENT_CHILD;
+  }
+  console.log("D05 scope receipt " + JSON.stringify({ api: nativeApi, witnessSends: 1,
+    previewSends: 1, previewCacheHit: true, childSends: 1, childCacheHit: true, dispatches }));
 }
 
 async function verifyAgentDiagnostic(harness, requests, cachePath) {
@@ -641,19 +700,33 @@ async function measureNativeTurns(harness, requests, generation) {
   const prompt = "continue native request";
   await harness.session.prompt(prompt);
   const samplesMs = [];
+  const heapDeltas = [];
+  if (adapterTiming) globalThis.gc();
+  const heapBefore = process.memoryUsage().heapUsed;
   for (let index = 0; index < timingSamples; index++) {
+    const heapStart = process.memoryUsage().heapUsed;
     const start = performance.now();
     await harness.session.prompt(prompt);
     samplesMs.push(performance.now() - start);
+    heapDeltas.push(process.memoryUsage().heapUsed - heapStart);
   }
+  if (adapterTiming) globalThis.gc();
+  const heapAfter = process.memoryUsage().heapUsed;
   assert.equal(generation.length, timingSamples + 1);
   assert.ok(generation.every(({ model }) => model === "capable"));
-  assert.equal(requests.length, enabled ? timingSamples + 1 : 0, "native timing must measure real classifier cache bypass");
+  assert.equal(requests.length, enabled || uncachedTiming ? timingSamples + 1 : 0, "native timing must measure real classifier cache bypass");
   if (enabled) {
     const withHistory = requests.filter(request => Object.hasOwn(requestState(request), "previous_exchange"));
     assert.equal(withHistory.length, timingSamples, "each timed context-enabled turn must send the previous exchange");
   }
   console.log("D03_NATIVE_TIMING " + JSON.stringify({ enabled, debugEnabled, samplesMs, classifierCalls: requests.length, generationCalls: generation.length }));
+  if (adapterTiming) {
+    const historySends = requests.filter(request => Object.hasOwn(requestState(request), "previous_exchange")).length;
+    assert.equal(historySends, enabled ? timingSamples : 0);
+    console.log("D05_ADAPTER_TIMING " + JSON.stringify({ api: nativeApi, enabled, uncachedTiming, samplesMs,
+      heapDeltas, retainedHeapDelta: heapAfter - heapBefore, sends: requests.length, historySends,
+      wireBytes: requests.map(request => Buffer.byteLength(request.body)), usage: "unavailable" }));
+  }
 }
 
 async function recordDebugTiming(path, requests) {

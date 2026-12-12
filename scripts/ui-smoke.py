@@ -1528,6 +1528,53 @@ def qualify_context_ui(master: int, log_path: Path, workspace: Path, agent_dir: 
     send(master, "\x1b", cancel=cancel)
     if (workspace / "opaque-classifier-calls.txt").read_text().splitlines() != ["prompt-only", "prompt-only"]:
         raise AssertionError("opaque adapter UI journey did not stay prompt-only")
+    qualify_d05_context_ui(master, log_path, config_path, port, size, prefix, cancel)
+
+ 
+def select_context_recipient(master: int, log_path: Path, config_path: Path, model: str | None, cancel: threading.Event) -> None:
+    config = json.loads(config_path.read_text())
+    native = config["classifier"]["piNative"]
+    if model is None:
+        native.pop("model", None)
+    else:
+        native["model"] = model
+    config_path.write_text(json.dumps(config) + "\n")
+    send(master, "/bifrost reload\r", cancel=cancel)
+    wait_stable(log_path, cancel=cancel)
+
+
+def qualify_d05_context_ui(master: int, log_path: Path, config_path: Path, port: int, size: tuple[int, int], prefix: str, cancel: threading.Event) -> None:
+    select_context_recipient(master, log_path, config_path, None, cancel)
+    context_status(master, log_path, size, prefix + "-floating", ("select a native classifier model",), cancel)
+    select_context_recipient(master, log_path, config_path, "cloudflare-workers-ai/fixture-jev", cancel)
+    context_status(master, log_path, size, prefix + "-missing", ("Not ready", "complete an Auto user turn"), cancel)
+    before = len([entry for entry in fake_stats(port)["stats"] if entry["kind"] == "classifier"])
+    context_turn(master, log_path, port, "d05 cloudflare first", cancel)
+    context_turn(master, log_path, port, "d05 cloudflare next", cancel)
+    context_status(master, log_path, size, prefix + "-cloudflare", ("cloudflare-workers-ai/fixture-jev", "History delegated; classifier success"), cancel)
+    context_inspect(master, log_path, size, prefix + "-cloudflare", cancel)
+    records = [entry for entry in fake_stats(port)["stats"] if entry["kind"] == "classifier"][before:]
+    if [entry.get("historyIncluded") for entry in records] != [False, True]:
+        raise AssertionError("Cloudflare UI journey must send exactly one settled exchange")
+    qualify_decisions_recovery(master, log_path, config_path, port, size, prefix, cancel)
+
+
+def qualify_decisions_recovery(master: int, log_path: Path, config_path: Path, port: int, size: tuple[int, int], prefix: str, cancel: threading.Event) -> None:
+    select_context_recipient(master, log_path, config_path, "openai/fixture-jev", cancel)
+    context_turn(master, log_path, port, "d05 decisions witness", cancel)
+    before = fake_stats(port)["attempts"].get("fixture-jev", 0)
+    context_turn(master, log_path, port, "d05 gateway failure", cancel)
+    if fake_stats(port)["attempts"].get("fixture-jev", 0) != before + 1:
+        raise AssertionError("Decisions 504 must not retry")
+    context_status(master, log_path, size, prefix + "-decisions-failure", ("openai/fixture-jev", "classifier network"), cancel)
+    send(master, "/bifrost inspect\r", cancel=cancel)
+    pause(cancel, 0.5)
+    send(master, "\r", cancel=cancel)
+    allowance_capture_frame(log_path, size, prefix + "-decisions-failure-inspect", ("Bifrost inspect", "Last context decision:"), cancel)
+    send(master, "\x1b", cancel=cancel)
+    pause(cancel, 0.5)
+    context_turn(master, log_path, port, "d05 decisions recovery", cancel)
+    context_status(master, log_path, size, prefix + "-decisions-recovery", ("openai/fixture-jev", "classifier success"), cancel)
 
 
 def capture(
@@ -2070,7 +2117,9 @@ def capture(
 def capture_outputs(name: str) -> list[Path]:
     paths = [OUT / f"{name}{suffix}" for suffix in (".ansi.log", ".txt", ".png")]
     if name.startswith("d04-context-"):
-        for stage in ("pinned", "unknown", "eligible", "inspect", "context-expanded", "decision-scrolled", "aborted", "aborted-inspect", "recovered", "unsupported", "unsupported-inspect"):
+        for stage in ("pinned", "unknown", "eligible", "inspect", "context-expanded", "decision-scrolled", "aborted", "aborted-inspect", "recovered", "unsupported", "unsupported-inspect",
+                      "floating", "missing", "cloudflare", "cloudflare-inspect", "cloudflare-context-expanded",
+                      "cloudflare-decision-scrolled", "decisions-failure", "decisions-failure-inspect", "decisions-recovery"):
             paths.extend(OUT / f"{name}-{stage}{suffix}" for suffix in (".png", ".txt"))
     if name == "dimout-observe":
         paths.append(OUT / "dimout-observe-expired.png")

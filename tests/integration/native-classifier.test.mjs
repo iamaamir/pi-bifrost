@@ -507,7 +507,10 @@ async function qualifyNativeHost(api) {
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /D03 branch receipt/);
     assert.equal(readFileSync(violations, "utf8"), "");
-    assert.equal(received.length, 16, "receiver must observe prior lifecycle sends, held response and authorized recovery");
+    assert.equal(received.length, 19, "receiver must observe prior lifecycle sends, held response, authorized recovery and scope controls");
+    assert.deepEqual(received.slice(16).map(entry => entry.state), [
+      { prompt: "establish preview and child witness" }, { prompt: "preview scope miss" }, { prompt: "child scope miss" },
+    ]);
     assert.ok(received.every(entry => !["revoke native auth by reload", "cancel native auth before branch"].includes(entry.state.prompt)), "revoked prompts must never reach the HTTP receiver");
     for (const entry of received) {
       assert.equal(entry.path, "/native/v1/" + nativeEndpoint(api), "request-time Pi auth must select the endpoint");
@@ -535,7 +538,10 @@ async function qualifyNativeHost(api) {
     const modelSelection = transportReceiptWithPrefix(result.stdout, "D04 model selection receipt ");
     assert.deepEqual(modelSelection, { aborted: true, dispatches: 1, sends: 2 });
     assert.equal(heldResponseClosed, true, "model selection must close the held HTTP response before recovery");
-    retainTransportReceipts([{ api, host, agent, unsupported, opaque, lifecycle, modelSelection, sends: received.length, paths: received.map(entry => entry.path) }], api === "typesafe-system-one" ? "d04-native-host" : "d05-native-host-" + api);
+    const scopes = transportReceiptWithPrefix(result.stdout, "D05 scope receipt ");
+    assert.deepEqual(scopes, { api, witnessSends: 1, previewSends: 1, previewCacheHit: true,
+      childSends: 1, childCacheHit: true, dispatches: ["capable", "capable", "capable"] });
+    retainTransportReceipts([{ api, host, agent, unsupported, opaque, lifecycle, modelSelection, scopes, sends: received.length, paths: received.map(entry => entry.path) }], api === "typesafe-system-one" ? "d04-native-host" : "d05-native-host-" + api);
     console.log(result.stdout);
   } finally {
     server.closeAllConnections();
