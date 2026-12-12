@@ -9,7 +9,7 @@ export interface ExpandableRow {
   readonly children?: readonly ExpandableRow[];
 }
 
-function hasChildren(row: ExpandableRow | undefined): row is ExpandableRow {
+function hasChildren(row: ExpandableRow | undefined): row is ExpandableRow & { readonly children: readonly [ExpandableRow, ...ExpandableRow[]] } {
   return (row?.children?.length ?? 0) > 0;
 }
 
@@ -137,7 +137,7 @@ export class ExpandableRows {
 
   private expand(): void {
     const row = this.visible[this.selected]?.row;
-    if (row?.children !== undefined && row.children.length > 0 && !this.expanded.has(row.id)) {
+    if (hasChildren(row) && !this.expanded.has(row.id)) {
       this.expanded.add(row.id);
       this.refreshVisible();
       this.selectedPart = 0;
