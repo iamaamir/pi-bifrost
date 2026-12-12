@@ -194,7 +194,7 @@ export class AutoDispatchReceiptBook {
     if (owner.receipts.get(receipt.userEntryId) === receipt) owner.receipts.delete(receipt.userEntryId);
     receipt.finalized = true;
     if (receipt.timer) clearInterval(receipt.timer);
-    receipt.timer = undefined;
+    delete receipt.timer;
   }
 
   clearSession(session: object): AutoDispatchReceipt[] {
@@ -205,7 +205,7 @@ export class AutoDispatchReceiptBook {
     for (const receipt of receipts) {
       receipt.finalized = true;
       if (receipt.timer) clearInterval(receipt.timer);
-      receipt.timer = undefined;
+      delete receipt.timer;
     }
     return receipts;
   }

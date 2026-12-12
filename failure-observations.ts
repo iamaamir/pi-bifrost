@@ -59,8 +59,9 @@ const MAX_TEXT_LENGTH = 4096;
 type DataRecord = Record<string, unknown>;
 
 function isDataRecord(value: unknown): value is DataRecord {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  if (typeof value !== "object" || value === null) return false;
   try {
+    if (Array.isArray(value)) return false;
     const prototype: unknown = Object.getPrototypeOf(value);
     return prototype === Object.prototype || prototype === null;
   } catch {
