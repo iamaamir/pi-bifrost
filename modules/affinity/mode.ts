@@ -17,15 +17,11 @@ export function isAffinityMode(value: unknown): value is AffinityMode {
   return typeof value === "string" && (AFFINITY_MODE_NAMES as readonly string[]).includes(value);
 }
 
+const AFFINITY_RETENTION_MODES: ReadonlySet<AffinityMode | undefined> = new Set(["sticky", "retain-within-tier"]);
+
 /** Whether this mode may retain an eligible anchor instead of the strategy winner. */
 export function affinityRetentionEnabled(mode: AffinityMode | undefined): boolean {
-  switch (mode) {
-    case "sticky":
-    case "retain-within-tier":
-      return true;
-    default:
-      return false;
-  }
+  return AFFINITY_RETENTION_MODES.has(mode);
 }
 
 /** Whether this mode reports an anchor observation at all. */

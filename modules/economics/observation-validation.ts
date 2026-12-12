@@ -1,6 +1,6 @@
-import type { AllowanceWindow, EconomicDiagnostic, EconomicSignal } from "./contracts.ts";
+import type { EconomicDiagnostic } from "./contracts.ts";
 import type { EconomicEvidencePolicy } from "./policy-validation.ts";
-import { MAX_SCOPE_ALIASES, boundedId, diagnostic, safeEpoch, safeRevision } from "./validation-primitives.ts";
+import { MAX_SCOPE_ALIASES, boundedId, diagnostic, safeEpoch, safeRevision, objectFields, arrayItems, type DiagnosticDetail } from "./validation-primitives.ts";
 
 export const MAX_WINDOWS_PER_ECONOMIC_SIGNAL = 16;
 
@@ -11,8 +11,9 @@ export function validExpectedWindowIds(ids: unknown): ids is readonly string[] {
 }
 const MAX_CURRENCY_CODE = 3;
 export const REPAIR_OBSERVATION = "Discard this observation and request a fresh, correctly ordered source snapshot.";
+type Fields = Record<string, unknown>;
 
-function observationDiagnostic(code: string, detail: Partial<Pick<EconomicDiagnostic, "sourceId" | "scopeRef" | "windowId">> = {}): EconomicDiagnostic {
+function observationDiagnostic(code: string, detail: DiagnosticDetail = {}): EconomicDiagnostic {
   return diagnostic(code, "error", detail, REPAIR_OBSERVATION);
 }
 
@@ -20,104 +21,119 @@ function invalidQuantity(value: unknown): boolean {
   return typeof value !== "number" || !Number.isFinite(value) || value < 0;
 }
 
-function invalidLimit(window: AllowanceWindow): boolean {
-  return window?.limit !== undefined && (!Number.isFinite(window.limit) || window.limit <= 0 || window.remaining > window.limit);
+function invalidLimit(window: Fields): boolean {
+  const { limit, remaining } = window;
+  return limit !== undefined && (typeof limit !== "number" || !Number.isFinite(limit) || limit <= 0
+    || (typeof remaining === "number" && remaining > limit));
 }
 
-function invalidRatio(window: AllowanceWindow): boolean {
-  return window?.unit === "ratio" && (window.remaining > 1 || window.limit !== undefined);
+function invalidRatio(window: Fields): boolean {
+  const { unit, remaining, limit } = window;
+  return unit === "ratio" && ((typeof remaining === "number" && remaining > 1) || limit !== undefined);
 }
 
-function validateWindowQuantity(window: AllowanceWindow, detail: { sourceId: string; scopeRef: string; windowId?: string }): EconomicDiagnostic[] {
+function validateWindowQuantity(window: Fields, detail: DiagnosticDetail): EconomicDiagnostic[] {
   const diagnostics: EconomicDiagnostic[] = [];
-  if (invalidQuantity(window?.remaining)) diagnostics.push(observationDiagnostic("observation.invalid_remaining", detail));
+  if (invalidQuantity(window["remaining"])) diagnostics.push(observationDiagnostic("observation.invalid_remaining", detail));
   if (invalidLimit(window)) diagnostics.push(observationDiagnostic("observation.invalid_limit", detail));
   if (invalidRatio(window)) diagnostics.push(observationDiagnostic("observation.invalid_ratio", detail));
   return diagnostics;
 }
 
-function validateWindowIdentity(window: AllowanceWindow, detail: { sourceId: string; scopeRef: string; windowId?: string }): EconomicDiagnostic[] {
+function validateWindowIdentity(window: Fields, detail: DiagnosticDetail): EconomicDiagnostic[] {
   const diagnostics: EconomicDiagnostic[] = [];
-  if (!boundedId(window?.id)) diagnostics.push(observationDiagnostic("observation.invalid_window_id", detail));
-  if (!boundedId(window?.period?.id) || !safeRevision(window?.period?.sequence)) {
+  if (!boundedId(window["id"])) diagnostics.push(observationDiagnostic("observation.invalid_window_id", detail));
+  const period = objectFields(window["period"]);
+  if (!boundedId(period?.["id"]) || !safeRevision(period["sequence"])) {
     diagnostics.push(observationDiagnostic("observation.invalid_period", detail));
   }
-  if (!["requests", "tokens", "credits", "ratio", "currency"].includes(window?.unit)) {
+  if (!["requests", "tokens", "credits", "ratio", "currency"].some((unit) => unit === window["unit"])) {
     diagnostics.push(observationDiagnostic("observation.invalid_unit", detail));
   }
   return diagnostics;
 }
 
-function validateWindowCurrency(window: AllowanceWindow, detail: { sourceId: string; scopeRef: string; windowId?: string }): EconomicDiagnostic[] {
-  if (window?.unit === "currency") {
-    return !boundedId(window.currency, MAX_CURRENCY_CODE) || !/^[A-Z]{3}$/.test(window.currency)
+function validateWindowCurrency(window: Fields, detail: DiagnosticDetail): EconomicDiagnostic[] {
+  const currency = window["currency"];
+  if (window["unit"] === "currency") {
+    return !boundedId(currency, MAX_CURRENCY_CODE) || !/^[A-Z]{3}$/.test(currency)
       ? [observationDiagnostic("observation.invalid_currency", detail)] : [];
   }
-  return window?.currency !== undefined ? [observationDiagnostic("observation.incompatible_currency", detail)] : [];
+  return currency !== undefined ? [observationDiagnostic("observation.incompatible_currency", detail)] : [];
 }
 
-function validateWindow(window: AllowanceWindow, sourceId: string, scopeRef: string, accepted: boolean): EconomicDiagnostic[] {
-  const detail = { sourceId, scopeRef, windowId: window?.id };
+function validateWindow(window: Fields, detail: DiagnosticDetail, accepted: boolean): EconomicDiagnostic[] {
   return [
-    ...(window && Object.hasOwn(window, "stamp") && (!accepted || !validStamp((window as unknown as Record<string, unknown>).stamp))
+    ...(Object.hasOwn(window, "stamp") && (!accepted || !validStamp(window["stamp"]))
       ? [observationDiagnostic("observation.invalid_stamp", detail)] : []),
     ...validateWindowIdentity(window, detail),
     ...validateWindowQuantity(window, detail),
     ...validateWindowCurrency(window, detail),
-    ...(window?.resetsAt !== undefined && !safeEpoch(window.resetsAt)
+    ...(window["resetsAt"] !== undefined && !safeEpoch(window["resetsAt"])
       ? [observationDiagnostic("observation.invalid_reset", detail)] : []),
   ];
 }
 
-function validateSignalBinding(signal: EconomicSignal, policy: EconomicEvidencePolicy, detail: { sourceId: string; scopeRef: string }): EconomicDiagnostic[] {
-  const source = (Array.isArray(policy?.sources) ? policy.sources : []).find((entry) => entry?.id === signal?.sourceId);
+function validateSignalBinding(signal: Fields, policy: EconomicEvidencePolicy, detail: DiagnosticDetail): EconomicDiagnostic[] {
+  const { sourceId, scopeRef } = signal;
+  const sources = arrayItems(objectFields(policy)?.["sources"]);
+  const source = objectFields(sources.find((entry) => objectFields(entry)?.["id"] === sourceId));
+  const scopes = objectFields(objectFields(policy)?.["scopes"]);
   const diagnostics: EconomicDiagnostic[] = [];
-  if (!source || source.scopeRef !== signal?.scopeRef || !Object.hasOwn(policy.scopes ?? {}, signal?.scopeRef)) {
+  if (!source || source["scopeRef"] !== scopeRef || typeof scopeRef !== "string" || !Object.hasOwn(scopes ?? {}, scopeRef)) {
     diagnostics.push(observationDiagnostic("observation.unknown_source", detail));
   }
-  if (!boundedId(signal?.sourceId, MAX_SCOPE_ALIASES) || !boundedId(signal?.scopeRef, MAX_SCOPE_ALIASES)) {
+  if (!boundedId(sourceId, MAX_SCOPE_ALIASES) || !boundedId(scopeRef, MAX_SCOPE_ALIASES)) {
     diagnostics.push(observationDiagnostic("observation.invalid_binding", detail));
   }
   return diagnostics;
 }
 
-function validateSignalFacts(signal: EconomicSignal, detail: { sourceId: string; scopeRef: string }): EconomicDiagnostic[] {
+function validateSignalFacts(signal: Fields, detail: DiagnosticDetail): EconomicDiagnostic[] {
   const diagnostics: EconomicDiagnostic[] = [];
-  if (!( ["subscription", "metered", "free", "unknown"] as const).includes(signal?.billing)) diagnostics.push(observationDiagnostic("observation.invalid_billing", detail));
-  if (!safeEpoch(signal?.observedAt) || !safeEpoch(signal?.expiresAt) || signal.expiresAt <= signal.observedAt) {
+  const { billing, observedAt, expiresAt, revision } = signal;
+  if (!["subscription", "metered", "free", "unknown"].some((kind) => kind === billing)) diagnostics.push(observationDiagnostic("observation.invalid_billing", detail));
+  if (!safeEpoch(observedAt) || !safeEpoch(expiresAt) || expiresAt <= observedAt) {
     diagnostics.push(observationDiagnostic("observation.invalid_freshness", detail));
   }
-  if (!safeRevision(signal?.revision)) diagnostics.push(observationDiagnostic("observation.invalid_revision", detail));
+  if (!safeRevision(revision)) diagnostics.push(observationDiagnostic("observation.invalid_revision", detail));
   return diagnostics;
 }
 
-function validateSignalWindows(signal: EconomicSignal, detail: { sourceId: string; scopeRef: string }, accepted: boolean): EconomicDiagnostic[] {
-  if (!Array.isArray(signal?.windows) || signal.windows.length > MAX_WINDOWS_PER_ECONOMIC_SIGNAL) {
+function validateSignalWindows(signal: Fields, detail: DiagnosticDetail, accepted: boolean): EconomicDiagnostic[] {
+  const windows = signal["windows"];
+  if (!Array.isArray(windows) || windows.length > MAX_WINDOWS_PER_ECONOMIC_SIGNAL) {
     return [observationDiagnostic("observation.window_limit", detail)];
   }
+  const entries: readonly unknown[] = windows;
   const diagnostics: EconomicDiagnostic[] = [];
   const seen = new Set<string>();
-  for (const window of signal.windows) {
-    diagnostics.push(...validateWindow(window, signal.sourceId, signal.scopeRef, accepted));
-    if (window && typeof window === "object" && boundedId(window.id)) {
-      if (seen.has(window.id)) diagnostics.push(observationDiagnostic("observation.duplicate_window", { ...detail, windowId: window.id }));
-      seen.add(window.id);
+  for (const raw of entries) {
+    const window = objectFields(raw) ?? {};
+    const id = window["id"];
+    const windowDetail = { ...detail, windowId: id };
+    diagnostics.push(...validateWindow(window, windowDetail, accepted));
+    if (boundedId(id)) {
+      if (seen.has(id)) diagnostics.push(observationDiagnostic("observation.duplicate_window", windowDetail));
+      seen.add(id);
     }
   }
   return diagnostics;
 }
 
 function validStamp(value: unknown): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const stamp = value as Record<string, unknown>;
-  return Object.keys(stamp).length === 3 && safeEpoch(stamp.observedAt) && safeEpoch(stamp.expiresAt)
-    && (stamp.expiresAt as number) > (stamp.observedAt as number) && safeRevision(stamp.revision);
+  const stamp = objectFields(value);
+  if (!stamp || Array.isArray(value)) return false;
+  const { observedAt, expiresAt, revision } = stamp;
+  return Object.keys(stamp).length === 3 && safeEpoch(observedAt) && safeEpoch(expiresAt)
+    && expiresAt > observedAt && safeRevision(revision);
 }
 
-export function validateEconomicSignal(signal: EconomicSignal, policy: EconomicEvidencePolicy, accepted = false): EconomicDiagnostic[] {
-  const detail = { sourceId: signal?.sourceId, scopeRef: signal?.scopeRef };
+export function validateEconomicSignal(value: unknown, policy: EconomicEvidencePolicy, accepted = false): EconomicDiagnostic[] {
+  const signal = objectFields(value) ?? {};
+  const detail = { sourceId: signal["sourceId"], scopeRef: signal["scopeRef"] };
   return [
-    ...(signal && Object.hasOwn(signal, "runtime") && !accepted ? [observationDiagnostic("observation.internal_field", detail)] : []),
+    ...(Object.hasOwn(signal, "runtime") && !accepted ? [observationDiagnostic("observation.internal_field", detail)] : []),
     ...validateSignalBinding(signal, policy, detail),
     ...validateSignalFacts(signal, detail),
     ...validateSignalWindows(signal, detail, accepted),

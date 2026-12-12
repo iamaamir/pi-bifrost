@@ -78,7 +78,7 @@ export function setProbeProgress(
     ctx.ui.setWidget("bifrost-probe", (tui, theme) => {
       let frame = 0;
       const timer =
-        active && "phase" in stats && tui
+        active && "phase" in stats
           ? setInterval(() => {
               frame++;
               tui.requestRender();

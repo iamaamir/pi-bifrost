@@ -262,7 +262,7 @@ describe("activation cancellation acceptance", { timeout: 120_000 }, () => {
   it("fault control: removing the late-abort guard allows forbidden late dispatch", async () => {
     const sha256 = (text) => createHash("sha256").update(text).digest("hex");
     const original = readFileSync(join(ROOT, "index.ts"), "utf8");
-    const guard = `      if (ctx.signal?.aborted) {
+    const guard = `      if (signalAborted(ctx.signal)) {
         endClassify({ kind: classification.kind, outcome: "aborted" });
         endInput({ outcome: "aborted" });
         return routeBoundary

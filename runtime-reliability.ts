@@ -31,9 +31,10 @@ function runtimeFailureOutcome(
   let failureObservation: FailureObservation | undefined;
   try {
     const candidate = classifyFailure?.(model, last);
+    const scopeKind: unknown = candidate?.scope.kind;
     if (candidate?.modelKey === model
       && (candidate.category === "allowance_exhausted" || candidate.category === "billing_denied")
-      && candidate.source === "runtime" && candidate.scope.kind === "model"
+      && candidate.source === "runtime" && scopeKind === "model"
       && candidate.scope.modelKey === model) failureObservation = candidate;
   } catch { /* failure classification cannot change host settlement */ }
   const allowanceEvidence = runtimeAllowanceEvidence(failureObservation, {
@@ -127,7 +128,7 @@ export class RuntimeReliabilityTracker {
       let last: AssistantOutcome | undefined;
       for (let index = messages.length - 1; index >= 0; index -= 1) {
         const message = messages[index];
-        if (message.role === "assistant" && outcomeModelKey(message) === model) {
+        if (message !== undefined && message.role === "assistant" && outcomeModelKey(message) === model) {
           last = message;
           break;
         }
@@ -170,7 +171,7 @@ function cooldownDisplay(until: number, now: number): string {
   const duration = [
     hours > 0 ? `${hours} hr` : "",
     remainder > 0 ? `${remainder} min` : "",
-  ].filter(Boolean).join(" ");
+  ].filter((part) => part.length > 0).join(" ");
   return `${date}${time} (in ${duration})`;
 }
 

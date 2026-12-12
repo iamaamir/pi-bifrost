@@ -26,21 +26,21 @@ import type { Evidence } from "../diagnostics/contracts.ts";
 export interface BifrostState {
   config: BifrostConfig;
   /** New routing config semantics are blocked until an accepted config is installed. */
-  tierPolicyValid?: boolean;
-  economicSnapshot?: EconomicSnapshot;
-  economicPolicy?: ReservePolicy;
+  tierPolicyValid?: boolean | undefined;
+  economicSnapshot?: EconomicSnapshot | undefined;
+  economicPolicy?: ReservePolicy | undefined;
   /** Private compatibility provenance retained while economics is absent. */
-  economicHistoryPolicy?: ReservePolicy;
-  dimoutPolicy?: DimoutPolicy;
-  economicPolicyValid?: boolean;
+  economicHistoryPolicy?: ReservePolicy | undefined;
+  dimoutPolicy?: DimoutPolicy | undefined;
+  economicPolicyValid?: boolean | undefined;
   /** Invalid/unsupported affinity namespace must not silently become legacy routing. */
-  affinityConfigValid?: boolean;
-  economicDiagnostics?: readonly EconomicDiagnostic[];
-  getAllowanceDiagnostics?: () => readonly EconomicDiagnostic[];
-  economicQuarantinedSourceRevisions?: ReadonlyMap<string, number>;
+  affinityConfigValid?: boolean | undefined;
+  economicDiagnostics?: readonly EconomicDiagnostic[] | undefined;
+  getAllowanceDiagnostics?: (() => readonly EconomicDiagnostic[]) | undefined;
+  economicQuarantinedSourceRevisions?: ReadonlyMap<string, number> | undefined;
   enabled: boolean;
-  legacyClassifierEnabled?: boolean;
-  classifierRuntimeStateIssue?: RuntimeStateIssue;
+  legacyClassifierEnabled?: boolean | undefined;
+  classifierRuntimeStateIssue?: RuntimeStateIssue | undefined;
   getClassifierEnablementForSession: (
     session: ExtensionContext["sessionManager"],
     config?: BifrostConfig,
@@ -58,13 +58,13 @@ export interface BifrostState {
   pinned: boolean;
   cacheEntries: CacheEntry[];
   reliabilityStore: ReliabilityStore;
-  reliabilityV2Store?: ReliabilityV2Store;
-  providerCooldownStore?: ProviderCooldownStore;
-  configGeneration?: number;
+  reliabilityV2Store?: ReliabilityV2Store | undefined;
+  providerCooldownStore?: ProviderCooldownStore | undefined;
+  configGeneration?: number | undefined;
   /** True when this session generated model memberships from Pi's startup catalog without writing config. */
-  bootstrapModelsInMemory?: boolean;
-  reliabilityV2ConfigValid?: boolean;
-  reliabilityV2StateError?: string;
+  bootstrapModelsInMemory?: boolean | undefined;
+  reliabilityV2ConfigValid?: boolean | undefined;
+  reliabilityV2StateError?: string | undefined;
   onConfigInstalled?: (
     config: BifrostConfig,
     previousConfig: BifrostConfig,
@@ -78,7 +78,7 @@ export interface BifrostState {
   ) => void;
   /** Read-only projection of the current branch-local successful Auto anchor. */
   getAffinityAnchor?: (ctx: ExtensionContext) => AffinityAnchor | undefined;
-  isBootstrapSelectionActive?: (ctx: ExtensionContext) => boolean;
+  isBootstrapSelectionActive?: ((ctx: ExtensionContext) => boolean) | undefined;
   /**
    * Providers Auto would currently skip for sign-in reasons, read from the
    * session cache. Absent until a turn has resolved it, so a view can say the
@@ -94,9 +94,9 @@ export interface BifrostState {
   getPipeline: (ctx: ExtensionContext) => ClassificationPipeline;
   invalidatePipeline: (session?: ExtensionContext["sessionManager"]) => void;
   /** Leave Bifrost's virtual selection for its last dispatched physical model. */
-  selectPhysicalFromVirtual?: (ctx: ExtensionContext) => Promise<boolean>;
+  selectPhysicalFromVirtual?: ((ctx: ExtensionContext) => Promise<boolean>) | undefined;
   /** Persist Bifrost's enabled mode while preserving legacy and unknown state fields. */
-  saveModeState: () => boolean | void;
+  saveModeState: () => boolean | undefined;
   lastRegistryRefreshAt?: number;
   forceRegistryRefresh?: boolean;
   /** Per-provider, content-free registry refresh evidence for offline reconciliation. */
@@ -104,5 +104,5 @@ export interface BifrostState {
     Record<string, { status: "complete" | "partial" | "stale"; refreshedAt: number }>
   >;
   /** Recorded when detection fills an absent classifier.backend; status and test report read it (fix 12). */
-  classifierDetection?: { backend: ClassifierBackend; reason: string };
+  classifierDetection?: { backend: ClassifierBackend; reason: string } | undefined;
 }

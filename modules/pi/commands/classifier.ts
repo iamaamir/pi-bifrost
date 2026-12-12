@@ -29,6 +29,12 @@ import {
 // ui/classifier-status.ts. The choose flow stays with the init/bootstrap
 // persistence owner until #235.
 
+function classifierCredentialFact(effective: EffectiveBackend): { credential?: ReturnType<typeof resolveTypeSafeApiKey>["source"] } {
+  return effective.backend === CLASSIFIER_BACKEND_IDS.typesafe
+    ? { credential: resolveTypeSafeApiKey().source }
+    : {};
+}
+
 export async function handleClassifierTest(
   ctx: ExtensionContext,
   state: BifrostState,
@@ -65,10 +71,6 @@ export async function handleClassifierTest(
     syncBifrostModeStatus(ctx, state);
   }
   const after = state.classifierMetricsStore.snapshot();
-  const credential =
-    effective.backend === CLASSIFIER_BACKEND_IDS.typesafe
-      ? resolveTypeSafeApiKey().source
-      : undefined;
   await uiResult(
     ctx,
     "Classifier test",
@@ -77,7 +79,7 @@ export async function handleClassifierTest(
       result,
       before,
       after,
-      credential,
+      ...classifierCredentialFact(effective),
       effectiveBackend: effective,
     }),
   );
@@ -89,7 +91,7 @@ function classifierModelId(classifier: ClassifierConfig | undefined): string {
 }
 
 function classifierFallback(
-  configured: ClassifierConfig["fallback"],
+  configured: ClassifierConfig["fallback"] | null,
   backend: ClassifierBackend,
   modelId: string,
 ): "prompt" | "regex" {
@@ -112,6 +114,10 @@ function classifierFallbackFacts(
   };
 }
 
+function fallbackModelFact(fallbackModel: string | undefined): Pick<ClassifierBackendFacts, "fallbackModel"> {
+  return fallbackModel === undefined ? {} : { fallbackModel };
+}
+
 function typeSafeBackendDetails(
   classifier: ClassifierConfig | undefined,
   fallbackFacts: ReturnType<typeof classifierFallbackFacts>,
@@ -122,7 +128,7 @@ function typeSafeBackendDetails(
     minConfidence: fallbackFacts.minConfidence,
     credential: resolveTypeSafeApiKey().source,
     fallback: fallbackFacts.fallback,
-    fallbackModel: fallbackFacts.fallbackModel,
+    ...fallbackModelFact(fallbackFacts.fallbackModel),
   };
 }
 
@@ -134,7 +140,7 @@ function piNativeBackendDetails(
     model: classifier?.piNative?.model ?? "auto-pick",
     minConfidence: fallbackFacts.minConfidence,
     fallback: fallbackFacts.fallback,
-    fallbackModel: fallbackFacts.fallbackModel,
+    ...fallbackModelFact(fallbackFacts.fallbackModel),
   };
 }
 
@@ -249,18 +255,14 @@ export function handleClassifierOff(ctx: ExtensionContext, state: BifrostState):
   log(ctx, "Classifier disabled for this Pi session; configuration was not changed.");
 }
 
-function hasLegacyConflict(enablement: ClassifierEnablement): boolean {
-  return enablement.source === "legacy-conflict" && Boolean(enablement.legacyConflict);
-}
-
 function classifierEnabledWord(enablement: ClassifierEnablement): string {
   return enablement.enabled ? "enabled" : "disabled";
 }
 
 function classifierInheritNotice(enablement: ClassifierEnablement): { message: string; level?: "warning" | "error" } {
-  if (hasLegacyConflict(enablement)) {
+  if (enablement.source === "legacy-conflict" && enablement.legacyConflict !== undefined) {
     return {
-      message: `Classifier session override cleared; ${classifierConflictNote(enablement.legacyConflict!, enablement.source)}.`,
+      message: `Classifier session override cleared; ${classifierConflictNote(enablement.legacyConflict, enablement.source)}.`,
       level: "warning",
     };
   }

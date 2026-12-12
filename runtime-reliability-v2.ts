@@ -76,16 +76,16 @@ export interface AutoDispatchReceipt {
   readonly admittedAt: number;
   proofUntil: number;
   leases: ReliabilityV2LeaseReference[];
-  providerTrialClaim?: import("./provider-cooldowns.ts").ProviderTrialClaim;
+  providerTrialClaim?: import("./provider-cooldowns.ts").ProviderTrialClaim | undefined;
   outcome: V2ReceiptOutcome;
-  failureObservation?: FailureObservation;
-  allowanceEvidence?: FailureObservation;
-  assistantEntryId?: string;
-  successObservedAt?: number;
+  failureObservation?: FailureObservation | undefined;
+  allowanceEvidence?: FailureObservation | undefined;
+  assistantEntryId?: string | undefined;
+  successObservedAt?: number | undefined;
   renewalFailed: boolean;
   finalizing: boolean;
   finalized: boolean;
-  timer?: ReturnType<typeof setInterval>;
+  timer?: ReturnType<typeof setInterval> | undefined;
   operation: Promise<unknown>;
 }
 
@@ -194,7 +194,7 @@ export class AutoDispatchReceiptBook {
     if (owner.receipts.get(receipt.userEntryId) === receipt) owner.receipts.delete(receipt.userEntryId);
     receipt.finalized = true;
     if (receipt.timer) clearInterval(receipt.timer);
-    receipt.timer = undefined;
+    delete receipt.timer;
   }
 
   clearSession(session: object): AutoDispatchReceipt[] {
@@ -205,7 +205,7 @@ export class AutoDispatchReceiptBook {
     for (const receipt of receipts) {
       receipt.finalized = true;
       if (receipt.timer) clearInterval(receipt.timer);
-      receipt.timer = undefined;
+      delete receipt.timer;
     }
     return receipts;
   }

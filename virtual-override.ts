@@ -28,21 +28,28 @@ export class VirtualOverride {
   private pending: { tier?: string; prompt: string; delivery: Delivery }[] = [];
 
   prepare(tier: string | undefined, prompt: string, delivery?: Delivery): void {
-    this.pending.push({ tier, prompt: prompt.trim(), delivery });
+    this.pending.push({
+      ...(tier === undefined ? {} : { tier }),
+      prompt: prompt.trim(),
+      delivery,
+    });
   }
 
   /** Consume the best matching entry; unknown text consumes nothing. */
   take(prompt: string): string | undefined {
     const text = prompt.trim();
     let match = -1;
-    for (let i = 0; i < this.pending.length; i += 1) {
-      if (this.pending[i].prompt !== text) continue;
-      if (match === -1 || priorityRank(this.pending[i].delivery) < priorityRank(this.pending[match].delivery)) {
-        match = i;
+    let matchRank = Number.POSITIVE_INFINITY;
+    this.pending.forEach((entry, index) => {
+      if (entry.prompt !== text) return;
+      const rank = priorityRank(entry.delivery);
+      if (rank < matchRank) {
+        matchRank = rank;
+        match = index;
       }
-    }
+    });
     if (match === -1) return undefined;
-    return this.pending.splice(match, 1)[0].tier;
+    return this.pending.splice(match, 1)[0]?.tier;
   }
 
   clear(): void {

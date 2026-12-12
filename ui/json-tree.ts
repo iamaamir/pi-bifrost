@@ -4,8 +4,13 @@ function jsonText(value: unknown): string {
   return JSON.stringify(value).replace(/[\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
+// JSON.stringify can return undefined for unsupported top-level values.
+function serializeJson(value: unknown): string | undefined {
+  return JSON.stringify(value);
+}
+
 export function jsonTreeRow(key: string, value: unknown, id: string): ExpandableRow {
-  const serialized = JSON.stringify(value);
+  const serialized = serializeJson(value);
   if (serialized === undefined) throw new TypeError("JSON tree requires a JSON-serializable value");
   return buildJsonTreeRow(key, JSON.parse(serialized), id);
 }

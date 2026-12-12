@@ -1,12 +1,18 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
+import { hasText } from "./report-format.ts";
+
 export interface ExpandableRow {
   readonly id: string;
   readonly label: string;
   readonly detail?: string;
   readonly warning?: boolean;
   readonly children?: readonly ExpandableRow[];
+}
+
+function hasChildren(row: ExpandableRow | undefined): row is ExpandableRow & { readonly children: readonly [ExpandableRow, ...ExpandableRow[]] } {
+  return (row?.children?.length ?? 0) > 0;
 }
 
 type Theme = Pick<ExtensionContext["ui"]["theme"], "fg">;
@@ -58,15 +64,17 @@ export class ExpandableRows {
       this.lastHeight = height;
       this.offset = Math.min(this.offset, Math.max(0, this.visible.length - height));
     }
+    let rowStart = 0;
     if (!this.wrappedLines.length) this.wrappedLines = this.visible.flatMap(({ row, depth }, index) => {
-      this.rowStarts[index] = index ? this.rowStarts[index - 1]! + this.wrappedLineCounts[index - 1]! : 0;
-      const marker = row.children?.length ? (this.expanded.has(row.id) ? "▾ " : "▸ ") : "  ";
+      this.rowStarts[index] = rowStart;
+      const marker = hasChildren(row) ? (this.expanded.has(row.id) ? "▾ " : "▸ ") : "  ";
       const indent = Math.min(depth, Math.floor(Math.max(0, width - 14) / 2));
       const prefix = `${"  ".repeat(indent)}${marker}`;
-      const text = `${row.label}${row.detail ? `  ${row.detail}` : ""}`;
+      const text = `${row.label}${hasText(row.detail) ? `  ${row.detail}` : ""}`;
       const available = Math.max(1, width - visibleWidth(prefix) - 2);
       const wrapped = wrapCells(text, available);
       this.wrappedLineCounts[index] = wrapped.length;
+      rowStart += wrapped.length;
       return wrapped.map((part, line) => {
         return { rowIndex: index, part: line, prefix: line === 0 ? prefix : "  ", text: part };
       });
@@ -88,7 +96,7 @@ export class ExpandableRows {
     const visible = lines.slice(this.offset, this.offset + height).map((line) => {
       const selected = line.rowIndex === this.selected;
       const marker = line.part === 0 && selected ? "› " : "  ";
-      return this.theme.fg(selected ? "accent" : this.visible[line.rowIndex]?.row.warning ? "warning" : "text", `${marker}${line.prefix}${line.text}`);
+      return this.theme.fg(selected ? "accent" : this.visible[line.rowIndex]?.row.warning === true ? "warning" : "text", `${marker}${line.prefix}${line.text}`);
     });
     return pad ? [...visible, ...Array.from({ length: Math.max(0, height - visible.length) }, () => "")] : visible;
   }
@@ -102,7 +110,7 @@ export class ExpandableRows {
     else if (matchesKey(data, "right") || data === "l") this.expand();
     else if (matchesKey(data, "enter")) {
       const row = this.visible[this.selected]?.row;
-      if (row?.children?.length) {
+      if (hasChildren(row)) {
         if (this.expanded.has(row.id)) this.expanded.delete(row.id);
         else this.expanded.add(row.id);
         this.refreshVisible();
@@ -131,7 +139,7 @@ export class ExpandableRows {
 
   private expand(): void {
     const row = this.visible[this.selected]?.row;
-    if (row?.children?.length && !this.expanded.has(row.id)) {
+    if (hasChildren(row) && !this.expanded.has(row.id)) {
       this.expanded.add(row.id);
       this.refreshVisible();
       this.selectedPart = 0;
