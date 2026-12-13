@@ -18,6 +18,7 @@ import {
 import { createPipeline } from "../classification-host.ts";
 import { flushDebug, setupDebug } from "../debug.ts";
 import { makeModel } from "./helpers.ts";
+import { MAX_CLASSIFIER_PROMPT_CHARS } from "../config.ts";
 
 async function captureClassifierLogs(run: () => Promise<unknown>): Promise<{ result: unknown; debugText: string; stderrText: string }> {
   const directory = mkdtempSync(join(tmpdir(), "bifrost-classifier-privacy-"));
@@ -104,6 +105,55 @@ describe("classifier", () => {
     assert.equal(observedContext?.messages?.length, 1);
     assert.equal(observedOptions?.maxTokens, 20);
     assert.equal(observedOptions?.cacheRetention, "none");
+  });
+
+  it("reports dispatch only when the registry HTTP request is initiated", async () => {
+    let dispatches = 0;
+    const result = await classifyWithLLM({
+      cwd: process.cwd(),
+      modelRegistry: {
+        streamSimple: () => ({ result: async () => ({ content: [{ type: "text", text: "frontier" }], stopReason: "stop" }) }),
+      },
+    } as never, { kind: "registry", model: makeModel("fixture", "classifier") }, ["frontier"], "request", {
+      method: "direct",
+      onDispatch: () => { dispatches++; },
+    });
+    assert.equal(result, "frontier");
+    assert.equal(dispatches, 1);
+  });
+
+  it("reports subprocess dispatch on spawn and stays silent when spawn fails", async () => {
+    const model = { kind: "registry", model: makeModel("fixture", "classifier") } as const;
+    const fakeChild = () => {
+      const child = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; kill: () => boolean };
+      child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.kill = () => true;
+      return child;
+    };
+    let dispatches = 0;
+    const spawned = fakeChild();
+    const spawnedResult = await classifyWithLLM({ cwd: process.cwd() } as never, model, ["frontier"], "request", {
+      method: "subprocess",
+      onDispatch: () => { dispatches++; },
+      spawnImpl: (() => {
+        queueMicrotask(() => { spawned.emit("spawn"); spawned.stdout.write("frontier"); spawned.emit("close", 0); });
+        return spawned as unknown as ChildProcess;
+      }) as unknown as typeof import("node:child_process").spawn,
+    });
+    assert.equal(spawnedResult, "frontier");
+    assert.equal(dispatches, 1);
+
+    dispatches = 0;
+    const failed = fakeChild();
+    const failedResult = await classifyWithLLM({ cwd: process.cwd() } as never, model, ["frontier"], "request", {
+      method: "subprocess",
+      onDispatch: () => { dispatches++; },
+      spawnImpl: (() => {
+        queueMicrotask(() => failed.emit("error", new Error("spawn ENOENT")));
+        return failed as unknown as ChildProcess;
+      }) as unknown as typeof import("node:child_process").spawn,
+    });
+    assert.equal(failedResult, undefined);
+    assert.equal(dispatches, 0, "a process that never spawned never received the prompt");
   });
 
   it("records registry classifier HTTP budget responses and avoids a subprocess retry", async () => {
@@ -596,14 +646,14 @@ describe("classifier", () => {
 
 
 describe("classifier subprocess tool boundary", () => {
-  async function captureArgs(method: "subprocess" | "auto", classify = classifyWithLLM): Promise<string[]> {
+  async function captureArgs(method: "subprocess" | "auto", classify = classifyWithLLM, prompt = "request"): Promise<string[]> {
     const child = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; kill: () => boolean };
     child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.kill = () => true;
     let args: string[] = [];
     let directCalls = 0;
     const result = await classify({ cwd: process.cwd(), modelRegistry: {
       streamSimple: () => { directCalls++; return { result: async () => ({ content: [{ type: "text", text: "not-a-tier" }], stopReason: "stop" }) }; },
-    } } as never, { kind: "registry", model: makeModel("fixture", "classifier") }, ["frontier"], "request", {
+    } } as never, { kind: "registry", model: makeModel("fixture", "classifier") }, ["frontier"], prompt, {
       method,
       spawnImpl: ((_command: string, input: string[]) => {
         args = [...input];
@@ -615,6 +665,18 @@ describe("classifier subprocess tool boundary", () => {
     assert.equal(directCalls, method === "auto" ? 1 : 0, "auto must reach fallback after its empty direct result");
     return args;
   }
+
+  it("passes a ceiling-sized worst-case prompt as one argv element without truncation", async () => {
+    // € costs 3 UTF-8 bytes per UTF-16 code unit (the maximum): at the
+    // validated ceiling the formatted prompt must still fit one argv element
+    // and arrive intact, with no silent extra truncation.
+    const prompt = "€".repeat(MAX_CLASSIFIER_PROMPT_CHARS);
+    const args = await captureArgs("subprocess", classifyWithLLM, prompt);
+    const argvPrompt = args[args.indexOf("-p") + 1];
+    assert.equal(argvPrompt, classificationPrompt(["frontier"], prompt));
+    assert.ok(Buffer.byteLength(argvPrompt, "utf8") < 128 * 1024,
+      `argv prompt must stay below the Linux per-argument limit, got ${Buffer.byteLength(argvPrompt, "utf8")} bytes`);
+  });
 
   for (const method of ["subprocess", "auto"] as const) {
     it(`disables all Pi tools for ${method} classifier subprocesses`, async () => {
