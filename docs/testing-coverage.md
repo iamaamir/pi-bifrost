@@ -45,6 +45,13 @@ Exercise affected entry points with controlled dependencies or deterministic fau
 
 Lint, typechecking, and runtime tests provide complementary checks. Structural lint cannot prove runtime wiring or user-visible behavior; typechecking catches symbol and type errors only when it runs cleanly in a correctly installed environment. Missing dependencies or environment failures are verification failures, not evidence of correctness.
 
+History secret scans must detect findings even when a source line has a
+`gitleaks:allow` comment. The pinned Gitleaks history scanner ignores that
+inline directive in both the non-merge history scan and the first-parent
+merge-resolution scan. Boundary tests cover plain and marked synthetic
+findings removed before the candidate head, in both range and candidate
+ancestry modes. The reviewed configuration allowlist remains in effect.
+
 ### Contract-oriented test design
 
 Use typed valid fixtures; pass deliberately malformed or unknown data at the
