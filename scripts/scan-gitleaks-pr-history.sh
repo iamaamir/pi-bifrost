@@ -45,10 +45,10 @@ else
   scan_range="$head_sha"
 fi
 
-gitleaks detect --redact --exit-code=2 --log-opts="--no-merges --full-history ${scan_range}"
+gitleaks detect --redact --ignore-gitleaks-allow --exit-code=2 --log-opts="--no-merges --full-history ${scan_range}"
 merge_commits="$(git rev-list --merges --reverse --topo-order "${scan_range}")"
 if [ -n "$merge_commits" ]; then
   while IFS= read -r merge_commit; do
-    gitleaks detect --redact --exit-code=2 --log-opts="-m --first-parent -1 ${merge_commit}"
+    gitleaks detect --redact --ignore-gitleaks-allow --exit-code=2 --log-opts="-m --first-parent -1 ${merge_commit}"
   done <<< "$merge_commits"
 fi

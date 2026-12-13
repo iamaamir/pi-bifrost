@@ -178,49 +178,55 @@ else
   exit 1
 fi
 
-# A secret added and then removed on a side branch must remain visible in history.
-repo="$(new_repo side-branch)"
-base_sha="$(git -C "$repo" rev-parse HEAD)"
-git -C "$repo" switch -q -c side
-printf 'api_key=%s\n' "$canary" > "$repo/side.txt"
-git -C "$repo" add side.txt
-git -C "$repo" commit -q -m add-side-canary
-git -C "$repo" rm -q side.txt
-git -C "$repo" commit -q -m remove-side-canary
-git -C "$repo" switch -q main
-printf 'main\n' > "$repo/main.txt"
-git -C "$repo" add main.txt
-git -C "$repo" commit -q -m advance-base
-base_sha="$(git -C "$repo" rev-parse HEAD)"
-git -C "$repo" merge -q --no-ff --no-edit side
-head_sha="$(git -C "$repo" rev-parse HEAD)"
-[ ! -e "$repo/side.txt" ]
-expect_red "removed side-branch secret" "$base_sha" "$head_sha"
-expect_rev_list_failure "$base_sha" "$head_sha"
+for variant in plain marked; do
+  marker=""
+  if [ "$variant" = marked ]; then
+    marker=" # gitleaks:allow"
+  fi
+  # A secret added and then removed on a side branch must remain visible in history.
+  repo="$(new_repo "side-branch-$variant")"
+  base_sha="$(git -C "$repo" rev-parse HEAD)"
+  git -C "$repo" switch -q -c side
+  printf 'api_key=%s%s\n' "$canary" "$marker" > "$repo/side.txt"
+  git -C "$repo" add side.txt
+  git -C "$repo" commit -q -m add-side-canary
+  git -C "$repo" rm -q side.txt
+  git -C "$repo" commit -q -m remove-side-canary
+  git -C "$repo" switch -q main
+  printf 'main\n' > "$repo/main.txt"
+  git -C "$repo" add main.txt
+  git -C "$repo" commit -q -m advance-base
+  base_sha="$(git -C "$repo" rev-parse HEAD)"
+  git -C "$repo" merge -q --no-ff --no-edit side
+  head_sha="$(git -C "$repo" rev-parse HEAD)"
+  [ ! -e "$repo/side.txt" ]
+  expect_red "removed side-branch secret ($variant)" "$base_sha" "$head_sha"
+  expect_rev_list_failure "$base_sha" "$head_sha"
 
-# A secret present only in the merge resolution must be caught by its first-parent diff.
-repo="$(new_repo merge-resolution)"
-git -C "$repo" switch -q -c topic
-printf 'topic\n' > "$repo/baseline.txt"
-git -C "$repo" add baseline.txt
-git -C "$repo" commit -q -m topic-change
-git -C "$repo" switch -q main
-printf 'main\n' > "$repo/baseline.txt"
-git -C "$repo" add baseline.txt
-git -C "$repo" commit -q -m base-change
-base_sha="$(git -C "$repo" rev-parse HEAD)"
-if git -C "$repo" merge --no-commit topic >/dev/null 2>&1; then
-  echo "merge-resolution fixture unexpectedly merged without conflict" >&2
-  exit 1
-fi
-printf '+api_key=%s\n' "$canary" > "$repo/baseline.txt"
-git -C "$repo" add baseline.txt
-git -C "$repo" commit -q -m merge-resolution
-printf 'clean after merge\n' > "$repo/baseline.txt"
-git -C "$repo" add baseline.txt
-git -C "$repo" commit -q -m remove-merge-canary
-head_sha="$(git -C "$repo" rev-parse HEAD)"
-expect_red "merge-resolution-only secret" "$base_sha" "$head_sha"
+  # A secret present only in the merge resolution must be caught by its first-parent diff.
+  repo="$(new_repo "merge-resolution-$variant")"
+  git -C "$repo" switch -q -c topic
+  printf 'topic\n' > "$repo/baseline.txt"
+  git -C "$repo" add baseline.txt
+  git -C "$repo" commit -q -m topic-change
+  git -C "$repo" switch -q main
+  printf 'main\n' > "$repo/baseline.txt"
+  git -C "$repo" add baseline.txt
+  git -C "$repo" commit -q -m base-change
+  base_sha="$(git -C "$repo" rev-parse HEAD)"
+  if git -C "$repo" merge --no-commit topic >/dev/null 2>&1; then
+    echo "merge-resolution fixture unexpectedly merged without conflict" >&2
+    exit 1
+  fi
+  printf '+api_key=%s%s\n' "$canary" "$marker" > "$repo/baseline.txt"
+  git -C "$repo" add baseline.txt
+  git -C "$repo" commit -q -m merge-resolution
+  printf 'clean after merge\n' > "$repo/baseline.txt"
+  git -C "$repo" add baseline.txt
+  git -C "$repo" commit -q -m remove-merge-canary
+  head_sha="$(git -C "$repo" rev-parse HEAD)"
+  expect_red "merge-resolution-only secret ($variant)" "$base_sha" "$head_sha"
+done
 
 # Removing a secret already present at base must not scan the deletion as a finding.
 repo="$(new_repo merge-removal)"
@@ -376,42 +382,48 @@ git -C "$repo" add clean.txt
 git -C "$repo" commit -q -m remove-root-canary
 expect_red_head "candidate scan catches removed root canary" "$(git -C "$repo" rev-parse HEAD)"
 
-# A canary added and removed on a side branch that was merged into the
-# candidate is in the ancestry and must go red.
-repo="$(new_repo candidate-merged-side-branch)"
-git -C "$repo" switch -qc side
-printf 'api_key=%s\n' "$canary" > "$repo/side.txt"
-git -C "$repo" add side.txt
-git -C "$repo" commit -q -m add-side-canary
-git -C "$repo" rm -q side.txt
-git -C "$repo" commit -q -m remove-side-canary
-git -C "$repo" switch -q main
-git -C "$repo" merge -q --no-ff --no-edit side
-expect_red_head "candidate scan catches merged side-branch canary" "$(git -C "$repo" rev-parse HEAD)"
+for variant in plain marked; do
+  marker=""
+  if [ "$variant" = marked ]; then
+    marker=" # gitleaks:allow"
+  fi
+  # A canary added and removed on a side branch that was merged into the
+  # candidate is in the ancestry and must go red.
+  repo="$(new_repo "candidate-merged-side-branch-$variant")"
+  git -C "$repo" switch -qc side
+  printf 'api_key=%s%s\n' "$canary" "$marker" > "$repo/side.txt"
+  git -C "$repo" add side.txt
+  git -C "$repo" commit -q -m add-side-canary
+  git -C "$repo" rm -q side.txt
+  git -C "$repo" commit -q -m remove-side-canary
+  git -C "$repo" switch -q main
+  git -C "$repo" merge -q --no-ff --no-edit side
+  expect_red_head "candidate scan catches merged side-branch canary ($variant)" "$(git -C "$repo" rev-parse HEAD)"
 
-# A canary that only ever existed in a merge resolution deep in the ancestry
-# must go red through the per-merge first-parent diff.
-repo="$(new_repo candidate-merge-resolution)"
-git -C "$repo" switch -qc topic
-printf 'topic\n' > "$repo/baseline.txt"
-git -C "$repo" add baseline.txt
-git -C "$repo" commit -q -m topic-change
-git -C "$repo" switch -q main
-printf 'main\n' > "$repo/baseline.txt"
-git -C "$repo" add baseline.txt
-git -C "$repo" commit -q -m base-change
-if git -C "$repo" merge --no-commit topic >/dev/null 2>&1; then
-  echo "candidate merge-resolution fixture unexpectedly merged without conflict" >&2
-  exit 1
-fi
-printf '+api_key=%s\n' "$canary" > "$repo/baseline.txt"
-git -C "$repo" add baseline.txt
-git -C "$repo" commit -q -m merge-resolution
-printf 'clean after merge\n' > "$repo/baseline.txt"
-git -C "$repo" add baseline.txt
-git -C "$repo" commit -q -m remove-merge-canary
-expect_red_head "candidate scan catches deep merge-resolution canary" "$(git -C "$repo" rev-parse HEAD)"
-expect_rev_list_failure_head "$(git -C "$repo" rev-parse HEAD)"
+  # A canary that only ever existed in a merge resolution deep in the ancestry
+  # must go red through the per-merge first-parent diff.
+  repo="$(new_repo "candidate-merge-resolution-$variant")"
+  git -C "$repo" switch -qc topic
+  printf 'topic\n' > "$repo/baseline.txt"
+  git -C "$repo" add baseline.txt
+  git -C "$repo" commit -q -m topic-change
+  git -C "$repo" switch -q main
+  printf 'main\n' > "$repo/baseline.txt"
+  git -C "$repo" add baseline.txt
+  git -C "$repo" commit -q -m base-change
+  if git -C "$repo" merge --no-commit topic >/dev/null 2>&1; then
+    echo "candidate merge-resolution fixture unexpectedly merged without conflict" >&2
+    exit 1
+  fi
+  printf '+api_key=%s%s\n' "$canary" "$marker" > "$repo/baseline.txt"
+  git -C "$repo" add baseline.txt
+  git -C "$repo" commit -q -m merge-resolution
+  printf 'clean after merge\n' > "$repo/baseline.txt"
+  git -C "$repo" add baseline.txt
+  git -C "$repo" commit -q -m remove-merge-canary
+  expect_red_head "candidate scan catches deep merge-resolution canary ($variant)" "$(git -C "$repo" rev-parse HEAD)"
+  expect_rev_list_failure_head "$(git -C "$repo" rev-parse HEAD)"
+done
 
 # The reviewed fixture in its reviewed file stays green in candidate mode.
 repo="$(new_repo candidate-reviewed-fixture)"
