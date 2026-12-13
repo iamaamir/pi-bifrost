@@ -311,12 +311,6 @@ function nativeFixtureResponse(request, response, prompt) {
 function handleFixtureRequest(request, response) {
   response.on("error", () => {});
   request.on("error", () => {});
-  if (request.method === "POST" && request.url?.startsWith("/_classifier-diagnostic/")) {
-    const mode = request.url.slice("/_classifier-diagnostic/".length);
-    if (!["success", "low-confidence", "timeout", "auth"].includes(mode)) return json(response, 400, { error: "Invalid diagnostic fixture mode" });
-    diagnosticClassifierMode = mode;
-    return json(response, 200, { mode });
-  }
   if (request.method === "POST" && request.url?.startsWith("/_probe-gate/")) {
     const url = new URL(request.url, "http://127.0.0.1");
     const model = url.searchParams.get("model");
@@ -463,7 +457,15 @@ function handleFixtureRequest(request, response) {
   });
 }
 
+function configureDiagnosticMode(request, response) {
+  const mode = request.url.slice("/_classifier-diagnostic/".length);
+  if (!["success", "low-confidence", "timeout", "auth"].includes(mode)) return json(response, 400, { error: "Invalid diagnostic fixture mode" });
+  diagnosticClassifierMode = mode;
+  return json(response, 200, { mode });
+}
+
 const server = http.createServer((request, response) => {
+  if (request.method === "POST" && request.url?.startsWith("/_classifier-diagnostic/")) return configureDiagnosticMode(request, response);
   if (request.method === "POST" && ["/v1/systemone", "/v1/run", "/v1/decisions"].includes(request.url)) return systemOneFixture(request, response);
   if (request.method === "POST" && request.url?.startsWith("/_allowance?")) {
     const value = new URL(request.url, "http://127.0.0.1").searchParams.get("usedPercent");
