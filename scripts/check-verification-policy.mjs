@@ -313,6 +313,10 @@ export function changedReason(path, previous, next, hasSuppression) {
   const transition = ADMITTED_TRANSITIONS.get(path);
   if (transition && previous?.mode === "100644" && next?.mode === "100644"
     && previous.id === transition[0] && next.id === transition[1]) return null;
+  return policyChangeReason(path, previous, next, hasSuppression);
+}
+
+function policyChangeReason(path, previous, next, hasSuppression) {
   if (protectedPath(path)) return "protected-input-changed";
   if (nonregular(previous) || nonregular(next)) return "nonregular-entry";
   if (!previous && next && !admittedSource(path, next)) return "unadmitted-source-path";
