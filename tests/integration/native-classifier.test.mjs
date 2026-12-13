@@ -378,7 +378,7 @@ it("qualifies the complete native contextual user journey and discriminating fau
     const correction = "tests/fixtures/native-typesafe-correction-child.mjs";
     await green(root, correction, /D03 correction receipt /);
     await fault(source, "classification-pipeline.ts", "eligible === false ? undefined : cacheLookup(text)", "cacheLookup(text)", /Auto with missing witness must bypass cache lookup/, correction);
-    await fault(source, "index.ts", "saveClassifierDecision(prompt, classification, cacheEligible)", "saveClassifierDecision(prompt, classification, true)", /Auto with missing witness must bypass cache write/, correction);
+    await fault(source, "index.ts", "saveClassifierDecision(ctx, prompt, classification, cacheEligible, { session: classifierSession, generation: classifierGeneration })", "saveClassifierDecision(ctx, prompt, classification, true, { session: classifierSession, generation: classifierGeneration })", /Auto with missing witness must bypass cache write/, correction);
     await fault(source, "commands.ts", "    revokeClassifierContext(state, ctx, reloadLog);", "", /rejected activation must report revoked history/, correction);
     await fault(source, "typesafe-classifier.ts", 'history: historyIncluded ? "included" : "prompt-only"', 'history: "prompt-only"', /actual-send trace must match the intercepted request shape/, correction);
     await fault(source, "commands.ts", 'debug("command", "dispatch", { command: route.value });', 'debug("command", "dispatch", { command: sub });', /The input was expected to not match the regular expression/, correction);
@@ -476,7 +476,7 @@ it("qualifies alternate native activation rejections and physical cache persiste
     for (const scenario of ["classifier", "reconcile", "setup"]) {
       await fault(source, scenario, "commands.ts", "    revokeClassifierContext(state, ctx, reloadLog);", "", /rejected activation must revoke history/);
     }
-    await fault(source, "physical", "index.ts", "if (cacheEligible) {", "if (false) {", /physical miss must persist classifier cache entry/);
+    await fault(source, "physical", "index.ts", "saveClassifierDecision(ctx, promptText, classification, cacheEligible, { session: classifierSession, generation: classifierGeneration })", "saveClassifierDecision(ctx, promptText, classification, false, { session: classifierSession, generation: classifierGeneration })", /physical miss must persist classifier cache entry/);
     for (const scenario of scenarios) await green(source, scenario);
   } finally {
     if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });

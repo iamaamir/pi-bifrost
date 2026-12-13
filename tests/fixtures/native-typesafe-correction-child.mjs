@@ -277,6 +277,10 @@ it("qualifies disclosure notices, cache scope and rejected activation", async ()
     assert.equal(requests.length, beforePhysical, "physical routing must preserve prompt-only cache hit");
     assert.equal(dispatches.at(-1), "fast", "physical cache hit must dispatch its tier");
     await session.setModel(harness.getModel("bifrost/auto"));
+    // Model selection invalidated the earlier witness. Establish a new one
+    // so the opt-out must itself invalidate settled context.
+    await session.prompt("establish fresh witness before classifier opt-out");
+    assert.equal(requests.at(-1), "establish fresh witness before classifier opt-out");
     await checkSessionControls(session, requests, output);
     await checkRevocation(session, configPath, config, requests, output);
     await checkRevokedRetry(session, configPath, config, requests, dispatches, output, held);
