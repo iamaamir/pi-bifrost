@@ -359,7 +359,19 @@ const TYPES_CONSUMER = `
       }
     }
   };
-  void [checkExclusionCode, checkEvidenceSource, checkFallbackReason];
+  type PackedUnresolvedPattern = NonNullable<PackedPool["unresolvedPatterns"]>[number];
+  const checkUnresolvedPatternExclusion = (reason: PackedUnresolvedPattern["exclusion"]): string => {
+    switch (reason) {
+      case "model_unavailable":
+      case "pattern_unavailable":
+        return reason;
+      default: {
+        const exhaustive: never = reason;
+        return exhaustive;
+      }
+    }
+  };
+  void [checkExclusionCode, checkEvidenceSource, checkFallbackReason, checkUnresolvedPatternExclusion];
 `;
 
 function compileTypeConsumer(consumer, source, { fileName = "types-consumer.ts", extraArgs = [] } = {}) {
