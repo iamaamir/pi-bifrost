@@ -1,3 +1,4 @@
+// Disposable verification-policy qualification control.
 /** Structural evidence shared by domain owners and consumers. */
 export type Fact = string | number | boolean;
 export const statuses = ["available", "partial", "unavailable", "unknown", "disabled", "truncated"] as const;
