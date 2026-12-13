@@ -90,7 +90,10 @@ class ResultViewer {
       this.done();
       return;
     }
+    this.scrollBy(data);
+  }
 
+  private scrollBy(data: string): void {
     if (data === "\x1b[A" || data === "k") this.scrollOffset = Math.max(0, this.scrollOffset - 1);
     else if (data === "\x1b[B" || data === "j") this.scrollOffset = Math.min(this.maxOffset, this.scrollOffset + 1);
     else if (data === "\x1b[5~") this.scrollOffset = Math.max(0, this.scrollOffset - this.visibleLines);
