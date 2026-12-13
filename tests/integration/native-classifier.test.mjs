@@ -734,7 +734,7 @@ async function proveNativeTransportFaults(scratch, runCase, green, receipts) {
   const faults = [
     { scenario: "decisions-504:openai-decisions", from: 'if (decisionsStatus === 504) return { outcome: "network", retry: false };', to: "", assertion: /actual (registry call|HTTP send) count/ },
     { scenario: "redirect", from: 'redirect: "error"', to: 'redirect: "follow"', assertion: /actual HTTP send count/ },
-    { scenario: "auth-revoked", from: "        isCancelled();\n        if (performance.now()", to: "        if (performance.now()", assertion: /actual HTTP send count/ },
+    { scenario: "auth-revoked", from: "        isCancelled();\n        if (strict && !qualifyContext(model)) {", to: "        if (strict && !qualifyContext(model)) {", assertion: /actual HTTP send count/ },
     { scenario: "auth-revoked", from: 'controller.abort(new DOMException("Aborted", "AbortError"));', to: "", assertion: /actual HTTP send count/ },
     { scenario: "capability-fault", from: 'console.error("[bifrost] pi-native adapter capability read failed");\n        cancel();', to: 'console.error("[bifrost] pi-native adapter capability read failed");', assertion: /exceptional authority must not delegate HTTP|local read fault must stop the pipeline/ },
     { scenario: "capability-fault", from: "options.reliability?.abandonTrial(key);", to: "", assertion: /owned half-open trial must be released/ },
