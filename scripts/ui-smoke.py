@@ -1582,6 +1582,51 @@ def qualify_decisions_recovery(master: int, log_path: Path, config_path: Path, p
     context_status(master, log_path, size, prefix + "-decisions-recovery", ("openai/fixture-jev", "classifier success"), cancel)
 
 
+def set_classifier_diagnostic_mode(port: int, mode: str) -> None:
+    with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as connection:
+        connection.request("POST", f"/_classifier-diagnostic/{mode}")
+        response = connection.getresponse()
+        if response.status != 200 or json.loads(response.read()).get("mode") != mode:
+            raise AssertionError(f"diagnostic receiver did not select {mode}")
+
+
+def close_classifier_diagnostic(master: int, log_path: Path, size: tuple[int, int], prefix: str, cancel: threading.Event, key: str = "\x1b") -> None:
+    send(master, key, cancel=cancel)
+    allowance_capture_frame(log_path, size, prefix, ("(bifrost) auto",), cancel, absent=("Classifier test", "esc close"))
+
+
+def qualify_classifier_test_recovery(master: int, log_path: Path, port: int, size: tuple[int, int], prefix: str, cancel: threading.Event) -> None:
+    # The initial successful narrow capture is already saved. Exercise the
+    # actual viewer and receiver in the same Pi terminal, not a renderer stub.
+    close_classifier_diagnostic(master, log_path, size, prefix + "-initial-closed", cancel)
+    failures = (("low-confidence", "low_confidence"), ("timeout", "timeout"), ("auth", "auth"))
+    for mode, reason in failures:
+        set_classifier_diagnostic_mode(port, mode)
+        start = len(fake_stats(port)["stats"])
+        send(master, "/bifrost classifier test context\r", cancel=cancel)
+        allowance_capture_frame(log_path, size, f"{prefix}-{mode}",
+            ("Classifier test", "Rejected:", f"reason: {reason}", "final result: unclassified"), cancel)
+        send(master, "\x1b[6~", cancel=cancel)
+        bottom = allowance_capture_frame(log_path, size, f"{prefix}-{mode}-scrolled",
+            ("Classifier test", "budgets (configured):", "usage: unknown (not observed)", "classifier fallback: none"), cancel)
+        if "fallback disabled" not in " ".join(bottom.replace("│", " ").split()):
+            raise AssertionError(f"{mode}: effective contextual fallback must be disabled")
+        records = fake_stats(port)["stats"][start:]
+        if len(records) != 1 or records[0]["kind"] != "classifier" or not records[0].get("historyIncluded"):
+            raise AssertionError(f"{mode}: expected one synthetic contextual send and no fallback/generation: {records}")
+        close_classifier_diagnostic(master, log_path, size, f"{prefix}-{mode}-closed", cancel)
+    set_classifier_diagnostic_mode(port, "success")
+    start = len(fake_stats(port)["stats"])
+    send(master, "/bifrost classifier test context\r", cancel=cancel)
+    allowance_capture_frame(log_path, size, prefix + "-recovered", ("Classifier test", "Accepted:", "history: included"), cancel)
+    close_classifier_diagnostic(master, log_path, size, prefix + "-cancelled", cancel, "\x03")
+    send(master, "/bifrost classifier test context\r", cancel=cancel)
+    allowance_capture_frame(log_path, size, prefix + "-after-cancel", ("Classifier test", "Accepted:", "history: included"), cancel)
+    records = fake_stats(port)["stats"][start:]
+    if len(records) != 2 or any(record["kind"] != "classifier" or not record.get("historyIncluded") for record in records):
+        raise AssertionError(f"recovery/cancellation must permit two fresh contextual sends only: {records}")
+
+
 def capture(
     name: str,
     enabled: bool,
@@ -1961,6 +2006,8 @@ def capture(
         assert_no_network_violations(home)
         txt_path.write_text("\n".join(screen.lines()) + "\n")
         screen.draw(png_path)
+        if name == "classifier-test-context-narrow":
+            qualify_classifier_test_recovery(master, log_path, fake_port, size, name, cancel)
         if name == "dimout-observe":
             # No input after the visible capture: the native timer must clear
             # the widget while the editor remains idle.
@@ -2126,6 +2173,10 @@ def capture_outputs(name: str) -> list[Path]:
                       "floating", "missing", "cloudflare", "cloudflare-inspect", "cloudflare-context-expanded",
                       "cloudflare-decision-scrolled", "decisions-failure", "decisions-failure-inspect", "decisions-recovery"):
             paths.extend(OUT / f"{name}-{stage}{suffix}" for suffix in (".png", ".txt"))
+    if name == "classifier-test-context-narrow":
+        stages = ["initial-closed", "recovered", "cancelled", "after-cancel"]
+        stages.extend(f"{mode}{suffix}" for mode in ("low-confidence", "timeout", "auth") for suffix in ("", "-scrolled", "-closed"))
+        paths.extend(OUT / f"{name}-{stage}{suffix}" for stage in stages for suffix in (".png", ".txt"))
     if name == "dimout-observe":
         paths.append(OUT / "dimout-observe-expired.png")
     if name == "dimout-observe-narrow":
@@ -2575,6 +2626,8 @@ def main() -> int:
             "piNative": {"model": "typesafe/fixture-jev", "timeoutMs": 10000},
             "context": {"enabled": True}, "fallback": "regex", "criteria": {"general": "General work"}},
             "cache": {"enabled": False}, "reliability": {"enabled": False}}
+        context_test_narrow_config = json.loads(json.dumps(d04_context_config))
+        context_test_narrow_config["classifier"]["piNative"].update(timeoutMs=3000, maxAttempts=1)
         dimout_observe_config = {
             "schemaVersion": 2, "strategy": "first",
             "models": {"general": ["fake/healthy", "fake/classifier"]},
@@ -2760,7 +2813,7 @@ def main() -> int:
             "classifier-test-context-narrow",
             True,
             [(0.5, "/bifrost classifier test context\r"), (1.0, "")],
-            d04_context_config,
+            context_test_narrow_config,
             [],
             False,
             False,
