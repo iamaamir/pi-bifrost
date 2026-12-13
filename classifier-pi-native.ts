@@ -414,10 +414,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
       // Admission (provider availability, plus strict diagnostic admission
       // before claiming) is one nested decision; the parent flow stays linear.
       const admissionOutcome = (): TypeSafeOutcome | undefined => {
-        if (!available) {
-          trace("provider_circuit_open", { provider: resolved.model.provider });
-          return "circuit_open";
-        }
+        // Strict denial precedes provider-availability fallback eligibility.
         if (strict) {
           contextQualified = qualifyContext(resolved.model);
           if (!contextQualified) {
@@ -431,6 +428,10 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
             trace("context_denied");
             return "context_denied";
           }
+        }
+        if (!available) {
+          trace("provider_circuit_open", { provider: resolved.model.provider });
+          return "circuit_open";
         }
         return undefined;
       };

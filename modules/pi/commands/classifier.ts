@@ -12,7 +12,8 @@ import { classifierReadiness, type ClassifierEnablement } from "../../../runtime
 import { classifierStatusPanel, historySummary, type ClassifierActivityFacts, type ClassifierBackendFacts, type ClassifierStatusFacts } from "../../../ui/classifier-status.ts";
 import { debug } from "../../../debug.ts";
 import { classifierConfigErrors } from "../../../config.ts";
-import { resolveTypeSafeApiKey } from "../../../typesafe-classifier.ts";
+import { DEFAULT_TYPESAFE_MAX_ATTEMPTS, resolveTypeSafeApiKey } from "../../../typesafe-classifier.ts";
+import { DEFAULT_PI_NATIVE_MAX_ATTEMPTS, DEFAULT_PI_NATIVE_TIMEOUT_MS } from "../../../classifier-pi-native.ts";
 import { buildClassifierTestReport } from "../../../ui/classifier-test-report.ts";
 import {
   classifierConflictNote,
@@ -191,6 +192,7 @@ export async function handleClassifierTest(
       contextReason: contextReasonOf(denied, authority),
       elapsedMs: performance.now() - startedAt,
       tiers: configuredTiers(configSnapshot),
+      budgets: testBudgets(state, effective.backend),
     }),
     publishCurrent,
   );
@@ -210,6 +212,30 @@ function classifierFallback(
   if (backend === CLASSIFIER_BACKEND_IDS.typesafe) return "prompt";
   if (modelId === "none") return "regex";
   return "prompt";
+}
+
+function maxAttemptsFor(backend: ClassifierBackend, classifier: ClassifierConfig | undefined): number | undefined {
+  if (backend === CLASSIFIER_BACKEND_IDS.typesafe) return classifier?.typesafe?.maxAttempts ?? DEFAULT_TYPESAFE_MAX_ATTEMPTS;
+  if (backend === CLASSIFIER_BACKEND_IDS.piNative) return classifier?.piNative?.maxAttempts ?? DEFAULT_PI_NATIVE_MAX_ATTEMPTS;
+  return undefined;
+}
+
+function timeoutBudgetFor(backend: ClassifierBackend, classifier: ClassifierConfig | undefined): number {
+  const backendTimeout = backend === CLASSIFIER_BACKEND_IDS.typesafe
+    ? classifier?.typesafe?.timeoutMs
+    : backend === CLASSIFIER_BACKEND_IDS.piNative
+      ? classifier?.piNative?.timeoutMs
+      : undefined;
+  return classifier?.totalTimeoutMs ?? backendTimeout ?? DEFAULT_PI_NATIVE_TIMEOUT_MS;
+}
+
+function testBudgets(state: BifrostState, backend: ClassifierBackend) {
+  const classifier = state.config.classifier;
+  return {
+    timeoutMs: timeoutBudgetFor(backend, classifier),
+    maxAttempts: maxAttemptsFor(backend, classifier),
+    fallback: classifierFallbackFacts(classifier, backend, classifierModelId(classifier)).fallback,
+  };
 }
 
 function classifierFallbackFacts(

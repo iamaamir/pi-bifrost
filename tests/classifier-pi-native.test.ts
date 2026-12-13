@@ -698,6 +698,39 @@ it("denies an unresolved strict native recipient before any registry call", asyn
   assert.equal(observations[0]?.delegatedSends, 0);
 });
 
+it("denies strict context when the provider is unavailable and the adapter is unqualified", async () => {
+  const target = { ...model(), api: "fixture-classify" } as unknown as ClassifierModel<ClassifierApi>;
+  const h = harness({ listed: [target], results: [answer()] });
+  const observations: TypeSafeObservation[] = [];
+  const result = await createPiNativeClassifier({
+    registry: h.registry, observe: (o) => observations.push(o), onProviderSelected: () => false,
+  })(
+    { ...request, purpose: "diagnostic-context", requestId: "req-unavailable-unqualified" },
+    undefined, undefined,
+    { isCurrent: () => true, capture: () => ({ user: "u", assistant: "a" }) },
+  );
+  assert.equal(result, undefined);
+  assert.equal(h.calls(), 0);
+  assert.equal(observations[0]?.outcome, "context_denied");
+  assert.equal(observations[0]?.delegatedSends, 0);
+});
+
+it("preserves circuit_open fallback eligibility for a qualified strict call when the provider is unavailable", async () => {
+  const target = { ...model(), api: "typesafe-system-one" } as ClassifierModel<ClassifierApi>;
+  const h = harness({ listed: [target], results: [answer()] });
+  const observations: TypeSafeObservation[] = [];
+  const result = await createPiNativeClassifier({
+    registry: h.registry, observe: (o) => observations.push(o), onProviderSelected: () => false,
+  })(
+    { ...request, purpose: "diagnostic-context", requestId: "req-unavailable-qualified" },
+    undefined, undefined,
+    { isCurrent: () => true, capture: () => ({ user: "u", assistant: "a" }) },
+  );
+  assert.equal(result, undefined);
+  assert.equal(h.calls(), 0);
+  assert.equal(observations[0]?.outcome, "circuit_open");
+});
+
 it("carries the validated rejected vector for a qualified diagnostic native call", async () => {
   const target = { ...model(), api: "typesafe-system-one" } as ClassifierModel<ClassifierApi>;
   const h = harness({ listed: [target], results: [answer("general", 0.34)] });
