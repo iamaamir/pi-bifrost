@@ -123,6 +123,11 @@ export function nativeContextApiSupported(api: string | undefined): boolean {
     || api === "openai-decisions" || api === "pi-decision";
 }
 
+/** Strict diagnostic admission reclassifies pre-admission failures as denials. */
+function strictOutcome(strict: boolean, outcome: TypeSafeOutcome): TypeSafeOutcome {
+  return strict ? "context_denied" : outcome;
+}
+
 function qualifiedNativeContext(registry: PiClassifierRegistry, model: ClassifierModel<ClassifierApi>): boolean {
   if (!nativeContextApiSupported(model.api)) return false;
   if (!registry.getRegisteredNativeProvider || !registry.getRegisteredProviderConfig) return false;
@@ -370,7 +375,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     try {
       callerSignal?.addEventListener("abort", cancel, { once: true });
       timer = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), timeoutMs);
-      if (!piClassificationSupported(options.registry)) return finish(strict ? "context_denied" : "unsupported");
+      if (!piClassificationSupported(options.registry)) return finish(strictOutcome(strict, "unsupported"));
       if (isCancelled()) return finish("aborted");
       let resolved: ModelResolution;
       try {
@@ -379,7 +384,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         if (isCancelled()) return finish("aborted");
         if (deadlineExpired()) return finish("timeout");
         trace("discovery_error", { outcome: "network" });
-        return finish(strict ? "context_denied" : "network");
+        return finish(strictOutcome(strict, "network"));
       }
       if (isCancelled()) return finish("aborted");
       if (deadlineExpired()) return finish("timeout");
@@ -389,7 +394,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           console.error(`[bifrost] pi-native classifier disabled: ${catalogError(resolved)}`);
         }
         trace("model_missing", { cause: resolved });
-        return finish(strict ? "context_denied" : resolved === "missing_credential" ? "missing_key" : "missing_catalog");
+        return finish(strictOutcome(strict, resolved === "missing_credential" ? "missing_key" : "missing_catalog"));
       }
       resolvedModelId = resolved.id;
       api = resolved.model.api;
@@ -452,11 +457,16 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
 
       // Strict diagnostic calls reuse their admission qualification; a later
       // flip is handled as revocation by the per-attempt requalification below.
-      if (!strict) contextQualified = qualifyContext(resolved.model);
+      const qualifiedForCall = (): boolean => {
+        if (!strict) contextQualified = qualifyContext(resolved.model);
+        return contextQualified === true;
+      };
+      contextQualified = qualifiedForCall();
       const contextual = contextQualified ? directContext : undefined;
       if (!contextual) guard = "not_used";
       stage = "capture";
-      const history = strict ? admittedHistory : captureHistory(contextual);
+      const historyForCall = (): ClassifierHistory | undefined => (strict ? admittedHistory : captureHistory(contextual));
+      const history = historyForCall();
       if (isCancelled()) return finish("aborted");
 
       const context = buildContext(request, history);
