@@ -498,6 +498,28 @@ function abortedDiagnosticResult(
     : stop("aborted");
 }
 
+/**
+ * Scope-only revocation before a prompt-fallback send. The synthetic
+ * authority has no signal, so each prompt send rechecks its predicate.
+ */
+function promptFallbackRevoked(
+  options: ClassifyOptions<unknown> | undefined,
+  observation: DirectClassifierObservation | undefined,
+): ClassificationResult | undefined {
+  if (diagnosticPurposeOf(options) !== "diagnostic-context") return undefined;
+  const context = options?.directContext as { readonly isCurrent?: unknown } | undefined;
+  if (typeof context?.isCurrent !== "function" || context.isCurrent()) return undefined;
+  return {
+    kind: "unclassified",
+    classificationOutcome: "aborted",
+    ...(observation ? { classifierAttempt: { ...observation, fallbackKind: "none" as const } } : {}),
+    diagnosticTermination: {
+      reason: "authority_revoked",
+      ...(observation?.delegatedSends !== undefined ? { sends: observation.delegatedSends } : {}),
+    },
+  };
+}
+
 function normalizeJudgment(output: ClassifierOutput, backend: ClassifierBackend): ClassificationJudgment {
   return typeof output === "string"
     ? { tier: output, backend }
@@ -709,6 +731,8 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
 
     // Existing prompt classifier — try each model in priority order.
     for (const model of options?.offline || disableExternalForInvalidTimeout ? [] : classifierModels) {
+      const revoked = promptFallbackRevoked(options as ClassifyOptions<unknown>, directObservation);
+      if (revoked) return revoked;
       if (classificationOutcome === "deadline") break;
       const endLLM = measureDebug("pipeline", "classifier.attempt");
       let llmMeasured = false;
