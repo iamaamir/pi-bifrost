@@ -187,9 +187,12 @@ export function createPiClassifierContext(deps: Dependencies) {
     if (witness) deps.trace(manager, witness.proof.userMessage.deref(), "witness_invalidated", reason);
   }
 
+  function scopeReason(ctx: ExtensionContext): string | undefined {
+    return inactiveScope(deps.getState(), ctx, deps.classifierEnabled(ctx));
+  }
+
   function enabled(ctx: ExtensionContext): boolean {
-    const state = deps.getState();
-    return inactiveScope(state, ctx, deps.classifierEnabled(ctx)) === undefined;
+    return scopeReason(ctx) === undefined;
   }
 
   function authority(ctx: ExtensionContext, boundary: Authority): boolean {
@@ -203,9 +206,9 @@ export function createPiClassifierContext(deps: Dependencies) {
    * Read-only diagnostic authority snapshot. Reuses the scope and epoch
    * owners; creates no witness, active route or observation.
    */
-  function diagnosticAuthority(ctx: ExtensionContext, scoped = false): { readonly admitted: boolean; readonly isCurrent: () => boolean; readonly publishCurrent: () => boolean } {
+  function diagnosticAuthority(ctx: ExtensionContext, scoped = false): { readonly admitted: boolean; readonly reason?: string; readonly isCurrent: () => boolean; readonly publishCurrent: () => boolean } {
     const sessionId = observedClassifierSessionId(ctx.sessionManager);
-    if (!sessionId) return { admitted: false, isCurrent: () => false, publishCurrent: () => false };
+    if (!sessionId) return { admitted: false, reason: "session_identity_missing", isCurrent: () => false, publishCurrent: () => false };
     const epochs = deps.getEpochs(ctx.sessionManager);
     const boundary: Authority = {
       ...epochs,
@@ -219,14 +222,16 @@ export function createPiClassifierContext(deps: Dependencies) {
         && (deps.getState().configGeneration ?? 0) === boundary.configGeneration
         && !ctx.signal?.aborted;
     };
-    const admitted = enabled(ctx) && identityCurrent();
+    const reason = scopeReason(ctx) ?? (identityCurrent() ? undefined : "authority_revoked");
+    const admitted = reason === undefined;
     // Scoped currency recomputes the owner's scope decision on every check.
     // Publication requires scoped currency when the snapshot was admitted;
     // an initially denied snapshot may still publish its denial report.
     return {
       admitted,
+      ...(reason ? { reason } : {}),
       isCurrent: () => identityCurrent() && (!scoped || enabled(ctx)),
-      publishCurrent: () => identityCurrent() && (!admitted || enabled(ctx)),
+      publishCurrent: () => identityCurrent() && (!scoped || !admitted || enabled(ctx)),
     };
   }
 

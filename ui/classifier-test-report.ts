@@ -2,7 +2,6 @@ import type { ClassifierConfig } from "../config.ts";
 import type { EffectiveBackend } from "../classifier-detection.ts";
 import type { ClassificationResult } from "../classification-pipeline.ts";
 import type { ClassifierMetricsState } from "../classifier-metrics.ts";
-import type { TypeSafeCredentialSource } from "../typesafe-classifier.ts";
 import { CLASSIFIER_BACKEND_IDS } from "../classifier-backends.ts";
 
 // ── Classifier test report ────────────────────────────────────
@@ -16,12 +15,13 @@ import { CLASSIFIER_BACKEND_IDS } from "../classifier-backends.ts";
 export type ClassifierTestReportInput = {
   classifier: ClassifierConfig | undefined;
   result: ClassificationResult;
-  before: ClassifierMetricsState;
-  after: ClassifierMetricsState;
-  credential?: TypeSafeCredentialSource;
+  /** Optional aggregate snapshots accepted for existing report callers; never used as request facts. */
+  before?: ClassifierMetricsState;
+  after?: ClassifierMetricsState;
   effectiveBackend?: EffectiveBackend;
   mode?: "prompt" | "context";
   requestId?: string;
+  contextReason?: string;
   elapsedMs?: number;
   tiers?: readonly string[];
 };
@@ -30,18 +30,24 @@ function formatProbability(value: number): string {
   return String(Number(value.toFixed(4)));
 }
 
-function attemptBelongsToRequest(attempt: ClassifierTestReportInput["result"]["classifierAttempt"], requestId: string | undefined): boolean {
-  if (!attempt?.requestId) return true;
-  if (!requestId) return true;
-  return attempt.requestId === requestId;
+/** The only report projection of attempt facts; missing correlation is not a match. */
+function requestBoundResult(input: ClassifierTestReportInput): ClassificationResult {
+  const { result, requestId } = input;
+  const attempt = result.classifierAttempt;
+  if (!attempt || (!input.mode && requestId === undefined) || (requestId !== undefined && attempt.requestId === requestId)) return result;
+  const termination = result.diagnosticTermination;
+  return {
+    ...result,
+    classifierAttempt: undefined,
+    ...(termination ? { diagnosticTermination: { reason: termination.reason } } : {}),
+  };
 }
 
 function probabilitiesOf(input: ClassifierTestReportInput, backend: string): string {
   const judgment = judgmentOf(input);
   const accepted = judgment?.backend === backend ? judgment.probabilities : undefined;
   const attempt = input.result.classifierAttempt;
-  // A foreign attempt's vector must never print as this request's facts.
-  const rejected = attemptBelongsToRequest(attempt, input.requestId) && attempt?.backend === backend ? attempt.rejectedProbabilities : undefined;
+  const rejected = attempt?.backend === backend ? attempt.rejectedProbabilities : undefined;
   const vector = accepted ?? rejected;
   if (!vector) return "unknown";
   const tiers = input.tiers ?? Object.keys(vector);
@@ -114,13 +120,12 @@ function thresholdLabel(input: ClassifierTestReportInput, backend: string): stri
 }
 
 function conditionalLines(backend: string, input: ClassifierTestReportInput): string[] {
-  const { credential } = input;
   const lines: string[] = [];
   if (backend === CLASSIFIER_BACKEND_IDS.typesafe) {
-    lines.push(`credential: ${input.result.classifierAttempt?.credentialSource ?? credential ?? "unknown"}`);
+    lines.push(`credential: ${input.result.classifierAttempt?.credentialSource ?? "unknown"}`);
   }
-  if (backend === CLASSIFIER_BACKEND_IDS.piNative && input.result.classifierAttempt?.credentialSource) {
-    lines.push(`credential: ${input.result.classifierAttempt.credentialSource} (Pi-owned)`);
+  if (backend === CLASSIFIER_BACKEND_IDS.piNative) {
+    lines.push("credential: unknown (Pi-owned)");
   }
   return lines;
 }
@@ -216,6 +221,7 @@ function verdictOf(
   const { result } = input;
   if (result.diagnosticTermination) return terminationVerdict(result.diagnosticTermination, result.classifierAttempt);
   if (accepted) return `Accepted: ${judgment?.tier ?? "unknown"}`;
+  if (!result.classifierAttempt) return `No confirmed classifier judgment — ${usedLabel(input)}`;
   return rejectedVerdict(input, backend);
 }
 
@@ -243,7 +249,7 @@ function diagnosticLines(input: ClassifierTestReportInput): string[] {
   if (!input.mode) return [];
   const attempt = input.result.classifierAttempt;
   const sends = attempt?.delegatedSends ?? input.result.diagnosticTermination?.sends;
-  const correlation = attempt?.requestId ?? attempt?.traceId ?? input.requestId;
+  const correlation = input.requestId ?? attempt?.requestId;
   const elapsed = elapsedLabel(input.elapsedMs);
   return [
     "",
@@ -252,6 +258,12 @@ function diagnosticLines(input: ClassifierTestReportInput): string[] {
     `elapsed: ${elapsed}`,
     `correlation: ${correlation ?? "unknown"}`,
     "cache: bypassed (diagnostic)",
+    `context reason: ${input.contextReason ?? (input.mode === "prompt" ? "not applicable" : input.result.diagnosticTermination?.reason ?? "unknown (not observed)")}`,
+    `transport: ${attempt?.backend ?? "unknown (not observed)"}`,
+    `transport trace: ${attempt?.traceId ?? "unknown (not observed)"}`,
+    `attempts: ${attempt?.attempts ?? "unknown (not observed)"}`,
+    "attempt budget: unknown (not observed)",
+    "usage: unknown (not observed)",
   ];
 }
 
@@ -261,7 +273,8 @@ function configuredModelLine(input: ClassifierTestReportInput, backend: string, 
   return [`configured model: ${configuredModel}`];
 }
 
-export function buildClassifierTestReport(input: ClassifierTestReportInput): string[] {
+export function buildClassifierTestReport(raw: ClassifierTestReportInput): string[] {
+  const input = { ...raw, result: requestBoundResult(raw) };
   const { result } = input;
   const backend = backendOf(input);
   const judgment = judgmentOf(input);
