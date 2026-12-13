@@ -48,11 +48,17 @@ it("isolates both diagnostic modes from a real Auto observation and cache", asyn
       minConfidence: 0.8, criteria: { quick: "Small task", general: "Ordinary task" },
       context: { enabled: true } },
     affinity: { mode: "off" }, reliability: { enabled: false },
+    debug: { enabled: true, path: join(scratch, "debug.jsonl") },
     cache: { enabled: true, path: cachePath, threshold: 1 }, rules: [],
   };
   const seed = JSON.stringify({ normalized: normalize(prompt), category: "quick", lastUsed: Date.now(), hits: 0,
     semanticKey: classifierCacheKey(config, ["quick", "general"], { effectiveBackend: "typesafe", typesafeCredentialAvailable: true }) }) + "\n";
   writeFileSync(cachePath, seed);
+  // classifier.context.enabled is global-config only; write the global config
+  // file (as the correction fixture does) instead of a project-layer config.
+  const agentDir = join(scratch, "home", ".pi", "agent");
+  mkdirSync(agentDir, { recursive: true });
+  writeFileSync(join(agentDir, "bifrost.json"), JSON.stringify(config));
   const originalFetch = globalThis.fetch;
   const requests = [], fallbackInputs = [], dispatches = [];
   let harness;
@@ -60,14 +66,14 @@ it("isolates both diagnostic modes from a real Auto observation and cache", asyn
     if (String(input) !== endpoint) return originalFetch(input, init);
     const state = JSON.parse(init.body).state;
     requests.push(state);
-    const synthetic = state.prompt.includes("Verification nonce");
+    const synthetic = (typeof state === "string" ? state : state.prompt).includes("Verification nonce");
     return Response.json({ model: "jev-1.13.0", answers: { tier: {
       type: "choice", choice: "general", confidence: synthetic ? 0.6 : 0.9,
       probabilities: { quick: synthetic ? 0.4 : 0.1, general: synthetic ? 0.6 : 0.9 },
     } } });
   };
   try {
-    harness = await startFauxHarness({ scratch, bifrost: config,
+    harness = await startFauxHarness({ scratch,
       providers: [{ provider: "faux", models: [{ id: "fast" }, { id: "capable" }, { id: "classifier" }], response: "unused" }],
       startModel: "faux/fast" });
     process.env.TYPESAFE_API_KEY = "fixture-only";
@@ -81,14 +87,16 @@ it("isolates both diagnostic modes from a real Auto observation and cache", asyn
       return fauxAssistantMessage(fauxText("settled real Auto response"));
     }));
     await session.setModel(harness.getModel("bifrost/auto"));
-    assert.equal((await jsonCommand(session, "/bifrost preview --offline --json " + prompt)).source, "cache");
+    const previewReport = await jsonCommand(session, "/bifrost preview --offline --json " + prompt);
+    assert.equal(previewReport.source, "cache", JSON.stringify(previewReport));
+    assert.equal(requests.length, 0, JSON.stringify(requests));
     await session.prompt(prompt);
     assert.deepEqual(dispatches, ["capable"]);
-    assert.equal(requests.length, 1);
+    assert.equal(requests.length, 1, JSON.stringify(requests));
     const before = await lastAuto(session);
     assert.equal(before.facts.classification, "classifier");
     assert.equal(before.facts.classificationBackend, "typesafe");
-    assert.ok(before.facts.requestCorrelationId);
+    assert.ok(before.facts.requestCorrelationId, JSON.stringify(before));
     const bytes = readFileSync(cachePath, "utf8");
     const promptReport = await command(session, "/bifrost classifier test");
     const afterPrompt = await lastAuto(session);
