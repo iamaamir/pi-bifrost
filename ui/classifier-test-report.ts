@@ -3,7 +3,7 @@ import type { EffectiveBackend } from "../classifier-detection.ts";
 import type { ClassificationResult } from "../classification-pipeline.ts";
 import type { ClassifierMetricsState } from "../classifier-metrics.ts";
 import type { TypeSafeCredentialSource } from "../typesafe-classifier.ts";
-import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_MODEL } from "../classifier-backends.ts";
+import { CLASSIFIER_BACKEND_IDS } from "../classifier-backends.ts";
 
 // ── Classifier test report ────────────────────────────────────
 //
@@ -93,14 +93,17 @@ function modelOf(input: ClassifierTestReportInput, backend: string): string | un
   if (judgment?.backend === backend) return judgment.model;
   const attempt = input.result.classifierAttempt;
   const attemptedModel = attempt?.backend === backend ? attempt.model : undefined;
-  if (attemptedModel !== undefined) return attemptedModel;
+  return attemptedModel;
+}
+
+function configuredModelOf(input: ClassifierTestReportInput, backend: string): string | undefined {
   const raw = input.classifier?.model;
   const configured = Array.isArray(raw) ? raw.join(", ") : raw;
   if (backend === CLASSIFIER_BACKEND_IDS.typesafe) {
-    return input.classifier?.typesafe?.model ?? TYPE_SAFE_MODEL;
+    return input.classifier?.typesafe?.model;
   }
   if (backend === CLASSIFIER_BACKEND_IDS.piNative) {
-    return input.classifier?.piNative?.model ?? "auto-pick";
+    return input.classifier?.piNative?.model;
   }
   return configured;
 }
@@ -170,10 +173,13 @@ function terminationVerdict(
 ): string {
   const sends = attempt?.delegatedSends ?? termination.sends;
   if (termination.reason === "authority_revoked") {
-    return `Discarded: authority changed after sending${sendCountLabel(sends)}; judgment not used`;
+    const count = sends === undefined ? " (send count unknown)" : sendCountLabel(sends);
+    return `Discarded: authority changed${count}; judgment not used`;
   }
   if (termination.reason === "context_denied") {
-    return `Not sent: context denied before sending${sendCountLabel(sends)} — try /bifrost classifier test for a prompt-only check`;
+    const prefix = sends === 0 ? "Not sent: context denied" : "Context denied";
+    const count = sends === undefined ? " (send count unknown)" : sendCountLabel(sends);
+    return `${prefix}${count} — check classifier status, or run /bifrost classifier test for a prompt-only check`;
   }
   if (termination.reason === "direct_stage_absent") return "Not sent: no direct classifier stage is configured";
   if (termination.reason === "no_attempt_regex") return "Not sent: a direct model rule matched before the classifier";
@@ -236,7 +242,6 @@ function diagnosticLines(input: ClassifierTestReportInput): string[] {
   const correlation = attempt?.requestId ?? attempt?.traceId ?? input.requestId;
   const elapsed = elapsedLabel(input.elapsedMs);
   return [
-    `mode: ${modeLabel(input.mode)}`,
     `history: ${attempt?.historyObservation ?? "unknown (not observed)"}`,
     `delegated sends: ${sends ?? "unknown"}`,
     `elapsed: ${elapsed}`,
@@ -251,10 +256,17 @@ export function buildClassifierTestReport(input: ClassifierTestReportInput): str
   const judgment = judgmentOf(input);
   const accepted = result.kind === "classified" && judgment?.backend === backend;
   const testedModel = modelOf(input, backend);
+  const configuredModel = configuredModelOf(input, backend);
   return [
     verdictOf(input, backend, accepted, judgment),
+    ...(input.mode ? [
+      `mode: ${modeLabel(input.mode)}`,
+      "scope: classifier transport test only; no real Auto history or generation",
+      "",
+    ] : []),
     `backend: ${backendLabelOf(input, backend)}`,
     `model: ${testedModel ?? "unknown"}`,
+    ...(configuredModel && configuredModel !== testedModel ? [`configured model: ${configuredModel}`] : []),
     `proposed: ${observedTierOf(input, backend) ?? "unknown"}`,
     `confidence: ${observedConfidenceOf(input, backend)}`,
     `threshold: ${thresholdLabel(input, backend)}`,
@@ -262,6 +274,7 @@ export function buildClassifierTestReport(input: ClassifierTestReportInput): str
     `accepted: ${accepted ? "yes" : "no"}`,
     ...(accepted ? [] : [`reason: ${reasonOf(input, backend, accepted)}`]),
     ...finalLines(input, judgment, backend, testedModel),
+    ...(input.mode ? [""] : []),
     ...diagnosticLines(input),
     `classifier fallback: ${result.classifierAttempt?.fallbackKind ?? "none"}`,
     ...conditionalLines(backend, input),
