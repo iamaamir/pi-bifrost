@@ -375,23 +375,50 @@ describe("classification-pipeline", () => {
       assert.equal(r.classifierAttempt, undefined);
     });
 
-    it("terminates before prompt fallback when diagnostic authority is revoked after an authorized failure", async () => {
+    it("reports a direct timeout without any external or local fallback", async () => {
       let promptCalls = 0;
-      let current = true;
-      const scopedCtx = { capture: ctx.capture, isCurrent: () => current };
       const p = createPipeline(deps({
-        classifyDirect: async () => {
-          current = false;
-          return { kind: "direct-classifier-attempt" as const, observation: { backend: "typesafe" as const, outcome: "timeout" as const, delegatedSends: 1 } };
-        },
+        classifyDirect: async () => ({ kind: "direct-classifier-attempt" as const, observation: { backend: "typesafe" as const, outcome: "timeout" as const, delegatedSends: 0 } }),
+        classifierModels: [makeClassifierModel("a", "one")],
+        classifyWithLLM: async () => { promptCalls++; return "economical"; },
+        regexRules: [{ pattern: "hello", model: "economical" }],
+        defaultTier: "frontier",
+      }) as PipelineDeps<{ id: string }, Ctx>);
+      const r = await p.classify("hello", undefined, opts);
+      assert.equal(promptCalls, 0);
+      assert.equal(r.kind, "unclassified");
+      assert.equal(r.classifierAttempt?.outcome, "timeout");
+      assert.equal(r.classifierAttempt?.delegatedSends, 0);
+      assert.equal(r.classifierAttempt?.fallbackKind, "none");
+    });
+
+    it("reports a direct exception without fallback", async () => {
+      let promptCalls = 0;
+      const p = createPipeline(deps({
+        classifyDirect: async () => { throw new Error("fixture"); },
         classifierModels: [makeClassifierModel("a", "one")],
         classifyWithLLM: async () => { promptCalls++; return "economical"; },
         defaultTier: "frontier",
       }) as PipelineDeps<{ id: string }, Ctx>);
-      const r = await p.classify("hello", undefined, { ...opts, directContext: scopedCtx });
+      const r = await p.classify("hello", undefined, opts);
       assert.equal(promptCalls, 0);
-      assert.deepEqual(r.diagnosticTermination, { reason: "authority_revoked", sends: 1 });
-      assert.equal(r.classifierAttempt?.delegatedSends, 1);
+      assert.equal(r.kind, "unclassified");
+      assert.deepEqual(r.diagnosticTermination, { reason: "direct_error" });
+    });
+
+    it("preserves the total deadline without fabricating a route", async () => {
+      let promptCalls = 0;
+      const p = createPipeline(deps({
+        totalTimeoutMs: 10,
+        classifyDirect: async () => new Promise<never>(() => {}),
+        classifierModels: [makeClassifierModel("a", "one")],
+        classifyWithLLM: async () => { promptCalls++; return "economical"; },
+        defaultTier: "frontier",
+      }) as PipelineDeps<{ id: string }, Ctx>);
+      const r = await p.classify("hello", undefined, opts);
+      assert.equal(promptCalls, 0);
+      assert.equal(r.kind, "unclassified");
+      assert.equal(r.classificationOutcome, "deadline");
     });
 
     it("terminates diagnostic context offline with zero sends and no fallback", async () => {
@@ -417,9 +444,12 @@ describe("classification-pipeline", () => {
         classifyWithLLM: async () => { promptCalls++; return "economical"; },
         defaultTier: "frontier",
       }) as PipelineDeps<{ id: string }, Ctx>);
-      const r = await p.classify("hello", undefined, opts);
+      const r = await p.classify("hello", undefined, { purpose: "routing", directContext: ctx });
       assert.equal(promptCalls, 1);
       assert.equal(r.kind, "classified");
+      const prompt = await p.classify("hello", undefined, { purpose: "diagnostic-prompt", requestId: "req-prompt", cacheEligible: false });
+      assert.equal(promptCalls, 2);
+      assert.equal(prompt.kind, "classified");
     });
   });
 
