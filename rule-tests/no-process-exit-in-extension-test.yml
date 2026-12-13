@@ -4,3 +4,6 @@ valid:
   - 'return { status: "cancelled" };'
 invalid:
   - 'process.exit(1);'
+  - 'process.abort();'
+  - 'process["exit"](1);'
+  - 'process["abort"]();'

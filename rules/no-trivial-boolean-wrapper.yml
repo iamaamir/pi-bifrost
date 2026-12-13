@@ -1,0 +1,26 @@
+id: no-trivial-boolean-wrapper
+language: TypeScript
+severity: error
+message: >-
+  A pass-through Boolean wrapper hides a truthiness conversion. Use a
+  semantic predicate for conditions or convert directly at a value boundary.
+rule:
+  any:
+    - pattern: 'function $NAME($VALUE: $TYPE) { return Boolean($VALUE); }'
+    - pattern: 'function $NAME($VALUE: $TYPE): $RETURN { return Boolean($VALUE); }'
+    - pattern: 'function $NAME($VALUE: $TYPE) { return !!$VALUE; }'
+    - pattern: 'function $NAME($VALUE: $TYPE): $RETURN { return !!$VALUE; }'
+    - pattern: '($VALUE: $TYPE) => Boolean($VALUE)'
+    - pattern: '($VALUE: $TYPE): $RETURN => Boolean($VALUE)'
+    - pattern: '($VALUE: $TYPE) => !!$VALUE'
+    - pattern: '($VALUE: $TYPE): $RETURN => !!$VALUE'
+    - pattern: '($VALUE: $TYPE) => { return Boolean($VALUE); }'
+    - pattern: '($VALUE: $TYPE): $RETURN => { return Boolean($VALUE); }'
+    - pattern: '($VALUE: $TYPE) => { return !!$VALUE; }'
+    - pattern: '($VALUE: $TYPE): $RETURN => { return !!$VALUE; }'
+files:
+  - "*.ts"
+ignores:
+  - ".worktrees/**"
+  - "dist/**"
+  - "coverage/**"
