@@ -110,7 +110,14 @@ it("isolates both diagnostic modes from a real Auto observation and cache", asyn
     const bytes = readFileSync(cachePath, "utf8");
     if (requireMemoryProbe) assert.equal(typeof memoryProbe.snapshot, "function", "isolated native cache snapshot probe must be installed");
     const memory = memoryProbe.snapshot?.();
-    if (requireMemoryProbe) assert.deepEqual(memory.entries, entries, "full preloaded cache must be present before diagnostics");
+    if (requireMemoryProbe) {
+      // The ordinary offline preview is a positive cache-touch control.
+      // Only that matched entry may change before the diagnostic baseline.
+      const touched = memory.entries[0];
+      assert.ok(touched.lastUsed >= entries[0].lastUsed && touched.lastUsed <= Date.now());
+      assert.deepEqual(memory.entries, [{ ...entries[0], hits: entries[0].hits + 1, lastUsed: touched.lastUsed }, ...entries.slice(1)],
+        "preloaded cache must retain every entry with exactly one ordinary preview touch");
+    }
     const promptReport = await command(session, "/bifrost classifier test");
     if (requireMemoryProbe) assert.deepEqual(memoryProbe.snapshot(), memory, "prompt diagnostic must preserve full in-memory cache and lookup count");
     const afterPrompt = await lastAuto(session);
