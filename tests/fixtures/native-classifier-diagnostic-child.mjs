@@ -6,7 +6,12 @@ import { isDeepStrictEqual } from "node:util";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { assertCredentialsAbsent, startFauxHarness } from "./faux-harness.mjs";
 import { classifierCacheKey } from "../../classifier-semantics.ts";
-import { normalize } from "../../cache.ts";
+import { lookupCache, normalize } from "../../cache.ts";
+
+// The native mutation runner installs a read-only probe in its isolated source copy.
+const memoryProbe = { lookups: 0 };
+globalThis[Symbol.for("bifrost.test.diagnostic-cache")] = memoryProbe;
+const requireMemoryProbe = process.env.BIFROST_DIAGNOSTIC_MEMORY_PROBE === "1";
 
 const scratch = process.env.BIFROST_NATIVE_CLASSIFIER_SCRATCH;
 assert.ok(scratch);
@@ -47,13 +52,16 @@ it("isolates both diagnostic modes from a real Auto observation and cache", asyn
     classifier: { enabled: true, backend: "typesafe", model: "faux/classifier", fallback: "prompt",
       minConfidence: 0.8, criteria: { quick: "Small task", general: "Ordinary task" },
       context: { enabled: true } },
-    affinity: { mode: "off" }, reliability: { enabled: false },
+    affinity: { mode: "off" }, reliability: { enabled: true, stateVersion: 1, failureThreshold: 1, cooldownMinutes: 60, path: join(scratch, "reliability.json") },
     debug: { enabled: true, path: join(scratch, "debug.jsonl") },
-    cache: { enabled: true, path: cachePath, threshold: 1 }, rules: [],
+    cache: { enabled: true, path: cachePath, threshold: 0.5, maxEntries: 3 }, rules: [],
   };
-  const seed = JSON.stringify({ normalized: normalize(prompt), category: "quick", lastUsed: Date.now(), hits: 0,
-    semanticKey: classifierCacheKey(config, ["quick", "general"], { effectiveBackend: "typesafe", typesafeCredentialAvailable: true }) }) + "\n";
-  writeFileSync(cachePath, seed);
+  const semanticKey = classifierCacheKey(config, ["quick", "general"], { effectiveBackend: "typesafe", typesafeCredentialAvailable: true });
+  const entries = [prompt, "Assess this small bounded request for tier selection. Verification nonce",
+    "Assess this synthetic follow-up for tier selection. Verification nonce"].map((value, index) => ({
+    normalized: normalize(value), category: "quick", lastUsed: Date.now(), hits: index + 1, seq: index + 1, semanticKey,
+  }));
+  writeFileSync(cachePath, entries.map(entry => JSON.stringify(entry)).join("\n") + "\n");
   // classifier.context.enabled is global-config only; write the global config
   // file (as the correction fixture does) instead of a project-layer config.
   const agentDir = join(scratch, "home", ".pi", "agent");
@@ -66,7 +74,9 @@ it("isolates both diagnostic modes from a real Auto observation and cache", asyn
     if (String(input) !== endpoint) return originalFetch(input, init);
     const state = JSON.parse(init.body).state;
     requests.push(state);
-    const synthetic = (typeof state === "string" ? state : state.prompt).includes("Verification nonce");
+    const requestPrompt = typeof state === "string" ? state : state.prompt;
+    if (requestPrompt === "open classifier circuit fixture") return new Response("fixture auth rejection", { status: 401 });
+    const synthetic = requestPrompt.includes("Verification nonce");
     return Response.json({ model: "jev-1.13.0", answers: { tier: {
       type: "choice", choice: "general", confidence: synthetic ? 0.6 : 0.9,
       probabilities: { quick: synthetic ? 0.4 : 0.1, general: synthetic ? 0.6 : 0.9 },
@@ -98,7 +108,11 @@ it("isolates both diagnostic modes from a real Auto observation and cache", asyn
     assert.equal(before.facts.classificationBackend, "typesafe");
     assert.ok(before.facts.requestCorrelationId, JSON.stringify(before));
     const bytes = readFileSync(cachePath, "utf8");
+    if (requireMemoryProbe) assert.equal(typeof memoryProbe.snapshot, "function", "isolated native cache snapshot probe must be installed");
+    const memory = memoryProbe.snapshot?.();
+    if (requireMemoryProbe) assert.deepEqual(memory.entries, entries, "full preloaded cache must be present before diagnostics");
     const promptReport = await command(session, "/bifrost classifier test");
+    if (requireMemoryProbe) assert.deepEqual(memoryProbe.snapshot(), memory, "prompt diagnostic must preserve full in-memory cache and lookup count");
     const afterPrompt = await lastAuto(session);
     assert.equal(requests.length, 2);
     assert.equal(fallbackInputs.length, 1, "prompt-only diagnostic retains external prompt fallback");
@@ -106,6 +120,14 @@ it("isolates both diagnostic modes from a real Auto observation and cache", asyn
     assert.equal(requests[1].previous_exchange, undefined);
     assert.equal(readFileSync(cachePath, "utf8"), bytes);
     const contextReport = await command(session, "/bifrost classifier test context");
+    if (requireMemoryProbe) {
+      assert.deepEqual(memoryProbe.snapshot(), memory, "context diagnostic must preserve full in-memory cache and lookup count");
+      for (const request of requests.slice(1)) {
+        const requestPrompt = typeof request === "string" ? request : request.prompt;
+        assert.equal(lookupCache(memory.entries, requestPrompt, config.cache.threshold, semanticKey)?.category, "quick",
+          "actual synthetic diagnostic input must match a preloaded entry despite its nonce");
+      }
+    }
     const afterContext = await lastAuto(session);
     assert.equal(requests.length, 3);
     assert.equal(fallbackInputs.length, 1, "context diagnostic must not send to external prompt fallback receiver");
@@ -121,7 +143,29 @@ it("isolates both diagnostic modes from a real Auto observation and cache", asyn
     assert.equal(requests.length, 3);
     assert.deepEqual(dispatches, ["capable"]);
     console.log("D07 diagnostic isolation receipt " + JSON.stringify({ directSends: requests.length, promptFallbackSends: fallbackInputs.length,
-      autoDispatches: dispatches.length, promptObservationUnchanged: true, contextObservationUnchanged: true, cacheUnchanged: true }));
+      autoDispatches: dispatches.length, promptObservationUnchanged: true, contextObservationUnchanged: true, cacheUnchanged: true,
+      memoryCompared: requireMemoryProbe, memoryEntries: memory?.entries.length }));
+
+    // Open the real classifier circuit using one actual rejected request.
+    // Its settled generation supplies a positive context witness for the next Auto turn.
+    await session.prompt("open classifier circuit fixture");
+    assert.equal(requests.length, 4);
+    const admitted = await lastAuto(session);
+    assert.equal(admitted.facts.history, "captured", "admitted Auto must capture its settled exchange");
+    assert.equal(admitted.facts.outcome, "auth");
+    assert.equal(admitted.facts.delegatedSends, 1);
+    await session.prompt("ordinary Auto while classifier circuit is open");
+    const blocked = await lastAuto(session);
+    assert.notEqual(blocked.facts.requestCorrelationId, admitted.facts.requestCorrelationId);
+    assert.equal(requests.length, 4, "open classifier circuit must not send another direct request");
+    assert.equal(blocked.facts.outcome, "circuit_open");
+    assert.equal(blocked.facts.delegatedSends, 0);
+    assert.equal(blocked.facts.history, "not_observed", "ordinary open-circuit Auto must not capture history before trial admission");
+    assert.equal(blocked.facts.historyReason, undefined);
+    assert.equal(fallbackInputs.length, 3, "ordinary Auto prompt fallback must remain available");
+    assert.deepEqual(dispatches, ["capable", "capable", "capable"]);
+    console.log("D07 open circuit receipt " + JSON.stringify({ admitted: admitted.facts, blocked: blocked.facts,
+      directSends: requests.length, promptFallbackSends: fallbackInputs.length }));
   } finally {
     harness?.dispose();
     globalThis.fetch = originalFetch;
