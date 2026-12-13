@@ -39,7 +39,7 @@ function fixture(run) {
   };
   try {
     git("init", "-q");
-    for (const path of REQUIRED) put(path, "fixture\n");
+    for (const path of REQUIRED) put(path, path === "package.json" ? '{"name":"fixture","private":true}\n' : "fixture\n");
     put("router.ts", "export const x = 1;\n");
     put("tests/negative.test.ts", NEGATIVE);
     put("tests/lint-scope.test.ts", "/* eslint-disable */\nconst x=1;\n/* eslint-enable */\nconst y=2;\n");
