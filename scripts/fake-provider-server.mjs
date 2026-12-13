@@ -16,6 +16,7 @@ const heldProbeModels = new Set();
 const heldProbeWaiters = new Map();
 const heldGenerationModels = new Set();
 const heldGenerationWaiters = new Map();
+let diagnosticClassifierMode = "success";
 
 function json(response, status, body, headers = {}) {
   response.writeHead(status, { "content-type": "application/json", ...headers });
@@ -291,7 +292,11 @@ function systemOneFixture(request, response) {
 }
 
 function nativeFixtureResponse(request, response, prompt) {
-  const answer = { type: "choice", choice: "general", confidence: 1, probabilities: { general: 1 } };
+  const diagnostic = prompt.startsWith("Assess this synthetic follow-up for tier selection.");
+  const mode = diagnostic ? diagnosticClassifierMode : "success";
+  if (mode === "timeout") return; // Receiver stays open until the bounded caller aborts.
+  if (mode === "auth") return json(response, 401, { error: { message: "Unauthorized (401)" } });
+  const answer = { type: "choice", choice: "general", confidence: mode === "low-confidence" ? 0.6 : 1, probabilities: { general: 1 } };
   if (request.url === "/v1/decisions") {
     if (prompt === "d05 gateway failure") {
       response.writeHead(504, { "content-type": "text/html" }).end("fixture gateway timeout");
@@ -306,6 +311,12 @@ function nativeFixtureResponse(request, response, prompt) {
 function handleFixtureRequest(request, response) {
   response.on("error", () => {});
   request.on("error", () => {});
+  if (request.method === "POST" && request.url?.startsWith("/_classifier-diagnostic/")) {
+    const mode = request.url.slice("/_classifier-diagnostic/".length);
+    if (!["success", "low-confidence", "timeout", "auth"].includes(mode)) return json(response, 400, { error: "Invalid diagnostic fixture mode" });
+    diagnosticClassifierMode = mode;
+    return json(response, 200, { mode });
+  }
   if (request.method === "POST" && request.url?.startsWith("/_probe-gate/")) {
     const url = new URL(request.url, "http://127.0.0.1");
     const model = url.searchParams.get("model");
