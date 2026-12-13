@@ -58,14 +58,20 @@ const CONFIG_FAMILIES = [
 ];
 const SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
 const EXECUTABLE = /\.(?:[cm]?[jt]s|[jt]sx|py|sh|bash|rb|pl|ps1|fish|go|rs|java|kt|swift|c|cc|cpp|h|hpp|lua|wasm)$/iu;
+// Pinned TypeScript 6.0.3 lowercases single-line pragma names and
+// triple-slash XML tag names (addPragmaForMatch/extractPragmas), so
+// @ts-nocheck and reference/amd tags match case-insensitively.
+// @ts-ignore/@ts-expect-error stay case-sensitive: the pinned compiler
+// does not suppress on case variants (verified against tsc 6.0.3).
 const MARKERS = [
-  /@ts-(?:ignore|expect-error|nocheck)\b/u,
+  /@ts-(?:ignore|expect-error)\b/u,
+  /@ts-nocheck\b/iu,
   /(?:oxlint|eslint)-(?:disable|enable)(?:-next-line|-line)?\b/u,
   /\b(?:ast-grep-ignore|nosemgrep|semgrep-ignore)\b/u,
   /\b(?:istanbul|c8)\s+ignore\b/u,
   /\bstryker(?:-|\s+)(?:disable|restore|enable)\b/iu,
   /\b(?:prettier|oxfmt)-ignore(?:-start|-end)?\b/u,
-  /^\/\/\/\s*<(?:reference|amd-module|amd-dependency)\b/u,
+  /^\/\/\/\s*<(?:reference|amd-module|amd-dependency)\b/iu,
   /\bzizmor:\s*ignore\b/u,
 ];
 
@@ -122,7 +128,7 @@ function admittedSource(path, entry) {
 
 // Use parser token boundaries, so comment-shaped strings, regexes, JSX text
 // and template contents are not interpreted as comment trivia.
-export function hasDirective(text, path) {
+export function hasDirective(text, path, deadline = Infinity, now = () => performance.now()) {
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   if (source.parseDiagnostics.length !== 0) fail("source syntax unavailable");
   const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, text);
@@ -131,6 +137,7 @@ export function hasDirective(text, path) {
   while (pending.length > 0) {
     const node = pending.pop();
     if (++count > PARSER_NODES) fail("parser node bound exceeded");
+    requireWithinDeadline(count, deadline, now);
     const children = node.getChildren(source);
     if (children.length > 0) {
       for (const child of children) pending.push(child);
@@ -140,6 +147,11 @@ export function hasDirective(text, path) {
     if (directiveTrivia(scanner, node.getFullStart(), node.getStart(source))) return true;
   }
   return false;
+}
+
+function requireWithinDeadline(count, deadline, now) {
+  if ((count & 1023) !== 0) return;
+  if (now() > deadline) fail("verification policy time bound exceeded");
 }
 
 function directiveTrivia(scanner, start, end) {
@@ -159,14 +171,14 @@ function directiveTrivia(scanner, start, end) {
   return false;
 }
 
-function gitReader(root, deadline) {
+function gitReader(root, deadline, now) {
   const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1",
     GIT_TERMINAL_PROMPT: "0" };
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
     "GIT_CONFIG"]) delete env[key];
   return (args, maxBuffer = TREE_BYTES) => {
-    const remaining = Math.floor(deadline - performance.now());
+    const remaining = Math.floor(deadline - now());
     if (remaining <= 0) fail("verification policy time bound exceeded");
     // Suppress Git diagnostics: candidate paths and content are untrusted.
     try {
@@ -234,7 +246,7 @@ function policyDigest(entries) {
   return createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
 }
 
-function sourceReader(git) {
+function sourceReader(git, deadline, now) {
   let total = 0;
   return (entry, path) => {
     const rawSize = gitText(git, ["cat-file", "-s", entry.id]);
@@ -246,7 +258,7 @@ function sourceReader(git) {
     total += size;
     const bytes = git(["cat-file", "blob", entry.id], BLOB_BYTES);
     if (bytes.length !== size) fail("incomplete source blob");
-    return hasDirective(decode(bytes), path);
+    return hasDirective(decode(bytes), path, deadline, now);
   };
 }
 
@@ -267,7 +279,7 @@ function changedReason(path, previous, next, hasSuppression) {
   return null;
 }
 
-function compare(git, target, candidate) {
+function compare(git, target, candidate, deadline, now) {
   const before = inventory(git, target);
   const after = inventory(git, candidate);
   const missing = REQUIRED.find((path) => !regular(before.get(path)));
@@ -275,7 +287,7 @@ function compare(git, target, candidate) {
     return { target, candidate, status: "invalid",
       error: `required baseline input absent: ${missing}; rebase required` };
   }
-  const hasSuppression = sourceReader(git);
+  const hasSuppression = sourceReader(git, deadline, now);
   const findings = [];
   for (const path of [...new Set([...before.keys(), ...after.keys()])].sort()) {
     const previous = before.get(path);
@@ -288,9 +300,9 @@ function compare(git, target, candidate) {
     status: findings.length === 0 ? "passed" : "failed" };
 }
 
-function attemptComparison(git, target, candidate) {
+function attemptComparison(git, target, candidate, deadline, now) {
   try {
-    return compare(git, target, candidate);
+    return compare(git, target, candidate, deadline, now);
   } catch {
     return { target, candidate, status: "invalid", error: "policy comparison unavailable" };
   }
@@ -305,15 +317,26 @@ function validateRevisions(git, { base, head, mergeBase, merge }) {
   if (gitText(git, ["merge-base", "--all", base, head]) !== mergeBase) fail("merge-base mismatch");
 }
 
-export function checkPolicy(root, revisions) {
-  const git = gitReader(root, performance.now() + TIME_MS);
+// limits is a test-only seam (injected clock/budget for deterministic
+// deadline controls); the CLI entry point never passes it.
+export function checkPolicy(root, revisions, limits = {}) {
+  const now = limits.now ?? (() => performance.now());
+  const deadline = now() + (limits.timeMs ?? TIME_MS);
+  const git = gitReader(root, deadline, now);
   validateRevisions(git, revisions);
   const { base, head, mergeBase, merge } = revisions;
-  const delta = attemptComparison(git, mergeBase, head);
-  const proposedMerge = attemptComparison(git, base, merge);
-  const status = [delta, proposedMerge].every((result) => result.status === "passed")
-    ? "passed" : "failed";
-  return { version: 1, ...revisions, delta, proposedMerge, status };
+  const delta = attemptComparison(git, mergeBase, head, deadline, now);
+  const proposedMerge = attemptComparison(git, base, merge, deadline, now);
+  const conclusion = conclude(delta, proposedMerge, now() > deadline);
+  return { version: 1, ...revisions, delta, proposedMerge, ...conclusion };
+}
+
+// Never report success after the declared deadline, even when both
+// comparisons passed; preserve their outcomes for evidence.
+function conclude(delta, proposedMerge, expired) {
+  if (expired) return { status: "failed", error: "verification policy deadline exceeded" };
+  const passed = delta.status === "passed" && proposedMerge.status === "passed";
+  return { status: passed ? "passed" : "failed" };
 }
 
 function run() {

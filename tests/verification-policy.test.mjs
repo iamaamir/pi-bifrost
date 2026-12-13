@@ -134,6 +134,34 @@ test("literal strings, regex, JSX and template text are not directives", () => {
   assert.equal(hasDirective("const x = 1;\n// eslint-enable\n", "test.ts"), true);
 });
 
+test("pinned tsc 6.0.3: nocheck pragma is case-insensitive, ignore is not", () => {
+  const tsc = fileURLToPath(new URL("../node_modules/.bin/tsc", import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), "ts-pragma-"));
+  try {
+    writeFileSync(join(dir, "tsconfig.json"), '{"compilerOptions":{"strict":true,"noEmit":true,"skipLibCheck":true,"types":[]},"include":["a.ts"]}\n');
+    const err = 'const x: number = "s";\nexport { x };\n';
+    const run = (source) => {
+      writeFileSync(join(dir, "a.ts"), source);
+      return spawnSync(tsc, ["--noEmit"], { cwd: dir, encoding: "utf8" }).status;
+    };
+    assert.equal(run(err), 2);
+    assert.equal(run(`// @TS-NOCHECK\n${err}`), 0);
+    assert.equal(run(`// @Ts-NoCheck\n${err}`), 0);
+    assert.equal(run(`// @TS-IGNORE\n${err}`), 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("case-variant native pragmas: nocheck and reference tags match, ignore does not", () => {
+  assert.equal(hasDirective("// @TS-NOCHECK\nconst x = 1;\n", "a.ts"), true);
+  assert.equal(hasDirective("// @Ts-NoCheck\nconst x = 1;\n", "a.ts"), true);
+  assert.equal(hasDirective("// @TS-IGNORE\nconst x = 1;\n", "a.ts"), false);
+  assert.equal(hasDirective("// @TS-EXPECT-ERROR\nconst x = 1;\n", "a.ts"), false);
+  assert.equal(hasDirective('/// <REFERENCE path="x.ts" />\nconst x = 1;\n', "a.ts"), true);
+  assert.equal(hasDirective('/// <ReFeReNcE no-default-lib="true" />\nconst x = 1;\n', "a.ts"), true);
+  checkChange(({ put }) => put("router.ts", "// @TS-NOCHECK\nexport const x = 2;\n"), ["router.ts"]);
+  checkChange(({ put }) => put("router.ts", '/// <REFERENCE path="x.ts" />\nexport const x = 2;\n'), ["router.ts"]);
+});
+
 test("nonregular entries and protected file-mode changes fail", () => {
   checkChange(({ root }) => {
     symlinkSync("router.ts", join(root, "other.ts"));
@@ -246,21 +274,39 @@ switch (env.POLICY_CONTROL) {
 console.log(JSON.stringify(report));
 `;
 
-function workflowEvidence(control, complexityStatus = "passed") {
+// Envelope shaped like the real analyzer (check/target.revision/
+// candidate.revision/exitCode/findings); COMPLEXITY_CONTROL injects one
+// identity fault at a time so the workflow validator must reject it.
+function complexityStub() {
+  return `const arg = (name) => process.argv[process.argv.indexOf(name) + 1];
+const envelope = { check: "complexity", status: process.env.COMPLEXITY_STATUS,
+  exitCode: process.env.COMPLEXITY_STATUS === "passed" ? 0 : 1,
+  target: { revision: arg("--target") }, candidate: { revision: arg("--candidate") }, findings: [] };
+switch (process.env.COMPLEXITY_CONTROL) {
+  case "missing-identity": delete envelope.target; delete envelope.candidate; break;
+  case "wrong-check": envelope.check = "something-else"; break;
+  case "swapped": [envelope.target.revision, envelope.candidate.revision] =
+    [envelope.candidate.revision, envelope.target.revision]; break;
+  case "mismatched": envelope.target.revision = envelope.candidate.revision; break;
+  case "findings-present": envelope.findings = [{ rule: "budget", file: "a.ts", message: "over" }]; break;
+}
+console.log(JSON.stringify(envelope));
+`;
+}
+
+function workflowEvidence(control, complexityStatus = "passed", complexityControl = "clean") {
   fixture(({ root, put, commit, proposed, env }) => {
     put("router.ts", "export const x = 2;\n");
     const { base, head, mergeBase, merge } = proposed(commit());
     put("scripts/check-verification-policy.mjs", POLICY_STUB);
-    put("scripts/check-complexity.mjs", `console.log(JSON.stringify({
-      status: process.env.COMPLEXITY_STATUS,
-      exitCode: process.env.COMPLEXITY_STATUS === "passed" ? 0 : 1, findings: []
-    }));\n`);
+    put("scripts/check-complexity.mjs", complexityStub());
     const result = spawnSync("bash", ["-e"], { cwd: root, encoding: "utf8", timeout: 10_000,
       input: workflowBlock("Measure the PR delta and the proposed merge result"),
       env: { ...env, BASE_SHA: base, HEAD_SHA: head, MERGE_BASE: mergeBase, MERGE_SHA: merge,
         RUNNER_TEMP: root, GITHUB_REPOSITORY: "fixture/repo", GITHUB_RUN_ID: "1",
-        GITHUB_RUN_ATTEMPT: "1", POLICY_CONTROL: control, COMPLEXITY_STATUS: complexityStatus } });
-    const expected = control === "clean" && complexityStatus === "passed" ? 0 : 1;
+        GITHUB_RUN_ATTEMPT: "1", POLICY_CONTROL: control, COMPLEXITY_STATUS: complexityStatus,
+        COMPLEXITY_CONTROL: complexityControl } });
+    const expected = control === "clean" && complexityStatus === "passed" && complexityControl === "clean" ? 0 : 1;
     assert.equal(result.status, expected, result.stderr);
     for (const name of ["delta", "merge"]) {
       const evidence = JSON.parse(readFileSync(join(root, "complexity-evidence", `${name}.json`), "utf8"));
@@ -276,6 +322,10 @@ for (const control of ["clean", "missing", "malformed", "stale", "failed-delta",
 }
 
 test("workflow retains existing complexity rejection", () => workflowEvidence("clean", "failed"));
+
+for (const complexityControl of ["missing-identity", "wrong-check", "swapped", "mismatched", "findings-present"]) {
+  test(`workflow rejects complexity envelope: ${complexityControl}`, () => workflowEvidence("clean", "passed", complexityControl));
+}
 
 test("workflow grep distinguishes no match from duplicate and Git failure", () => {
   fixture(({ root, put, commit, base, env }) => {
@@ -306,6 +356,97 @@ test("a protected directory replaced by a symlink is rejected", () => {
     rmSync(join(root, "rules"), { recursive: true });
     symlinkSync("router.ts", join(root, "rules"));
   }, ["rules", "rules/base.yml"]);
+});
+
+// AX593-04: the REAL comparator through the actual workflow shell block
+// (only the complexity analyzer is stubbed, at its declared boundary).
+function workflowRealComparator(negative) {
+  fixture(({ root, put, commit, proposed, env }) => {
+    if (negative) put(".oxlintrc.json", "weakened\n");
+    else put("router.ts", "export const x = 2;\n");
+    const { base, head, mergeBase, merge } = proposed(commit());
+    put("scripts/check-verification-policy.mjs", readFileSync(SCRIPT, "utf8"));
+    symlinkSync(fileURLToPath(new URL("../node_modules", import.meta.url)), join(root, "node_modules"));
+    put("scripts/check-complexity.mjs", complexityStub());
+    const result = spawnSync("bash", ["-e"], { cwd: root, encoding: "utf8", timeout: 30_000,
+      input: workflowBlock("Measure the PR delta and the proposed merge result"),
+      env: { ...env, BASE_SHA: base, HEAD_SHA: head, MERGE_BASE: mergeBase, MERGE_SHA: merge,
+        RUNNER_TEMP: root, GITHUB_REPOSITORY: "fixture/repo", GITHUB_RUN_ID: "1",
+        GITHUB_RUN_ATTEMPT: "1", COMPLEXITY_STATUS: "passed", COMPLEXITY_CONTROL: "clean" } });
+    assert.equal(result.status, negative ? 1 : 0, result.stderr);
+    const policy = JSON.parse(readFileSync(join(root, "complexity-evidence", "policy.json"), "utf8"));
+    assert.equal(policy.status, negative ? "failed" : "passed");
+    assert.equal(policy.delta.target, mergeBase);
+    assert.equal(policy.delta.candidate, head);
+    assert.equal(policy.proposedMerge.target, base);
+    assert.equal(policy.proposedMerge.candidate, merge);
+    const expected = negative ? [{ path: ".oxlintrc.json", reason: "protected-input-changed" }] : [];
+    assert.deepEqual(policy.delta.findings, expected);
+    assert.deepEqual(policy.proposedMerge.findings, expected);
+  });
+}
+
+test("workflow block runs the real comparator: clean passes with bound evidence", () => workflowRealComparator(false));
+test("workflow block runs the real comparator: protected change fails with findings", () => workflowRealComparator(true));
+
+function expectInvalid(report) {
+  assert.equal(report.status, "failed");
+  assert.equal(report.delta.status, "invalid");
+  assert.equal(report.proposedMerge.status, "invalid");
+}
+
+test("aggregate changed-byte bound fails closed", () => {
+  fixture(({ root, put, commit, proposed }) => {
+    for (let i = 0; i < 17; i++) put(`bulk${i}.ts`, " ".repeat(2_000_000));
+    expectInvalid(checkPolicy(root, proposed(commit())));
+  });
+});
+
+test("parser node bound fails closed", () => {
+  fixture(({ root, put, commit, proposed }) => {
+    put("router.ts", "a;\n".repeat(700_000));
+    expectInvalid(checkPolicy(root, proposed(commit())));
+  });
+});
+
+function hugeTreeReport(linesFor, run) {
+  fixture(({ root, git, base, env }) => {
+    const blob = git("rev-parse", `${base}:router.ts`);
+    const tree = execFileSync("git", ["mktree"], { cwd: root, env,
+      input: linesFor(blob), encoding: "utf8", timeout: 30_000 }).trim();
+    const head = git("commit-tree", tree, "-p", base, "-m", "huge tree");
+    const merge = git("commit-tree", tree, "-p", base, "-p", head, "-m", "merge");
+    git("checkout", "-q", "--detach", base);
+    run(checkPolicy(root, { base, head, mergeBase: base, merge }));
+  });
+}
+
+test("tree entry bound fails closed", () => {
+  hugeTreeReport((blob) => `${Array.from({ length: 16_385 }, (_, i) => `100644 blob ${blob}\tf${i}`).join("\n")}\n`,
+    expectInvalid);
+});
+
+test("tree byte bound fails closed", () => {
+  hugeTreeReport((blob) => `100644 blob ${blob}\t${"a".repeat(9_000_000)}\n`, expectInvalid);
+});
+
+test("deadline: exhausted budget never passes; completion check preserves outcomes", () => {
+  fixture(({ root, put, commit, proposed }) => {
+    put("router.ts", "export const x = 2;\n");
+    const revisions = proposed(commit());
+    assert.throws(() => checkPolicy(root, revisions, { timeMs: 0 }));
+    const t0 = 1_000_000;
+    let calls = 0;
+    const clean = checkPolicy(root, revisions, { timeMs: 60_000, now: () => { calls++; return t0; } });
+    assert.equal(clean.status, "passed");
+    let n = 0;
+    const expired = checkPolicy(root, revisions, { timeMs: 60_000,
+      now: () => { n++; return n >= calls ? t0 + 120_000 : t0; } });
+    assert.equal(expired.status, "failed");
+    assert.match(expired.error, /deadline/u);
+    assert.equal(expired.delta.status, "passed");
+    assert.equal(expired.proposedMerge.status, "passed");
+  });
 });
 
 test("historical baseline without the new mandatory policy input fails with rebase guidance", () => {

@@ -198,10 +198,19 @@ jobs:
           if (!binding || policy.status !== "passed"
             || !passed(policy.delta, env.MERGE_BASE, env.HEAD_SHA)
             || !passed(policy.proposedMerge, env.BASE_SHA, env.MERGE_SHA)) process.exitCode = 1;
+          const complexityIdentities = {
+            delta: [env.MERGE_BASE, env.HEAD_SHA],
+            merge: [env.BASE_SHA, env.MERGE_SHA],
+          };
           for (const name of ["delta", "merge"]) {
             const data = read(name);
             log({ scope: name, status: data.status, error: data.error, findings: data.findings });
-            if (data.status !== "passed" || data.exitCode !== 0) process.exitCode = 1;
+            const [expectedTarget, expectedCandidate] = complexityIdentities[name];
+            const identityOk = data.check === "complexity"
+              && data.target?.revision === expectedTarget
+              && data.candidate?.revision === expectedCandidate
+              && Array.isArray(data.findings) && data.findings.length === 0;
+            if (!identityOk || data.status !== "passed" || data.exitCode !== 0) process.exitCode = 1;
           }
           NODE
           exit "$status"
