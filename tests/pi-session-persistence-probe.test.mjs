@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -83,6 +83,22 @@ test("O2 native Pi persistence: setup-only marker does not create a session file
     session.appendMessage({ role: "user", content: "probe", timestamp: 1 });
     assert.equal(hasMarker(SessionManager.open(file)), true);
     console.log("O2 setup-only marker is initially memory-only");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("O2 native Pi persistence: malformed marker is invisible to parsed entries", () => {
+  const dir = mkdtempSync(join(tmpdir(), "bifrost-179-"));
+  try {
+    const session = SessionManager.create(dir, dir);
+    session.appendMessage({ role: "user", content: "probe", timestamp: 1 });
+    const file = session.getSessionFile();
+    assert.ok(file);
+    appendFileSync(file, JSON.stringify({ type: "custom", customType: marker }).slice(0, -1));
+    assert.equal(hasMarker(SessionManager.open(file)), false);
+    assert.match(readFileSync(file, "utf8"), /bifrost-179-persistence-probe/);
+    console.log("O2 malformed marker: raw bytes present, parsed marker absent");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
