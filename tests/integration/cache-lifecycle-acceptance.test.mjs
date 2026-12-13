@@ -126,8 +126,9 @@ function writeConfigObject(project, config) {
 
 // ── owned RPC session ───────────────────────────────────────────
 
-function startRpc({ home, work, extension }) {
-  const child = spawn(PI, ["-e", extension, "--mode", "rpc", "--no-session", "--no-tools", "--model", "fake/chat"], {
+function startRpc({ home, work, extension, persisted = false, resumeFile }) {
+  const sessionArgs = resumeFile ? ["--session", resumeFile] : persisted ? [] : ["--no-session"];
+  const child = spawn(PI, ["-e", extension, "--mode", "rpc", ...sessionArgs, "--no-tools", "--model", "fake/chat"], {
     cwd: work,
     stdio: ["pipe", "pipe", "pipe"],
     env: piEnvironment(home, extension),
@@ -371,6 +372,22 @@ const FUZZY_PROMPT = "CANARY_Alpha please implement a simple feature for the rou
 const FUZZY_SCORE = jaccard(SEED_PROMPT, FUZZY_PROMPT);
 const MISS_PROMPT = "CANARY_Alpha unrelated wording that shares no tokens with the seed request";
 
+async function expectTurn(rpc, prompt, expected, label) {
+  const before = await stats();
+  await rpc.userTurn(prompt);
+  assertExactRequestDelta(before, await stats(), expected, label);
+}
+
+async function seedConflictingShared(env, sessions) {
+  const seed = await startSharedRpc(env, sessions);
+  await seed.userTurn(SEED_PROMPT);
+  await seed.close(env.home);
+  const entries = readCacheEntries(env.project);
+  assert.equal(entries.length, 1, "native new persists one decision");
+  entries[0].category = "quick";
+  writeFileSync(cacheFile(env.project), `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+}
+
 // ── scenarios ───────────────────────────────────────────────────
 
 describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () => {
@@ -483,6 +500,66 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
         assertExactRequestDelta(before, after, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "native new after restart preserves shared hit");
         const restartReceipt = await restarted.close(env.home);
         assert.equal(restartReceipt.violations, "", "restarted session must record no network violations");
+      },
+    });
+  });
+
+  it("O-T1: off revokes shared access and re-enable starts empty local cache", async () => {
+    await scenario({
+      body: async ({ env, sessions }) => {
+        await seedConflictingShared(env, sessions);
+        const a = await startSharedRpc(env, sessions);
+        const b = await startSharedRpc(env, sessions);
+        await expectTurn(a, SEED_PROMPT, { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "A admitted shared hit");
+        const bytes = readFileSync(cacheFile(env.project));
+        await a.prompt("/bifrost classifier off");
+        await expectTurn(a, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "O-T1 off bypass");
+        assert.deepEqual(readFileSync(cacheFile(env.project)), bytes, "off must not write shared cache");
+        await expectTurn(b, SEED_PROMPT, { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "O-T2 unaffected B shared hit");
+        await a.prompt("/bifrost classifier on");
+        await expectTurn(a, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "O-T1 re-enable must miss");
+        await expectTurn(a, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "O-T1 fresh local hit");
+        assert.deepEqual(readFileSync(cacheFile(env.project)), bytes, "local write must not modify shared cache");
+        await a.prompt("/bifrost classifier off");
+        await a.prompt("/bifrost classifier on");
+        await expectTurn(a, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "repeated off retires local decisions");
+        assert.deepEqual(readFileSync(cacheFile(env.project)), bytes);
+      },
+    });
+  });
+
+  it("O-T4: ambiguous initial startup never uses seeded shared decisions", async () => {
+    await scenario({
+      body: async ({ env, sessions }) => {
+        await seedConflictingShared(env, sessions);
+        const bytes = readFileSync(cacheFile(env.project));
+        const rpc = startRpc(env);
+        sessions.push(rpc);
+        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "O-T4 startup must miss shared");
+        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "startup local hit");
+        assert.deepEqual(readFileSync(cacheFile(env.project)), bytes, "startup local partition stays private");
+      },
+    });
+  });
+
+  it("O-T4: persisted same-session resume cannot reopen shared authority", async () => {
+    await scenario({
+      body: async ({ env, sessions }) => {
+        await seedConflictingShared(env, sessions);
+        const rpc = await startSharedRpc({ ...env, persisted: true }, sessions);
+        await expectTurn(rpc, SEED_PROMPT, { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "positive native new");
+        const saved = (await rpc.request({ type: "get_state" })).response.data;
+        assert.ok(saved.sessionFile);
+        await rpc.prompt("/bifrost classifier off");
+        await rpc.close(env.home);
+        const bytes = readFileSync(cacheFile(env.project));
+        const resumed = startRpc({ ...env, resumeFile: saved.sessionFile });
+        sessions.push(resumed);
+        const observed = (await resumed.request({ type: "get_state" })).response.data;
+        assert.equal(observed.sessionId, saved.sessionId, "actual same logical session resumed");
+        await expectTurn(resumed, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "O-T4 resumed must miss shared");
+        await expectTurn(resumed, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "resumed fresh local hit");
+        assert.deepEqual(readFileSync(cacheFile(env.project)), bytes);
       },
     });
   });

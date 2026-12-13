@@ -1043,7 +1043,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     ctx: ExtensionContext, session: ClassifierSessionRuntime, generation: number,
   ): CacheEntry[] | undefined {
     if (!classifierEnablementFor(ctx).enabled || !session.sessionId
-      || !classifierSessionIsCurrent(ctx.sessionManager, session, generation) || ctx.signal?.aborted) return undefined;
+      || !classifierSessionIsCurrent(ctx.sessionManager, session, generation)) return undefined;
     session.sharedCacheAdmitted ??= false;
     return session.sharedCacheAdmitted ? state.cacheEntries : session.localCacheEntries;
   }
@@ -3332,7 +3332,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     authority: { session: ClassifierSessionRuntime; generation: number },
   ): void {
     try {
-      if (result.kind !== "classified" || result.source !== "classifier" || !cacheEligible) return;
+      if (result.kind !== "classified" || result.source !== "classifier" || !cacheEligible || ctx.signal?.aborted) return;
       const { session, generation } = authority;
       const entries = classifierCacheEntriesFor(ctx, session, generation);
       if (!entries) return;

@@ -217,12 +217,12 @@ function startRpc({ home, work, extension = EXTENSION, model = "fake/chat" }) {
     });
   }
 
-  async function prompt(message, timeoutMs = 30_000) {
+  async function request(command, timeoutMs = 30_000) {
     const id = `privacy-${records.length}-${Date.now()}`;
     const startIndex = records.length;
     const stderrStart = stderr.length;
     const deadline = Date.now() + timeoutMs;
-    child.stdin.write(`${JSON.stringify({ id, type: "prompt", message })}\n`);
+    child.stdin.write(`${JSON.stringify({ ...command, id })}\n`);
     let index = startIndex;
     while (Date.now() < deadline) {
       while (index < records.length) {
@@ -235,10 +235,14 @@ function startRpc({ home, work, extension = EXTENSION, model = "fake/chat" }) {
         }
       }
       assert.ifError(spawnError);
-      if (closeInfo) throw new Error(`Pi RPC exited before responding: ${message}`);
+      if (closeInfo) throw new Error(`Pi RPC exited before responding: ${command.type}`);
       await waitForActivity(deadline);
     }
-    throw new Error(`Pi RPC timed out on ${message}`);
+    throw new Error(`Pi RPC timed out on ${command.type}`);
+  }
+
+  function prompt(message, timeoutMs) {
+    return request({ type: "prompt", message }, timeoutMs);
   }
 
   async function userTurn(message, timeoutMs = 30_000) {
@@ -289,7 +293,7 @@ function startRpc({ home, work, extension = EXTENSION, model = "fake/chat" }) {
     });
   }
 
-  return { prompt, userTurn, close };
+  return { request, prompt, userTurn, close };
 }
 
 /** Owns scratch removal; reclaims only after every owned group is observed dead. */
@@ -1109,6 +1113,8 @@ describe("command and artifact privacy acceptance", { timeout: 600_000, concurre
       body: async ({ env, sessions }) => {
         const rpc = startRpc({ home: env.home, work: env.work });
         sessions.push(rpc);
+        const replacement = await rpc.request({ type: "new_session" });
+        assert.equal(replacement.response.data?.cancelled, false, "native new must complete");
         await rpc.userTurn(CANARY_PROMPT);
         await rpc.close(env.home);
         const raw = artifact(env.project, "bifrost-cache.jsonl");
