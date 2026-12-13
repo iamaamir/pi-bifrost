@@ -267,9 +267,11 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     let sentHistory: NativeContextObservation["history"] = "not_observed";
     let api: string | undefined;
     let contextQualified: boolean | undefined;
+    const strict = request.purpose === "diagnostic-context";
+    let admittedHistory: ClassifierHistory | undefined;
     let attemptResponseStatus: number | undefined;
     let attemptActive = false;
-    function contextualRequestOptions(history: ClassifierHistory | undefined, attempt: number): ModelsClassifierOptions {
+    function contextualRequestOptions(history: ClassifierHistory | undefined, attempt: number, model: ClassifierModel<ClassifierApi>): ModelsClassifierOptions {
       // Pi owns the URL, payload and credentials. Check authority immediately
       // before sending, and leave retries to Bifrost.
       const guardedFetch: typeof globalThis.fetch = async (input, init) => {
@@ -277,6 +279,10 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         stage = "pre_send";
         guard = "blocked";
         isCancelled();
+        if (strict && !qualifyContext(model)) {
+          contextQualified = false;
+          cancel();
+        }
         if (performance.now() >= deadline) controller.abort(new DOMException("Timed out", "TimeoutError"));
         controller.signal.throwIfAborted();
         init?.signal?.throwIfAborted();
@@ -364,7 +370,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
     try {
       callerSignal?.addEventListener("abort", cancel, { once: true });
       timer = setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), timeoutMs);
-      if (!piClassificationSupported(options.registry)) return finish("unsupported");
+      if (!piClassificationSupported(options.registry)) return finish(strict ? "context_denied" : "unsupported");
       if (isCancelled()) return finish("aborted");
       let resolved: ModelResolution;
       try {
@@ -373,7 +379,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
         if (isCancelled()) return finish("aborted");
         if (deadlineExpired()) return finish("timeout");
         trace("discovery_error", { outcome: "network" });
-        return finish("network");
+        return finish(strict ? "context_denied" : "network");
       }
       if (isCancelled()) return finish("aborted");
       if (deadlineExpired()) return finish("timeout");
@@ -383,7 +389,7 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           console.error(`[bifrost] pi-native classifier disabled: ${catalogError(resolved)}`);
         }
         trace("model_missing", { cause: resolved });
-        return finish(resolved === "missing_credential" ? "missing_key" : "missing_catalog");
+        return finish(strict ? "context_denied" : resolved === "missing_credential" ? "missing_key" : "missing_catalog");
       }
       resolvedModelId = resolved.id;
       api = resolved.model.api;
@@ -407,16 +413,16 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
           trace("provider_circuit_open", { provider: resolved.model.provider });
           return "circuit_open";
         }
-        if (request.purpose === "diagnostic-context") {
+        if (strict) {
           contextQualified = qualifyContext(resolved.model);
           if (!contextQualified) {
             trace("context_denied");
             return "context_denied";
           }
           stage = "capture";
-          const probe = captureHistory(directContext);
+          admittedHistory = captureHistory(directContext);
           if (isCancelled()) return "aborted";
-          if (!probe) {
+          if (!admittedHistory) {
             trace("context_denied");
             return "context_denied";
           }
@@ -446,21 +452,17 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
 
       // Strict diagnostic calls reuse their admission qualification; a later
       // flip is handled as revocation by the per-attempt requalification below.
-      const qualifiedForCall = (): boolean => {
-        if (request.purpose !== "diagnostic-context") contextQualified = qualifyContext(resolved.model);
-        return contextQualified === true;
-      };
-      contextQualified = qualifiedForCall();
+      if (!strict) contextQualified = qualifyContext(resolved.model);
       const contextual = contextQualified ? directContext : undefined;
       if (!contextual) guard = "not_used";
       stage = "capture";
-      const history = captureHistory(contextual);
+      const history = strict ? admittedHistory : captureHistory(contextual);
       if (isCancelled()) return finish("aborted");
 
       const context = buildContext(request, history);
       if (contextQualified) logNativeInput(resolved, context, traceId);
       const optionsForAttempt = contextual
-        ? (attempt: number) => contextualRequestOptions(history, attempt)
+        ? (attempt: number) => contextualRequestOptions(history, attempt, resolved.model)
         : () => ({ signal: controller.signal });
 
       function acceptJudgment(result: ClassifierResult, modelId: string, attempt: number): PiNativeJudgment | undefined {

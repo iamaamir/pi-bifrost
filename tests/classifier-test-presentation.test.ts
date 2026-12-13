@@ -42,6 +42,29 @@ describe("classifier test presentation", () => {
     }
   });
 
+  it("rejects every foreign or uncorrelated attempt fact, not only probabilities", () => {
+    for (const requestId of [undefined, "foreign"]) {
+      const lines = report({
+        kind: "fallback", tier: "general",
+        classifierAttempt: {
+          backend: "pi-native", outcome: "low_confidence", fallbackKind: "prompt",
+          requestId, model: "fixture/foreign", tier: "quick", confidence: 0.6,
+          traceId: "foreign-trace", delegatedSends: 2, historyObservation: "included",
+          credentialSource: "unknown", rejectedProbabilities: { quick: 0.6, general: 0.4 },
+        },
+      });
+      assert(lines.includes("proposed: unknown"));
+      assert(lines.includes("confidence: unknown"));
+      assert(lines.includes("model: unknown"));
+      assert(lines.includes("probabilities: unknown"));
+      assert(lines.includes("delegated sends: unknown"));
+      assert(lines.includes("history: unknown (not observed)"));
+      assert(lines.includes("reason: unknown"));
+      assert(lines.includes("correlation: req-1"));
+      assert(!lines.join("\n").includes("foreign"));
+    }
+  });
+
   it("checks authority after a resize hint, suppresses stale output once, and permits a new viewer", async () => {
     let viewer: { render(width: number): string[]; handleInput(data: string): void } | undefined;
     let current = true;

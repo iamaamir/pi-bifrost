@@ -684,6 +684,20 @@ it("denies strict diagnostic context before claim or capture on an unqualified A
   assert.equal(observations[0]?.requestId, "req-native-deny");
 });
 
+it("denies an unresolved strict native recipient before any registry call", async () => {
+  const h = harness({ listed: [], results: [] });
+  const observations: TypeSafeObservation[] = [];
+  const result = await createPiNativeClassifier({ registry: h.registry, observe: (o) => observations.push(o) })(
+    { ...request, purpose: "diagnostic-context", requestId: "req-unresolved" },
+    undefined, undefined,
+    { isCurrent: () => true, capture: () => ({ user: "u", assistant: "a" }) },
+  );
+  assert.equal(result, undefined);
+  assert.equal(h.calls(), 0);
+  assert.equal(observations[0]?.outcome, "context_denied");
+  assert.equal(observations[0]?.delegatedSends, 0);
+});
+
 it("carries the validated rejected vector for a qualified diagnostic native call", async () => {
   const target = { ...model(), api: "typesafe-system-one" } as ClassifierModel<ClassifierApi>;
   const h = harness({ listed: [target], results: [answer("general", 0.34)] });

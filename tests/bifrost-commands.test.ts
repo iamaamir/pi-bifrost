@@ -483,7 +483,7 @@ describe("classifier test command rejected direct confidence", () => {
     state.effectiveClassifierBackend = () => ({ backend: "typesafe", reason: "configured", auto: false });
     state.classifierMetricsStore = { snapshot: () => snapshot, reload: () => {} };
     state.getPipeline = () => ({
-      classify: async () => {
+      classify: async (_text: string, _signal: AbortSignal | undefined, options: { requestId?: string }) => {
         snapshot = after;
         return {
           kind: "classified" as const,
@@ -498,6 +498,7 @@ describe("classifier test command rejected direct confidence", () => {
             model: "jev-1.13.0",
             tier: "quick",
             confidence: 0.73,
+            requestId: options.requestId,
           },
         };
       },
@@ -541,9 +542,9 @@ describe("classifier test command rejected direct confidence", () => {
       let snapshot = before;
       state.classifierMetricsStore = { snapshot: () => snapshot, reload: () => {} };
       state.getPipeline = () => ({
-        classify: async () => {
+        classify: async (_text: string, _signal: AbortSignal | undefined, options: { requestId?: string }) => {
           snapshot = after;
-          return { kind: "fallback" as const, tier: "general", classifierAttempt: attempt };
+          return { kind: "fallback" as const, tier: "general", classifierAttempt: { ...attempt, requestId: options.requestId } };
         },
       }) as never;
 
@@ -561,6 +562,7 @@ describe("classifier test modes", () => {
     const state = makeState() as any;
     state.config.classifier = { enabled: true, backend: "typesafe", typesafe: { model: "jev-1.13.0" }, minConfidence: 0.8 };
     state.effectiveClassifierBackend = () => ({ backend: "typesafe", reason: "configured", auto: false });
+    state.getClassifierDiagnosticAuthority = () => ({ admitted: true, isCurrent: () => true, publishCurrent: () => true });
     return state;
   }
 
@@ -602,7 +604,7 @@ describe("classifier test modes", () => {
   it("denies context mode without calling the classifier when diagnostic authority is not admitted", async () => {
     const { ctx } = makeCtx([makeModel("fixture", "classifier")]);
     const state = modeState();
-    state.getClassifierDiagnosticAuthority = () => ({ admitted: false, isCurrent: () => true });
+    state.getClassifierDiagnosticAuthority = () => ({ admitted: false, isCurrent: () => true, publishCurrent: () => true });
     let calls = 0;
     state.classifyForSession = async () => { calls++; return { kind: "fallback" as const, tier: "general" }; };
 
@@ -618,6 +620,20 @@ describe("classifier test modes", () => {
     })).join("\n");
     assert.equal(calls, 1);
     assert.match(prompted, /mode: synthetic prompt only/u);
+  });
+
+  it("fails closed when the diagnostic authority port is absent", async () => {
+    const { ctx } = makeCtx();
+    const state = modeState();
+    delete state.getClassifierDiagnosticAuthority;
+    let calls = 0;
+    state.classifyForSession = async () => { calls++; return { kind: "fallback" as const, tier: "general" }; };
+    const lines = (await captureCommandText(async () => {
+      await createCommandRouter(state as never)("classifier test context", printModeCtx(ctx));
+    })).join("\n");
+    assert.equal(calls, 0);
+    assert.match(lines, /reason: context_denied/u);
+    assert.match(lines, /delegated sends: 0/u);
   });
 
   it("surfaces the rejected vector even when no metric was recorded", async () => {
@@ -1299,7 +1315,6 @@ describe("bifrost command ui", () => {
       },
       before,
       after,
-      credential: "environment",
     });
 
     assert(lines.includes("backend: typesafe"));
@@ -1447,7 +1462,6 @@ describe("bifrost command ui", () => {
       },
       before,
       after,
-      credential: "environment",
     });
 
     assert(lines.includes("confidence: unknown"));
@@ -1473,7 +1487,6 @@ describe("bifrost command ui", () => {
       },
       before: empty,
       after: empty,
-      credential: "environment",
     });
 
     // No metric delta exists, so without the attempt's own tier the exact
@@ -1517,7 +1530,6 @@ describe("bifrost command ui", () => {
       },
       before,
       after,
-      credential: "environment",
     });
 
     assert(lines.includes("proposed: quick"));
