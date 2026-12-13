@@ -227,6 +227,36 @@ export function resolveTypeSafeApiKey(): { apiKey?: string; source: TypeSafeCred
 
 function circuitKey(): string { return `classifier/${CLASSIFIER_BACKEND_IDS.typesafe}/${TYPESAFE_MODEL}`; }
 
+/** Strict diagnostic admission reclassifies pre-admission failures as denials. */
+function strictOutcome(strict: boolean, outcome: TypeSafeOutcome): TypeSafeOutcome {
+  return strict ? "context_denied" : outcome;
+}
+
+function strictAdmission(
+  input: TypeSafeInput,
+  context: TypeSafeContext | undefined,
+  cancelled: () => boolean,
+  traceDenied: () => void,
+): { readonly outcome: TypeSafeOutcome | undefined; readonly history: ClassifierHistory | undefined } {
+  if (input.purpose !== "diagnostic-context") return { outcome: undefined, history: undefined };
+  let captured: ClassifierHistory | undefined;
+  try { captured = context?.capture(); } catch { return { outcome: "context_denied", history: undefined }; }
+  if (cancelled()) return { outcome: "aborted", history: captured };
+  if (!context || !captured) {
+    traceDenied();
+    return { outcome: "context_denied", history: undefined };
+  }
+  return { outcome: undefined, history: captured };
+}
+
+function historyForAttempt(
+  strict: boolean,
+  admittedHistory: ClassifierHistory | undefined,
+  context: TypeSafeContext | undefined,
+): ClassifierHistory | undefined {
+  return strict ? admittedHistory : context?.capture();
+}
+
 /** Thin System One adapter. Returns misses for all transport/decoder failures. */
 export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
   const resolvedCredential = options.apiKey === undefined
@@ -316,19 +346,12 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
     if (!apiKey) {
       trace("credential_missing");
       if (!warnedMissingKey) { warnedMissingKey = true; console.error(`[bifrost] TypeSafe classifier disabled: configure ~/.pi/agent/auth.json or ${TYPE_SAFE_API_KEY_ENV}`); }
-      return finish(strict ? "context_denied" : "missing_key");
+      return finish(strictOutcome(strict, "missing_key"));
     }
     if (context && cancelled()) return finish("aborted");
     // Strict admission runs before claiming a trial; ordinary calls keep claim-before-capture ordering.
-    let admittedHistory: ClassifierHistory | undefined;
-    if (strict) {
-      try { admittedHistory = context?.capture(); } catch { return finish("context_denied"); }
-      if (cancelled()) return finish("aborted");
-      if (!admittedHistory) {
-        trace("context_denied");
-        return finish("context_denied");
-      }
-    }
+    const admitted = strictAdmission(input, context, cancelled, () => trace("context_denied"));
+    if (admitted.outcome) return finish(admitted.outcome);
     const key = circuitKey();
     const now = Date.now();
     if (options.reliability) {
@@ -352,7 +375,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
     let body: string;
     try {
       if (contextStale()) return finish("aborted");
-      const history = strict ? admittedHistory : context?.capture();
+      const history = historyForAttempt(strict, admitted.history, context);
       historyIncluded = history !== undefined;
       const prepared = buildTypeSafeRequest(input, history);
       body = JSON.stringify(prepared);

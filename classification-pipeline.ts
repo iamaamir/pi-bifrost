@@ -56,6 +56,20 @@ function safeModelId(value: unknown): string | undefined {
     : undefined;
 }
 
+/** Diagnostic-only fields copied from an already-validated observation. */
+function diagnosticObservationFields(value: DirectClassifierObservation): Partial<DirectClassifierObservation> {
+  return {
+    ...(safeModelId(value.requestId) ? { requestId: value.requestId } : {}),
+    ...(safeModelId(value.traceId) ? { traceId: value.traceId } : {}),
+    ...(value.credentialSource ? { credentialSource: value.credentialSource } : {}),
+    ...(value.credentialAcquisition ? { credentialAcquisition: value.credentialAcquisition } : {}),
+    ...(value.rejectedProbabilities ? { rejectedProbabilities: value.rejectedProbabilities } : {}),
+    ...(typeof value.delegatedSends === "number" && Number.isSafeInteger(value.delegatedSends) && value.delegatedSends >= 0 ? { delegatedSends: value.delegatedSends } : {}),
+    ...(typeof value.attempts === "number" && Number.isSafeInteger(value.attempts) && value.attempts >= 0 ? { attempts: value.attempts } : {}),
+    ...(value.historyObservation ? { historyObservation: value.historyObservation } : {}),
+  };
+}
+
 function safeDirectObservation(value: DirectClassifierObservation | undefined, diagnostic = false): DirectClassifierObservation | undefined {
   if (!value || (value.backend !== "typesafe" && value.backend !== "pi-native") || !DIRECT_CLASSIFIER_OUTCOMES.has(value.outcome)) return undefined;
   const model = safeModelId(value.model);
@@ -72,16 +86,7 @@ function safeDirectObservation(value: DirectClassifierObservation | undefined, d
     ...(model ? { model } : {}),
     ...(confidence !== undefined ? { confidence } : {}),
     ...(circuitOpenUntil ? { circuitOpenUntil } : {}),
-    ...(diagnostic ? {
-      ...(safeModelId(value.requestId) ? { requestId: value.requestId } : {}),
-      ...(safeModelId(value.traceId) ? { traceId: value.traceId } : {}),
-      ...(value.credentialSource ? { credentialSource: value.credentialSource } : {}),
-      ...(value.credentialAcquisition ? { credentialAcquisition: value.credentialAcquisition } : {}),
-      ...(value.rejectedProbabilities ? { rejectedProbabilities: value.rejectedProbabilities } : {}),
-      ...(typeof value.delegatedSends === "number" && Number.isSafeInteger(value.delegatedSends) && value.delegatedSends >= 0 ? { delegatedSends: value.delegatedSends } : {}),
-      ...(typeof value.attempts === "number" && Number.isSafeInteger(value.attempts) && value.attempts >= 0 ? { attempts: value.attempts } : {}),
-      ...(value.historyObservation ? { historyObservation: value.historyObservation } : {}),
-    } : {}),
+    ...(diagnostic ? diagnosticObservationFields(value) : {}),
   };
 }
 
