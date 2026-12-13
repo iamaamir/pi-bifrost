@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { fixtureGitEnv } from "./fixtures/git-env.mjs";
-import { checkPolicy, hasDirective, protectedPath } from "../scripts/check-verification-policy.mjs";
+import { changedReason, checkPolicy, hasDirective, protectedPath } from "../scripts/check-verification-policy.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../scripts/check-verification-policy.mjs", import.meta.url));
 const REQUIRED = [
@@ -505,4 +505,40 @@ test("historical baseline without the new mandatory policy input fails with reba
     assert.match(report.delta.error, /rebase required/u);
     assert.equal(report.proposedMerge.status, "invalid");
   });
+});
+
+// The remaining #591 blockers receive only exact transition admission.
+for (const [path, before, after] of [
+  ["scripts/ui-smoke.py",
+    "0606d87bdc0ce074865e1cbb0caa72395ae4c109",
+    "5a980c49a2228a78baf38e0cd0d333471bef3915"],
+  ["tests/bifrost-commands.test.ts",
+    "b6811bf9a7f587010e5888b46bc99d4d7c5b0a98",
+    "f92c83e4c93277a571ac17667599c6ad01f16c05"],
+]) {
+  test(`#591 exact transition: ${path}`, () => {
+    const previous = { mode: "100644", id: before };
+    const next = { mode: "100644", id: after };
+    const suppressed = () => true;
+    assert.equal(changedReason(path, previous, next, suppressed), null);
+    const alternatives = [
+      [next, previous],
+      [{ ...previous, id: "0".repeat(40) }, next],
+      [previous, { ...next, id: "0".repeat(40) }],
+      [undefined, next], [previous, undefined],
+      [{ ...previous, mode: "100755" }, next],
+      [previous, { ...next, mode: "100755" }],
+    ];
+    for (const [a, b] of alternatives) {
+      assert.notEqual(changedReason(path, a, b, suppressed), null);
+    }
+    assert.notEqual(changedReason("tests/other.test.ts", previous, next, suppressed), null);
+  });
+}
+
+test("arbitrary UI harness and suppression-bearing test changes still reject", () => {
+  checkChange(({ put }) => {
+    put("scripts/ui-smoke.py", "print('fake')\n");
+    put("tests/bifrost-commands.test.ts", NEGATIVE);
+  }, ["scripts/ui-smoke.py", "tests/bifrost-commands.test.ts"]);
 });
