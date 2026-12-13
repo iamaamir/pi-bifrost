@@ -174,14 +174,14 @@ function startRpc({ home, work, extension }) {
     });
   }
 
-  async function prompt(message, timeoutMs = 60_000) {
+  async function request(command, timeoutMs = 60_000) {
     const id = `cache-${records.length}-${Date.now()}`;
     // Turn start index is recorded before the prompt is written so an
     // already-buffered settlement for this turn can never be missed.
     const startIndex = records.length;
     const stderrStart = stderr.length;
     const deadline = Date.now() + timeoutMs;
-    child.stdin.write(`${JSON.stringify({ id, type: "prompt", message })}\n`);
+    child.stdin.write(`${JSON.stringify({ ...command, id })}\n`);
     let index = startIndex;
     while (Date.now() < deadline) {
       while (index < records.length) {
@@ -194,10 +194,14 @@ function startRpc({ home, work, extension }) {
         }
       }
       assert.ifError(spawnError);
-      if (closeInfo) throw new Error(`Pi RPC exited before responding: ${message}`);
+      if (closeInfo) throw new Error(`Pi RPC exited before responding: ${command.type}`);
       await waitForActivity(deadline);
     }
-    throw new Error(`Pi RPC timed out on ${message}`);
+    throw new Error(`Pi RPC timed out on ${command.type}`);
+  }
+
+  function prompt(message) {
+    return request({ type: "prompt", message });
   }
 
   async function userTurn(message) {
@@ -254,7 +258,23 @@ function startRpc({ home, work, extension }) {
     });
   }
 
-  return { prompt, userTurn, close };
+  return { request, prompt, userTurn, close };
+}
+
+// Shared-cache scenarios require positive native new-session authority (#179).
+async function startSharedRpc(options, sessions) {
+  const rpc = startRpc(options);
+  sessions.push(rpc);
+  const before = (await rpc.request({ type: "get_state" })).response.data;
+  assert.equal(typeof before?.sessionId, "string");
+  assert.ok(before.sessionId.length > 0);
+  const replaced = await rpc.request({ type: "new_session" });
+  assert.equal(replaced.response.data?.cancelled, false, "native new must complete");
+  const after = (await rpc.request({ type: "get_state" })).response.data;
+  assert.equal(typeof after?.sessionId, "string");
+  assert.ok(after.sessionId.length > 0);
+  assert.notEqual(after.sessionId, before.sessionId, "native new must replace the logical session");
+  return rpc;
 }
 
 /**
@@ -360,8 +380,7 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
   it("exact cache hit avoids the classifier and decoy models", async () => {
     await scenario({
       body: async ({ env, sessions }) => {
-        const rpc = startRpc({ home: env.home, work: env.work, extension: env.extension });
-        sessions.push(rpc);
+        const rpc = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
         const first = await stats();
         await rpc.userTurn(SEED_PROMPT);
         const afterFirst = await stats();
@@ -378,8 +397,7 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
     await scenario({
       fixtureOptions: { cacheThreshold: null },
       body: async ({ env, sessions }) => {
-        const seeded = startRpc({ home: env.home, work: env.work, extension: env.extension });
-        sessions.push(seeded);
+        const seeded = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
         await seeded.userTurn(SEED_PROMPT);
         const entries = readCacheEntries(env.project);
         assert.equal(entries.length, 1, "seed turn should persist one classifier decision");
@@ -390,8 +408,7 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
         assert.equal(closed.groupGone, true);
         assert.equal(closed.violations, "");
 
-        const rpc = startRpc({ home: env.home, work: env.work, extension: env.extension });
-        sessions.push(rpc);
+        const rpc = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
         const before = await stats();
         await rpc.userTurn("today cache routing the for feature simple a implement please Alpha CANARY");
         const after = await stats();
@@ -403,8 +420,7 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
   it("skips persisted cache decisions when classifier is disabled", async () => {
     await scenario({
       body: async ({ env, sessions }) => {
-        const seeded = startRpc({ home: env.home, work: env.work, extension: env.extension });
-        sessions.push(seeded);
+        const seeded = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
         await seeded.userTurn(SEED_PROMPT);
         const entries = readCacheEntries(env.project);
         assert.equal(entries.length, 1, "enabled classifier should persist one decision");
@@ -419,8 +435,7 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
         const config = readConfig(env.project);
         config.classifier.enabled = false;
         writeConfigObject(env.project, config);
-        const disabled = startRpc({ home: env.home, work: env.work, extension: env.extension });
-        sessions.push(disabled);
+        const disabled = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
         const before = await stats();
         await disabled.userTurn(SEED_PROMPT);
         const after = await stats();
@@ -434,8 +449,7 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
     assert.notEqual(normalize(SEED_PROMPT), normalize(FUZZY_PROMPT), "fuzzy prompt must not normalize identically");
     await scenario({
       body: async ({ env, sessions }) => {
-        const rpc = startRpc({ home: env.home, work: env.work, extension: env.extension });
-        sessions.push(rpc);
+        const rpc = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
         const first = await stats();
         await rpc.userTurn(SEED_PROMPT);
         const afterFirst = await stats();
@@ -452,11 +466,10 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
     });
   });
 
-  it("restart preserves the cache hit with empty network violations", async () => {
+  it("native new after process restart preserves the shared cache hit with empty network violations", async () => {
     await scenario({
       body: async ({ env, sessions }) => {
-        const first = startRpc({ home: env.home, work: env.work, extension: env.extension });
-        sessions.push(first);
+        const first = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
         await first.userTurn(SEED_PROMPT);
         const closed = await first.close(env.home);
         assert.equal(closed.closed, true);
@@ -464,11 +477,10 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
         assert.equal(closed.violations, "", "seed session must record no network violations");
 
         const before = await stats();
-        const restarted = startRpc({ home: env.home, work: env.work, extension: env.extension });
-        sessions.push(restarted);
+        const restarted = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
         await restarted.userTurn(SEED_PROMPT);
         const after = await stats();
-        assertExactRequestDelta(before, after, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "restart preserves hit");
+        assertExactRequestDelta(before, after, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "native new after restart preserves shared hit");
         const restartReceipt = await restarted.close(env.home);
         assert.equal(restartReceipt.violations, "", "restarted session must record no network violations");
       },
@@ -478,8 +490,7 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
   it("TTL expiry invalidates the entry using a persisted out-of-window timestamp", async () => {
     await scenario({
       body: async ({ env, sessions }) => {
-        const seed = startRpc({ home: env.home, work: env.work, extension: env.extension });
-        sessions.push(seed);
+        const seed = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
         await seed.userTurn(SEED_PROMPT);
         const seedReceipt = await seed.close(env.home);
         assert.equal(seedReceipt.violations, "", "seed session must record no network violations");
@@ -491,8 +502,7 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
         writeFileSync(cacheFile(env.project), `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
 
         const before = await stats();
-        const rpc = startRpc({ home: env.home, work: env.work, extension: env.extension });
-        sessions.push(rpc);
+        const rpc = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
         await rpc.userTurn(SEED_PROMPT);
         const after = await stats();
         assertExactRequestDelta(before, after, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "expired entry reclassifies");
@@ -505,8 +515,7 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
   it("a cache hit with no eligible candidate recomputes selection instead of dispatching the cached model", async () => {
     await scenario({
       body: async ({ env, sessions }) => {
-        const seed = startRpc({ home: env.home, work: env.work, extension: env.extension });
-        sessions.push(seed);
+        const seed = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
         await seed.userTurn(SEED_PROMPT);
         const seedReceipt = await seed.close(env.home);
         assert.equal(seedReceipt.violations, "", "seed session must record no network violations");
@@ -520,8 +529,7 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
         writeConfigObject(env.project, config);
 
         const before = await stats();
-        const rpc = startRpc({ home: env.home, work: env.work, extension: env.extension });
-        sessions.push(rpc);
+        const rpc = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
         await rpc.userTurn(SEED_PROMPT);
         const after = await stats();
         // The cached tier still short-circuits the classifier, but the stale
@@ -537,8 +545,7 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
   it("cache disabled skips lookup and write without deleting prior entries", async () => {
     await scenario({
       body: async ({ env, sessions }) => {
-        const seed = startRpc({ home: env.home, work: env.work, extension: env.extension });
-        sessions.push(seed);
+        const seed = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
         await seed.userTurn(SEED_PROMPT);
         const seedReceipt = await seed.close(env.home);
         assert.equal(seedReceipt.violations, "", "seed session must record no network violations");
@@ -549,8 +556,7 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
         writeConfigObject(env.project, config);
 
         const before = await stats();
-        const rpc = startRpc({ home: env.home, work: env.work, extension: env.extension });
-        sessions.push(rpc);
+        const rpc = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
         await rpc.userTurn(SEED_PROMPT);
         const after = await stats();
         assertExactRequestDelta(before, after, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "disabled cache reclassifies");
@@ -565,8 +571,7 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
   it("persists normalized prompt words and no response content", async () => {
     await scenario({
       body: async ({ env, sessions }) => {
-        const rpc = startRpc({ home: env.home, work: env.work, extension: env.extension });
-        sessions.push(rpc);
+        const rpc = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
         await rpc.userTurn(SEED_PROMPT);
         const receipt = await rpc.close(env.home);
         assert.equal(receipt.violations, "", "privacy session must record no network violations");
@@ -652,8 +657,7 @@ async function semanticInvalidationScenario(extension) {
   await scenario({
     fixtureOptions: { extension },
     body: async ({ env, sessions }) => {
-      const seed = startRpc({ home: env.home, work: env.work, extension });
-      sessions.push(seed);
+      const seed = await startSharedRpc({ home: env.home, work: env.work, extension }, sessions);
       await seed.userTurn(SEED_PROMPT);
       const seedReceipt = await seed.close(env.home);
       assert.equal(seedReceipt.violations, "", "semantic-key seed session must record no network violations");
@@ -663,8 +667,7 @@ async function semanticInvalidationScenario(extension) {
       writeConfigObject(env.project, config);
 
       const before = await stats();
-      const rpc = startRpc({ home: env.home, work: env.work, extension });
-      sessions.push(rpc);
+      const rpc = await startSharedRpc({ home: env.home, work: env.work, extension }, sessions);
       await rpc.userTurn(SEED_PROMPT);
       const after = await stats();
       assertExactRequestDelta(before, after, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "semantic-key change reclassifies");
