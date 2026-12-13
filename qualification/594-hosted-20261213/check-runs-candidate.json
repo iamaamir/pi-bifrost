@@ -1,0 +1,307 @@
+[
+  {
+    "name": "release-gates",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "finalize-report",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "head-acceptance",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "acceptance-merge",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "osv-pr",
+    "status": "completed",
+    "conclusion": "skipped"
+  },
+  {
+    "name": "sast",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "architecture-and-structure",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "secrets",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "integration-contracts",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "workflow-lint",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "osv-pr",
+    "status": "completed",
+    "conclusion": "skipped"
+  },
+  {
+    "name": "sast",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "integration-contracts",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "secrets",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "architecture-and-structure",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "workflow-lint",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "osv-pr",
+    "status": "completed",
+    "conclusion": "skipped"
+  },
+  {
+    "name": "workflow-lint",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "secrets",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "integration-contracts",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "architecture-and-structure",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "sast",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "osv-pr",
+    "status": "completed",
+    "conclusion": "skipped"
+  },
+  {
+    "name": "integration-contracts",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "sast",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "secrets",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "workflow-lint",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "architecture-and-structure",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "osv-pr",
+    "status": "completed",
+    "conclusion": "skipped"
+  },
+  {
+    "name": "workflow-lint",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "secrets",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "architecture-and-structure",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "integration-contracts",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "sast",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "head-gates (ui)",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "head-gates (reliability-ui)",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "head-gates (integration-b)",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "merge-gates (core)",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "head-gates (integration-a)",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "head-gates (core)",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "merge-gates (reliability-ui)",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "merge-gates (integration-b)",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "merge-gates (integration-a)",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "merge-gates (ui)",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "crap-trend",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "CodeQL",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "osv-scanner",
+    "status": "completed",
+    "conclusion": "neutral"
+  },
+  {
+    "name": "campaign",
+    "status": "completed",
+    "conclusion": "skipped"
+  },
+  {
+    "name": "static-analysis / workflow-lint",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "static-analysis / integration-contracts",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "static-analysis / sast",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "static-analysis / architecture-and-structure",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "static-analysis / secrets",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "static-analysis / osv-pr / osv-scan",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "complexity",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "complexity-trusted",
+    "status": "completed",
+    "conclusion": "failure"
+  },
+  {
+    "name": "report-publisher-checks",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "vale",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "Analyze (javascript-typescript)",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "Analyze (python)",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  {
+    "name": "Analyze (actions)",
+    "status": "completed",
+    "conclusion": "success"
+  }
+]

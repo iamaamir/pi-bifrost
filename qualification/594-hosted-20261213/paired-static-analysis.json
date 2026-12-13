@@ -1,0 +1,376 @@
+{
+  "base": [
+    {
+      "id": 49139630814,
+      "branch": "main",
+      "sha": "308cec72608900b871eb01e97c653c329ddd9b00",
+      "conclusion": "success",
+      "run_seconds": 52.0,
+      "jobs": {
+        "architecture-and-structure": {
+          "conclusion": "success",
+          "seconds": 22.0,
+          "Run npm ci": 5.0,
+          "Lint (errors fail, warnings advisory)": 1.0,
+          "Structural rules and rule self-tests": 1.0
+        },
+        "sast": {
+          "conclusion": "success",
+          "seconds": 33.0
+        },
+        "integration-contracts": {
+          "conclusion": "success",
+          "seconds": 23.0,
+          "Run npm ci": 6.0
+        },
+        "workflow-lint": {
+          "conclusion": "success",
+          "seconds": 22.0
+        },
+        "secrets": {
+          "conclusion": "success",
+          "seconds": 29.0
+        },
+        "osv-pr": {
+          "conclusion": "skipped",
+          "seconds": 0.0
+        }
+      }
+    },
+    {
+      "id": 49139779686,
+      "branch": "main",
+      "sha": "308cec72608900b871eb01e97c653c329ddd9b00",
+      "conclusion": "success",
+      "run_seconds": 81.0,
+      "jobs": {
+        "architecture-and-structure": {
+          "conclusion": "success",
+          "seconds": 31.0,
+          "Run npm ci": 8.0,
+          "Lint (errors fail, warnings advisory)": 1.0,
+          "Structural rules and rule self-tests": 1.0
+        },
+        "secrets": {
+          "conclusion": "success",
+          "seconds": 37.0
+        },
+        "sast": {
+          "conclusion": "success",
+          "seconds": 29.0
+        },
+        "integration-contracts": {
+          "conclusion": "success",
+          "seconds": 17.0,
+          "Run npm ci": 10.0
+        },
+        "workflow-lint": {
+          "conclusion": "success",
+          "seconds": 25.0
+        },
+        "osv-pr": {
+          "conclusion": "skipped",
+          "seconds": 0.0
+        }
+      }
+    },
+    {
+      "id": 49139792497,
+      "branch": "main",
+      "sha": "308cec72608900b871eb01e97c653c329ddd9b00",
+      "conclusion": "success",
+      "run_seconds": 119.0,
+      "jobs": {
+        "workflow-lint": {
+          "conclusion": "success",
+          "seconds": 33.0
+        },
+        "integration-contracts": {
+          "conclusion": "success",
+          "seconds": 20.0,
+          "Run npm ci": 11.0
+        },
+        "sast": {
+          "conclusion": "success",
+          "seconds": 23.0
+        },
+        "architecture-and-structure": {
+          "conclusion": "success",
+          "seconds": 38.0,
+          "Run npm ci": 10.0,
+          "Lint (errors fail, warnings advisory)": 1.0,
+          "Structural rules and rule self-tests": 0.0
+        },
+        "secrets": {
+          "conclusion": "success",
+          "seconds": 36.0
+        },
+        "osv-pr": {
+          "conclusion": "skipped",
+          "seconds": -1.0
+        }
+      }
+    },
+    {
+      "id": 49139804112,
+      "branch": "main",
+      "sha": "308cec72608900b871eb01e97c653c329ddd9b00",
+      "conclusion": "success",
+      "run_seconds": 112.0,
+      "jobs": {
+        "architecture-and-structure": {
+          "conclusion": "success",
+          "seconds": 27.0,
+          "Run npm ci": 7.0,
+          "Lint (errors fail, warnings advisory)": 0.0,
+          "Structural rules and rule self-tests": 0.0
+        },
+        "sast": {
+          "conclusion": "success",
+          "seconds": 28.0
+        },
+        "secrets": {
+          "conclusion": "success",
+          "seconds": 34.0
+        },
+        "integration-contracts": {
+          "conclusion": "success",
+          "seconds": 14.0,
+          "Run npm ci": 6.0
+        },
+        "workflow-lint": {
+          "conclusion": "success",
+          "seconds": 20.0
+        },
+        "osv-pr": {
+          "conclusion": "skipped",
+          "seconds": -1.0
+        }
+      }
+    },
+    {
+      "id": 49139815271,
+      "branch": "main",
+      "sha": "308cec72608900b871eb01e97c653c329ddd9b00",
+      "conclusion": "success",
+      "run_seconds": 120.0,
+      "jobs": {
+        "integration-contracts": {
+          "conclusion": "success",
+          "seconds": 21.0,
+          "Run npm ci": 5.0
+        },
+        "workflow-lint": {
+          "conclusion": "success",
+          "seconds": 27.0
+        },
+        "secrets": {
+          "conclusion": "success",
+          "seconds": 37.0
+        },
+        "sast": {
+          "conclusion": "success",
+          "seconds": 27.0
+        },
+        "architecture-and-structure": {
+          "conclusion": "success",
+          "seconds": 22.0,
+          "Run npm ci": 6.0,
+          "Lint (errors fail, warnings advisory)": 0.0,
+          "Structural rules and rule self-tests": 1.0
+        },
+        "osv-pr": {
+          "conclusion": "skipped",
+          "seconds": 0.0
+        }
+      }
+    }
+  ],
+  "candidate": [
+    {
+      "id": 49139627243,
+      "branch": "qualify/594-ast-hosted-20261213",
+      "sha": "715b9cf1c8962e2e007831580379010c301fb295",
+      "conclusion": "success",
+      "run_seconds": 37.0,
+      "jobs": {
+        "sast": {
+          "conclusion": "success",
+          "seconds": 32.0
+        },
+        "integration-contracts": {
+          "conclusion": "success",
+          "seconds": 17.0,
+          "Run npm ci": 9.0
+        },
+        "architecture-and-structure": {
+          "conclusion": "success",
+          "seconds": 32.0,
+          "Run npm ci": 9.0,
+          "Lint (errors fail, warnings advisory)": 0.0,
+          "Structural rules and rule self-tests": 1.0
+        },
+        "secrets": {
+          "conclusion": "success",
+          "seconds": 32.0
+        },
+        "workflow-lint": {
+          "conclusion": "success",
+          "seconds": 29.0
+        },
+        "osv-pr": {
+          "conclusion": "skipped",
+          "seconds": 0.0
+        }
+      }
+    },
+    {
+      "id": 49139784278,
+      "branch": "qualify/594-ast-hosted-20261213",
+      "sha": "715b9cf1c8962e2e007831580379010c301fb295",
+      "conclusion": "success",
+      "run_seconds": 65.0,
+      "jobs": {
+        "architecture-and-structure": {
+          "conclusion": "success",
+          "seconds": 32.0,
+          "Run npm ci": 9.0,
+          "Lint (errors fail, warnings advisory)": 0.0,
+          "Structural rules and rule self-tests": 1.0
+        },
+        "workflow-lint": {
+          "conclusion": "success",
+          "seconds": 25.0
+        },
+        "secrets": {
+          "conclusion": "success",
+          "seconds": 37.0
+        },
+        "sast": {
+          "conclusion": "success",
+          "seconds": 28.0
+        },
+        "integration-contracts": {
+          "conclusion": "success",
+          "seconds": 15.0,
+          "Run npm ci": 9.0
+        },
+        "osv-pr": {
+          "conclusion": "skipped",
+          "seconds": 0.0
+        }
+      }
+    },
+    {
+      "id": 49139796496,
+      "branch": "qualify/594-ast-hosted-20261213",
+      "sha": "715b9cf1c8962e2e007831580379010c301fb295",
+      "conclusion": "success",
+      "run_seconds": 79.0,
+      "jobs": {
+        "sast": {
+          "conclusion": "success",
+          "seconds": 27.0
+        },
+        "architecture-and-structure": {
+          "conclusion": "success",
+          "seconds": 31.0,
+          "Run npm ci": 9.0,
+          "Lint (errors fail, warnings advisory)": 0.0,
+          "Structural rules and rule self-tests": 1.0
+        },
+        "integration-contracts": {
+          "conclusion": "success",
+          "seconds": 28.0,
+          "Run npm ci": 5.0
+        },
+        "secrets": {
+          "conclusion": "success",
+          "seconds": 33.0
+        },
+        "workflow-lint": {
+          "conclusion": "success",
+          "seconds": 33.0
+        },
+        "osv-pr": {
+          "conclusion": "skipped",
+          "seconds": -1.0
+        }
+      }
+    },
+    {
+      "id": 49139807994,
+      "branch": "qualify/594-ast-hosted-20261213",
+      "sha": "715b9cf1c8962e2e007831580379010c301fb295",
+      "conclusion": "success",
+      "run_seconds": 104.0,
+      "jobs": {
+        "workflow-lint": {
+          "conclusion": "success",
+          "seconds": 26.0
+        },
+        "architecture-and-structure": {
+          "conclusion": "success",
+          "seconds": 32.0,
+          "Run npm ci": 9.0,
+          "Lint (errors fail, warnings advisory)": 0.0,
+          "Structural rules and rule self-tests": 1.0
+        },
+        "secrets": {
+          "conclusion": "success",
+          "seconds": 35.0
+        },
+        "integration-contracts": {
+          "conclusion": "success",
+          "seconds": 21.0,
+          "Run npm ci": 5.0
+        },
+        "sast": {
+          "conclusion": "success",
+          "seconds": 36.0
+        },
+        "osv-pr": {
+          "conclusion": "skipped",
+          "seconds": -1.0
+        }
+      }
+    },
+    {
+      "id": 49139818808,
+      "branch": "qualify/594-ast-hosted-20261213",
+      "sha": "715b9cf1c8962e2e007831580379010c301fb295",
+      "conclusion": "success",
+      "run_seconds": 128.0,
+      "jobs": {
+        "workflow-lint": {
+          "conclusion": "success",
+          "seconds": 27.0
+        },
+        "integration-contracts": {
+          "conclusion": "success",
+          "seconds": 17.0,
+          "Run npm ci": 5.0
+        },
+        "secrets": {
+          "conclusion": "success",
+          "seconds": 32.0
+        },
+        "architecture-and-structure": {
+          "conclusion": "success",
+          "seconds": 35.0,
+          "Run npm ci": 8.0,
+          "Lint (errors fail, warnings advisory)": 1.0,
+          "Structural rules and rule self-tests": 1.0
+        },
+        "sast": {
+          "conclusion": "success",
+          "seconds": 27.0
+        },
+        "osv-pr": {
+          "conclusion": "skipped",
+          "seconds": -1.0
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+PASS ast: ast-grep (433 ms)
+PASS ast: ast-grep (751 ms)
+PASS ast: ast-grep (759 ms)
+PASS ast: ast-grep (519 ms)
+PASS ast: ast-grep (468 ms)

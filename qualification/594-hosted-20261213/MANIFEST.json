@@ -1,0 +1,110 @@
+{
+  "candidate_head": "715b9cf1c8962e2e007831580379010c301fb295",
+  "baseline": "308cec72608900b871eb01e97c653c329ddd9b00",
+  "evidence_files": [
+    {
+      "path": "qualification/594-hosted-20261213/REPORT.md",
+      "sha256": "e3a1da0e8166e4c34ac7c8e191a22daa306445fcf15b084153b7fceda81747e9",
+      "bytes": 11764
+    },
+    {
+      "path": "qualification/594-hosted-20261213/artifacts/acceptance-report/report-data.json",
+      "sha256": "14cdc816caa4fd6731af3031cd5701e3170375ad367d86a6938014c48924b0e6",
+      "bytes": 109707
+    },
+    {
+      "path": "qualification/594-hosted-20261213/artifacts/ci-report/ci-report.md",
+      "sha256": "15ec208d94cefca95978df8537c5993bb3d5e3b1255d0d56b6c87736830af5b2",
+      "bytes": 2844
+    },
+    {
+      "path": "qualification/594-hosted-20261213/artifacts/complexity-gate/delta.json",
+      "sha256": "1983cad0eda77090d6813e99d6e0f5630c8c55769f2f95d90e7cf86ac101b7e1",
+      "bytes": 1909
+    },
+    {
+      "path": "qualification/594-hosted-20261213/artifacts/complexity-gate/merge.json",
+      "sha256": "5c541136f200a384dcd2d9a9f53b664e68b745569803ce9d518f680737b9008c",
+      "bytes": 1909
+    },
+    {
+      "path": "qualification/594-hosted-20261213/artifacts/complexity-gate/policy.json",
+      "sha256": "f57e2106a2a031e76a811796dc21e985e3d8cc9abaa59819adc0c007dd452e35",
+      "bytes": 2127
+    },
+    {
+      "path": "qualification/594-hosted-20261213/artifacts/complexity-verif/delta.json",
+      "sha256": "1983cad0eda77090d6813e99d6e0f5630c8c55769f2f95d90e7cf86ac101b7e1",
+      "bytes": 1909
+    },
+    {
+      "path": "qualification/594-hosted-20261213/artifacts/merge-manifest/result.json",
+      "sha256": "9a069a6e9c091de240723c5eb88c93a414b71f3ff0b2f0211ceeeb679e493577",
+      "bytes": 51707
+    },
+    {
+      "path": "qualification/594-hosted-20261213/check-runs-candidate.json",
+      "sha256": "b543a0f9d0db1e1595ebbdc184e4ed55f007689130db46ae94c24b1522d11a42",
+      "bytes": 5903
+    },
+    {
+      "path": "qualification/594-hosted-20261213/logs/base-ast-lines.txt",
+      "sha256": "3b25527518c2aff001261ff60d5cfd10dcf6e1fee4e17a63905f8d5d93f47f7c",
+      "bytes": 140
+    },
+    {
+      "path": "qualification/594-hosted-20261213/logs/candidate-ast-lines.txt",
+      "sha256": "eeb20b40838655f6f12f8332ebf98c7d199c8c2ed53284c06553f76ecb9f836b",
+      "bytes": 140
+    },
+    {
+      "path": "qualification/594-hosted-20261213/logs/local-toolbox-ast.txt",
+      "sha256": "fdd1b307eafd53b824e5ac5c09b85e52b3d7561b180fe0699363eb0d83a408c5",
+      "bytes": 28
+    },
+    {
+      "path": "qualification/594-hosted-20261213/paired-static-analysis.json",
+      "sha256": "347087d4fe2e97a4f7ad109afbc40df8704064504f5e985b7f7c50969d2b9c16",
+      "bytes": 9797
+    },
+    {
+      "path": "qualification/594-hosted-20261213/paired-verification.json",
+      "sha256": "5a6a3bc6a889b6196ec7b10b14315191359a43eb4e142bede466be210829434f",
+      "bytes": 5279
+    }
+  ],
+  "candidate_changed_blobs": [
+    {
+      "path": "rule-tests/no-process-exit-in-extension-test.yml",
+      "sha256": "1459116bd9bb1e64a7bf968d3ffaa0cd33136739aa6ed81670bc1b821a5c7b61"
+    },
+    {
+      "path": "rule-tests/no-trivial-boolean-wrapper-test.yml",
+      "sha256": "acffb8d46add96acf678c078af8872676a4599785b9cc6f33f7b3edb81cc6767"
+    },
+    {
+      "path": "rules/no-as-any-in-extension.yml",
+      "sha256": "6bed12d21953fde8c50fc68c89170238d5e2dc471841cdd551bdd0f73b8e657b"
+    },
+    {
+      "path": "rules/no-console-log-in-extension.yml",
+      "sha256": "a0a2a53099af18640ef5f21ea400d54c5186bd7dfd2b29aa32ec8644c6cf9f54"
+    },
+    {
+      "path": "rules/no-debugger-in-extension.yml",
+      "sha256": "6b08d3c5072f3b1b34eb08aca8ed5984180d2f34454040c83dbd94c173443409"
+    },
+    {
+      "path": "rules/no-process-exit-in-extension.yml",
+      "sha256": "b517143d192db24894c749cf13a75e790b7a9b847c4487fc07d39f72d8266dda"
+    },
+    {
+      "path": "rules/no-trivial-boolean-wrapper.yml",
+      "sha256": "cfa226b50b10ce1994c6cf10614a0d0089782d1c7e80b614fbed39c14336a2a7"
+    },
+    {
+      "path": "tests/ast-rule-scope.test.mjs",
+      "sha256": "87f3f61442ed904dbb3298aea352d24637f8fa24eb4f8084c8d7b1c48aa339a3"
+    }
+  ]
+}

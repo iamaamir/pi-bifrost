@@ -1,0 +1,230 @@
+{
+  "base": {
+    "run": "49140499980",
+    "sha": "308cec72608900b871eb01e97c653c329ddd9b00",
+    "event": "workflow_dispatch",
+    "conclusion": "success",
+    "wall_seconds": 716.0,
+    "jobs": [
+      {
+        "name": "complexity",
+        "conclusion": "success",
+        "seconds": 26.0
+      },
+      {
+        "name": "static-analysis / workflow-lint",
+        "conclusion": "success",
+        "seconds": 29.0
+      },
+      {
+        "name": "static-analysis / secrets",
+        "conclusion": "success",
+        "seconds": 38.0
+      },
+      {
+        "name": "static-analysis / integration-contracts",
+        "conclusion": "success",
+        "seconds": 16.0
+      },
+      {
+        "name": "static-analysis / sast",
+        "conclusion": "success",
+        "seconds": 35.0
+      },
+      {
+        "name": "static-analysis / architecture-and-structure",
+        "conclusion": "success",
+        "seconds": 28.0
+      },
+      {
+        "name": "campaign",
+        "conclusion": "skipped",
+        "seconds": -1.0
+      },
+      {
+        "name": "static-analysis / osv-pr",
+        "conclusion": "skipped",
+        "seconds": -1.0
+      },
+      {
+        "name": "crap-trend",
+        "conclusion": "success",
+        "seconds": 326.0
+      },
+      {
+        "name": "head-gates (ui)",
+        "conclusion": "success",
+        "seconds": 181.0
+      },
+      {
+        "name": "head-gates (reliability-ui)",
+        "conclusion": "success",
+        "seconds": 80.0
+      },
+      {
+        "name": "head-gates (core)",
+        "conclusion": "success",
+        "seconds": 184.0
+      },
+      {
+        "name": "head-gates (integration-b)",
+        "conclusion": "success",
+        "seconds": 299.0
+      },
+      {
+        "name": "head-gates (integration-a)",
+        "conclusion": "success",
+        "seconds": 393.0
+      },
+      {
+        "name": "merge-gates",
+        "conclusion": "skipped",
+        "seconds": 0.0
+      },
+      {
+        "name": "acceptance-merge",
+        "conclusion": "skipped",
+        "seconds": 0.0
+      },
+      {
+        "name": "head-acceptance",
+        "conclusion": "success",
+        "seconds": 74.0
+      },
+      {
+        "name": "release-gates",
+        "conclusion": "success",
+        "seconds": 21.0
+      },
+      {
+        "name": "finalize-report",
+        "conclusion": "skipped",
+        "seconds": 0.0
+      }
+    ]
+  },
+  "candidate": {
+    "run": "49139426839",
+    "sha": "715b9cf1c8962e2e007831580379010c301fb295",
+    "event": "pull_request",
+    "conclusion": "success",
+    "wall_seconds": 572.0,
+    "jobs": [
+      {
+        "name": "complexity",
+        "conclusion": "success",
+        "seconds": 26.0
+      },
+      {
+        "name": "static-analysis / osv-pr / osv-scan",
+        "conclusion": "success",
+        "seconds": 25.0
+      },
+      {
+        "name": "static-analysis / secrets",
+        "conclusion": "success",
+        "seconds": 41.0
+      },
+      {
+        "name": "static-analysis / architecture-and-structure",
+        "conclusion": "success",
+        "seconds": 31.0
+      },
+      {
+        "name": "static-analysis / sast",
+        "conclusion": "success",
+        "seconds": 20.0
+      },
+      {
+        "name": "static-analysis / integration-contracts",
+        "conclusion": "success",
+        "seconds": 13.0
+      },
+      {
+        "name": "static-analysis / workflow-lint",
+        "conclusion": "success",
+        "seconds": 28.0
+      },
+      {
+        "name": "campaign",
+        "conclusion": "skipped",
+        "seconds": -1.0
+      },
+      {
+        "name": "crap-trend",
+        "conclusion": "success",
+        "seconds": 369.0
+      },
+      {
+        "name": "merge-gates (ui)",
+        "conclusion": "success",
+        "seconds": 180.0
+      },
+      {
+        "name": "merge-gates (integration-a)",
+        "conclusion": "success",
+        "seconds": 267.0
+      },
+      {
+        "name": "merge-gates (integration-b)",
+        "conclusion": "success",
+        "seconds": 315.0
+      },
+      {
+        "name": "merge-gates (reliability-ui)",
+        "conclusion": "success",
+        "seconds": 87.0
+      },
+      {
+        "name": "head-gates (core)",
+        "conclusion": "success",
+        "seconds": 252.0
+      },
+      {
+        "name": "head-gates (integration-a)",
+        "conclusion": "success",
+        "seconds": 393.0
+      },
+      {
+        "name": "merge-gates (core)",
+        "conclusion": "success",
+        "seconds": 242.0
+      },
+      {
+        "name": "head-gates (integration-b)",
+        "conclusion": "success",
+        "seconds": 305.0
+      },
+      {
+        "name": "head-gates (reliability-ui)",
+        "conclusion": "success",
+        "seconds": 86.0
+      },
+      {
+        "name": "head-gates (ui)",
+        "conclusion": "success",
+        "seconds": 194.0
+      },
+      {
+        "name": "acceptance-merge",
+        "conclusion": "success",
+        "seconds": 80.0
+      },
+      {
+        "name": "head-acceptance",
+        "conclusion": "success",
+        "seconds": 94.0
+      },
+      {
+        "name": "finalize-report",
+        "conclusion": "success",
+        "seconds": 18.0
+      },
+      {
+        "name": "release-gates",
+        "conclusion": "success",
+        "seconds": 16.0
+      }
+    ]
+  }
+}

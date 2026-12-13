@@ -1,0 +1,70 @@
+{
+  "check": "complexity",
+  "status": "passed",
+  "exitCode": 0,
+  "target": {
+    "revision": "308cec72608900b871eb01e97c653c329ddd9b00",
+    "source": "--target",
+    "inputDigest": "93724bc3649bdab3336fa66aa63864d653bb0544deacb867604898ccf31fad25",
+    "policyDigest": "d4cdb58968aa25fa58758e25fc939a078f99c522604aedfdffd20a284d187072",
+    "scopes": {
+      "source": {
+        "files": 187,
+        "functions": 4428,
+        "maxCyc": 184,
+        "maxCog": 252,
+        "cycGt30": 46,
+        "cycGt50": 15,
+        "cogGt30": 69,
+        "cogGt50": 29
+      },
+      "tests": {
+        "files": 301,
+        "functions": 12687,
+        "maxCyc": 67,
+        "maxCog": 124,
+        "cycGt30": 6,
+        "cycGt50": 1,
+        "cogGt30": 12,
+        "cogGt50": 6
+      }
+    }
+  },
+  "candidate": {
+    "mode": "revision",
+    "revision": "715b9cf1c8962e2e007831580379010c301fb295",
+    "dirty": false,
+    "inputDigest": "a2c5c227a92faf2be19ecfef521f3ce9e98023709340fb846e6c275aa8682885",
+    "policyDigest": "d4cdb58968aa25fa58758e25fc939a078f99c522604aedfdffd20a284d187072",
+    "scopes": {
+      "source": {
+        "files": 187,
+        "functions": 4428,
+        "maxCyc": 184,
+        "maxCog": 252,
+        "cycGt30": 46,
+        "cycGt50": 15,
+        "cogGt30": 69,
+        "cogGt50": 29
+      },
+      "tests": {
+        "files": 301,
+        "functions": 12687,
+        "maxCyc": 67,
+        "maxCog": 124,
+        "cycGt30": 6,
+        "cycGt50": 1,
+        "cogGt30": 12,
+        "cogGt50": 6
+      }
+    }
+  },
+  "policy": {
+    "changed": false,
+    "differences": [],
+    "targetDigest": "d4cdb58968aa25fa58758e25fc939a078f99c522604aedfdffd20a284d187072",
+    "candidateDigest": "d4cdb58968aa25fa58758e25fc939a078f99c522604aedfdffd20a284d187072"
+  },
+  "findings": [],
+  "message": "Complexity budgets OK against 308cec726089 (source maxCyc=184, maxCog=252, cycGt50=15, cogGt50=29)"
+}
