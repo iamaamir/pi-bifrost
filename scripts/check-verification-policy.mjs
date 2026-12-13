@@ -22,9 +22,37 @@ const REQUIRED = [
   "scripts/verify-release.mjs", "scripts/toolbox.mjs",
 ];
 const ROOTS = [
-  "scripts", "mutation", "rules", "rule-tests", "semgrep", "tests/semgrep",
+  "mutation", "rules", "rule-tests", "semgrep", "tests/semgrep",
   "docs/ci", ".github/workflows", ".github/actions",
 ];
+// Protect verification authority and its critical dependencies, not all scripts.
+// REQUIRED already contains the core judge, release runner and toolbox.
+// Mixed UI harnesses remain protected until their shared authority is separated.
+const SCRIPT_AUTHORITIES = [
+  // Gate orchestration, discovery and execution.
+  "acceptance-deterministic.mjs", "acceptance.mjs", "acceptance/core.mjs",
+  "acceptance/journeys.mjs", "acceptance/profiles/contract.mjs",
+  "acceptance/profiles/live.mjs", "acceptance/test-event-reporter.mjs",
+  "build-router.mjs", "check-contracts.mjs", "check-issue-refs.mjs",
+  "check-pi-version.mjs", "check-pr-evidence.mjs", "duplication-audit.mjs",
+  "git-hooks/pre-push", "module-tests.mjs", "resolve-test-binary.mjs",
+  "run-ui-tests.py", "test-quick.mjs",
+  // Evidence, merge and release authority.
+  "campaign-run.mjs", "ci-report-attach-crap.mjs", "ci-report-publish.mjs",
+  "ci-report.mjs", "crap-history.mjs", "crap-report.mjs", "lint-summary.mjs",
+  "merge-controller.mjs", "merge-eligibility.mjs", "release.mjs",
+  "routing-release-benchmark.ts", "verification-artifact-id.mjs",
+  "verification-collect.mjs", "verification-fault-controls.mjs",
+  "verification-plan.mjs", "verification-verdict.mjs", "verification-worker.mjs",
+  // Network and secret boundaries, their oracles, and UI harness authority.
+  "outbound-guard-lookup.cjs", "scan-gitleaks-pr-history.sh",
+  "test-gitleaks-pr-boundaries.sh", "test-outbound-guard.cjs",
+  "test-tui-server-process.py", "tui_server_process.py",
+  "ui-acceptance-first-use.sh", "ui-reliability-fake-provider.sh",
+  "ui-smoke-agent-tui.sh", "ui-smoke.py",
+  "ui-tests/01-smoke.test.py", "ui-tests/02-probe-cancel.test.py",
+  "ui-tests/03-init-cancel.test.py", "ui-tests/04-server-process.test.py",
+].map((name) => `scripts/${name}`);
 // Policy oracles, not all behavioral tests. New policy oracles enter via migration.
 const ORACLES = `agent-governance acceptance-journeys acceptance-live acceptance-runner
 ast-rule-scope check-complexity check-contracts check-issue-refs ci-report-attach-crap
@@ -37,7 +65,7 @@ resolve-test-binary router-package toolbox tooling-config ui-test-discovery veri
 verification-verdict verification-workflow verify-release-native verify-release docs-executable
 docs-links docs-guide-map`.split(/\s+/u).map((name) => `tests/${name}.test.mjs`);
 const EXACT = new Set([
-  ...REQUIRED, ...ORACLES,
+  ...REQUIRED, ...SCRIPT_AUTHORITIES, ...ORACLES,
   "tests/fixtures/git-env.mjs", "tests/fixtures/isolated-package.mjs",
   "tests/fixtures/outbound-guard-connect-stub.cjs",
   "tests/fixtures/ci-report/real-53-pass-1-block.json",
@@ -270,7 +298,25 @@ function suppressionChanged(path, previous, next, hasSuppression) {
   return [previous, next].some((entry) => entry !== undefined && hasSuppression(entry, path));
 }
 
-function changedReason(path, previous, next, hasSuppression) {
+// Temporary owner-directed migration for #591. Retire under #605.
+// Match exact path, old/new blob and regular mode; no general path exemption.
+const ADMITTED_TRANSITIONS = new Map([
+  ["scripts/ui-smoke.py", [
+    "0606d87bdc0ce074865e1cbb0caa72395ae4c109", "5a980c49a2228a78baf38e0cd0d333471bef3915",
+  ]],
+  ["tests/bifrost-commands.test.ts", [
+    "b6811bf9a7f587010e5888b46bc99d4d7c5b0a98", "f92c83e4c93277a571ac17667599c6ad01f16c05",
+  ]],
+]);
+
+export function changedReason(path, previous, next, hasSuppression) {
+  const transition = ADMITTED_TRANSITIONS.get(path);
+  if (transition && previous?.mode === "100644" && next?.mode === "100644"
+    && previous.id === transition[0] && next.id === transition[1]) return null;
+  return policyChangeReason(path, previous, next, hasSuppression);
+}
+
+function policyChangeReason(path, previous, next, hasSuppression) {
   if (protectedPath(path)) return "protected-input-changed";
   if (nonregular(previous) || nonregular(next)) return "nonregular-entry";
   if (!previous && next && !admittedSource(path, next)) return "unadmitted-source-path";

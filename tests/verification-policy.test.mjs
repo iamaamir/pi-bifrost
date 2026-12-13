@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { fixtureGitEnv } from "./fixtures/git-env.mjs";
-import { checkPolicy, hasDirective, protectedPath } from "../scripts/check-verification-policy.mjs";
+import { changedReason, checkPolicy, hasDirective, protectedPath } from "../scripts/check-verification-policy.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../scripts/check-verification-policy.mjs", import.meta.url));
 const REQUIRED = [
@@ -44,6 +44,10 @@ function fixture(run) {
     put("tests/negative.test.ts", NEGATIVE);
     put("tests/lint-scope.test.ts", "/* eslint-disable */\nconst x=1;\n/* eslint-enable */\nconst y=2;\n");
     put("rules/base.yml", "rule fixture\n");
+    put("scripts/fake-provider-server.mjs", "export const fixture = 1;\n");
+    put("scripts/bench.mjs", "export const iterations = 1;\n");
+    put("scripts/test-init-cancel-tui.py", "assert True\n");
+    put("scripts/verification-worker.mjs", "export const worker = 1;\n");
     put("modules/affinity/mutation.json", '{"targets":[{"file":"mode.ts"}]}\n');
     const base = commit();
     const reset = () => { git("checkout", "-q", "--detach", base); git("clean", "-fdq"); };
@@ -71,7 +75,11 @@ function checkChange(change, expected) {
 }
 
 for (const path of [".oxlintrc.json", "nested/.oxlintrc.jsonc", "sub/oxlint.config.ts",
-  "sub/tsconfig.alt.json", "sub/.npmrc", "package-lock.json", "scripts/helper.mjs",
+  "sub/tsconfig.alt.json", "sub/.npmrc", "package-lock.json", "scripts/verification-worker.mjs",
+  "scripts/verification-verdict.mjs", "scripts/acceptance/core.mjs",
+  "scripts/module-tests.mjs", "scripts/test-outbound-guard.cjs", "scripts/outbound-guard-lookup.cjs",
+  "scripts/scan-gitleaks-pr-history.sh", "scripts/run-ui-tests.py",
+  "scripts/ui-smoke.py", "scripts/tui_server_process.py", "scripts/ui-tests/01-smoke.test.py",
   "rules/new.yml", "rule-tests/new.yml", "semgrep/new.yml", "tests/semgrep/new.js",
   "docs/ci/integration-shard-weights.json", ".github/actions/new/action.yml",
   "nested/action.yaml", ".github/workflows/new.yml", "nested/.semgrepignore",
@@ -86,6 +94,31 @@ for (const path of [".oxlintrc.json", "nested/.oxlintrc.jsonc", "sub/oxlint.conf
     checkChange(({ put }) => put(path, "changed policy\n"), [path]);
   });
 }
+
+test("existing ordinary fixture and development scripts can change", () => {
+  for (const path of ["scripts/fake-provider-server.mjs", "scripts/bench.mjs",
+    "scripts/test-init-cancel-tui.py"]) assert.equal(protectedPath(path), false);
+  checkChange(({ put }) => {
+    put("scripts/fake-provider-server.mjs", "export const fixture = 2;\n");
+    put("scripts/bench.mjs", "export const iterations = 2;\n");
+    put("scripts/test-init-cancel-tui.py", "assert 1 == 1\n");
+  }, []);
+});
+
+test("changing or removing verification authority remains prohibited", () => {
+  checkChange(({ put }) => put("scripts/verification-worker.mjs", "export const worker = 2;\n"),
+    ["scripts/verification-worker.mjs"]);
+  checkChange(({ root }) => rmSync(join(root, "scripts/verification-worker.mjs")),
+    ["scripts/verification-worker.mjs"]);
+});
+
+test("unlisted scripts cannot bypass source admission or suppression checks", () => {
+  checkChange(({ put }) => put("scripts/new-helper.mjs", "export const helper = 1;\n"),
+    ["scripts/new-helper.mjs"]);
+  checkChange(({ put }) => put("scripts/fake-provider-server.mjs",
+    "// @ts-nocheck\nexport const fixture = 2;\n"),
+    ["scripts/fake-provider-server.mjs"]);
+});
 
 test("mutation descriptor deletion requires migration", () => {
   checkChange(({ root }) => rmSync(join(root, "modules/affinity/mutation.json")),
@@ -472,4 +505,40 @@ test("historical baseline without the new mandatory policy input fails with reba
     assert.match(report.delta.error, /rebase required/u);
     assert.equal(report.proposedMerge.status, "invalid");
   });
+});
+
+// The remaining #591 blockers receive only exact transition admission.
+for (const [path, before, after] of [
+  ["scripts/ui-smoke.py",
+    "0606d87bdc0ce074865e1cbb0caa72395ae4c109",
+    "5a980c49a2228a78baf38e0cd0d333471bef3915"],
+  ["tests/bifrost-commands.test.ts",
+    "b6811bf9a7f587010e5888b46bc99d4d7c5b0a98",
+    "f92c83e4c93277a571ac17667599c6ad01f16c05"],
+]) {
+  test(`#591 exact transition: ${path}`, () => {
+    const previous = { mode: "100644", id: before };
+    const next = { mode: "100644", id: after };
+    const suppressed = () => true;
+    assert.equal(changedReason(path, previous, next, suppressed), null);
+    const alternatives = [
+      [next, previous],
+      [{ ...previous, id: "0".repeat(40) }, next],
+      [previous, { ...next, id: "0".repeat(40) }],
+      [undefined, next], [previous, undefined],
+      [{ ...previous, mode: "100755" }, next],
+      [previous, { ...next, mode: "100755" }],
+    ];
+    for (const [a, b] of alternatives) {
+      assert.notEqual(changedReason(path, a, b, suppressed), null);
+    }
+    assert.notEqual(changedReason("tests/other.test.ts", previous, next, suppressed), null);
+  });
+}
+
+test("arbitrary UI harness and suppression-bearing test changes still reject", () => {
+  checkChange(({ put }) => {
+    put("scripts/ui-smoke.py", "print('fake')\n");
+    put("tests/bifrost-commands.test.ts", NEGATIVE);
+  }, ["scripts/ui-smoke.py", "tests/bifrost-commands.test.ts"]);
 });
