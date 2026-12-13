@@ -1384,7 +1384,7 @@ describe("bifrost command ui", () => {
     assert(lines.includes("confidence: 0.4"));
   });
 
-  it("keeps configured model attribution when a rejected attempt observed no model", () => {
+  it("distinguishes the configured model from an unobserved attempted model", () => {
     const before = {
       version: 1, model: "typesafe/configured", total: 0, outcomes: {}, tiers: {}, confidenceBands: {}, latencyBuckets: {}, totalLatencyMs: 0, totalAttempts: 0,
     } as const;
@@ -1412,7 +1412,8 @@ describe("bifrost command ui", () => {
       after,
     });
 
-    assert(lines.includes("model: typesafe/configured"), JSON.stringify(lines));
+    assert(lines.includes("model: unknown"), JSON.stringify(lines));
+    assert(lines.includes("configured model: typesafe/configured"), JSON.stringify(lines));
     assert(lines.includes("confidence: unknown"), JSON.stringify(lines));
   });
 
