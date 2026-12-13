@@ -477,6 +477,20 @@ function strictDiagnosticResult(
   return undefined;
 }
 
+/** A raced abort under strict context is a revocation, never a bare stop. */
+function abortedDiagnosticResult(
+  options: ClassifyOptions<unknown> | undefined,
+  stop: (outcome: ClassificationOutcome) => ClassificationResult,
+): ClassificationResult {
+  return diagnosticPurposeOf(options) === "diagnostic-context"
+    ? {
+        kind: "unclassified",
+        classificationOutcome: "aborted",
+        diagnosticTermination: { reason: "authority_revoked" },
+      }
+    : stop("aborted");
+}
+
 function normalizeJudgment(output: ClassifierOutput, backend: ClassifierBackend): ClassificationJudgment {
   return typeof output === "string"
     ? { tier: output, backend }
@@ -661,7 +675,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
         const diagnostic = diagnosticArgOf(options as ClassifyOptions<unknown>);
         const attempt = await invokeExternal((attemptSignal) => classifyDirect(text, tiers, attemptSignal, options?.directContext, diagnostic));
         if (attempt.status !== "completed") finishDirect({ outcome: attempt.status });
-        if (attempt.status === "aborted") return stop("aborted");
+        if (attempt.status === "aborted") return abortedDiagnosticResult(options as ClassifyOptions<unknown>, stop);
         if (attempt.status === "deadline") markOutcome("deadline");
         const directOutput = attempt.status === "completed" ? attempt.value : undefined;
         const directAttempt = directOutput && "kind" in directOutput && directOutput.kind === "direct-classifier-attempt"

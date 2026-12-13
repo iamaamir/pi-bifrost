@@ -335,8 +335,9 @@ export function createPiNativeClassifier(options: PiNativeOptions) {
             // Pi owns native authentication; Bifrost has no correlated acquisition fact.
             credentialSource: "unknown" as const,
             credentialAcquisition: "pi" as const,
-            // Only a guarded (contextual) call can attest its send count; omit otherwise.
-            ...(sentHistory !== "not_observed" ? { delegatedSends } : {}),
+            // Contextual calls always attest their count (0 before any send);
+            // unguarded prompt-only calls omit it rather than manufacture 0.
+            ...(request.purpose === "diagnostic-context" || sentHistory !== "not_observed" ? { delegatedSends } : {}),
             historyObservation: sentHistory,
             ...(outcome === "low_confidence" && judgment ? { rejectedProbabilities: judgment.probabilities } : {}),
           } : {}),

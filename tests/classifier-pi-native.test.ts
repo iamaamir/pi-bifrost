@@ -678,7 +678,7 @@ it("denies strict diagnostic context before claim or capture on an unqualified A
   assert.equal(h.calls(), 0);
   assert.equal(captures, 0);
   assert.equal(observations[0]?.outcome, "context_denied");
-  assert.equal(observations[0]?.delegatedSends, undefined);
+  assert.equal(observations[0]?.delegatedSends, 0);
   assert.equal(observations[0]?.credentialSource, "unknown");
   assert.equal(observations[0]?.credentialAcquisition, "pi");
   assert.equal(observations[0]?.requestId, "req-native-deny");

@@ -39,7 +39,7 @@ const SYNTHETIC_HISTORY: ClassifierHistory = Object.freeze({
   assistant: "Synthetic prior answer: verify the classifier transport only.",
 });
 
-type DiagnosticAuthority = { readonly admitted: boolean; readonly isCurrent: () => boolean };
+type DiagnosticAuthority = { readonly admitted: boolean; readonly isCurrent: () => boolean; readonly publishCurrent?: () => boolean };
 
 function testCurrent(
   ctx: ExtensionContext,
@@ -73,17 +73,7 @@ function diagnosticAuthorityFor(
 }
 
 function authorityPredicate(authority: DiagnosticAuthority | undefined): (() => boolean) | undefined {
-  return authority?.isCurrent;
-}
-
-/** Publication uses identity currency only, so a denial report can still publish. */
-function publicationAuthority(
-  ctx: ExtensionContext,
-  state: BifrostState,
-  mode: "prompt" | "context",
-  authority: DiagnosticAuthority | undefined,
-): DiagnosticAuthority | undefined {
-  return mode === "context" && authority ? diagnosticAuthorityFor(ctx, state, "prompt") : authority;
+  return authority?.publishCurrent ?? authority?.isCurrent;
 }
 
 function contextTestDenied(mode: "prompt" | "context", authority: DiagnosticAuthority | undefined): boolean {
@@ -153,8 +143,7 @@ export async function handleClassifierTest(
   const prompt = testPrompt(mode, requestId);
   const configSnapshot = state.config;
   const authority = diagnosticAuthorityFor(ctx, state, mode);
-  const publishAuthority = publicationAuthority(ctx, state, mode, authority);
-  const publishCurrent = (): boolean => testCurrent(ctx, state, configSnapshot, authorityPredicate(publishAuthority));
+  const publishCurrent = (): boolean => testCurrent(ctx, state, configSnapshot, authorityPredicate(authority));
   const options = testOptions(mode, requestId, syntheticContext(ctx, state, authority));
   let result: ClassificationResult;
   const startedAt = Date.now();
@@ -165,10 +154,6 @@ export async function handleClassifierTest(
     syncBifrostModeStatus(ctx, state);
   }
   const after = state.classifierMetricsStore.snapshot();
-  const credential =
-    effective.backend === CLASSIFIER_BACKEND_IDS.typesafe
-      ? resolveTypeSafeApiKey().source
-      : undefined;
   await uiResult(
     ctx,
     "Classifier test",
@@ -177,7 +162,6 @@ export async function handleClassifierTest(
       result,
       before,
       after,
-      credential,
       effectiveBackend: effective,
       mode,
       requestId,
