@@ -1124,7 +1124,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       : undefined;
     const result = await getPipeline(ctx).classify(text, contextSignal ? AbortSignal.any([sessionSignal, contextSignal]) : sessionSignal, options);
     const current: ClassificationResult = classifierSessionIsCurrent(ctx.sessionManager, session, generation)
-      ? result : { kind: "unclassified", classificationOutcome: "aborted" };
+      ? result
+      : {
+          kind: "unclassified",
+          classificationOutcome: "aborted",
+          ...(result.diagnosticTermination ? { diagnosticTermination: result.diagnosticTermination } : {}),
+        };
     observeResult?.(current);
     return current;
   }

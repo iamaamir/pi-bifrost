@@ -8,10 +8,10 @@ import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_MODEL } from "../classifier-backends.
 // ── Classifier test report ────────────────────────────────────
 //
 // Pure presentation: builds the `/bifrost classifier test` report lines from
-// typed inputs. No host effects and no credential acquisition — the Pi
-// handler (modules/pi/commands/classifier.ts) resolves the credential source
-// and passes it in. Presentation lives in ui/ per modules/pi/README.md; the
-// adapter holds executable bindings and effects only.
+// typed inputs. No host effects and no credential acquisition — credential
+// provenance arrives on the request-bound attempt from its owning backend.
+// Presentation lives in ui/ per modules/pi/README.md; the adapter holds
+// executable bindings and effects only.
 
 export type ClassifierTestReportInput = {
   classifier: ClassifierConfig | undefined;
@@ -50,13 +50,6 @@ function probabilitiesOf(input: ClassifierTestReportInput, backend: string): str
   return parts.length ? parts.join(" ") : "unknown";
 }
 
-function increasedMetric(
-  after: Readonly<Record<string, number>>,
-  before: Readonly<Record<string, number>>,
-): string | undefined {
-  return Object.entries(after).find(([key, count]) => count > (before[key] ?? 0))?.[0];
-}
-
 function backendOf(input: ClassifierTestReportInput): string {
   return (
     input.effectiveBackend?.backend ??
@@ -74,14 +67,13 @@ function judgmentOf(input: ClassifierTestReportInput) {
   return input.result.kind === "classified" ? input.result.judgment : undefined;
 }
 
-// A rejected judgment still names the tier it proposed. Prefer that over the
-// metrics delta, which is absent whenever metrics are disabled.
+// A rejected judgment still names the tier it proposed. Aggregate metric
+// deltas are never authoritative evidence for a single request.
 function observedTierOf(input: ClassifierTestReportInput, backend: string): string | undefined {
   const judgment = judgmentOf(input);
   if (judgment?.backend === backend) return judgment.tier;
   const attempt = input.result.classifierAttempt;
-  const attemptedTier = attempt?.backend === backend ? attempt.tier : undefined;
-  return attemptedTier ?? increasedMetric(input.after.tiers, input.before.tiers);
+  return attempt?.backend === backend ? attempt.tier : undefined;
 }
 
 function observedConfidenceOf(input: ClassifierTestReportInput, backend: string): string {
@@ -91,7 +83,7 @@ function observedConfidenceOf(input: ClassifierTestReportInput, backend: string)
   const attempt = input.result.classifierAttempt;
   const attempted = attempt?.backend === backend ? attempt.confidence : undefined;
   if (attempted !== undefined) return String(attempted);
-  return increasedMetric(input.after.confidenceBands, input.before.confidenceBands) ?? "n/a";
+  return "unknown";
 }
 
 // A rejected attempt's model belongs to the model that produced it, which may be
@@ -114,21 +106,18 @@ function modelOf(input: ClassifierTestReportInput, backend: string): string | un
 }
 
 function thresholdLabel(input: ClassifierTestReportInput, backend: string): string {
-  if (backend === CLASSIFIER_BACKEND_IDS.prompt) return "unknown";
+  if (backend === CLASSIFIER_BACKEND_IDS.prompt) return "not applicable";
   return String(input.classifier?.minConfidence ?? 0.8);
 }
 
 function conditionalLines(backend: string, input: ClassifierTestReportInput): string[] {
-  const { credential, before, after } = input;
+  const { credential } = input;
   const lines: string[] = [];
   if (backend === CLASSIFIER_BACKEND_IDS.typesafe) {
-    lines.push(`credential: ${input.result.classifierAttempt?.credentialSource ?? credential ?? "missing"}`);
+    lines.push(`credential: ${input.result.classifierAttempt?.credentialSource ?? credential ?? "unknown"}`);
   }
   if (backend === CLASSIFIER_BACKEND_IDS.piNative && input.result.classifierAttempt?.credentialSource) {
     lines.push(`credential: ${input.result.classifierAttempt.credentialSource} (Pi-owned)`);
-  }
-  if (backend !== CLASSIFIER_BACKEND_IDS.prompt && after.total > before.total) {
-    lines.push(`outcome: ${increasedMetric(after.outcomes, before.outcomes) ?? "recorded"}`);
   }
   return lines;
 }
@@ -146,14 +135,94 @@ function modeLabel(mode: "prompt" | "context"): string {
   return mode === "context" ? "synthetic context" : "synthetic prompt only";
 }
 
-function finalLines(input: ClassifierTestReportInput, judgment: ReturnType<typeof judgmentOf>): string[] {
+const OUTCOME_LABELS: Readonly<Record<string, string>> = {
+  low_confidence: "did not meet its confidence threshold",
+  timeout: "timed out",
+  auth: "authentication was rejected",
+  network: "could not connect",
+  rate_limited: "was rate limited",
+  http: "returned an HTTP error",
+  invalid_response: "returned an invalid response",
+  missing_key: "has no configured credential",
+  missing_catalog: "has no available classifier model",
+  unsupported: "is unsupported in this environment",
+  circuit_open: "its circuit is open",
+  aborted: "was cancelled",
+  context_denied: "was denied before sending",
+  success: "returned no usable tier",
+};
+
+const FALLBACK_LABELS: Readonly<Record<string, string>> = {
+  prompt: "prompt classifier",
+  regex: "regex",
+  default: "default tier",
+  none: "no fallback",
+};
+
+function sendCountLabel(sends: number | undefined): string {
+  if (sends === undefined) return "";
+  return sends === 1 ? " (1 send)" : ` (${sends} sends)`;
+}
+
+function terminationVerdict(
+  termination: NonNullable<ClassifierTestReportInput["result"]["diagnosticTermination"]>,
+  attempt: ClassifierTestReportInput["result"]["classifierAttempt"],
+): string {
+  const sends = attempt?.delegatedSends ?? termination.sends;
+  if (termination.reason === "authority_revoked") {
+    return `Discarded: authority changed after sending${sendCountLabel(sends)}; judgment not used`;
+  }
+  if (termination.reason === "context_denied") {
+    return `Not sent: context denied before sending${sendCountLabel(sends)} — try /bifrost classifier test for a prompt-only check`;
+  }
+  if (termination.reason === "direct_stage_absent") return "Not sent: no direct classifier stage is configured";
+  if (termination.reason === "no_attempt_regex") return "Not sent: a direct model rule matched before the classifier";
+  return "Not sent: no tiers are configured";
+}
+
+function usedLabel(input: ClassifierTestReportInput): string {
   const { result } = input;
-  return [
+  if (result.kind === "unclassified") return "no route was taken";
+  return `used ${result.tier} (${FALLBACK_LABELS[result.classifierAttempt?.fallbackKind ?? "none"] ?? "fallback"})`;
+}
+
+function rejectedVerdict(input: ClassifierTestReportInput, backend: string): string {
+  const attempt = input.result.classifierAttempt;
+  const proposed = observedTierOf(input, backend) ?? "unknown";
+  const used = usedLabel(input);
+  if (attempt?.backend === backend && attempt.outcome === "low_confidence") {
+    return `Rejected: ${proposed} at ${attempt.confidence ?? "unknown"} (threshold ${thresholdLabel(input, backend)}) — ${used}`;
+  }
+  const why = attempt?.backend === backend ? (OUTCOME_LABELS[attempt.outcome] ?? attempt.outcome) : "no judgment was accepted";
+  return `Rejected: ${proposed} — ${why} — ${used}`;
+}
+
+function verdictOf(
+  input: ClassifierTestReportInput,
+  backend: string,
+  accepted: boolean,
+  judgment: ReturnType<typeof judgmentOf>,
+): string {
+  const { result } = input;
+  if (result.diagnosticTermination) return terminationVerdict(result.diagnosticTermination, result.classifierAttempt);
+  if (accepted) return `Accepted: ${judgment?.tier ?? "unknown"}`;
+  return rejectedVerdict(input, backend);
+}
+
+function finalLines(
+  input: ClassifierTestReportInput,
+  judgment: ReturnType<typeof judgmentOf>,
+  backend: string,
+  testedModel: string | undefined,
+): string[] {
+  const { result } = input;
+  const lines = [
     `final result: ${result.kind === "unclassified" ? "unclassified" : result.tier}`,
     `final source: ${result.kind === "classified" ? result.source : result.kind}`,
-    `final backend: ${judgment?.backend ?? "none"}`,
-    `final model: ${judgment?.model ?? "none"}`,
   ];
+  if (judgment && judgment.backend !== backend) lines.push(`final backend: ${judgment.backend}`);
+  if (judgment?.model && judgment.model !== testedModel) lines.push(`final model: ${judgment.model}`);
+  return lines;
 }
 
 function elapsedLabel(elapsedMs: number | undefined): string {
@@ -166,39 +235,35 @@ function diagnosticLines(input: ClassifierTestReportInput): string[] {
   const sends = attempt?.delegatedSends ?? input.result.diagnosticTermination?.sends;
   const correlation = attempt?.requestId ?? attempt?.traceId ?? input.requestId;
   const elapsed = elapsedLabel(input.elapsedMs);
-  const lines = [
+  return [
     `mode: ${modeLabel(input.mode)}`,
-    `input: ${input.mode === "context" ? "fixed synthetic exchange" : "synthetic prompt only"}`,
     `history: ${attempt?.historyObservation ?? "unknown (not observed)"}`,
     `delegated sends: ${sends ?? "unknown"}`,
     `elapsed: ${elapsed}`,
     `correlation: ${correlation ?? "unknown"}`,
     "cache: bypassed (diagnostic)",
   ];
-  if (input.result.diagnosticTermination) lines.push(`diagnostic: ${input.result.diagnosticTermination.reason}`);
-  return lines;
 }
 
 export function buildClassifierTestReport(input: ClassifierTestReportInput): string[] {
-  const { result, before, after } = input;
+  const { result } = input;
   const backend = backendOf(input);
   const judgment = judgmentOf(input);
   const accepted = result.kind === "classified" && judgment?.backend === backend;
+  const testedModel = modelOf(input, backend);
   return [
-    "--- classifier test ---",
+    verdictOf(input, backend, accepted, judgment),
     `backend: ${backendLabelOf(input, backend)}`,
-    `model: ${modelOf(input, backend) ?? "none"}`,
-    `backend result: ${observedTierOf(input, backend) ?? "none"}`,
+    `model: ${testedModel ?? "unknown"}`,
+    `proposed: ${observedTierOf(input, backend) ?? "unknown"}`,
     `confidence: ${observedConfidenceOf(input, backend)}`,
     `threshold: ${thresholdLabel(input, backend)}`,
     `probabilities: ${probabilitiesOf(input, backend)}`,
     `accepted: ${accepted ? "yes" : "no"}`,
-    `reason: ${reasonOf(input, backend, accepted)}`,
-    ...finalLines(input, judgment),
+    ...(accepted ? [] : [`reason: ${reasonOf(input, backend, accepted)}`]),
+    ...finalLines(input, judgment, backend, testedModel),
     ...diagnosticLines(input),
-    `metric delta: +${Math.max(0, after.total - before.total)} observation(s)`,
     `classifier fallback: ${result.classifierAttempt?.fallbackKind ?? "none"}`,
     ...conditionalLines(backend, input),
-    "-----------------------",
   ];
 }
