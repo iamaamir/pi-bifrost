@@ -1211,7 +1211,7 @@ def configure_codex_capture(workspace: Path, agent_dir: Path, port: int) -> Path
     return workspace / "fixture-extension.ts"
 
 
-def allowance_capture_frame(log_path: Path, size: tuple[int, int], name: str, required: tuple[str, ...], cancel: threading.Event, *, absent: tuple[str, ...] = ()) -> str:
+def allowance_capture_frame(log_path: Path, size: tuple[int, int], name: str, required: tuple[str, ...], cancel: threading.Event, *, absent: tuple[str, ...] = (), screenshot: bool = True) -> str:
     deadline = time.monotonic() + 8.0
     while True:
         check_cancel(cancel)
@@ -1232,7 +1232,8 @@ def allowance_capture_frame(log_path: Path, size: tuple[int, int], name: str, re
         if value in frame_text:
             raise AssertionError(f"{name}: obsolete {value!r}: {frame_text}")
     (OUT / f"{name}.txt").write_text("\n".join(screen.lines()) + "\n")
-    screen.draw(OUT / f"{name}.png")
+    if screenshot:
+        screen.draw(OUT / f"{name}.png")
     return text
 
 
@@ -1592,7 +1593,7 @@ def set_classifier_diagnostic_mode(port: int, mode: str) -> None:
 
 def close_classifier_diagnostic(master: int, log_path: Path, size: tuple[int, int], prefix: str, cancel: threading.Event, key: str = "\x1b") -> None:
     send(master, key, cancel=cancel)
-    allowance_capture_frame(log_path, size, prefix, ("(bifrost) auto",), cancel, absent=("Classifier test", "esc close"))
+    allowance_capture_frame(log_path, size, prefix, ("(bifrost) auto",), cancel, absent=("Classifier test", "esc close"), screenshot=False)
 
 
 def qualify_classifier_test_recovery(master: int, log_path: Path, port: int, size: tuple[int, int], prefix: str, cancel: threading.Event) -> None:
@@ -1605,10 +1606,10 @@ def qualify_classifier_test_recovery(master: int, log_path: Path, port: int, siz
         start = len(fake_stats(port)["stats"])
         send(master, "/bifrost classifier test context\r", cancel=cancel)
         allowance_capture_frame(log_path, size, f"{prefix}-{mode}",
-            ("Classifier test", "Rejected:", f"reason: {reason}", "final result: unclassified"), cancel)
+            ("Classifier test", "Rejected:", f"reason: {reason}", "final result: unclassified"), cancel, screenshot=mode == "low-confidence")
         send(master, "\x1b[6~", cancel=cancel)
         bottom = allowance_capture_frame(log_path, size, f"{prefix}-{mode}-scrolled",
-            ("Classifier test", "budgets (configured):", "usage: unknown (not observed)", "classifier fallback: none"), cancel)
+            ("Classifier test", "budgets (configured):", "usage: unknown (not observed)", "classifier fallback: none"), cancel, screenshot=mode == "low-confidence")
         if "fallback disabled" not in " ".join(bottom.replace("│", " ").split()):
             raise AssertionError(f"{mode}: effective contextual fallback must be disabled")
         records = fake_stats(port)["stats"][start:]
@@ -1618,7 +1619,7 @@ def qualify_classifier_test_recovery(master: int, log_path: Path, port: int, siz
     set_classifier_diagnostic_mode(port, "success")
     start = len(fake_stats(port)["stats"])
     send(master, "/bifrost classifier test context\r", cancel=cancel)
-    allowance_capture_frame(log_path, size, prefix + "-recovered", ("Classifier test", "Accepted:", "history: included"), cancel)
+    allowance_capture_frame(log_path, size, prefix + "-recovered", ("Classifier test", "Accepted:", "history: included"), cancel, screenshot=False)
     close_classifier_diagnostic(master, log_path, size, prefix + "-cancelled", cancel, "\x03")
     send(master, "/bifrost classifier test context\r", cancel=cancel)
     allowance_capture_frame(log_path, size, prefix + "-after-cancel", ("Classifier test", "Accepted:", "history: included"), cancel)
@@ -2176,7 +2177,10 @@ def capture_outputs(name: str) -> list[Path]:
     if name == "classifier-test-context-narrow":
         stages = ["initial-closed", "recovered", "cancelled", "after-cancel"]
         stages.extend(f"{mode}{suffix}" for mode in ("low-confidence", "timeout", "auth") for suffix in ("", "-scrolled", "-closed"))
-        paths.extend(OUT / f"{name}-{stage}{suffix}" for stage in stages for suffix in (".png", ".txt"))
+        # All terminal frames remain in the labelled interaction bundle.
+        # Keep three representative screenshots within the existing file budget.
+        paths.extend(OUT / f"{name}-{stage}.txt" for stage in stages)
+        paths.extend(OUT / f"{name}-{stage}.png" for stage in ("low-confidence", "low-confidence-scrolled", "after-cancel"))
     if name == "dimout-observe":
         paths.append(OUT / "dimout-observe-expired.png")
     if name == "dimout-observe-narrow":
