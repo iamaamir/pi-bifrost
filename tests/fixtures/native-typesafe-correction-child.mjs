@@ -286,13 +286,13 @@ it("qualifies disclosure notices, cache scope and rejected activation", async ()
     // this formerly shared prompt, then reuse only its fresh local decision.
     await session.setModel(harness.getModel("faux/capable"));
     await session.prompt("/bifrost unpin");
-    const beforePhysical = requests.length;
+    const beforeLocal = requests.length;
     const beforeBytes = readFileSync(cachePath, "utf8");
     await session.prompt(prompt);
-    assert.equal(requests.length, beforePhysical + 1, "physical routing after off/on must miss shared cache");
+    assert.equal(requests.length, beforeLocal + 1, "physical routing after off/on must miss shared cache");
     assert.equal(dispatches.at(-1), "capable");
     await session.prompt(prompt);
-    assert.equal(requests.length, beforePhysical + 1, "fresh physical local cache hit");
+    assert.equal(requests.length, beforeLocal + 1, "fresh physical local cache hit");
     assert.equal(dispatches.at(-1), "capable");
     assert.equal(readFileSync(cachePath, "utf8"), beforeBytes, "physical local decisions must not write shared cache");
     assert.ok(fallbackInputs.every(input => !input.includes(canary)), "other recipient must never receive prior history");

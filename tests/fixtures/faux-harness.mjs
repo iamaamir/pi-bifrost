@@ -338,6 +338,15 @@ export function writeIsolatedWorkspace({ scratch, bifrost }) {
   return { home, cwd, agentDir };
 }
 
+// The fixture host owns the new manager and knows its provenance.
+function freshSessionOptions(freshSession, SessionManager, cwd) {
+  if (!freshSession) return {};
+  return {
+    sessionManager: SessionManager.create(cwd),
+    sessionStartEvent: { type: "session_start", reason: "new" },
+  };
+}
+
 function resolveModel(runtime, key) {
   const separator = key.indexOf("/");
   assert.ok(separator > 0, `model key must be "provider/id": ${key}`);
@@ -437,11 +446,7 @@ export async function startFauxHarness({ scratch, bifrost, providers, startModel
     assert.ok(model, "the session start model must exist on the runtime");
     ({ session } = await createAgentSession({
       cwd: paths.cwd, agentDir: paths.agentDir, modelRuntime: runtime, model, noTools, resourceLoader,
-      // The fixture host owns the new manager and knows its provenance.
-      ...(freshSession ? {
-        sessionManager: SessionManager.create(paths.cwd),
-        sessionStartEvent: { type: "session_start", reason: "new" },
-      } : {}),
+      ...freshSessionOptions(freshSession, SessionManager, paths.cwd),
     }));
     await session.bindExtensions({ mode: "print" });
     if (selectModel !== undefined) {
