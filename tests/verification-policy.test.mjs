@@ -402,9 +402,17 @@ test("aggregate changed-byte bound fails closed", () => {
   });
 });
 
-test("parser node bound fails closed", () => {
+test("parser node bound fails closed below the blob byte cap", () => {
+  // 700k statements at 2 bytes each = 1,400,000 bytes, strictly below the
+  // 2 MiB per-blob cap, so rejection can only come from the traversal
+  // bound — the earlier "a;\n" form (2,100,000 bytes) proved the byte cap.
+  const source = "a;".repeat(700_000);
+  assert.equal(Buffer.byteLength(source), 1_400_000);
+  assert.ok(Buffer.byteLength(source) < 2 * 1024 * 1024);
+  assert.throws(() => hasDirective(source, "router.ts"), /parser node bound/u);
+  assert.equal(hasDirective("a;".repeat(200_000), "router.ts"), false);
   fixture(({ root, put, commit, proposed }) => {
-    put("router.ts", "a;\n".repeat(700_000));
+    put("router.ts", source);
     expectInvalid(checkPolicy(root, proposed(commit())));
   });
 });
