@@ -5,7 +5,7 @@ import { compileRule, type CompiledRule, type RouteRule } from "./modules/rules/
 import type { ClassificationJudgment, TierCriterion } from "./classifier-backends.ts";
 import { parseInlineOverride } from "./inline-override.ts";
 import { emptyReliabilityState, type ReliabilityConfig, type ReliabilityState } from "./reliability.ts";
-import { resolveConfiguredTier, type RoutingHostContext, type RoutingModelBase } from "./routing.ts";
+import { resolveConfiguredTier, type RoutingHostContext, type RoutingModelBase, type UnresolvedCandidatePattern } from "./routing.ts";
 import { hasHardEconomicAdmission, validateEconomicSnapshot, type EconomicSnapshot } from "./economic-signals.ts";
 import { inspectEconomicComposition, type ComposedEconomicPolicy } from "./economic-composition.ts";
 import { MAX_DIMOUT_ALTERNATIVES, MAX_DIMOUT_RULES, type DimoutPolicy } from "./modules/dimout/configuration.ts";
@@ -127,7 +127,7 @@ type RouterDecisionPool = Omit<NonNullable<InternalRouteDecisionSummary["request
   readonly candidates: readonly RouterDecisionCandidate[];
   readonly unresolvedPatterns?: readonly {
     readonly pattern: string;
-    readonly exclusion: "pattern_unavailable";
+    readonly exclusion: UnresolvedCandidatePattern["reason"];
     readonly exclusionEvidence: readonly RouteDecisionExclusionEvidence[];
   }[];
 };
@@ -140,6 +140,145 @@ type RouterDecisionCandidate = Omit<NonNullable<InternalRouteDecisionSummary["re
 export interface RouteDecisionExclusionEvidence {
   readonly code: RouterDecisionExclusionCode;
   readonly source: RouterDecisionEvidenceSource;
+}
+
+type InternalDecisionCandidate = NonNullable<InternalRouteDecisionSummary["requested"]>["candidates"][number];
+type InternalDecisionPool = NonNullable<InternalRouteDecisionSummary["requested"]>;
+
+function toSdkExclusionCode(code: InternalDecisionCandidate["exclusion"]): RouterDecisionExclusionCode | undefined {
+  if (code === undefined) return undefined;
+  switch (code) {
+    case "open_circuit":
+    case "trial_active":
+    case "provider_not_allowed":
+    case "sign_in_unavailable":
+    case "virtual_model":
+    case "classifier_model":
+    case "model_unavailable":
+    case "pattern_unavailable":
+    case "economic_reserve":
+      return code;
+    case "request_attempted":
+      // Pi-only retry diagnostic; never produced by the standalone SDK.
+      return undefined;
+    default: {
+      const exhaustive: never = code;
+      return exhaustive;
+    }
+  }
+}
+
+type InternalExclusionEvidence = NonNullable<InternalDecisionCandidate["exclusionEvidence"]>[number];
+
+function toSdkEvidenceSource(source: InternalExclusionEvidence["source"]): RouterDecisionEvidenceSource | undefined {
+  switch (source) {
+    case "reliability_state":
+    case "economic_snapshot":
+    case "registry_snapshot":
+    case "config_snapshot":
+    case "sign_in_check":
+      return source;
+    case "request_failure":
+      // Pi-only retry diagnostic; its paired request_attempted evidence is
+      // dropped at the code boundary, so no retained entry reaches this source.
+      return undefined;
+    default: {
+      const exhaustive: never = source;
+      return exhaustive;
+    }
+  }
+}
+
+function toSdkFallbackReason(reason: InternalRouteDecisionSummary["fallbackReason"]): RouterDecisionFallbackReason | undefined {
+  if (reason === undefined) return undefined;
+  switch (reason) {
+    case "requested_tier_unhealthy":
+    case "requested_tier_unavailable":
+    case "requested_tier_excluded":
+    case "requested_tier_provider_excluded":
+    case "sign_in_unavailable":
+    case "all_tiers_exhausted":
+      return reason;
+    case "request_candidates_exhausted":
+      // Pi-only retry diagnostic; never produced by the standalone SDK.
+      return undefined;
+    default: {
+      const exhaustive: never = reason;
+      return exhaustive;
+    }
+  }
+}
+
+function toSdkCandidate(candidate: InternalDecisionCandidate): RouterDecisionCandidate {
+  const exclusion = toSdkExclusionCode(candidate.exclusion);
+  // Drop Pi-only evidence entries (request_attempted/request_failure) while preserving shape.
+  const mappedEvidence: RouteDecisionExclusionEvidence[] = [];
+  for (const evidence of candidate.exclusionEvidence ?? []) {
+    const code = toSdkExclusionCode(evidence.code);
+    if (code === undefined) continue;
+    const source = toSdkEvidenceSource(evidence.source);
+    if (source === undefined) continue;
+    mappedEvidence.push({ code, source });
+  }
+  const status = exclusion || mappedEvidence.length > 0 ? "excluded" : "eligible";
+  return {
+    model: candidate.model,
+    status,
+    ...(exclusion ? { exclusion } : {}),
+    ...(candidate.scope ? { scope: candidate.scope } : {}),
+    ...(mappedEvidence.length > 0 ? { exclusionEvidence: mappedEvidence } : {}),
+    ...(candidate.reserve ? { reserve: candidate.reserve } : {}),
+  };
+}
+
+function toSdkPool(pool: InternalDecisionPool): RouterDecisionPool {
+  return {
+    tier: pool.tier,
+    strategy: pool.strategy,
+    patterns: pool.patterns,
+    candidates: pool.candidates.map(toSdkCandidate),
+    ...(pool.unresolvedPatterns ? {
+      unresolvedPatterns: pool.unresolvedPatterns.map((entry) => {
+        const exclusionEvidence: RouteDecisionExclusionEvidence[] = [];
+        for (const evidence of entry.exclusionEvidence) {
+          const code = toSdkExclusionCode(evidence.code);
+          if (code === undefined) continue;
+          const source = toSdkEvidenceSource(evidence.source);
+          if (source === undefined) continue;
+          exclusionEvidence.push({ code, source });
+        }
+        return {
+          pattern: entry.pattern,
+          exclusion: entry.exclusion,
+          exclusionEvidence,
+        };
+      }),
+    } : {}),
+    ...(pool.billingPreference ? { billingPreference: pool.billingPreference } : {}),
+  };
+}
+
+function toSdkDecision(decision: InternalRouteDecisionSummary): RouteDecisionSummary {
+  const fallbackReason = toSdkFallbackReason(decision.fallbackReason);
+  return {
+    version: decision.version,
+    kind: decision.kind,
+    outcome: decision.outcome,
+    ...(decision.error ? { error: decision.error } : {}),
+    classification: decision.classification,
+    ...(decision.requested ? { requested: toSdkPool(decision.requested) } : {}),
+    ...(decision.fallback ? { fallback: toSdkPool(decision.fallback) } : {}),
+    ...(decision.attempted ? { attempted: decision.attempted.map(toSdkPool) } : {}),
+    ...(decision.explicitBoundary !== undefined ? { explicitBoundary: decision.explicitBoundary } : {}),
+    ...(decision.selectedTier !== undefined ? { selectedTier: decision.selectedTier } : {}),
+    ...(decision.selected !== undefined ? { selected: decision.selected } : {}),
+    ...(decision.selectedStrategy !== undefined ? { selectedStrategy: decision.selectedStrategy } : {}),
+    ...(fallbackReason ? { fallbackReason } : {}),
+    ...(decision.classificationOutcome ? { classificationOutcome: decision.classificationOutcome } : {}),
+    ...(decision.classifierAttempt ? { classifierAttempt: decision.classifierAttempt } : {}),
+    ...(decision.affinity ? { affinity: decision.affinity } : {}),
+    ...(decision.dimout ? { dimout: decision.dimout } : {}),
+  };
 }
 
 export type RouterResolveResult =
@@ -161,8 +300,6 @@ export interface Router {
    */
   readonly resolve: (request: RouterResolveRequest) => Promise<RouterResolveResult>;
 }
-
-
 
 const MAX_PROMPT_CHARS = 16_384;
 const DEFAULT_CLASSIFIER_TIMEOUT_MS = 5_000;
@@ -791,7 +928,7 @@ export function createRouterWithRuleCompiler(
         classification = { kind: "fallback", tier: config.default };
       }
       if (classification.kind === "unclassified") {
-        const decision = buildRouteDecisionSummary(classification) as unknown as RouteDecisionSummary;
+        const decision = toSdkDecision(buildRouteDecisionSummary(classification));
         return { version: 1, status: "completed", asOf: now, decision, knownUnavailableModels: [] };
       }
       const resolved = resolveConfiguredTier(
@@ -814,12 +951,11 @@ export function createRouterWithRuleCompiler(
       );
       if (signal?.aborted) return { version: 1, status: "aborted", asOf: now };
       const decision = buildRouteDecisionSummary(classification, resolved);
-      const sdkDecision = decision as unknown as RouteDecisionSummary;
       return {
         version: 1,
         status: "completed",
         asOf: now,
-        decision: sdkDecision,
+        decision: toSdkDecision(decision),
         knownUnavailableModels: registry.knownUnavailable(decision),
       };
     },
