@@ -243,6 +243,17 @@ uses a repository-admin ruleset procedure outside the workflow. A candidate
 label cannot authorize the protected judge. The temporary ruleset change and its
 restoration must be recorded and verified separately.
 
+The verification policy judge uses an explicit script authority inventory in
+`scripts/check-verification-policy.mjs`. Gate control, test discovery, evidence
+validation, network boundaries and their critical dependencies remain protected.
+Existing ordinary fixture and development scripts can change under normal
+verification and review. New executable paths still require source admission.
+Mixed UI harnesses remain protected while they contain shared verification
+authority. Suppression checks, protected oracles and both immutable revision
+comparisons are unchanged. The inventory is a policy boundary: review new
+authority dependencies through the protected migration procedure. It does not
+replace review of behavioral test assertions or fixture correctness.
+
 Policy, source, tests, and documentation resolve revisions from refs and runtime
 events. Resolved SHAs and digests belong in evidence output, not in
 configuration. Documentation cites files, functions, and context names rather
