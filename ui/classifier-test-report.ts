@@ -197,10 +197,14 @@ function terminationVerdict(
   return "Not sent: no tiers are configured";
 }
 
+function fallbackKindOf(result: ClassificationResult): string {
+  return result.kind === "fallback" ? "default" : result.classifierAttempt?.fallbackKind ?? "none";
+}
+
 function usedLabel(input: ClassifierTestReportInput): string {
   const { result } = input;
   if (result.kind === "unclassified") return "no route was taken";
-  return `used ${result.tier} (${FALLBACK_LABELS[result.classifierAttempt?.fallbackKind ?? "none"] ?? "fallback"})`;
+  return `used ${result.tier} (${FALLBACK_LABELS[fallbackKindOf(result)] ?? "fallback"})`;
 }
 
 function rejectedVerdict(input: ClassifierTestReportInput, backend: string): string {
@@ -319,7 +323,7 @@ export function buildClassifierTestReport(raw: ClassifierTestReportInput): strin
     ...(accepted ? [] : [`reason: ${reasonOf(input, backend, accepted)}`]),
     ...finalLines(input, judgment, backend, testedModel),
     ...diagnosticLines(input),
-    `classifier fallback: ${result.classifierAttempt?.fallbackKind ?? "none"}`,
+    `classifier fallback: ${fallbackKindOf(result)}`,
     ...conditionalLines(backend, input),
   ];
 }
