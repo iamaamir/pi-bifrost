@@ -362,7 +362,7 @@ function resolveModel(runtime, key) {
  * configureRuntime registers additional test providers before catalog refresh.
  * Returns per-provider faux handles plus the recorded dispatch invocations.
  */
-export async function startFauxHarness({ scratch, bifrost, providers, startModel, selectModel, wipeEnv = false, preserveEnv = [], uncredentialedProviders = [], extensionFactories = [], configureRuntime, noTools = "all" }) {
+export async function startFauxHarness({ scratch, bifrost, providers, startModel, selectModel, wipeEnv = false, preserveEnv = [], uncredentialedProviders = [], extensionFactories = [], configureRuntime, noTools = "all", freshSession = false }) {
   assertCredentialsAbsent("faux");
   const previous = { cwd: process.cwd(), env: { ...process.env } };
   if (wipeEnv) {
@@ -383,7 +383,7 @@ export async function startFauxHarness({ scratch, bifrost, providers, startModel
     process.chdir(previous.cwd);
   };
 
-  const [{ createAgentSession, ModelRuntime, DefaultResourceLoader }, { fauxProvider, fauxAssistantMessage, fauxText }] = await Promise.all([
+  const [{ createAgentSession, ModelRuntime, DefaultResourceLoader, SessionManager }, { fauxProvider, fauxAssistantMessage, fauxText }] = await Promise.all([
     import("@earendil-works/pi-coding-agent"),
     import("@earendil-works/pi-ai"),
   ]);
@@ -437,6 +437,11 @@ export async function startFauxHarness({ scratch, bifrost, providers, startModel
     assert.ok(model, "the session start model must exist on the runtime");
     ({ session } = await createAgentSession({
       cwd: paths.cwd, agentDir: paths.agentDir, modelRuntime: runtime, model, noTools, resourceLoader,
+      // The fixture host owns the new manager and knows its provenance.
+      ...(freshSession ? {
+        sessionManager: SessionManager.create(paths.cwd),
+        sessionStartEvent: { type: "session_start", reason: "new" },
+      } : {}),
     }));
     await session.bindExtensions({ mode: "print" });
     if (selectModel !== undefined) {

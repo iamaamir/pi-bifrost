@@ -244,6 +244,7 @@ it("qualifies disclosure notices, cache scope and rejected activation", async ()
   let harness;
   try {
     harness = await startFauxHarness({
+      freshSession: true,
       scratch, providers: [{ provider: "faux", models: [{ id: "fast" }, { id: "capable" }, { id: "classifier" }], response: "unused" }],
       startModel: "faux/fast",
     });
@@ -267,11 +268,6 @@ it("qualifies disclosure notices, cache scope and rejected activation", async ()
     assert.equal(fallbackInputs.length, 1);
     assert.match(fallbackInputs[0], /repair sapphire parser fallback/);
     assert.doesNotMatch(fallbackInputs[0], /synthetic-history-canary-549/, "prompt fallback must never receive prior exchange");
-    await checkSessionControls(session, requests, output);
-    await checkRevocation(session, configPath, config, requests, output);
-    await checkRevokedRetry(session, configPath, config, requests, dispatches, output, held);
-    await checkOtherScopes(session, configPath, config, requests, output);
-
     // Physical routing still uses its existing cache; manual selection pins,
     // so unpin through the real command before submitting the cached prompt.
     await session.setModel(harness.getModel("faux/capable"));
@@ -280,6 +276,25 @@ it("qualifies disclosure notices, cache scope and rejected activation", async ()
     await session.prompt(prompt);
     assert.equal(requests.length, beforePhysical, "physical routing must preserve prompt-only cache hit");
     assert.equal(dispatches.at(-1), "fast", "physical cache hit must dispatch its tier");
+    await session.setModel(harness.getModel("bifrost/auto"));
+    await checkSessionControls(session, requests, output);
+    await checkRevocation(session, configPath, config, requests, output);
+    await checkRevokedRetry(session, configPath, config, requests, dispatches, output, held);
+    await checkOtherScopes(session, configPath, config, requests, output);
+
+    // Off/on retired shared authority. Physical routing must now classify
+    // this formerly shared prompt, then reuse only its fresh local decision.
+    await session.setModel(harness.getModel("faux/capable"));
+    await session.prompt("/bifrost unpin");
+    const beforePhysical = requests.length;
+    const beforeBytes = readFileSync(cachePath, "utf8");
+    await session.prompt(prompt);
+    assert.equal(requests.length, beforePhysical + 1, "physical routing after off/on must miss shared cache");
+    assert.equal(dispatches.at(-1), "capable");
+    await session.prompt(prompt);
+    assert.equal(requests.length, beforePhysical + 1, "fresh physical local cache hit");
+    assert.equal(dispatches.at(-1), "capable");
+    assert.equal(readFileSync(cachePath, "utf8"), beforeBytes, "physical local decisions must not write shared cache");
     assert.ok(fallbackInputs.every(input => !input.includes(canary)), "other recipient must never receive prior history");
     const trace = await checkTrace(debugPath, requests);
     assert.ok(trace.sends.some(record => record.history === "included"));

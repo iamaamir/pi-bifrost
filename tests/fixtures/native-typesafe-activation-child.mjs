@@ -248,6 +248,7 @@ it("qualifies native activation rejection or physical cache persistence", async 
   let harness;
   try {
     harness = await startFauxHarness({
+      freshSession: true,
       scratch, providers: [{ provider: "faux", models: [{ id: "fast" }, { id: "capable" }, { id: "extra" }], response: "unused" }],
       startModel: "faux/fast",
     });
