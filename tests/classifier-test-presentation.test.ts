@@ -21,6 +21,7 @@ describe("classifier test presentation", () => {
     for (const mode of ["prompt", "context"] as const) {
       const lines = report({ kind: "classified", tier: "quick", source: "classifier", judgment: { tier: "quick", backend: "pi-native", model: "fixture/observed" } }, mode);
       assert.equal(lines[0], "Accepted: quick");
+      assert(lines.includes("classifier fallback: none"));
       assert.equal(lines[1], mode === "context" ? "mode: synthetic context" : "mode: synthetic prompt only");
       assert.equal(lines[2], "scope: classifier transport test only; no real Auto history or generation");
     }
@@ -42,6 +43,24 @@ describe("classifier test presentation", () => {
     }
   });
 
+  it("reports the default tier even when no direct attempt was recorded", () => {
+    const lines = report({ kind: "fallback", tier: "general" }, "prompt");
+    assert.equal(lines[0], "No confirmed classifier judgment — used general (default tier)");
+    assert(lines.includes("final source: fallback"));
+    assert(lines.includes("classifier fallback: default"));
+    assert(lines.includes("delegated sends: unknown"));
+  });
+
+  it("keeps the default tier label when a correlated attempt is available", () => {
+    const lines = report({
+      kind: "fallback", tier: "general",
+      classifierAttempt: { backend: "pi-native", outcome: "timeout", fallbackKind: "default", requestId: "req-1" },
+    }, "prompt");
+    assert.match(lines[0]!, /used general \(default tier\)$/);
+    assert(lines.includes("classifier fallback: default"));
+    assert(lines.includes("reason: timeout"));
+  });
+
   it("rejects every foreign or uncorrelated attempt fact, not only probabilities", () => {
     for (const requestId of [undefined, "foreign"]) {
       const lines = report({
@@ -60,6 +79,9 @@ describe("classifier test presentation", () => {
       assert(lines.includes("delegated sends: unknown"));
       assert(lines.includes("history: unknown (not observed)"));
       assert(lines.includes("reason: unknown"));
+      assert.equal(lines[0], "No confirmed classifier judgment — used general (default tier)");
+      assert(lines.includes("final source: fallback"));
+      assert(lines.includes("classifier fallback: default"));
       assert(lines.includes("correlation: req-1"));
       assert(!lines.join("\n").includes("foreign"));
     }
