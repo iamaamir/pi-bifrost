@@ -670,7 +670,8 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
     if (early) return early;
 
     // Stage 3: optional direct classifier (typesafe or pi-native), then prompt fallback.
-    if (!options?.offline && classifyDirect && classificationOutcome !== "deadline" && !disableExternalForInvalidTimeout) {
+    const runDirectStage = async (): Promise<ClassificationResult | undefined> => {
+      if (options?.offline || !classifyDirect || classificationOutcome === "deadline" || disableExternalForInvalidTimeout) return undefined;
       const endDirect = measureDebug("pipeline", "direct.attempt");
       let directMeasured = false;
       const finishDirect = (meta?: Record<string, unknown>): void => {
@@ -708,7 +709,10 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
         }
       }
       if (directCancelled(signal, options?.directContext, directObservation)) return abortedDiagnosticResult(options, stop);
-    }
+      return undefined;
+    };
+    const directResult = await runDirectStage();
+    if (directResult) return directResult;
 
     // Context diagnostics report only the direct attempt, including failure/deadline.
     if (options?.purpose === "diagnostic-context") return withOutcome({ kind: "unclassified" });
