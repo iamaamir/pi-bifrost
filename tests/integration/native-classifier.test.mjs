@@ -335,6 +335,7 @@ it("qualifies the complete native contextual user journey and discriminating fau
         PATH: process.env.PATH, HOME: join(scratch, "home"),
         BIFROST_TEST_DENY_ALL: "1", BIFROST_TEST_NETWORK_VIOLATIONS: violations,
         BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, `journey-${counter++}`),
+        BIFROST_DIAGNOSTIC_MEMORY_PROBE: source !== root && fixture === "tests/fixtures/native-classifier-diagnostic-child.mjs" ? "1" : "0",
         NODE_OPTIONS: `--require=${guard}`,
       },
     });
@@ -386,12 +387,36 @@ it("qualifies the complete native contextual user journey and discriminating fau
     await green(source, correction, /D03 correction receipt /);
     const diagnostic = "tests/fixtures/native-classifier-diagnostic-child.mjs";
     await green(root, diagnostic, /D07 diagnostic isolation receipt /);
+    // Inspect the actual cache closure without adding a production API. This
+    // source copy already belongs to the isolated mutation runner.
+    const indexPath = join(source, "index.ts");
+    const originalIndex = readFileSync(indexPath, "utf8");
+    const lookupAnchor = "    cacheLookup: (text) => {";
+    const stateAnchor = "  const dimoutObservations = createDimoutObservations();";
+    assert.equal(originalIndex.split(lookupAnchor).length, 2, "unique cache lookup probe anchor");
+    assert.equal(originalIndex.split(stateAnchor).length, 2, "unique state probe anchor");
+    writeFileSync(indexPath, originalIndex.replace(lookupAnchor,
+      lookupAnchor + '\n      Reflect.get(globalThis, Symbol.for("bifrost.test.diagnostic-cache")).lookups++;')
+      .replace(stateAnchor, '  Reflect.get(globalThis, Symbol.for("bifrost.test.diagnostic-cache")).snapshot = () => ({ entries: structuredClone(state.cacheEntries), lookups: Reflect.get(globalThis, Symbol.for("bifrost.test.diagnostic-cache")).lookups });\n' + stateAnchor));
+    await green(source, diagnostic, /"memoryCompared":true/);
+    await fault(source, "modules/pi/commands/classifier.ts",
+      'purpose: "diagnostic-prompt", requestId, cacheEligible: false',
+      'purpose: "diagnostic-prompt", requestId, cacheEligible: true',
+      /prompt diagnostic must preserve full in-memory cache and lookup count/, diagnostic);
+    await fault(source, "modules/pi/commands/classifier.ts",
+      'purpose: "diagnostic-context", requestId, cacheEligible: false',
+      'purpose: "diagnostic-context", requestId, cacheEligible: true',
+      /context diagnostic must preserve full in-memory cache and lookup count/, diagnostic);
+    await fault(source, "typesafe-classifier.ts", "if (!claim.allowed) {",
+      "if (!claim.allowed) { context?.capture();",
+      /ordinary open-circuit Auto must not capture history before trial admission/, diagnostic);
     await fault(source, "index.ts",
       'options?.purpose === undefined || options.purpose === "routing"',
       "true",
       /(?=[\s\S]*prompt: false)(?=[\s\S]*context: false)both diagnostic modes must preserve the last Auto observation/,
       diagnostic);
-    await green(source, diagnostic, /D07 diagnostic isolation receipt /);
+    await green(source, diagnostic, /"memoryCompared":true/);
+    writeFileSync(indexPath, originalIndex);
   } finally {
     if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
   }
