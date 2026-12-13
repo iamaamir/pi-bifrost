@@ -509,22 +509,6 @@ function boundedClassifierId(value: unknown): string | undefined {
     : undefined;
 }
 
-/** Diagnostic-only observation fields; absent on ordinary routing observations. */
-function diagnosticObservationFields(observation: TypeSafeObservation): Partial<Pick<DirectClassifierObservation, "requestId" | "traceId" | "credentialSource" | "credentialAcquisition" | "rejectedProbabilities" | "delegatedSends" | "historyObservation">> {
-  const requestId = boundedClassifierId(observation.requestId);
-  const traceId = boundedClassifierId(observation.traceId);
-  const sends = observation.delegatedSends;
-  return {
-    ...(requestId ? { requestId } : {}),
-    ...(traceId ? { traceId } : {}),
-    ...(observation.credentialSource ? { credentialSource: observation.credentialSource } : {}),
-    ...(observation.credentialAcquisition ? { credentialAcquisition: observation.credentialAcquisition } : {}),
-    ...(observation.rejectedProbabilities ? { rejectedProbabilities: observation.rejectedProbabilities } : {}),
-    ...(typeof sends === "number" && Number.isSafeInteger(sends) && sends >= 0 ? { delegatedSends: sends } : {}),
-    ...(observation.historyObservation ? { historyObservation: observation.historyObservation } : {}),
-  };
-}
-
 function directClassifierAttempt(
   backend: DirectClassifierObservation["backend"],
   observation: TypeSafeObservation | undefined,
@@ -556,7 +540,13 @@ function directClassifierAttempt(
         ...(model ? { model } : {}),
         ...(confidence !== undefined ? { confidence } : {}),
         ...(circuitOpenUntil !== undefined ? { circuitOpenUntil } : {}),
-        ...diagnosticObservationFields(observation),
+        ...(observation.requestId !== undefined ? { requestId: observation.requestId, attempts: observation.attempts } : {}),
+        ...(observation.traceId !== undefined ? { traceId: observation.traceId } : {}),
+        ...(observation.credentialSource !== undefined ? { credentialSource: observation.credentialSource } : {}),
+        ...(observation.credentialAcquisition !== undefined ? { credentialAcquisition: observation.credentialAcquisition } : {}),
+        ...(observation.rejectedProbabilities !== undefined ? { rejectedProbabilities: observation.rejectedProbabilities } : {}),
+        ...(observation.delegatedSends !== undefined ? { delegatedSends: observation.delegatedSends } : {}),
+        ...(observation.historyObservation !== undefined ? { historyObservation: observation.historyObservation } : {}),
       },
     } : {}),
   };

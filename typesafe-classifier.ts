@@ -227,19 +227,6 @@ export function resolveTypeSafeApiKey(): { apiKey?: string; source: TypeSafeCred
 
 function circuitKey(): string { return `classifier/${CLASSIFIER_BACKEND_IDS.typesafe}/${TYPESAFE_MODEL}`; }
 
-/** Strict diagnostic admission outcome; undefined admits the call. */
-function strictAdmissionOutcome(
-  input: TypeSafeInput,
-  context: TypeSafeContext | undefined,
-  cancelled: () => boolean,
-): TypeSafeOutcome | undefined {
-  if (input.purpose !== "diagnostic-context") return undefined;
-  let captured: ReturnType<TypeSafeContext["capture"]> | undefined;
-  try { captured = context?.capture(); } catch { captured = undefined; }
-  if (!context || !captured) return "context_denied";
-  return cancelled() ? "aborted" : undefined;
-}
-
 /** Thin System One adapter. Returns misses for all transport/decoder failures. */
 export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
   const resolvedCredential = options.apiKey === undefined
@@ -325,17 +312,22 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       }
       return judgment;
     };
+    const strict = input.purpose === "diagnostic-context";
     if (!apiKey) {
       trace("credential_missing");
       if (!warnedMissingKey) { warnedMissingKey = true; console.error(`[bifrost] TypeSafe classifier disabled: configure ~/.pi/agent/auth.json or ${TYPE_SAFE_API_KEY_ENV}`); }
-      return finish("missing_key");
+      return finish(strict ? "context_denied" : "missing_key");
     }
     if (context && cancelled()) return finish("aborted");
     // Strict admission runs before claiming a trial; ordinary calls keep claim-before-capture ordering.
-    const strictOutcome = strictAdmissionOutcome(input, context, cancelled);
-    if (strictOutcome) {
-      trace("context_denied");
-      return finish(strictOutcome);
+    let admittedHistory: ClassifierHistory | undefined;
+    if (strict) {
+      try { admittedHistory = context?.capture(); } catch { return finish("context_denied"); }
+      if (cancelled()) return finish("aborted");
+      if (!admittedHistory) {
+        trace("context_denied");
+        return finish("context_denied");
+      }
     }
     const key = circuitKey();
     const now = Date.now();
@@ -360,7 +352,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
     let body: string;
     try {
       if (contextStale()) return finish("aborted");
-      const history = context?.capture();
+      const history = strict ? admittedHistory : context?.capture();
       historyIncluded = history !== undefined;
       const prepared = buildTypeSafeRequest(input, history);
       body = JSON.stringify(prepared);

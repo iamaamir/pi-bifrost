@@ -28,6 +28,7 @@ export interface DirectClassifierObservation {
   readonly credentialAcquisition?: "bifrost" | "pi";
   readonly rejectedProbabilities?: Readonly<Record<string, number>>;
   readonly delegatedSends?: number;
+  readonly attempts?: number;
   readonly historyObservation?: "not_observed" | "prompt-only" | "included";
 }
 
@@ -78,6 +79,7 @@ function safeDirectObservation(value: DirectClassifierObservation | undefined, d
       ...(value.credentialAcquisition ? { credentialAcquisition: value.credentialAcquisition } : {}),
       ...(value.rejectedProbabilities ? { rejectedProbabilities: value.rejectedProbabilities } : {}),
       ...(typeof value.delegatedSends === "number" && Number.isSafeInteger(value.delegatedSends) && value.delegatedSends >= 0 ? { delegatedSends: value.delegatedSends } : {}),
+      ...(typeof value.attempts === "number" && Number.isSafeInteger(value.attempts) && value.attempts >= 0 ? { attempts: value.attempts } : {}),
       ...(value.historyObservation ? { historyObservation: value.historyObservation } : {}),
     } : {}),
   };
@@ -444,8 +446,8 @@ function diagnosticPurposeOf(options: ClassifyOptions<unknown> | undefined): Dia
 }
 
 function diagnosticArgOf(options: ClassifyOptions<unknown> | undefined): { readonly purpose: DiagnosticPurpose; readonly requestId: string } | undefined {
-  const purpose = diagnosticPurposeOf(options);
-  return purpose && options?.purpose === purpose ? { purpose, requestId: (options as { readonly requestId: string }).requestId } : undefined;
+  if (options?.purpose !== "diagnostic-prompt" && options?.purpose !== "diagnostic-context") return undefined;
+  return { purpose: options.purpose, requestId: options.requestId };
 }
 
 function strictDiagnosticResult(
@@ -672,10 +674,10 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
         endDirect(meta);
       };
       try {
-        const diagnostic = diagnosticArgOf(options as ClassifyOptions<unknown>);
+        const diagnostic = diagnosticArgOf(options);
         const attempt = await invokeExternal((attemptSignal) => classifyDirect(text, tiers, attemptSignal, options?.directContext, diagnostic));
         if (attempt.status !== "completed") finishDirect({ outcome: attempt.status });
-        if (attempt.status === "aborted") return abortedDiagnosticResult(options as ClassifyOptions<unknown>, stop);
+        if (attempt.status === "aborted") return abortedDiagnosticResult(options, stop);
         if (attempt.status === "deadline") markOutcome("deadline");
         const directOutput = attempt.status === "completed" ? attempt.value : undefined;
         const directAttempt = directOutput && "kind" in directOutput && directOutput.kind === "direct-classifier-attempt"
@@ -691,7 +693,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
           emitDebug("pipeline", "result", { source: "classifier", tier, backend: judgment.backend, model: judgment.model, confidence: judgment.confidence });
           return withOutcome({ kind: "classified", tier: judgment.tier, source: "classifier", judgment }, "none");
         }
-        const strictResult = strictDiagnosticResult(options as ClassifyOptions<unknown>, directObservation, (r) => withOutcome(r, "none"));
+        const strictResult = strictDiagnosticResult(options, directObservation, (r) => withOutcome(r, "none"));
         if (strictResult) return strictResult;
       } catch {
         finishDirect({ outcome: signal?.aborted ? "aborted" : "error" });

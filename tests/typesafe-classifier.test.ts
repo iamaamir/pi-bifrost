@@ -282,6 +282,27 @@ describe("TypeSafe classifier", () => {
     assert.equal(observations[0]?.delegatedSends, undefined);
   });
 
+  it("uses the single admitted synthetic capture for the strict send", async () => {
+    let captures = 0;
+    let sent = "";
+    const classifier = createTypeSafeClassifier({
+      apiKey: "key",
+      fetchImpl: async (_url, init) => {
+        sent = String(init?.body);
+        return new Response(JSON.stringify(payload()), { status: 200 });
+      },
+    });
+    await classifier({
+      prompt: "x", tiers: ["quick", "general", "frontier"], criteria,
+      purpose: "diagnostic-context", requestId: "req-once",
+    }, undefined, undefined, {
+      isCurrent: () => true,
+      capture: () => ++captures === 1 ? { user: "synthetic prior", assistant: "synthetic answer" } : undefined,
+    });
+    assert.equal(captures, 1);
+    assert.match(sent, /synthetic prior/u);
+  });
+
   it("denies strict context admission before any send when capture is missing", async () => {
     const observations: TypeSafeObservation[] = [];
     let fetches = 0;
