@@ -39,7 +39,7 @@ function backendOf(input: ClassifierTestReportInput): string {
 
 function backendLabelOf(input: ClassifierTestReportInput, backend: string): string {
   const effective = input.effectiveBackend;
-  return effective?.auto ? `auto: ${backend} (${effective.reason})` : backend;
+  return effective?.auto === true ? `auto: ${backend} (${effective.reason})` : backend;
 }
 
 function judgmentOf(input: ClassifierTestReportInput) {

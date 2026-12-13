@@ -46,10 +46,16 @@ async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<voi
   let command: ((args: string, ctx: ExtensionContext) => Promise<void>) | undefined;
   const abort = new AbortController();
   let queued = false;
+  type PendingMode = "normal" | "throw" | "invalid" | "absent";
+  let pendingMode: PendingMode = "normal";
   let sessionId = "native-fixture";
   const ctx = {
     cwd, mode: "rpc", get hasUI() { return notify !== undefined; }, signal: abort.signal,
-    hasPendingMessages: () => queued,
+    hasPendingMessages: () => {
+      if (pendingMode === "throw") throw new Error("fixture queue observer failed");
+      if (pendingMode === "invalid") return "unknown" as never;
+      return queued;
+    },
     model: { ...makeModel(BIFROST_AUTO_PROVIDER, BIFROST_AUTO_ID), api: "pi-virtual" },
     modelRegistry: { ...makeRegistry([a, b]), refresh: async () => ({ refreshed: [], errors: [] }) },
     sessionManager: { getHeader: () => ({ id: sessionId }), getBranch: () => branch },
@@ -84,7 +90,11 @@ async function withNativeRetry(run: (fixture: NativeRetryFixture) => Promise<voi
     branch.push({ type: "context_edit", targetId: projection === "wrongOmission" ? "unrelated" : "failure", replacement: null } as never);
     const store = new ReliabilityV2Store({ path: reliabilityV2Path(cwd), config: reliabilityV2Config(reliability), requireInitialized: true });
     await run({
-      b, store, cwd, abort, setNotify: callback => { notify = callback; }, queue: () => { queued = true; }, changeBranch: () => { branch.push({ type: "custom" } as never); },
+      b, store, cwd, abort, setNotify: callback => { notify = callback; }, queue: () => { queued = true; },
+      faultPending: (mode: PendingMode) => {
+        pendingMode = mode;
+        if (mode === "absent") delete (ctx as Partial<typeof ctx>)["hasPendingMessages"];
+      }, changeBranch: () => { branch.push({ type: "custom" } as never); },
       changeSession: () => { sessionId = "replacement-session"; },
       reload: async () => {
         writeFileSync(configPath, JSON.stringify({ ...config, strategy: "random" }));
@@ -130,6 +140,7 @@ interface NativeRetryFixture {
   settle: () => Promise<void>;
   abort: AbortController;
   queue: () => void;
+  faultPending: (mode: "normal" | "throw" | "invalid" | "absent") => void;
   changeBranch: () => void;
   retry: () => Promise<{ model: unknown }>;
 }
@@ -289,6 +300,32 @@ for (const [name, invalidate] of Object.entries(invalidations)) {
     });
   });
 }
+
+for (const fault of ["throw", "invalid"] as const) {
+  test(`native adapter stops on a ${fault} pending-messages observation during A settlement`, async t => {
+    await withNativeRetry(async fixture => {
+      const settle = ReliabilityV2Store.prototype.settle;
+      const faultSettle = t.mock.method(ReliabilityV2Store.prototype, "settle", async function (this: ReliabilityV2Store, request: Parameters<typeof settle>[0]) {
+        const result = await settle.call(this, request);
+        assert.equal(result.status, "settled");
+        fixture.faultPending(fault);
+        return result;
+      });
+      await assert.rejects(fixture.retry, settlementRejected, `an ${fault} queue observation must not grant alternate admission`);
+      assert.equal(faultSettle.mock.callCount(), 1);
+      assert.deepEqual(receipts(fixture.store), [["fixture-a/failed", "failure"]]);
+      assert.ok(Object.values(fixture.store.readSnapshot().scopes).every(scope => scope.lease === undefined), "no owned lease may leak");
+    });
+  });
+}
+
+test("native adapter admits B when the host provides no pending-messages observer", async () => {
+  await withNativeRetry(async fixture => {
+    fixture.faultPending("absent");
+    assert.equal((await fixture.retry()).model, fixture.b, "absent observer keeps the optional-host contract");
+    assert.deepEqual(receipts(fixture.store), [["fixture-a/failed", "failure"], ["fixture-b/healthy", undefined]]);
+  });
+});
 
 test("native adapter abandons its newly admitted B receipt when cancellation races admission", async t => {
   await withNativeRetry(async ({ retry, store, abort }) => {

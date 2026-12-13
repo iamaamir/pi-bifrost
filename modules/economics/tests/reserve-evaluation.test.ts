@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { AllowanceWindow, EconomicSignal, EvaluateReservesInput, ReservePolicy } from "../contracts.ts";
 import { evaluateReserves } from "../reserve-evaluation.ts";
+import { projectBillingPreference } from "../billing-preference.ts";
 
 function policy(overrides: Partial<ReservePolicy> = {}): ReservePolicy {
   return {
@@ -74,6 +75,37 @@ it("distinguishes malformed outer context from invalid facts in observe mode", (
   assert.equal(malformed.wouldReject, true);
   assert.equal(invalidFacts.wouldReject, false);
   assert.equal(invalidFacts.results[0]?.reason, "context.invalid");
+});
+
+function withMalformedSnapshot<T extends object>(input: T): T {
+  const copy = Object.assign({}, input);
+  Object.defineProperty(copy, "snapshot", { value: "not-a-snapshot" });
+  return copy;
+}
+
+it("treats a non-object snapshot as malformed outer context, not invalid facts", () => {
+  const p = policy({ mode: "observe", admission: [{ id: "daily-reserve", scopeRef: "selected", windowId: "daily", reserveRatio: 0.2, unknown: "ignore" }] });
+  const result = evaluateReserves(withMalformedSnapshot({
+    policy: p, snapshot: { revision: 1, signals: [], watermarks: [] },
+    candidate: { model: "fixture/model", provider: "fixture" },
+    requestedTier: "restricted", evaluatedTier: "restricted", hostCapabilities: { accountDispatch: false }, now: 200,
+  }));
+  assert.deepEqual(result, {
+    mode: "observe", disposition: "observed", wouldReject: true,
+    results: [{ ruleId: "daily-reserve", scopeRef: "selected", windowId: "daily", status: "unknown", reason: "context.invalid", unknownHandling: "ignore" }],
+  });
+});
+
+it("projects invalid_context traces for a non-object snapshot even without a preference", () => {
+  const result = projectBillingPreference(withMalformedSnapshot({
+    candidates: [{ model: "fixture/model", provider: "fixture" }],
+    snapshot: { revision: 1, signals: [], watermarks: [] },
+    policy: policy(), now: 200,
+  }));
+  assert.deepEqual(result.selectionModelKeys, ["fixture/model"]);
+  assert.deepEqual(result.traces[0], {
+    model: "fixture/model", billingClass: "unknown", sourceAliases: [], authorities: [], freshness: "invalid_context", effect: "neutral",
+  });
 });
 
 it("treats an exact reset timestamp as stale", () => {

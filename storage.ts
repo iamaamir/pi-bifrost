@@ -8,10 +8,10 @@ export function resolveStoragePath(
   configuredPath: string | undefined,
   defaultRelativePath: string,
 ): string {
-  if (configuredPath) {
+  if (configuredPath !== undefined && configuredPath.length > 0) {
     if (isAbsolute(configuredPath)) return configuredPath;
     if (configuredPath.startsWith("~")) {
-      return (process.env.HOME ?? "/tmp") + configuredPath.slice(1);
+      return (process.env["HOME"] ?? "/tmp") + configuredPath.slice(1);
     }
     return join(cwd, configuredPath);
   }
@@ -188,10 +188,10 @@ export function createTextFile(path: string, text: string): void {
   writeTextFileExclusive(path, text, fs);
 }
 
-export function readJsonFile<T>(path: string): T | undefined {
+export function readJsonFile(path: string): unknown {
   const text = readTextFile(path);
   if (text === undefined) return undefined;
-  return JSON.parse(text) as T;
+  return JSON.parse(text) as unknown;
 }
 
 export function writeJsonFile(path: string, value: unknown): void {

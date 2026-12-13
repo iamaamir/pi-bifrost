@@ -867,8 +867,8 @@ const FAULTS: readonly FaultPlan[] = [
   {
     // Reviewer mutant that previously survived every submitted test.
     name: "unexpectedAdmissionReason",
-    from: "  return committed\n    ? { status: \"admitted\", state: committed, leases: leaseReferences(next.dispatches[dispatchId]!) }",
-    to: "  return committed\n    ? { status: \"admitted\", state: committed, reason: \"unexpected_reason\", leases: leaseReferences(next.dispatches[dispatchId]!) }",
+    from: "  return committed\n    ? { status: \"admitted\", state: committed, leases: leaseReferences(next.dispatches[dispatchId]) }",
+    to: "  return committed\n    ? { status: \"admitted\", state: committed, reason: \"unexpected_reason\", leases: leaseReferences(next.dispatches[dispatchId]) }",
   },
 ];
 

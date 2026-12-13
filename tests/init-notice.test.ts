@@ -55,6 +55,66 @@ it("keeps expandable details reachable when the host expands the entry", () => {
   assert.doesNotMatch(expanded, /ctrl\+o expand/u);
 });
 
+type NoticeRenderer = (
+  entry: unknown,
+  options: { expanded?: boolean; keyHint: (key: string, fallback: string) => string },
+  theme: unknown,
+) => { render(width: number): readonly string[] };
+
+function captureNoticeRenderer(): NoticeRenderer {
+  const renderers: NoticeRenderer[] = [];
+  registerBifrostNotices({
+    registerEntryRenderer: (_type: string, renderer: NoticeRenderer) => { renderers.push(renderer); },
+    appendEntry: () => {},
+  } as never);
+  assert.ok(renderers[0], "the notice renderer is registered");
+  return renderers[0];
+}
+
+const noticeTheme = {
+  colors: {
+    toolPendingBg: { kind: "rgb" as const, r: 0, g: 0, b: 0 },
+    muted: { kind: "rgb" as const, r: 17, g: 17, b: 17 },
+    success: { kind: "rgb" as const, r: 34, g: 34, b: 34 },
+    warning: { kind: "rgb" as const, r: 51, g: 51, b: 51 },
+    error: { kind: "rgb" as const, r: 68, g: 68, b: 68 },
+  },
+  fg: (_color: string, text: string) => text,
+  style: (text: string) => text,
+  bold: (text: string) => text,
+};
+
+const invalidNotices: unknown[] = [
+  null, [1, 2], "entry",
+  { title: "T", message: "m", level: "bogus" },
+  { title: "T", message: "m" },
+  { title: 42, message: "m", level: "info" },
+  { message: "m", level: "info" },
+  { title: "T", message: 5, level: "info" },
+  { title: "T", message: "m", level: "info", details: "abc" },
+  { title: "T", message: "m", level: "info", details: ["ok", 7] },
+  { title: "T", message: "m", level: "info", expandedDetails: [null] },
+];
+
+for (const data of invalidNotices) {
+  it(`rejects invalid persisted notice shape ${JSON.stringify(data)}`, () => {
+    const renderer = captureNoticeRenderer();
+    const render = () =>
+      renderer({ data }, { expanded: true, keyHint: () => "ctrl+o expand" }, noticeTheme).render(80);
+    assert.throws(render, TypeError, JSON.stringify(data));
+    assert.throws(render, /Invalid Bifrost notice entry/, JSON.stringify(data));
+  });
+}
+
+for (const data of [{ title: "T", level: "info" }, { title: "T", message: null, level: "info" }] as const) {
+  it(`still omits a missing or null notice message for ${JSON.stringify(data)}`, () => {
+    const renderer = captureNoticeRenderer();
+    const lines = renderer({ data }, { expanded: false, keyHint: () => "hint" }, noticeTheme)
+      .render(80).join("\n");
+    assert.match(lines, /T/);
+  });
+}
+
 it("writes headless notices to stderr rather than appending", () => {
   const lines: string[] = [];
   const previous = console.error;

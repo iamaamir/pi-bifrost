@@ -17,8 +17,20 @@ export interface ProviderRefreshEvidence {
  * Project Pi's refresh result into content-free evidence for one provider.
  * The caller must pass the providers known to the current registry snapshot.
  */
+function errorsHasProvider(errors: unknown, provider: string): boolean | undefined {
+  if (typeof errors !== "object" || errors === null) return undefined;
+  const has: unknown = Reflect.get(errors, "has");
+  if (typeof has !== "function") return undefined;
+  try {
+    const result: unknown = Reflect.apply(has, errors, [provider]);
+    return typeof result === "boolean" ? result : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function projectProviderRefreshEvidence(
-  result: ModelsRefreshResult,
+  result: ModelsRefreshResult | null | undefined,
   provider: string,
   knownProviders: readonly string[],
   observedAt: number,
@@ -27,14 +39,11 @@ export function projectProviderRefreshEvidence(
   if (typeof provider !== "string" || provider.length === 0
     || !Array.isArray(knownProviders) || !knownProviders.includes(provider)
     || !Number.isFinite(observedAt) || Math.abs(observedAt) > 8_640_000_000_000_000
-    || !result || typeof result !== "object" || typeof result.aborted !== "boolean"
-    || !result.errors || typeof result.errors.has !== "function") return stale();
-  if (result.aborted) return stale();
-  try {
-    return Object.freeze({ status: result.errors.has(provider) ? "partial" : "complete", refreshedAt: observedAt });
-  } catch {
-    return stale();
-  }
+    || result === null || result === undefined || typeof result.aborted !== "boolean") return stale();
+  if (result.aborted === true) return stale();
+  const hasProviderError = errorsHasProvider(result.errors, provider);
+  if (hasProviderError === undefined) return stale();
+  return Object.freeze({ status: hasProviderError ? "partial" : "complete", refreshedAt: observedAt });
 }
 
 export async function waitForRegistryRefresh<T = unknown>(
@@ -42,8 +51,8 @@ export async function waitForRegistryRefresh<T = unknown>(
   signal?: AbortSignal,
   onCompleted?: (result: T) => void,
 ): Promise<"completed" | "aborted"> {
-  if (signal?.aborted) return "aborted";
-  if (!signal) {
+  if (signal?.aborted === true) return "aborted";
+  if (signal === undefined) {
     const result = await refresh();
     onCompleted?.(result);
     return "completed";
@@ -78,22 +87,23 @@ export async function waitForRegistryRefresh<T = unknown>(
       finish("aborted");
       return;
     }
-    Promise.resolve()
-      .then(() => {
-        if (settled || signal.aborted) {
-          finish("aborted");
-          return undefined;
-        }
-        return refresh(signal);
-      })
-      .then((result) => {
-        if (!settled && !signal.aborted) complete(result as T);
-        else finish("aborted");
-      }, (error) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(error);
-      });
+    const run = async (): Promise<void> => {
+      if (signal.aborted) {
+        finish("aborted");
+        return;
+      }
+      const result = await refresh(signal);
+      if (settled) {
+        finish("aborted");
+        return;
+      }
+      complete(result);
+    };
+    void Promise.resolve().then(run).catch((error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    });
   });
 }

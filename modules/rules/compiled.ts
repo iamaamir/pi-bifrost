@@ -11,8 +11,9 @@ export interface CompiledRule {
 }
 
 /** Validate data and syntax, not regex execution safety. */
-export function compileRule(rule: RouteRule): CompiledRule {
-  if (!rule || typeof rule.pattern !== "string" || typeof rule.model !== "string" || rule.model.trim().length === 0) {
+export function compileRule(rule: RouteRule): CompiledRule;
+export function compileRule(rule: RouteRule | null | undefined): CompiledRule {
+  if (rule == null || typeof rule.pattern !== "string" || typeof rule.model !== "string" || rule.model.trim().length === 0) {
     throw new Error("A route rule requires a pattern string and a nonempty model string.");
   }
   return { re: new RegExp(rule.pattern, "i"), model: rule.model };

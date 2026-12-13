@@ -34,7 +34,7 @@ export type ConfigMigrationPlan =
 
 export class ConfigMigrationError extends Error {
   readonly code: "source_invalid" | "source_changed" | "backup_failed" | "apply_failed";
-  readonly backupPath?: string;
+  readonly backupPath?: string | undefined;
 
   constructor(code: "source_invalid" | "source_changed" | "backup_failed" | "apply_failed", backupPath?: string) {
     super(code);
@@ -60,7 +60,7 @@ export function parseConfigMigrationArgs(args: string): ParsedConfigMigrationReq
     if (token === "--apply") { apply = true; continue; }
     if (token === "--json") { json = true; continue; }
     const value = tokens[++index];
-    if (!value || value.startsWith("--")) return { ok: false };
+    if (value === undefined || value.startsWith("--")) return { ok: false };
     if (token === "--source") {
       if (value !== "project" && value !== "workspace" && value !== "user") return { ok: false };
       source = value;
@@ -69,21 +69,20 @@ export function parseConfigMigrationArgs(args: string): ParsedConfigMigrationReq
 
   if (apply !== (proposalDigest !== undefined)) return { ok: false };
   if (proposalDigest !== undefined && !/^[a-f0-9]{64}$/u.test(proposalDigest)) return { ok: false };
-  return { ok: true, request: Object.freeze({ source, apply, ...(proposalDigest ? { proposalDigest } : {}), json }) };
+  return { ok: true, request: Object.freeze({ source, apply, ...(proposalDigest !== undefined ? { proposalDigest } : {}), json }) };
 }
 
 export function planConfigMigration(source: ConfigMigrationSource, sourceBytes: Uint8Array): ConfigMigrationPlan {
   let parsed: unknown;
   try { parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(sourceBytes)); }
   catch { return { status: "blocked", reason: "invalid_config" }; }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { status: "blocked", reason: "invalid_config" };
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return { status: "blocked", reason: "invalid_config" };
 
-  const config = parsed as Record<string, unknown>;
-  const version = config.schemaVersion;
+  const version = "schemaVersion" in parsed ? parsed.schemaVersion : undefined;
   if (version === 2) return { status: "current" };
   if (version !== undefined && version !== 1) return { status: "blocked", reason: "unsupported_version" };
 
-  const migrated = { ...config, schemaVersion: 2 };
+  const migrated = { ...parsed, schemaVersion: 2 };
   const replacementBytes = Buffer.from(`${JSON.stringify(migrated, null, 2)}\n`, "utf8");
   const proposalDigest = createHash("sha256")
     .update(source).update("\0").update(sourceBytes).update("\0").update(replacementBytes).digest("hex");
@@ -185,7 +184,7 @@ export function applyConfigMigration(
     return backupPath;
   } catch (error) {
     if (error instanceof ConfigMigrationError) {
-      throw error.backupPath ? error : new ConfigMigrationError(error.code, backupPath);
+      throw (error.backupPath ?? "") !== "" ? error : new ConfigMigrationError(error.code, backupPath);
     }
     throw new ConfigMigrationError("apply_failed", backupPath);
   }

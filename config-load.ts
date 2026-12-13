@@ -9,7 +9,7 @@ import { closeSync, constants, existsSync, fstatSync, openSync, readSync, statSy
 import { join } from "node:path";
 import { readJsonFile } from "./storage.ts";
 import type { RouteRule } from "./modules/rules/compiled.ts";
-import { mergeRoutingScopeConflicts, type RoutingScope } from "./routing-scope.ts";
+import { mergeRoutingScopeConflicts } from "./routing-scope.ts";
 import {
   DEFAULT_RULES,
   DEFAULT_RUNTIME_SETTINGS,
@@ -37,9 +37,9 @@ const MAX_CONFIG_NESTING_DEPTH = 128;
 
 export function exceedsConfigNestingDepth(value: unknown): boolean {
   const pending: Array<{ value: unknown; depth: number }> = [{ value, depth: 0 }];
-  while (pending.length > 0) {
-    const current = pending.pop()!;
-    if (!current.value || typeof current.value !== "object") continue;
+  let current: { value: unknown; depth: number } | undefined;
+  while ((current = pending.pop()) !== undefined) {
+    if (current.value === null || typeof current.value !== "object") continue;
     if (current.depth > MAX_CONFIG_NESTING_DEPTH) return true;
     for (const child of Object.values(current.value)) pending.push({ value: child, depth: current.depth + 1 });
   }
@@ -60,16 +60,21 @@ function isSourceLocalPolicyIssue(code: string | undefined): boolean {
 }
 
 function criterionObject(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export function readJson<T>(path: string): T | undefined {
+export function readJson(path: string): unknown;
+export function readJson<T>(path: string, validate: (value: unknown) => T | undefined): T | undefined;
+export function readJson<T>(path: string, validate?: (value: unknown) => T | undefined): unknown {
+  let value: unknown;
   try {
-    return readJsonFile<T>(path);
+    value = readJsonFile(path);
   } catch (err) {
-    console.error(`[bifrost] failed to parse ${path}: ${err}`);
+    console.error(`[bifrost] failed to parse ${path}: ${String(err)}`);
     return undefined;
   }
+  if (validate === undefined) return value;
+  return value === undefined ? undefined : validate(value);
 }
 
 export function loadConfig(
@@ -109,26 +114,25 @@ function sourcePolicyDiagnostics(value: Record<string, unknown>): string[] {
   const add = (message: string): void => {
     if (diagnostics.length < 8) diagnostics.push(message.slice(0, MAX_CONFIG_SOURCE_DIAGNOSTIC_CHARS));
   };
-  const version = value.schemaVersion;
-  if (version !== undefined && !SUPPORTED_SCHEMA_VERSIONS.includes(version as 1 | 2 | 3)) {
+  const version = value["schemaVersion"];
+  if (version !== undefined && !SUPPORTED_SCHEMA_VERSIONS.some((supported) => supported === version)) {
     add("schemaVersion is unsupported; supported versions are 1, 2, and 3.");
   }
-  const routingScope = value.routingScope;
+  const routingScope = value["routingScope"];
   if (routingScope !== undefined) {
     if (version === 1) add("routingScope requires schemaVersion 2 or 3.");
     const sourceTierNames = new Set<string>();
-    if (criterionObject(value.models)) for (const tier of Object.keys(value.models)) sourceTierNames.add(tier);
-    if (criterionObject(routingScope) && criterionObject(routingScope.tiers)) {
-      for (const tier of Object.keys(routingScope.tiers)) sourceTierNames.add(tier);
+    if (criterionObject(value["models"])) for (const tier of Object.keys(value["models"])) sourceTierNames.add(tier);
+    if (criterionObject(routingScope) && criterionObject(routingScope["tiers"])) {
+      for (const tier of Object.keys(routingScope["tiers"])) sourceTierNames.add(tier);
     }
     const issues = validateRoutingScopeConfig({
       ...defaultConfig(), schemaVersion: 2,
       models: Object.fromEntries([...sourceTierNames].map((tier) => [tier, []])),
-      routingScope: routingScope as RoutingScope,
-    }).filter(({ code }) => code?.startsWith("config.routing_scope_") && code !== "config.routing_scope_unknown_tier");
+    }, routingScope).filter(({ code }) => code?.startsWith("config.routing_scope_") === true && code !== "config.routing_scope_unknown_tier");
     if (issues.length) add("routingScope contains an invalid source-local restriction.");
   }
-  const tierPolicies = value.tierPolicies;
+  const tierPolicies = value["tierPolicies"];
   if (tierPolicies !== undefined) {
     if (!criterionObject(tierPolicies)) add("tierPolicies must be an object.");
     else {
@@ -137,8 +141,8 @@ function sourcePolicyDiagnostics(value: Record<string, unknown>): string[] {
         if (criterionObject(policy) && Object.keys(policy).some((key) => key !== "fallbackTiers")) {
           add("tierPolicies contains an unsupported field.");
         }
-        if (!criterionObject(policy) || !Array.isArray(policy.fallbackTiers)) continue;
-        for (const fallback of policy.fallbackTiers) if (typeof fallback === "string") sourceTierNames.add(fallback);
+        if (!criterionObject(policy) || !Array.isArray(policy["fallbackTiers"])) continue;
+        for (const fallback of policy["fallbackTiers"]) if (typeof fallback === "string") sourceTierNames.add(fallback);
       }
       const completeSourcePolicies = Object.fromEntries(Object.entries(tierPolicies)
         .filter(([, policy]) => !criterionObject(policy) || Object.hasOwn(policy, "fallbackTiers")));
@@ -146,37 +150,37 @@ function sourcePolicyDiagnostics(value: Record<string, unknown>): string[] {
         ...defaultConfig(),
         schemaVersion: 2,
         models: Object.fromEntries([...sourceTierNames].map((tier) => [tier, []])),
-        tierPolicies: completeSourcePolicies as BifrostConfig["tierPolicies"],
-      }, 8).filter(({ code }) => code?.startsWith("config.tier_policy_")
+      }, 8, completeSourcePolicies).filter(({ code }) => code?.startsWith("config.tier_policy_") === true
         && code !== "config.tier_policy_unknown_tier"
         && code !== "config.tier_policy_unknown_fallback");
       if (tierIssues.length) add("tierPolicies contains an invalid source-local policy.");
     }
   }
-  const economics = value.economics;
+  const economics = value["economics"];
   if (economics !== undefined) {
     // SAFETY: Source validation checks the raw economics block; effective tier binding follows the merge.
-    const economicIssues = validateEconomicConfig({ ...value, schemaVersion: 2 } as unknown as BifrostConfig, "source");
+    const economicIssues = validateEconomicConfig({ schemaVersion: 2 }, "source", economics);
     if (economicIssues.length) add("economics contains an invalid source-local policy.");
   }
-  const affinity = value.affinity;
-  const reliability = value.reliability;
-  const requirements = value.requirements;
+  const affinity = value["affinity"];
+  const reliability = value["reliability"];
+  const requirements = value["requirements"];
   const sourceIssues = validateConfig({
     ...defaultConfig(),
     schemaVersion: 2,
     models: {},
+  }, {}, {
     ...(affinity === undefined ? {} : { affinity }),
     ...(reliability === undefined ? {} : { reliability }),
     ...(requirements === undefined ? {} : { requirements }),
-  } as BifrostConfig).filter((issue) => issue.severity === "error"
+  }).filter((issue) => issue.severity === "error"
     && isSourceLocalPolicyIssue(issue.code)
     && issue.code !== RELIABILITY_OBSERVATIONS_ISSUE);
   if (sourceIssues.length) add("affinity, reliability, or requirements contains an invalid or unsupported source-local policy.");
-  const observations = criterionObject(reliability) ? reliability.observations : undefined;
+  const observations = criterionObject(reliability) ? reliability["observations"] : undefined;
   if (observations !== undefined && (!criterionObject(observations)
     || Object.keys(observations).some((key) => key !== "enabled")
-    || (observations.enabled !== undefined && typeof observations.enabled !== "boolean"))) {
+    || (observations["enabled"] !== undefined && typeof observations["enabled"] !== "boolean"))) {
     add("reliability.observations is invalid.");
   }
   return diagnostics;
@@ -221,7 +225,7 @@ function reservedDescriptionEntries(document: Record<string, unknown>): { readon
       value = value[segment];
     }
     if (criterionObject(value) && Object.hasOwn(value, "description")) {
-      entries.push({ path: `${mapPath}.description`, isString: typeof value.description === "string" });
+      entries.push({ path: `${mapPath}.description`, isString: typeof value["description"] === "string" });
     }
   }
   return entries;
@@ -229,12 +233,17 @@ function reservedDescriptionEntries(document: Record<string, unknown>): { readon
 
 /** Parse and validate each layer before merging; cross-layer references are checked after composition. */
 function classifierContextSourceIssues(layer: ConfigSourceLayer, semantic: Record<string, unknown>): string[] {
-  const classifier = semantic.classifier;
-  if (!criterionObject(classifier) || classifier.context === undefined) return [];
-  if (!validClassifierContext(classifier.context)) return ["classifier.context must contain only an optional boolean enabled field."];
-  if ((classifier.context as { enabled?: boolean }).enabled !== true) return [];
-  return layer === "global" && (classifier.backend === "typesafe" || classifier.backend === "pi-native") ? []
+  const classifier = semantic["classifier"];
+  if (!criterionObject(classifier) || classifier["context"] === undefined) return [];
+  const context: unknown = classifier["context"];
+  if (!validClassifierContext(context)) return ["classifier.context must contain only an optional boolean enabled field."];
+  if (!criterionObject(context) || context["enabled"] !== true) return [];
+  return layer === "global" && (classifier["backend"] === "typesafe" || classifier["backend"] === "pi-native") ? []
     : ["classifier.context.enabled can only be true in global config with explicit classifier.backend typesafe or pi-native."];
+}
+
+function schemaVersionPath(path: string | undefined): boolean {
+  return path === undefined || path === "" || path.split(".")[0] === "schemaVersion";
 }
 
 function loadConfigLayers(
@@ -302,7 +311,7 @@ function loadConfigLayers(
       addDiagnostic(layer, `${layer} config is not valid JSON.`);
       continue;
     }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    if (!criterionObject(parsed)) {
       addDiagnostic(layer, `${layer} config must contain an object.`);
       continue;
     }
@@ -318,7 +327,7 @@ function loadConfigLayers(
     // An unsupported schemaVersion is different: it decides what every other
     // key means, so the layer cannot be interpreted at all and is rejected.
     const structuralIssues = validateConfigSourceStructure(parsed);
-    const masksVersion = structuralIssues.some((issue) => !issue.path || issue.path.split(".")[0] === "schemaVersion");
+    const masksVersion = structuralIssues.some((issue) => schemaVersionPath(issue.path));
     if (masksVersion) {
       addDiagnostic(layer, `${layer} config schemaVersion is unsupported; supported versions are 1, 2, and 3.`);
       continue;
@@ -327,22 +336,22 @@ function loadConfigLayers(
       reportedStructural.add(issue.message);
       addWarning(layer, `${layer} config: ${issue.message}`);
     }
-    const source = parsed as Record<string, unknown>;
+    const source = parsed;
     const reserved = reservedDescriptionEntries(source);
     // A version 3 layer that puts a non-string value on a reserved key cannot
     // be metadata. Stripping it would delete a tier, rule, or scope before the
     // semantic check could name it, so the layer stays unusable instead of
     // routing with the key silently removed.
     const nonStringReserved = reserved.filter(({ isString }) => !isString);
-    if (source.schemaVersion === 3 && nonStringReserved.length > 0) {
+    if (source["schemaVersion"] === 3 && nonStringReserved.length > 0) {
       addDiagnostic(layer, `${layer} config defines ${nonStringReserved.map(({ path }) => path).join(", ")} as non-string values, which schemaVersion 3 reserves for inline metadata; rename the user-defined key or keep the version that treats it as one.`);
       continue;
     }
     const semantic = stripConfigMetadata(source);
-    reservedKeys.push({ layer, declaredVersion: source.schemaVersion, paths: reserved.map(({ path }) => path) });
+    reservedKeys.push({ layer, declaredVersion: source["schemaVersion"], paths: reserved.map(({ path }) => path) });
     // Requirements have no metadata fields; validate their authored keys before stripping.
     const sourceDiagnostics = [
-      ...sourcePolicyDiagnostics({ ...semantic, ...(Object.hasOwn(source, "requirements") ? { requirements: source.requirements } : {}) }),
+      ...sourcePolicyDiagnostics({ ...semantic, ...(Object.hasOwn(source, "requirements") ? { requirements: source["requirements"] } : {}) }),
       ...classifierContextSourceIssues(layer, semantic),
     ];
     if (sourceDiagnostics.length) {
@@ -355,7 +364,7 @@ function loadConfigLayers(
       continue;
     }
     sourceFields.push(Object.freeze({ layer, fields: Object.freeze(Object.keys(source)) }));
-    merged = mergeConfig(merged, semantic as BifrostConfig);
+    merged = mergeConfig(merged, semantic);
   }
   // schemaVersion 3 reserves `description` inside dynamically keyed maps. A
   // layer that did not itself opt into version 3 may still define such a key
@@ -404,13 +413,17 @@ export function loadConfigForReload(cwd: string, extensionDir: string): ConfigLo
  * selected source. This is for prospective validation only; diagnostics make
  * the result ineligible for apply until every layer parses as an object.
  */
+function validOverrideSource(value: unknown): boolean {
+  return value === "project" || value === "workspace" || value === "user";
+}
+
 export function loadConfigWithSourceOverride(
   cwd: string,
   extensionDir: string,
   source: "project" | "workspace" | "user",
   replacementBytes: Uint8Array,
 ): ConfigLoadResult {
-  if (source !== "project" && source !== "workspace" && source !== "user") {
+  if (!validOverrideSource(source)) {
     return {
       config: defaultConfig(),
       diagnostics: [{ layer: "project", message: "Selected config source is invalid." }],
@@ -475,11 +488,25 @@ function readRouteRules(path: string, source: string, report: (message: string) 
   if (input.text === undefined) return rejectRouteFile(source, "is not valid UTF-8", report);
   try {
     const rules: unknown = JSON.parse(input.text);
-    if (Array.isArray(rules)) return rules;
+    if (Array.isArray(rules)) return rules.map(checkedRouteRule);
     return rejectRouteFile(source, "must contain a JSON array", report);
   } catch {
     return rejectRouteFile(source, "contains invalid JSON", report);
   }
+}
+
+/**
+ * Project one raw rule entry into the typed rule shape. Entries that cannot
+ * compile keep their downstream classification (invalid target vs invalid
+ * pattern) and position, so `compileRules` reports and skips them as before.
+ */
+function checkedRouteRule(value: unknown): RouteRule {
+  if (!criterionObject(value)) return { pattern: "", model: "" };
+  const model = value["model"];
+  if (typeof model !== "string" || model.trim().length === 0) return { pattern: "", model: "" };
+  const pattern = value["pattern"];
+  if (typeof pattern !== "string") return { pattern: "[", model };
+  return { pattern, model };
 }
 
 function rejectRouteFile(source: string, reason: string, report: (message: string) => void): RouteRule[] {

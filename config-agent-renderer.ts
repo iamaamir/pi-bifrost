@@ -9,48 +9,48 @@ const MAX_COLLAPSED_TIERS = 4;
 type ResultRecord = Record<string, unknown>;
 
 function isRecord(value: unknown): value is ResultRecord {
-  return !!value && typeof value === "object" && !Array.isArray(value);
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function hasCommonResultFields(result: ResultRecord): boolean {
-  return typeof result.status === "string" && Array.isArray(result.notes)
-    && result.notes.every((note) => typeof note === "string");
+  return typeof result["status"] === "string" && Array.isArray(result["notes"])
+    && result["notes"].every((note) => typeof note === "string");
 }
 
 function isIssueList(value: unknown): boolean {
   return Array.isArray(value) && value.every((issue) => isRecord(issue)
-    && (issue.severity === "error" || issue.severity === "warning") && typeof issue.message === "string");
+    && (issue["severity"] === "error" || issue["severity"] === "warning") && typeof issue["message"] === "string");
 }
 
 function isChangeList(value: unknown): boolean {
-  return Array.isArray(value) && value.every((change) => isRecord(change) && typeof change.field === "string");
+  return Array.isArray(value) && value.every((change) => isRecord(change) && typeof change["field"] === "string");
 }
 
 function isInspectResult(result: ResultRecord): boolean {
-  return Array.isArray(result.layers) && isIssueList(result.issues)
-    && isRecord(result.routing) && typeof result.routing.enabled === "boolean";
+  return Array.isArray(result["layers"]) && isIssueList(result["issues"])
+    && isRecord(result["routing"]) && typeof result["routing"]["enabled"] === "boolean";
 }
 
 function isCheckResult(result: ResultRecord): boolean {
-  return typeof result.source === "string" && typeof result.writeEligible === "boolean"
-    && isChangeList(result.nestedChanges) && isIssueList(result.issues);
+  return typeof result["source"] === "string" && typeof result["writeEligible"] === "boolean"
+    && isChangeList(result["nestedChanges"]) && isIssueList(result["issues"]);
 }
 
 function isPreviewResult(result: ResultRecord): boolean {
-  return typeof result.source === "string" && Array.isArray(result.tiers)
-    && result.tiers.every((tier) => isRecord(tier) && typeof tier.tier === "string")
-    && isIssueList(result.issues);
+  return typeof result["source"] === "string" && Array.isArray(result["tiers"])
+    && result["tiers"].every((tier) => isRecord(tier) && typeof tier["tier"] === "string")
+    && isIssueList(result["issues"]);
 }
 
 function isApplyResult(result: ResultRecord): boolean {
-  return isChangeList(result.nestedChanges) && isIssueList(result.issues)
-    && typeof result.applied === "boolean" && typeof result.reloaded === "boolean"
-    && typeof result.verified === "boolean";
+  return isChangeList(result["nestedChanges"]) && isIssueList(result["issues"])
+    && typeof result["applied"] === "boolean" && typeof result["reloaded"] === "boolean"
+    && typeof result["verified"] === "boolean";
 }
 
 function isConfigAgentResult(value: unknown): value is ConfigAgentToolResult {
   if (!isRecord(value) || !hasCommonResultFields(value)) return false;
-  switch (value.operation) {
+  switch (value["operation"]) {
     case "inspect": return isInspectResult(value);
     case "check": return isCheckResult(value);
     case "preview": return isPreviewResult(value);
@@ -65,6 +65,8 @@ function singleLine(value: string): string {
 
 function sourceLabel(source: string | null | undefined): string | undefined {
   switch (source) {
+    case null:
+    case undefined: return undefined;
     case "project": return "Project config";
     case "workspace": return "Workspace config";
     case "user": return "User config";
@@ -104,7 +106,7 @@ function inspectSummary(result: ConfigInspectResult): string[] {
   if (result.status === "ok") {
     lines.push(`  Bifrost       ${result.routing.enabled ? "Enabled" : "Disabled"}`);
     lines.push(`  Default tier  ${singleLine(result.routing.defaultTier ?? "Not set")}`);
-    if (result.routing.strategy) lines.push(`  Strategy      ${result.routing.strategy}`);
+    if (result.routing.strategy != null && result.routing.strategy !== "") lines.push(`  Strategy      ${result.routing.strategy}`);
     lines.push(`  Layers        ${result.layers.length} configuration sources`);
   }
   return lines;
@@ -129,7 +131,7 @@ function previewSummary(result: ConfigPreviewResult): string[] {
   lines.push(`  Scope         ${sourceLabel(result.source) ?? "Configuration"}`);
   lines.push("  Network       Disabled · no prompts sent");
   for (const tier of result.tiers.slice(0, MAX_COLLAPSED_TIERS)) {
-    const selected = tier.selected ? ` → ${singleLine(tier.selectedTier ?? tier.tier)}: ${singleLine(tier.selected)}` : " → no model selected";
+    const selected = tier.selected != null && tier.selected !== "" ? ` → ${singleLine(tier.selectedTier ?? tier.tier)}: ${singleLine(tier.selected)}` : " → no model selected";
     lines.push(`  ${singleLine(tier.requestedTier ?? tier.tier)}${selected}`);
   }
   if (result.tiers.length > MAX_COLLAPSED_TIERS) lines.push(`  ${result.tiers.length - MAX_COLLAPSED_TIERS} more tier results; expand for details`);
@@ -156,13 +158,13 @@ function applyNextStep(result: ConfigApplyResult): string | undefined {
 function applySummary(result: ConfigApplyResult): string[] {
   const lines = [applyStatus(result)];
   const source = sourceLabel(result.source);
-  if (source) lines.push(`  Scope         ${source}`);
+  if (source !== undefined && source !== "") lines.push(`  Scope         ${source}`);
   const changes = result.nestedChanges;
   if (changes.length > 0) lines.push(`  Changes       ${changes.length} setting${changes.length === 1 ? "" : "s"}`);
   for (const change of changes.slice(0, MAX_COLLAPSED_CHANGES)) lines.push(`                ${changeLabel(change)}`);
   if (changes.length > MAX_COLLAPSED_CHANGES) lines.push(`                ${changes.length - MAX_COLLAPSED_CHANGES} more; expand for details`);
   const nextStep = applyNextStep(result);
-  if (nextStep) lines.push(`  Next          ${nextStep}`);
+  if (nextStep !== undefined && nextStep !== "") lines.push(`  Next          ${nextStep}`);
   return lines;
 }
 

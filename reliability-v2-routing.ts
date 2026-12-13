@@ -22,7 +22,17 @@ function immutableCopy(state: ReliabilityState): Readonly<ReliabilityState> {
 
 function isLiveLease(scope: ReliabilityV2Scope, now: number): boolean {
   const lease = scope.lease;
-  return !!lease && lease.expiresAt > now && lease.generation === scope.generation;
+  return lease !== undefined && lease.expiresAt > now && lease.generation === scope.generation;
+}
+
+function routedModelKey(scopeKey: string): string {
+  const match = /^model:(\d+):(.+)$/.exec(scopeKey);
+  const lengthPart = match?.[1];
+  const model = match?.[2];
+  if (model === undefined || model.length === 0 || lengthPart === undefined || Number(lengthPart) !== model.length) {
+    throw new Error("Invalid reliability v2 model scope key.");
+  }
+  return model;
 }
 
 /** Project validated v2 state to a frozen, model-only v1 circuit view for advisory routing. */
@@ -35,12 +45,11 @@ export function projectReliabilityV2ForRouting(
     || !validateReliabilityV2State(stateValue, config)) {
     throw new Error("Invalid reliability v2 routing snapshot.");
   }
-  const state = stateValue as ReliabilityV2State;
-  const models: ReliabilityState["models"] = Object.create(null) as ReliabilityState["models"];
+  const state: ReliabilityV2State = stateValue;
+  const models: ReliabilityState["models"] = {};
+  Object.setPrototypeOf(models, null);
   for (const [scopeKey, scope] of Object.entries(state.scopes)) {
-    const match = /^model:(\d+):(.+)$/.exec(scopeKey);
-    const model = match?.[2];
-    if (!model || Number(match?.[1]) !== model.length) throw new Error("Invalid reliability v2 model scope key.");
+    const model = routedModelKey(scopeKey);
     models[model] = {
       failures: [...scope.failures],
       ...(scope.openUntil === undefined ? {} : { openUntil: scope.openUntil }),

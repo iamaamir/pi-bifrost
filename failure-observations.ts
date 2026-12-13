@@ -34,7 +34,7 @@ export interface FailureObservationClock {
   now?: number;
 }
 
-const CATEGORIES = new Set<FailureCategory>([
+const CATEGORIES: ReadonlySet<string> = new Set<string>([
   "rate_limit",
   "allowance_exhausted",
   "authentication",
@@ -50,23 +50,27 @@ const CATEGORIES = new Set<FailureCategory>([
   "unknown",
 ]);
 
-const SOURCES = new Set<FailureSource>(["runtime", "activation", "probe"]);
+const SOURCES: ReadonlySet<string> = new Set<string>(["runtime", "activation", "probe"]);
+const EVIDENCES: ReadonlySet<string> = new Set<string>(["structured", "http_status", "text_heuristic", "unknown"]);
 const MAX_TIMESTAMP = 8.64e15;
 const MAX_RETRY_DELAY_MS = 24 * 60 * 60 * 1000;
 const MAX_TEXT_LENGTH = 4096;
 
 type DataRecord = Record<string, unknown>;
 
-function asDataRecord(value: unknown): DataRecord | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+function isDataRecord(value: unknown): value is DataRecord {
+  if (typeof value !== "object" || value === null) return false;
   try {
-    const prototype = Object.getPrototypeOf(value);
-    return prototype === Object.prototype || prototype === null
-      ? value as DataRecord
-      : undefined;
+    if (Array.isArray(value)) return false;
+    const prototype: unknown = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
   } catch {
-    return undefined;
+    return false;
   }
+}
+
+function asDataRecord(value: unknown): DataRecord | undefined {
+  return isDataRecord(value) ? value : undefined;
 }
 
 /** Read only own data properties, so getters cannot run during normalization. */
@@ -102,16 +106,24 @@ function validModelKey(value: unknown): value is string {
     && /^[A-Za-z0-9][A-Za-z0-9._:+@/-]*$/.test(model);
 }
 
+export function isFailureCategory(value: unknown): value is FailureCategory {
+  return typeof value === "string" && CATEGORIES.has(value);
+}
+
+export function isCategoryEvidence(value: unknown): value is CategoryEvidence {
+  return typeof value === "string" && EVIDENCES.has(value);
+}
+
+export function isFailureSource(value: unknown): value is FailureSource {
+  return typeof value === "string" && SOURCES.has(value);
+}
+
 function categoryValue(value: unknown): FailureCategory | undefined {
-  return typeof value === "string" && CATEGORIES.has(value as FailureCategory)
-    ? value as FailureCategory
-    : undefined;
+  return isFailureCategory(value) ? value : undefined;
 }
 
 function sourceValue(value: unknown): FailureSource | undefined {
-  return typeof value === "string" && SOURCES.has(value as FailureSource)
-    ? value as FailureSource
-    : undefined;
+  return isFailureSource(value) ? value : undefined;
 }
 
 /** Validate the exact allowlisted DTO returned by normalizeFailureObservation. */
@@ -151,10 +163,11 @@ export function isNormalizedFailureObservation(
   let scopeKeys: PropertyKey[] = [];
   try {
     scopeKeys = scope ? Reflect.ownKeys(scope) : [];
-    if (scope && scopeKeys.some((key) => typeof key !== "string"
-      || (key !== "kind" && key !== "modelKey")
-      || !Object.getOwnPropertyDescriptor(scope, key)
-      || !("value" in Object.getOwnPropertyDescriptor(scope, key)!))) return false;
+    if (scope && scopeKeys.some((key) => {
+      const descriptor = Object.getOwnPropertyDescriptor(scope, key);
+      return typeof key !== "string" || (key !== "kind" && key !== "modelKey")
+        || !descriptor || !("value" in descriptor);
+    })) return false;
   } catch {
     return false;
   }

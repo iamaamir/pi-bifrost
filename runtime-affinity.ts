@@ -20,9 +20,9 @@ export interface RuntimeAffinitySuccessProof {
 }
 
 export interface RuntimeAffinityStore {
-  promote(session: object, proof: RuntimeAffinitySuccessProof, branch: readonly unknown[]): boolean;
-  read(session: object, branch: readonly unknown[]): RuntimeAffinityAnchor | undefined;
-  reset(session: object): void;
+  promote(session: unknown, proof: RuntimeAffinitySuccessProof, branch: readonly unknown[]): boolean;
+  read(session: unknown, branch: readonly unknown[]): RuntimeAffinityAnchor | undefined;
+  reset(session: unknown): void;
 }
 
 const MAX_KEY_LENGTH = 512;
@@ -69,7 +69,16 @@ function validEpoch(value: unknown): value is number {
 
 function branchEntries(branch: readonly unknown[]): readonly unknown[] | undefined {
   if (!Array.isArray(branch) || branch.length > MAX_BRANCH_ENTRIES) return undefined;
-  return branch;
+  const entries: unknown[] = [];
+  for (let index = 0; index < branch.length; index += 1) {
+    const entry: unknown = branch[index];
+    entries.push(entry);
+  }
+  return entries;
+}
+
+function isSessionObject(session: unknown): session is object {
+  return typeof session === "object" && session !== null;
 }
 
 function branchEntryView(entry: unknown): BranchEntryView | undefined {
@@ -120,7 +129,7 @@ export function createRuntimeAffinityStore(): RuntimeAffinityStore {
   return {
     promote(session, proof, rawBranch) {
       try {
-        if (!session || typeof session !== "object") return false;
+        if (!isSessionObject(session)) return false;
         const branch = branchEntries(rawBranch);
         const parsed = validProof(proof);
         if (!branch || !parsed) return false;
@@ -155,7 +164,7 @@ export function createRuntimeAffinityStore(): RuntimeAffinityStore {
 
     read(session, rawBranch) {
       try {
-        if (!session || typeof session !== "object") return undefined;
+        if (!isSessionObject(session)) return undefined;
         const anchor = anchors.get(session);
         const branch = branchEntries(rawBranch);
         if (!anchor || !branch) return undefined;
@@ -168,7 +177,7 @@ export function createRuntimeAffinityStore(): RuntimeAffinityStore {
     },
 
     reset(session) {
-      if (session && typeof session === "object") anchors.delete(session);
+      if (isSessionObject(session)) anchors.delete(session);
     },
   };
 }

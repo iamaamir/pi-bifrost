@@ -121,12 +121,20 @@ function validateModelTiers(value: unknown, allowPatterns: boolean): Map<string,
   return output;
 }
 
+function objectValue(value: unknown): boolean {
+  return value !== null && typeof value === "object";
+}
+
+function ownershipEnvelopeValid(version: unknown, sources: unknown): boolean {
+  return version === 1 && objectValue(sources) && !Array.isArray(sources);
+}
+
 function sourceOwnership(
   snapshot: ReconciliationOwnershipSnapshot | undefined,
   sourceId: string,
 ): { generated: Map<string, Set<string>>; tombstones: Map<string, Set<string>> } | undefined {
   if (!snapshot) return { generated: new Map(), tombstones: new Map() };
-  if (snapshot.version !== 1 || !snapshot.sources || typeof snapshot.sources !== "object" || Array.isArray(snapshot.sources)) return undefined;
+  if (!ownershipEnvelopeValid(snapshot.version, snapshot.sources)) return undefined;
   const sourceIds = Object.keys(snapshot.sources);
   if (sourceIds.length > MAX_SOURCES) return undefined;
   const claims = new Map<string, string>();
@@ -179,9 +187,9 @@ function freezeProposal(
 
 /** Computes a content-free, explicit proposal. It performs no discovery, selection, RNG, or writes. */
 export function proposeReconciliation(input: ReconciliationInput): ReconciliationProposal {
-  if (!input || typeof input !== "object") return invalidProposal();
+  if (!objectValue(input)) return invalidProposal();
   const inventory = input.inventory;
-  if (!inventory || typeof inventory !== "object"
+  if (!objectValue(inventory)
     || !opaqueToken(input.configDigest)
     || input.ownershipRevision !== null && !opaqueToken(input.ownershipRevision)
     || !opaqueToken(inventory.sourceId)

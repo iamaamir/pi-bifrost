@@ -5,6 +5,7 @@ import type {
   RouteDecisionSummary,
 } from "../classification-pipeline.ts";
 import { formatDiagnosticTimestamp } from "./format.ts";
+import { hasText } from "./report-format.ts";
 
 // ── Preview report ─────────────────────────────────────────
 
@@ -99,8 +100,9 @@ export type PreviewFlags = { prompt: string; json: boolean; trace?: true; offlin
 type SeenPreviewFlags = { json: boolean; trace: boolean; offline: boolean };
 
 /** The leading supported flag, if the text starts with one. */
-function leadingPreviewFlag(rest: string): string | undefined {
-  return /^(--json|--trace|--offline)(?=\s|$)/.exec(rest)?.[1];
+function leadingPreviewFlag(rest: string): "--json" | "--trace" | "--offline" | undefined {
+  const flag = /^(--json|--trace|--offline)(?=\s|$)/.exec(rest)?.[1];
+  return flag === "--json" || flag === "--trace" || flag === "--offline" ? flag : undefined;
 }
 
 /** Consume one leading preview flag, if any. A duplicate flag is not consumed. */
@@ -109,8 +111,8 @@ function consumePreviewFlag(
   seen: SeenPreviewFlags,
 ): { flag: string; next: string } | undefined {
   const flag = leadingPreviewFlag(rest);
-  if (!flag) return undefined;
-  if (seen[flag.slice(2) as keyof SeenPreviewFlags]) return undefined;
+  if (flag === undefined) return undefined;
+  if (flag === "--json" ? seen.json : flag === "--trace" ? seen.trace : seen.offline) return undefined;
   return { flag, next: rest.slice(flag.length).trimStart() };
 }
 
@@ -277,7 +279,7 @@ function dimoutTraceLine(dimout: NonNullable<RouteDecisionSummary["dimout"]>): s
     : `Dimout: pressure reached; selection pool limited to ${alternatives}`;
 }
 
-type TracePool = RouteDecisionSummary["requested"] | RouteDecisionSummary["fallback"];
+type TracePool = RouteDecisionSummary["fallback"];
 
 function renderPool(label: string, pool: TracePool): string[] {
   if (!pool) return [];
@@ -287,7 +289,7 @@ function renderPool(label: string, pool: TracePool): string[] {
       ?.map(({ code, source }) => `${code} from ${source}`)
       .join(", ");
     lines.push(
-      `  ${candidate.status}: ${candidate.model}${candidate.exclusion ? ` (${candidate.exclusion})` : ""}${evidence ? `; evidence: ${evidence}` : ""}`,
+      `  ${candidate.status}: ${candidate.model}${candidate.exclusion ? ` (${candidate.exclusion})` : ""}${hasText(evidence) ? `; evidence: ${evidence}` : ""}`,
     );
   }
   for (const entry of pool.unresolvedPatterns ?? []) {
@@ -303,7 +305,7 @@ function renderTracePools(trace: BifrostTracePreview): string[] {
   // Array-literal spread, not a push argument list: a valid tier can carry very
   // many rows, and push(...rows) overflows V8's argument limit with a
   // RangeError while an array literal keeps growing past it.
-  if (trace.explicitBoundary && trace.attempted) {
+  if (trace.explicitBoundary === true && trace.attempted) {
     return [
       "fallback boundary: explicit",
       ...trace.attempted.flatMap((pool, index) => renderPool(`attempt ${index + 1}`, pool)),
@@ -321,16 +323,16 @@ function renderAffinity(affinity: NonNullable<BifrostTracePreview["affinity"]>):
       `  anchor: ${affinity.anchor.modelKey} at ${formatDiagnosticTimestamp(affinity.anchor.lastSuccessfulDispatchAt)}`,
     );
   }
-  if (affinity.strategyWinner) lines.push(`  strategy winner: ${affinity.strategyWinner}`);
-  if (affinity.selectedModel) lines.push(`  selected model: ${affinity.selectedModel}`);
-  if (affinity.selectedTier) lines.push(`  selected tier: ${affinity.selectedTier}`);
+  if (hasText(affinity.strategyWinner)) lines.push(`  strategy winner: ${affinity.strategyWinner}`);
+  if (hasText(affinity.selectedModel)) lines.push(`  selected model: ${affinity.selectedModel}`);
+  if (hasText(affinity.selectedTier)) lines.push(`  selected tier: ${affinity.selectedTier}`);
   return lines;
 }
 
 function renderClassifierDisclosure(trace: BifrostTracePreview): string[] {
   const enabled = trace.classifierDisclosure.enabled;
   return [
-    `classification: ${trace.classification.source}${trace.classification.tier ? ` → ${trace.classification.tier}` : ""}`,
+    `classification: ${trace.classification.source}${hasText(trace.classification.tier) ? ` → ${trace.classification.tier}` : ""}`,
     `classifier disclosure: ${
       enabled
         ? "enabled; the configured classifier may receive the preview prompt"
@@ -368,7 +370,7 @@ export function renderTracePreview(trace: BifrostTracePreview): string[] {
     ...(trace.fallbackReason ? [`fallback reason: ${trace.fallbackReason}`] : []),
     ...(trace.affinity ? renderAffinity(trace.affinity) : []),
     ...(trace.selectedStrategy ? [`selected strategy: ${trace.selectedStrategy}`] : []),
-    `selected: ${trace.selected ? `${trace.selectedTier} → ${trace.selected}` : "none"}`,
+    `selected: ${hasText(trace.selected) ? `${trace.selectedTier} → ${trace.selected}` : "none"}`,
     "----------------------",
   ];
   // Array-literal concatenation, never push(...rows): a valid tier can carry
@@ -377,7 +379,7 @@ export function renderTracePreview(trace: BifrostTracePreview): string[] {
 }
 
 function renderPreviewJudgment(report: BifrostPreviewSuccess): string[] {
-  if (!report.backend) return [];
+  if (report.backend === undefined || report.backend === "") return [];
   // The JSON report omits absent fields; the human view keeps the historical
   // "none" / "n/a" placeholders so the TUI output does not change.
   return [
@@ -392,7 +394,7 @@ function renderPreviewCandidates(report: BifrostPreviewSuccess): string[] {
   // empty-string tier name is treated as absent rather than rendered as a header.
   const showsFallback =
     report.fallbackCandidates.length > 0 &&
-    Boolean(report.defaultTier) &&
+    hasText(report.defaultTier) &&
     report.defaultTier !== report.tier;
   // Array-literal concatenation, never push(...rows), so a very large pool
   // still renders instead of overflowing the argument limit.
@@ -420,23 +422,19 @@ export function renderPreviewReport(report: BifrostPreviewSuccess): string[] {
   const attempt = report.classifierAttempt;
   const showAttempt =
     attempt !== undefined &&
-    shouldRenderClassifierAttempt(attempt, {
-      backend: report.backend,
-      model: report.model,
-      confidence: report.confidence,
-    });
+    shouldRenderClassifierAttempt(attempt, report);
 
   return [
     "--- preview ---",
     `prompt:    ${report.prompt}`,
     `source:    ${report.source}`,
     ...renderPreviewJudgment(report),
-    ...(showAttempt && attempt ? classifierAttemptLines(attempt) : []),
+    ...(showAttempt ? classifierAttemptLines(attempt) : []),
     `tier:      ${report.tier}`,
     `strategy:  ${report.strategy}`,
     `selected tier: ${report.selectedTier ?? PREVIEW_NONE}`,
-    ...(report.fallbackReason ? [`fallback:  ${report.fallbackReason}`] : []),
-    ...(report.signInNote ? [`sign-in:  ${report.signInNote}`] : []),
+    ...(hasText(report.fallbackReason) ? [`fallback:  ${report.fallbackReason}`] : []),
+    ...(hasText(report.signInNote) ? [`sign-in:  ${report.signInNote}`] : []),
     ...renderPreviewCandidates(report),
     ...renderPreviewBoundary(report),
     `selected:  ${report.selected ?? PREVIEW_NONE}`,

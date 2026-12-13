@@ -42,7 +42,7 @@ export async function searchableSelect(
       render: (width: number) => {
         const selected = list.getSelectedItem();
         const detail = options.items.find((item) => item.value === selected?.value)?.description ?? "";
-        const fullId = selected?.value && visibleWidth(selected.label) > width - 4 ? `\n${selected.value}` : "";
+        const fullId = selected !== null && selected.value !== "" && visibleWidth(selected.label) > width - 4 ? `\n${selected.value}` : "";
         selectedDetail.setText(theme.fg("muted", detail + fullId));
         return container.render(width);
       },

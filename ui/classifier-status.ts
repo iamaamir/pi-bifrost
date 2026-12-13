@@ -1,5 +1,6 @@
 import type { ClassifierBackend } from "../classifier-backends.ts";
 import type { ClassifierEnablement, ClassifierReadiness } from "../runtime-state.ts";
+import { hasText } from "./report-format.ts";
 import type { SummaryBlock, SummaryPanelContent } from "./summary-panel.ts";
 import type { Evidence } from "../modules/diagnostics/contracts.ts";
 
@@ -32,13 +33,13 @@ export interface ClassifierStatusFacts {
   /** Passed through from the runtime rather than copied field by field. */
   readonly enablement: ClassifierEnablement;
   /** Why configured state takes precedence; present with a legacy conflict. */
-  readonly conflictNote?: string;
+  readonly conflictNote?: string | undefined;
   readonly configured: boolean;
   readonly readiness: ClassifierReadiness;
   readonly backend: ClassifierBackendFacts;
-  readonly contextEvidence?: readonly Evidence[];
-  readonly errors?: readonly string[];
-  readonly activity?: ClassifierActivityFacts;
+  readonly contextEvidence?: readonly Evidence[] | undefined;
+  readonly errors?: readonly string[] | undefined;
+  readonly activity?: ClassifierActivityFacts | undefined;
 }
 
 function onOff(value: boolean): string {
@@ -47,7 +48,7 @@ function onOff(value: boolean): string {
 
 /** A row appears only when its value exists, so callers list settings declaratively. */
 function row(label: string, value: string | undefined): SummaryBlock[] {
-  return value ? [{ kind: "row", label, value }] : [];
+  return hasText(value) ? [{ kind: "row", label, value }] : [];
 }
 
 function statusValue(facts: ClassifierStatusFacts): string {
@@ -66,8 +67,13 @@ function outcomeSummary(outcomes: Readonly<Record<string, number>>): string {
 /** Label the sample size, so the average cannot read as one observation. */
 function averageLatency(activity: ClassifierActivityFacts): string | undefined {
   if (activity.averageLatencyMs === undefined) return undefined;
-  const { attempts } = activity;
-  return attempts ? `${activity.averageLatencyMs} ms (${attempts} ${attempts === 1 ? "attempt" : "attempts"})` : `${activity.averageLatencyMs} ms`;
+  return `${activity.averageLatencyMs} ms${attemptCountSuffix(activity.attempts)}`;
+}
+
+function attemptCountSuffix(attempts: number | undefined): string {
+  const count = attempts ?? 0;
+  if (!(Math.abs(count) > 0)) return "";
+  return ` (${count} ${count === 1 ? "attempt" : "attempts"})`;
 }
 
 function activityBlocks(activity: ClassifierActivityFacts | undefined): SummaryBlock[] {
@@ -96,12 +102,12 @@ const historyReasons: Readonly<Record<string, string>> = {
 
 function unavailableHistory(current: Evidence | undefined): string {
   const reason = historyReasons[current?.reason ?? "session_not_observed"] ?? "check classifier settings";
-  if (current?.facts?.availability === "inactive") return "Configured on; inactive: " + reason;
-  return (current?.facts?.configured === true ? "Configured on; unknown: " : "Unknown: ") + reason;
+  if (current?.facts?.["availability"] === "inactive") return "Configured on; inactive: " + reason;
+  return (current?.facts?.["configured"] === true ? "Configured on; unknown: " : "Unknown: ") + reason;
 }
 
 export function historySummary(current: Evidence | undefined): string {
-  const availability = current?.facts?.availability;
+  const availability = current?.facts?.["availability"];
   if (availability === "off") return "Off (prompt only)";
   if (availability === "eligible") return current?.reason === "native_api_last_observed"
     ? "Eligible on Auto (last observed adapter)" : "Eligible on Auto (up to one settled exchange)";
@@ -109,24 +115,24 @@ export function historySummary(current: Evidence | undefined): string {
 }
 
 function blockedHistory(facts: NonNullable<Evidence["facts"]>): string {
-  if (facts.delegatedHistory === "included") return "History delegated; later send blocked";
-  return facts.history === "captured" ? "History captured; send blocked" : "Send blocked";
+  if (facts["delegatedHistory"] === "included") return "History delegated; later send blocked";
+  return facts["history"] === "captured" ? "History captured; send blocked" : "Send blocked";
 }
 
 function historyUse(facts: NonNullable<Evidence["facts"]>): string {
-  if (facts.guard === "blocked") return blockedHistory(facts);
-  if (facts.delegatedHistory === "included") return "History delegated";
-  if (facts.delegatedHistory === "prompt-only") return "Prompt only delegated";
-  if (facts.history === "captured") return "History captured; send unobserved";
-  if (facts.history === "omitted") return "History omitted; send unobserved";
+  if (facts["guard"] === "blocked") return blockedHistory(facts);
+  if (facts["delegatedHistory"] === "included") return "History delegated";
+  if (facts["delegatedHistory"] === "prompt-only") return "Prompt only delegated";
+  if (facts["history"] === "captured") return "History captured; send unobserved";
+  if (facts["history"] === "omitted") return "History omitted; send unobserved";
   return "Not observed";
 }
 
 export function lastHistorySummary(last: Evidence | undefined): string {
   const facts = last?.facts;
   if (!facts) return "Not observed";
-  const freshness = facts.freshness === "current" ? "" : "Historical: ";
-  const outcome = typeof facts.outcome === "string" ? "; classifier " + facts.outcome.replaceAll("_", " ") : "";
+  const freshness = facts["freshness"] === "current" ? "" : "Historical: ";
+  const outcome = typeof facts["outcome"] === "string" ? "; classifier " + facts["outcome"].replaceAll("_", " ") : "";
   return freshness + historyUse(facts) + outcome;
 }
 
@@ -134,7 +140,7 @@ function contextBlocks(evidence: readonly Evidence[] | undefined): SummaryBlock[
   const current = evidence?.find(item => item.source === "classifier_context");
   const last = evidence?.find(item => item.source === "classifier_context_last");
   if (!current) return [];
-  const witness = current.facts?.witness;
+  const witness = current.facts?.["witness"];
   return [
     ...row("History", historySummary(current)),
     ...row("Previous exchange", witness === "settled" ? "Settled" : "Not ready"),
@@ -147,8 +153,8 @@ function lastContextDetails(last: Evidence | undefined): SummaryBlock[] {
   const facts = last?.facts;
   if (!facts) return [];
   return [
-    ...row("Last recipient", [facts.model, facts.nativeApi].filter(Boolean).join(" · ")),
-    ...row("Last classification", [facts.classification, facts.classificationBackend].filter(Boolean).join(" · ")),
+    ...row("Last recipient", [facts["model"], facts["nativeApi"]].filter(Boolean).join(" · ")),
+    ...row("Last classification", [facts["classification"], facts["classificationBackend"]].filter(Boolean).join(" · ")),
   ];
 }
 
@@ -159,7 +165,7 @@ function diagnosticBlocks(facts: ClassifierStatusFacts): SummaryBlock[] {
     blocks.push({
       kind: "message",
       tone: "warning",
-      text: `Legacy saved classifierEnabled=${conflict.saved} conflicts with configured=${conflict.configured}${facts.conflictNote ? `; ${facts.conflictNote}` : ""}`,
+      text: `Legacy saved classifierEnabled=${conflict.saved} conflicts with configured=${conflict.configured}${hasText(facts.conflictNote) ? `; ${facts.conflictNote}` : ""}`,
     });
   }
   if (facts.enablement.runtimeStateIssue) {

@@ -27,6 +27,21 @@ import {
 // `pi-bifrost/dist/router/routing.js` to pin the `selectModel` signature.
 export type { RoutingStrategy };
 
+function hasText(value: string | undefined): value is string {
+  return value !== undefined && value.length > 0;
+}
+
+function defineOptionalValue(target: object, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+function costPart(model: RoutingModelBase, key: "input" | "output"): number {
+  const cost: unknown = model.cost;
+  if (typeof cost !== "object" || cost === null) return 0;
+  const value: unknown = Reflect.get(cost, key);
+  return typeof value === "number" ? value : 0;
+}
+
 /**
  * Pick one candidate for the configured strategy. Thin host-typed delegate to
  * the capability's `selectModel`; the body is not duplicated here.
@@ -92,11 +107,13 @@ export function findOneModel<M extends RoutingModelBase>(
   ctx: RoutingHostContext<M>,
   pattern: string,
 ): M | undefined {
-  if (!pattern) return undefined;
+  if (pattern.length === 0) return undefined;
 
   if (pattern.includes("/")) {
-    const [provider, ...idParts] = pattern.split("/");
-    const id = idParts.join("/");
+    const parts = pattern.split("/");
+    const provider = parts[0];
+    if (provider === undefined) return undefined;
+    const id = parts.slice(1).join("/");
     const model = ctx.modelRegistry.find(provider, id);
     return isGenerativeModel(model) ? model : undefined;
   }
@@ -148,7 +165,7 @@ function findCandidatePool<M extends RoutingModelBase>(
   readonly exclusions: readonly CandidateDiscoveryExclusion[];
   readonly unresolved: readonly UnresolvedCandidatePattern[];
 } {
-  if (!pattern) return { candidates: [], exclusions: [], unresolved: [] };
+  if (pattern === undefined || (typeof pattern === "string" && pattern.length === 0)) return { candidates: [], exclusions: [], unresolved: [] };
 
   const candidates: M[] = [];
   const exclusions: CandidateDiscoveryExclusion[] = [];
@@ -175,8 +192,8 @@ function findCandidatePool<M extends RoutingModelBase>(
 
   for (const p of patterns) {
     if (p.includes("/")) {
-      const [provider, ...idParts] = p.split("/");
-      const model = ctx.modelRegistry.find(provider!, idParts.join("/"));
+      const separator = p.indexOf("/");
+      const model = ctx.modelRegistry.find(p.slice(0, separator), p.slice(separator + 1));
       if (model) recordModel(model);
       else unresolved.push({ pattern: p, reason: "model_unavailable" });
       continue;
@@ -261,16 +278,16 @@ export interface EconomicRouteContext {
   readonly requestedTier: string;
   readonly now: number;
   /** Direct model/utility requests retain host semantics and bypass soft preference. */
-  readonly preferenceBypassed?: boolean;
-  readonly dimout?: DimoutPolicy;
-  readonly dimoutIntent?: DimoutIntent;
+  readonly preferenceBypassed?: boolean | undefined;
+  readonly dimout?: DimoutPolicy | undefined;
+  readonly dimoutIntent?: DimoutIntent | undefined;
 }
 
 function billingPool<M extends RoutingModelBase>(
   healthyCandidates: M[],
   economic: (EconomicRouteContext & { readonly evaluatedTier: string }) | undefined,
 ): { candidates: M[]; billingPreference?: BillingPreferenceProjection } {
-  if (!economic?.policy.preference || economic.preferenceBypassed) {
+  if (economic?.policy.preference === undefined || economic.preferenceBypassed === true) {
     return { candidates: healthyCandidates };
   }
   const projection = projectBillingPreference({
@@ -297,7 +314,8 @@ function selectFromHealthyPool<M extends RoutingModelBase>(
   // Billing-only bypass belongs to billingPool: pressure-only policies still reach projection.
   const { candidates, billingPreference } = billingPool(healthyCandidates, economic);
   const dimout = economic?.dimout ? projectDimout({
-    ...economic, dimout: economic.dimout, intent: economic.dimoutIntent,
+    ...economic, dimout: economic.dimout,
+    ...(economic.dimoutIntent === undefined ? {} : { intent: economic.dimoutIntent }),
     candidates: candidates.map((candidate) => ({ model: modelKey(candidate), provider: candidate.provider })),
   }) : undefined;
   const preferred = dimout?.status === "preferred";
@@ -367,11 +385,11 @@ export interface AffinityRoutingContext {
 
 export interface TierResolutionConfig {
   schemaVersion?: number;
-  tierPolicies?: Record<string, { fallbackTiers?: string[] }>;
-  models?: Record<string, string | string[]>;
+  tierPolicies?: Record<string, { fallbackTiers?: string[] }> | undefined;
+  models?: Record<string, string | string[]> | undefined;
   default?: string;
   strategy?: RoutingStrategy;
-  categoryStrategies?: Record<string, RoutingStrategy>;
+  categoryStrategies?: Record<string, RoutingStrategy> | undefined;
   affinity?: { mode: AffinityMode; providerAdvisory?: boolean };
   /** Hard provider allowlists; absent preserves legacy behavior. */
   routingScope?: RoutingScope;
@@ -393,26 +411,115 @@ export interface ConfiguredTierResolution<M extends RoutingModelBase = RoutingMo
 export function buildTierResolutionOptions(
   tier: string,
   config: {
-    models?: Record<string, string | string[]>;
-    categoryStrategies?: Record<string, RoutingStrategy>;
+    models?: Record<string, string | string[]> | undefined;
+    categoryStrategies?: Record<string, RoutingStrategy> | undefined;
     strategy?: RoutingStrategy;
     default?: string;
   },
 ): TierResolutionOptions {
   const requestedStrategy = getStrategy(config.categoryStrategies, config.strategy, tier);
   const defaultTier = config.default;
+  const hasDefaultTier = defaultTier !== undefined && defaultTier.length > 0;
   return {
     requestedTier: tier,
     requestedPattern: config.models?.[tier] ?? tier,
     requestedStrategy,
     ...(defaultTier !== undefined ? { defaultTier } : {}),
-    ...(defaultTier
+    ...(hasDefaultTier
       ? { defaultPattern: config.models?.[defaultTier] ?? defaultTier }
       : {}),
-    defaultStrategy: defaultTier
+    defaultStrategy: hasDefaultTier
       ? getStrategy(config.categoryStrategies, config.strategy, defaultTier)
       : requestedStrategy,
   };
+}
+
+function resolveDefaultRoute<M extends RoutingModelBase>(
+  ctx: RoutingHostContext<M>,
+  options: TierResolutionOptions,
+  reliabilityState: ReliabilityState | undefined,
+  reliabilityConfig: ReliabilityConfig | undefined,
+  routeNow: number,
+  economicContext: EconomicRouteContext | undefined,
+  random: (() => number) | undefined,
+  scope: CompiledRoutingScope | undefined,
+  excludedBySignIn: ((candidate: M) => boolean) | undefined,
+  excludedRequestModels: ReadonlySet<string> | undefined,
+): RoutedModelResolution<M> {
+  return resolveModelWithFallback(ctx, {
+    ...options,
+    ...(reliabilityState === undefined ? {} : { reliabilityState }),
+    ...(reliabilityConfig === undefined ? {} : { reliabilityConfig }),
+    now: routeNow,
+    ...(economicContext === undefined ? {} : { economic: economicContext }),
+    ...(random === undefined ? {} : { random }),
+    ...(scope === undefined ? {} : { scope }),
+    ...(excludedBySignIn === undefined ? {} : { excludedBySignIn }),
+    ...(excludedRequestModels === undefined ? {} : { excludedRequestModels }),
+  });
+}
+
+function affinityTargetPool<M extends RoutingModelBase>(resolution: RoutedModelResolution<M>): HealthyModelResolution<M> {
+  const attemptedTarget = resolution.attemptedTiers?.find((attempt) => attempt.resolution.selected !== undefined)
+    ?? resolution.attemptedTiers?.at(-1);
+  return attemptedTarget?.resolution
+    ?? (resolution.selected && resolution.selectedTier === resolution.requestedTier
+      ? resolution.primary
+      : resolution.fallback ?? resolution.primary);
+}
+
+function observeWithRetention<M extends RoutingModelBase>(
+  resolution: RoutedModelResolution<M>,
+  config: TierResolutionConfig,
+  affinity: AffinityRoutingContext,
+  affinityMode: AffinityMode,
+  routeNow: number,
+): void {
+  const targetPool = affinityTargetPool(resolution);
+  const targetOrigin = affinity.intrinsicOrigin ?? affinity.targetOrigin ?? "automatic";
+  const selectionCandidates = targetPool.selectionCandidates ?? targetPool.healthyCandidates;
+  const eligibleModelKeys = selectionCandidates.map(modelKey);
+  const strategyWinner = resolution.selected ? modelKey(resolution.selected) : undefined;
+  const hasStrategyWinner = hasText(strategyWinner);
+  let observation: ReturnType<typeof observeAffinity>;
+  try {
+    observation = observeAffinity({
+      targetOrigin,
+      eligibleModelKeys,
+      ...(hasStrategyWinner ? { baseStrategyWinner: strategyWinner } : {}),
+      ...(affinity.anchor !== undefined ? { anchor: affinity.anchor } : {}),
+      snapshotAsOf: routeNow,
+      ...(config.affinity?.providerAdvisory === true ? { includeSameProviderAdvisory: true } : {}),
+    });
+  } catch {
+    observation = Object.freeze({ version: 1, status: "not_applicable", snapshotAsOf: routeNow });
+  }
+  // Read the anchor only from validated observation facts. A rejected anchor
+  // must not be inspected again after the observation's error boundary.
+  const retentionAnchorModelKey = observation.status === "not_applicable" ? undefined : observation.anchor?.modelKey;
+  const retention = decideAffinityRetention({
+    mode: affinityMode,
+    observation,
+    ...(retentionAnchorModelKey !== undefined ? { anchorModelKey: retentionAnchorModelKey } : {}),
+    eligibleModelKeys,
+    ...(hasStrategyWinner ? { strategyWinner } : {}),
+  });
+  if (retention.retainedModelKey !== undefined) {
+    const retainedModel = selectionCandidates.find((candidate) => modelKey(candidate) === retention.retainedModelKey);
+    if (retainedModel) {
+      resolution.selected = retainedModel;
+      targetPool.selected = retainedModel;
+    }
+  }
+  resolution.affinityObservation = Object.freeze({
+    ...observation,
+    mode: affinityMode,
+    ...(affinity.modeSource !== undefined ? { modeSource: affinity.modeSource } : {}),
+    selection: retention.selection,
+    ...(hasStrategyWinner ? { strategyWinner } : {}),
+    ...(resolution.selected ? { selectedModel: modelKey(resolution.selected) } : {}),
+    ...(resolution.selectedTier !== undefined && resolution.selectedTier.length > 0 ? { selectedTier: resolution.selectedTier } : {}),
+  });
 }
 
 /** Resolve a configured tier and return the exact options used for explanation. */
@@ -436,76 +543,29 @@ export function resolveConfiguredTier<M extends RoutingModelBase>(
   const policy = schemaVersionAtLeast(config.schemaVersion, 2) ? config.tierPolicies?.[tier] : undefined;
   const resolution = policy && Array.isArray(policy.fallbackTiers)
     ? resolveWithExplicitTierBoundary(ctx, options, policy.fallbackTiers, config, reliabilityState, reliabilityConfig, routeNow, economicContext, random, scope, excludedBySignIn, excludedRequestModels)
-    : resolveModelWithFallback(ctx, { ...options, reliabilityState, reliabilityConfig, now: routeNow, economic: economicContext, random, scope, excludedBySignIn, excludedRequestModels });
+    : resolveDefaultRoute(ctx, options, reliabilityState, reliabilityConfig, routeNow, economicContext, random, scope, excludedBySignIn, excludedRequestModels);
   const affinityMode = config.affinity?.mode ?? affinity?.effectiveMode;
   if (affinityMode !== undefined && affinity !== undefined) {
     if (!affinityObservationEnabled(affinityMode)) {
-      if (!affinity.modeSource) return { options, resolution };
+      const modeSource = affinity.modeSource;
+      if (modeSource === undefined) return { options, resolution };
       resolution.affinityObservation = Object.freeze({
         version: 1,
         status: "not_applicable",
         snapshotAsOf: routeNow,
         mode: affinityMode,
-        ...(affinity.modeSource ? { modeSource: affinity.modeSource } : {}),
+        modeSource,
         selection: "not_applicable",
       });
       return { options, resolution };
     }
-    const attemptedTarget = resolution.attemptedTiers?.find((attempt) => attempt.resolution.selected)
-      ?? resolution.attemptedTiers?.at(-1);
-    const targetPool = attemptedTarget?.resolution
-      ?? (resolution.selected && resolution.selectedTier === resolution.requestedTier
-        ? resolution.primary
-        : resolution.fallback ?? resolution.primary);
-    const targetOrigin = affinity?.intrinsicOrigin ?? affinity?.targetOrigin ?? "automatic";
-    const selectionCandidates = targetPool.selectionCandidates ?? targetPool.healthyCandidates;
-    const eligibleModelKeys = selectionCandidates.map(modelKey);
-    const strategyWinner = resolution.selected ? modelKey(resolution.selected) : undefined;
-    let observation: ReturnType<typeof observeAffinity>;
-    try {
-      observation = observeAffinity({
-        targetOrigin,
-        eligibleModelKeys,
-        ...(strategyWinner ? { baseStrategyWinner: strategyWinner } : {}),
-        ...(affinity?.anchor ? { anchor: affinity.anchor } : {}),
-        snapshotAsOf: routeNow,
-        ...(config.affinity?.providerAdvisory ? { includeSameProviderAdvisory: true } : {}),
-      });
-    } catch {
-      observation = Object.freeze({ version: 1, status: "not_applicable", snapshotAsOf: routeNow });
-    }
-    // Read the anchor only from validated observation facts. A rejected anchor
-    // must not be inspected again after the observation's error boundary.
-    const retentionAnchorModelKey = observation.status === "not_applicable" ? undefined : observation.anchor?.modelKey;
-    const retention = decideAffinityRetention({
-      mode: affinityMode,
-      observation,
-      ...(retentionAnchorModelKey !== undefined ? { anchorModelKey: retentionAnchorModelKey } : {}),
-      eligibleModelKeys,
-      ...(strategyWinner ? { strategyWinner } : {}),
-    });
-    if (retention.retainedModelKey !== undefined) {
-      const retainedModel = selectionCandidates.find((candidate) => modelKey(candidate) === retention.retainedModelKey);
-      if (retainedModel) {
-        resolution.selected = retainedModel;
-        targetPool.selected = retainedModel;
-      }
-    }
-    resolution.affinityObservation = Object.freeze({
-      ...observation,
-      mode: affinityMode,
-      ...(affinity.modeSource ? { modeSource: affinity.modeSource } : {}),
-      selection: retention.selection,
-      ...(strategyWinner ? { strategyWinner } : {}),
-      ...(resolution.selected ? { selectedModel: modelKey(resolution.selected) } : {}),
-      ...(resolution.selectedTier ? { selectedTier: resolution.selectedTier } : {}),
-    });
+    observeWithRetention(resolution, config, affinity, affinityMode, routeNow);
   }
   return { options, resolution };
 }
 
 function excludeAttemptedCandidates<M extends RoutingModelBase>(candidates: M[], excluded: ReadonlySet<string> | undefined, skipped: SkippedCandidate[]): M[] {
-  if (!excluded?.size) return candidates;
+  if (excluded === undefined || excluded.size === 0) return candidates;
   return candidates.filter(candidate => {
     const key = modelKey(candidate);
     if (!excluded.has(key)) return true;
@@ -539,7 +599,9 @@ export function resolveHealthyModel<M extends RoutingModelBase>(
         tier: scope.evaluatedTier,
       });
       if (decision.allowed) return true;
-      scopeSkipped.push({ key: modelKey(candidate), reason: "provider_not_allowed", scope: decision.origin });
+      const skippedCandidate: SkippedCandidate = { key: modelKey(candidate), reason: "provider_not_allowed" };
+      defineOptionalValue(skippedCandidate, "scope", decision.origin);
+      scopeSkipped.push(skippedCandidate);
       return false;
     })
     : requestCandidates;
@@ -555,7 +617,7 @@ export function resolveHealthyModel<M extends RoutingModelBase>(
       return false;
     })
     : permittedCandidates;
-  const economicEvaluations = economic?.policy.admission.length
+  const economicEvaluations = economic !== undefined && economic.policy.admission.length > 0
     ? eligibleCandidates.map((candidate): EconomicCandidateEvaluation => {
       const key = modelKey(candidate);
       return {
@@ -596,11 +658,12 @@ export function resolveHealthyModel<M extends RoutingModelBase>(
   for (const candidate of candidates) {
     const circuit = getCircuitState(reliabilityState, modelKey(candidate), now, reliabilityConfig);
     if (circuit.open || circuit.trialActive) {
-      skipped.push({
+      const skippedCandidate: SkippedCandidate = {
         key: modelKey(candidate),
         reason: circuit.open ? "open_circuit" : "trial_active",
-        openUntil: circuit.openUntil,
-      });
+      };
+      defineOptionalValue(skippedCandidate, "openUntil", circuit.openUntil);
+      skipped.push(skippedCandidate);
       continue;
     }
     healthyCandidates.push(candidate);
@@ -733,15 +796,16 @@ export function resolveModelWithFallback<M extends RoutingModelBase>(
     return fallbackReason ?? tierExclusionReason(fb, reserveExcluded(fb));
   };
 
-  if (!options.defaultTier || options.defaultTier === options.requestedTier) {
-    return {
+  if (options.defaultTier === undefined || options.defaultTier.length === 0 || options.defaultTier === options.requestedTier) {
+    const resolution: RoutedModelResolution<M> = {
       requestedTier: options.requestedTier,
       selected: undefined,
       strategy: options.requestedStrategy,
       skipped: primary.skipped,
-      fallbackReason,
       primary,
     };
+    defineOptionalValue(resolution, "fallbackReason", fallbackReason);
+    return resolution;
   }
 
   const fallback = resolveHealthyModel(
@@ -760,19 +824,20 @@ export function resolveModelWithFallback<M extends RoutingModelBase>(
     options.excludedRequestModels,
   );
 
-  return {
+  const resolution: RoutedModelResolution<M> = {
     requestedTier: options.requestedTier,
-    selectedTier: fallback.selected ? options.defaultTier : undefined,
     ...(options.defaultTier ? { fallbackTier: options.defaultTier } : {}),
     selected: fallback.selected,
     strategy: fallback.selected
       ? (options.defaultStrategy ?? options.requestedStrategy)
       : options.requestedStrategy,
     skipped: [...primary.skipped, ...fallback.skipped],
-    fallbackReason: resolveFinalReason(fallback),
     primary,
     fallback,
   };
+  defineOptionalValue(resolution, "selectedTier", fallback.selected ? options.defaultTier : undefined);
+  defineOptionalValue(resolution, "fallbackReason", resolveFinalReason(fallback));
+  return resolution;
 }
 
 /** Summarize the attempted pools without changing their selection or order. */
@@ -783,6 +848,7 @@ function explicitBoundaryReason<M extends RoutingModelBase>(
 ): RoutedModelResolution["fallbackReason"] {
   const pools = attempted.map(attempt => attempt.resolution);
   const primary = pools[0];
+  if (primary === undefined) return undefined;
   const reserveExcluded = (pool: HealthyModelResolution<M>): boolean =>
     pool.economic?.some(({ evaluation }) => evaluation.mode === "policy" && evaluation.disposition === "rejected") === true;
   const primaryReason = tierExclusionReason(primary, reserveExcluded(primary));
@@ -830,21 +896,25 @@ function resolveWithExplicitTierBoundary<M extends RoutingModelBase>(
     attemptedTiers.push({ tier, strategy, pattern, resolution });
     if (resolution.selected) break;
   }
-  const selectedAttempt = attemptedTiers.find(({ resolution }) => resolution.selected);
-  const primary = attemptedTiers[0].resolution;
+  const selectedAttempt = attemptedTiers.find(({ resolution }) => resolution.selected !== undefined);
+  const firstAttempt = attemptedTiers[0];
+  if (firstAttempt === undefined) throw new Error("Tier boundary resolution requires at least one attempted tier.");
+  const primary = firstAttempt.resolution;
   const fallbackReason = explicitBoundaryReason(options.requestedTier, attemptedTiers, selectedAttempt);
-  return {
+  const secondAttempt = attemptedTiers[1];
+  const resolution: RoutedModelResolution<M> = {
     requestedTier: options.requestedTier,
-    selectedTier: selectedAttempt?.tier,
     selected: selectedAttempt?.resolution.selected,
     strategy: selectedAttempt?.strategy ?? options.requestedStrategy,
-    skipped: attemptedTiers.flatMap(({ resolution }) => resolution.skipped),
+    skipped: attemptedTiers.flatMap(({ resolution: attemptResolution }) => attemptResolution.skipped),
     ...(fallbackReason !== undefined ? { fallbackReason } : {}),
     primary,
-    ...(attemptedTiers[1] ? { fallback: attemptedTiers[1].resolution } : {}),
+    ...(secondAttempt !== undefined ? { fallback: secondAttempt.resolution } : {}),
     attemptedTiers,
     explicitBoundary: true,
   };
+  defineOptionalValue(resolution, "selectedTier", selectedAttempt?.tier);
+  return resolution;
 }
 
 export function getStrategy(
@@ -869,7 +939,7 @@ const QUICK_COST_THRESHOLD = 1;
 
 /** Assign a model to a tier based solely on token cost. */
 export function guessTier(model: RoutingModelBase): "frontier" | "general" | "quick" | undefined {
-  const cost = (model.cost?.input ?? 0) + (model.cost?.output ?? 0);
+  const cost = costPart(model, "input") + costPart(model, "output");
   if (cost > FRONTIER_COST_THRESHOLD) return "frontier";
   if (cost < QUICK_COST_THRESHOLD) return "quick";
   return "general";

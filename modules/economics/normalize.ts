@@ -8,6 +8,8 @@ import { deepFreeze } from "./immutability.ts";
  * policy, while leaving the caller's configuration object untouched. Callers
  * pass schema-validated configuration; this function does not validate it.
  */
+export function normalizeEconomicPolicy(config: EconomicConfig): ReservePolicy;
+export function normalizeEconomicPolicy(config: EconomicConfig | undefined): ReservePolicy | undefined;
 export function normalizeEconomicPolicy(config: EconomicConfig | undefined): ReservePolicy | undefined {
   if (!config) return undefined;
   return deepFreeze({

@@ -7,7 +7,7 @@ import { validateEconomicEvidencePolicy } from "./modules/economics/policy-valid
 
 /** Runtime sources have no authored names or consumer authority. */
 export function registerDimoutRuntimeSources(policy: ReservePolicy | undefined, dimout: DimoutPolicy | undefined, binding: RuntimeAllowanceBinding): ReservePolicy | undefined {
-  if (!policy || !dimout?.enabled) return policy;
+  if (!policy || dimout?.enabled !== true) return policy;
   if (!validateEconomicEvidencePolicy(policy).valid || hasOtherEconomicConsumers(policy)) return policy;
   return extendRuntimeSources(policy, dimout, binding);
 }
@@ -63,7 +63,7 @@ export function retireDimoutRuntimeSources(policy: ReservePolicy | undefined, sn
 }
 
 function hasOtherEconomicConsumers(policy: ReservePolicy): boolean {
-  return !!(policy.admission.length || policy.preference || Object.keys(policy.tierOverrides ?? {}).length);
+  return policy.admission.length !== 0 || policy.preference !== undefined || Object.keys(policy.tierOverrides ?? {}).length !== 0;
 }
 
 function isProviderScope(policy: ReservePolicy, scopeRef: string, provider: string): boolean {
@@ -90,7 +90,7 @@ export function runtimeAllowanceScopeBlocker(policy: ReservePolicy, scopeRef: st
 }
 
 function canRegisterRuntimeSource(policy: ReservePolicy, sources: readonly EconomicSource[], scopeRef: string, provider: string): boolean {
-  return isProviderScope(policy, scopeRef, provider) && !registrationBlocker(policy, sources, scopeRef)
+  return isProviderScope(policy, scopeRef, provider) && registrationBlocker(policy, sources, scopeRef) === undefined
     && !hasRuntimeSource(sources, scopeRef);
 }
 
@@ -102,8 +102,10 @@ function unusedRuntimeSourceId(sources: readonly EconomicSource[]): string {
 
 function runtimeSourceMatchesDispatch(policy: ReservePolicy, source: EconomicSource, dispatch: DispatchScope): boolean {
   const binding = runtimeAllowanceBinding(source);
-  if (!binding || binding.provider !== dispatch.provider || !isProviderScope(policy, source.scopeRef, binding.provider)) return false;
-  return matchScope(policy.scopes[source.scopeRef]!, dispatch, { accountDispatch: false }) === true;
+  if (!binding || binding.provider !== dispatch.provider) return false;
+  const scope = policy.scopes[source.scopeRef];
+  if (scope?.kind !== "provider" || scope.provider !== binding.provider) return false;
+  return matchScope(scope, dispatch, { accountDispatch: false }) === true;
 }
 
 function allowanceScopes(dimout: DimoutPolicy | undefined): string[] {
@@ -119,7 +121,7 @@ export function describeAllowanceScopes(policy: ReservePolicy, dimout: DimoutPol
   const existing = diagnostics.filter((item) => !item.code.startsWith("allowance.scope_"));
   const blockers = allowanceScopes(dimout).flatMap((scopeRef) => {
     const code = supportsProvider ? runtimeAllowanceScopeBlocker(policy, scopeRef, supportsProvider) : "allowance.scope_observer_fault";
-    return code ? [allowanceWarning(code, scopeRef)] : [];
+    return code !== undefined && code !== "" ? [allowanceWarning(code, scopeRef)] : [];
   });
   return [...existing, ...blockers];
 }
@@ -133,7 +135,7 @@ export function recordAllowanceAttempt(policy: ReservePolicy | undefined, dimout
   if (!scopes.length) return diagnostics;
   const retained = diagnostics.filter((item) => !item.code.startsWith("allowance.") ||
     (item.scopeRef !== undefined && !scopes.includes(item.scopeRef)));
-  return code ? [...scopes.map((scopeRef) => allowanceWarning(code, scopeRef)), ...retained] : retained;
+  return code !== undefined && code !== "" ? [...scopes.map((scopeRef) => allowanceWarning(code, scopeRef)), ...retained] : retained;
 }
 
 export { allowanceScopeReason } from "./modules/economics/allowance-diagnostics.ts";

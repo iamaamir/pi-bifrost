@@ -46,6 +46,15 @@ export interface CompiledRoutingScope {
 const ALLOWED: RoutingScopeDecision = Object.freeze({ allowed: true });
 const EMPTY_PROVIDERS: ReadonlySet<string> = Object.freeze(new Set<string>());
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function tierProvidersValue(entry: unknown): unknown {
+  if (!isRecord(entry)) return undefined;
+  return entry["providers"];
+}
+
 function providerList(value: unknown): readonly string[] | undefined {
   if (value === undefined) return undefined;
   // A present list is fail-closed: a non-array, or any non-string entry,
@@ -69,8 +78,9 @@ export function compileRoutingScope(
   const rawTiers = scope.tiers;
   if (rawTiers && typeof rawTiers === "object" && !Array.isArray(rawTiers)) {
     for (const [tier, entry] of Object.entries(rawTiers)) {
-      if (!entry || typeof entry !== "object" || entry.providers === undefined) continue;
-      tiers.set(tier, toProviderSet(entry.providers));
+      const providers = tierProvidersValue(entry);
+      if (providers === undefined) continue;
+      tiers.set(tier, toProviderSet(providers));
     }
   }
   const global = scope.providers === undefined ? undefined : toProviderSet(scope.providers);
@@ -171,7 +181,7 @@ export function routingScopeConflicts(scope: RoutingScope | undefined): string[]
   const tiers = scope.tiers;
   if (!tiers || typeof tiers !== "object") return conflicts;
   for (const [tier, entry] of Object.entries(tiers)) {
-    const tierProviders = providerList(entry?.providers);
+    const tierProviders = providerList(tierProvidersValue(entry));
     if (tierProviders === undefined || tierProviders.length === 0) continue;
     if (!tierProviders.some((provider) => globalSet.has(provider))) {
       conflicts.push(`routingScope.providers and routingScope.tiers.${tier}.providers do not intersect; no provider is allowed for tier "${tier}".`);
@@ -202,7 +212,7 @@ function mergeScopeTiers(
     const providers = baseEntry && overrideEntry ? intersectAllowlist(baseEntry.providers, overrideEntry.providers) : undefined;
     const entry = baseEntry && overrideEntry
       ? (providers === undefined ? { ...baseEntry } : { providers })
-      : (baseEntry ?? overrideEntry!);
+      : (baseEntry ?? overrideEntry);
     Object.defineProperty(merged, tier, { value: entry, enumerable: true, configurable: true, writable: true });
   }
   return merged;

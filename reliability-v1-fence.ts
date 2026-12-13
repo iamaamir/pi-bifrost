@@ -38,6 +38,15 @@ export interface ReliabilitySourceSnapshot {
   readonly ctimeMs: number;
 }
 
+function noFollowFlag(): number {
+  const flag: unknown = Reflect.get(constants, "O_NOFOLLOW");
+  return typeof flag === "number" ? flag : 0;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export function reliabilitySourceFencePath(sourcePath: string): string {
   return `${resolve(sourcePath)}.migration.lock`;
 }
@@ -59,7 +68,7 @@ export async function acquireReliabilitySourceFence(
     throw new ReliabilitySourceFenceError("lock_create_failed", "Reliability migration lock wait settings are invalid.");
   }
   const started = performance.now();
-  while (true) {
+  for (;;) {
     try {
       return createOwner(sourcePath);
     } catch (error) {
@@ -91,7 +100,7 @@ export function readReliabilitySourceSnapshot(sourcePath: string): ReliabilitySo
   if (!beforePath) return undefined;
   let fd: number | undefined;
   try {
-    fd = fs.openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    fd = fs.openSync(path, constants.O_RDONLY | noFollowFlag());
     const before = fs.fstatSync(fd);
     if (!before.isFile() || before.dev !== beforePath.dev || before.ino !== beforePath.ino || before.size > MAX_SOURCE_BYTES) {
       throw new ReliabilitySourceFenceError("unsafe_source", "Reliability v1 source is unsafe or exceeds the migration size limit.");
@@ -123,7 +132,7 @@ export function readReliabilitySourceSnapshot(sourcePath: string): ReliabilitySo
 
 export function reliabilitySourceSnapshotStillCurrent(snapshot: ReliabilitySourceSnapshot): boolean {
   const current = readReliabilitySourceSnapshot(snapshot.path);
-  return !!current && current.dev === snapshot.dev && current.ino === snapshot.ino
+  return current !== undefined && current.dev === snapshot.dev && current.ino === snapshot.ino
     && current.size === snapshot.size && current.mtimeMs === snapshot.mtimeMs && current.ctimeMs === snapshot.ctimeMs
     && current.bytes.equals(snapshot.bytes);
 }
@@ -168,7 +177,7 @@ function ownsLock(owner: ReliabilitySourceFenceOwner): boolean {
   try {
     const before = lstatRegular(owner.path);
     if (!before || before.dev !== owner.dev || before.ino !== owner.ino) return false;
-    fd = fs.openSync(owner.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    fd = fs.openSync(owner.path, constants.O_RDONLY | noFollowFlag());
     const opened = fs.fstatSync(fd);
     if (!opened.isFile() || opened.dev !== owner.dev || opened.ino !== owner.ino || opened.size > 4096) return false;
     const chunks: Buffer[] = [];
@@ -182,13 +191,13 @@ function ownsLock(owner: ReliabilitySourceFenceOwner): boolean {
     }
     if (total > 4096) return false;
     const value = JSON.parse(Buffer.concat(chunks, total).toString("utf8")) as unknown;
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-    const record = value as Record<string, unknown>;
+    if (!isRecord(value)) return false;
+    const record = value;
     return Object.keys(record).sort().join(",") === "createdAt,ownerToken,pid"
-      && record.ownerToken === owner.ownerToken && OWNER_ID.test(owner.ownerToken)
-      && typeof record.pid === "number" && Number.isSafeInteger(record.pid) && record.pid > 0
-      && typeof record.createdAt === "number" && Number.isSafeInteger(record.createdAt)
-      && record.createdAt >= 0 && record.createdAt <= 8.64e15;
+      && record["ownerToken"] === owner.ownerToken && OWNER_ID.test(owner.ownerToken)
+      && typeof record["pid"] === "number" && Number.isSafeInteger(record["pid"]) && record["pid"] > 0
+      && typeof record["createdAt"] === "number" && Number.isSafeInteger(record["createdAt"])
+      && record["createdAt"] >= 0 && record["createdAt"] <= 8.64e15;
   } catch {
     return false;
   } finally {
@@ -243,7 +252,7 @@ function syncDirectory(path: string): void {
 
 function reportDirectorySyncFailure(error: unknown): void {
   const code = errorCode(error);
-  if (DIRECTORY_SYNC_UNSUPPORTED_CODES.has(String(code ?? ""))) return;
+  if (DIRECTORY_SYNC_UNSUPPORTED_CODES.has(typeof code === "string" ? code : "")) return;
   if (process.platform === "win32" && code === "EPERM") return;
   process.emitWarning(
     "Bifrost: reliability source lock was created, but its directory could not be synced",

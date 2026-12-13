@@ -90,6 +90,13 @@ function minBy<T>(items: readonly T[], score: (item: T) => number): T | undefine
   return best;
 }
 
+/** Select by one draw; out-of-range draws retain the legacy last-candidate behavior. */
+function randomCandidate<M>(candidates: M[], random: () => number): M | undefined {
+  const pick = random();
+  if (!(pick >= 0 && pick < 1)) return candidates[candidates.length - 1];
+  return candidates[Math.floor(pick * candidates.length)];
+}
+
 /**
  * Pick one candidate for the configured strategy.
  *
@@ -125,22 +132,16 @@ export function selectModel<M extends StrategyCandidate>(
     case "largest_context":
       // Descending sort picks the first maximum under stable tie-breaking.
       return minBy(candidates, (m) => -modelContextSize(m));
-    case "random": {
-      // The rng seam is injectable, so selection must stay total for whatever
-      // it returns: any value outside [0, 1) (including NaN) picks the last
-      // candidate instead of indexing past the array into undefined.
-      const pick = random();
-      if (!(pick >= 0 && pick < 1)) {
-        return candidates[candidates.length - 1];
-      }
-      return candidates[Math.floor(pick * candidates.length)];
-    }
+    case "random":
+      return randomCandidate(candidates, random);
 
     case "best_value":
       // Maximize context per dollar: minimize cost per context token.
       return minBy(candidates, (m) => modelCost(m) / m.contextWindow);
+    case "first":
+    case "fastest":
     default:
-      // "first", "fastest" — list order is assumed meaningful.
+      // Preserve the legacy first-candidate fallback for unknown runtime names.
       return candidates[0];
   }
 }

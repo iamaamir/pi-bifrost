@@ -1,113 +1,133 @@
-import { effectiveWindowStamp, isRuntimeEconomicSignal, isRuntimeEconomicSource } from "./immutability.ts";
-import type { AllowanceWindow, EconomicDiagnostic, EconomicSignal, EconomicSnapshot, EconomicValidationResult, EconomicWindowWatermark, ReservePolicy } from "./contracts.ts";
-import { diagnostic, safeEpoch, safeRevision, boundedId, MAX_SCOPE_ALIASES } from "./validation-primitives.ts";
+import { isRuntimeEconomicSignal, isRuntimeEconomicSource } from "./immutability.ts";
+import type { EconomicDiagnostic, EconomicSnapshot, EconomicValidationResult, EconomicWindowWatermark, ReservePolicy } from "./contracts.ts";
+import { diagnostic, safeEpoch, safeRevision, boundedId, MAX_SCOPE_ALIASES, objectFields, arrayItems } from "./validation-primitives.ts";
 import { MAX_WINDOWS_PER_ECONOMIC_SIGNAL, validateEconomicSignal } from "./observation-validation.ts";
 import { validateEconomicEvidencePolicy, validateEconomicPolicy, type EconomicEvidencePolicy } from "./policy-validation.ts";
 
 export const MAX_ECONOMIC_SIGNALS = 256;
 export const MAX_ECONOMIC_WATERMARKS = MAX_ECONOMIC_SIGNALS * MAX_WINDOWS_PER_ECONOMIC_SIGNAL;
+type Fields = Record<string, unknown>;
 
 export function watermarkKey(value: Pick<EconomicWindowWatermark, "sourceId" | "scopeRef" | "windowId">): string {
   return JSON.stringify([value.sourceId, value.scopeRef, value.windowId]);
 }
 
-function registeredWatermark(watermark: EconomicWindowWatermark, policy: EconomicEvidencePolicy): boolean {
-  return (Array.isArray(policy.sources) ? policy.sources : [])
-    .some((source) => source?.id === watermark.sourceId && source?.scopeRef === watermark.scopeRef);
+function rawWatermarkKey(value: Fields): string {
+  return JSON.stringify([value["sourceId"], value["scopeRef"], value["windowId"]]);
 }
 
-function malformedWatermark(watermark: EconomicWindowWatermark): boolean {
-  return !safeRevision(watermark.periodSequence) || !safeRevision(watermark.revision)
-    || !boundedId(watermark.sourceId, MAX_SCOPE_ALIASES)
-    || !boundedId(watermark.scopeRef, MAX_SCOPE_ALIASES)
-    || !boundedId(watermark.windowId) || !boundedId(watermark.periodId);
+function record(value: unknown): Fields | undefined {
+  return Array.isArray(value) ? undefined : objectFields(value);
 }
 
-function invalidWatermark(watermark: EconomicWindowWatermark, policy: EconomicEvidencePolicy): boolean {
-  const conflict = (watermark as unknown as Record<string, unknown>).conflictedUntil;
+function registeredWatermark(watermark: Fields, policy: EconomicEvidencePolicy): boolean {
+  return arrayItems(policy.sources).some((value) => {
+    const source = objectFields(value);
+    return source?.["id"] === watermark["sourceId"] && source?.["scopeRef"] === watermark["scopeRef"];
+  });
+}
+
+function malformedWatermark(watermark: Fields): boolean {
+  return !safeRevision(watermark["periodSequence"]) || !safeRevision(watermark["revision"])
+    || !boundedId(watermark["sourceId"], MAX_SCOPE_ALIASES)
+    || !boundedId(watermark["scopeRef"], MAX_SCOPE_ALIASES)
+    || !boundedId(watermark["windowId"]) || !boundedId(watermark["periodId"]);
+}
+
+function invalidWatermark(watermark: Fields, policy: EconomicEvidencePolicy): boolean {
+  const conflict = watermark["conflictedUntil"];
   return malformedWatermark(watermark) || !registeredWatermark(watermark, policy)
     || (conflict !== undefined && (!safeEpoch(conflict)
-      || !policy.sources.some((source) => source.id === watermark.sourceId && isRuntimeEconomicSource(source))));
+      || !policy.sources.some((source) => source.id === watermark["sourceId"] && isRuntimeEconomicSource(source))));
 }
 
-function validateWatermarks(snapshot: EconomicSnapshot, policy: EconomicEvidencePolicy): EconomicDiagnostic[] {
+function validateWatermarks(snapshot: Fields, policy: EconomicEvidencePolicy): EconomicDiagnostic[] {
   const diagnostics: EconomicDiagnostic[] = [];
   const keys = new Set<string>();
-  for (const watermark of Array.isArray(snapshot?.watermarks) ? snapshot.watermarks : []) {
-    if (!watermark || typeof watermark !== "object" || Array.isArray(watermark)) {
+  for (const value of arrayItems(snapshot["watermarks"])) {
+    const watermark = record(value);
+    if (!watermark) {
       diagnostics.push(diagnostic("snapshot.invalid_watermark"));
       continue;
     }
-    const key = watermarkKey(watermark);
+    const key = rawWatermarkKey(watermark);
+    const detail = { sourceId: watermark["sourceId"], scopeRef: watermark["scopeRef"], windowId: watermark["windowId"] };
     if (invalidWatermark(watermark, policy)) {
-      diagnostics.push(diagnostic("snapshot.invalid_watermark", "error", { sourceId: watermark.sourceId, scopeRef: watermark.scopeRef, windowId: watermark.windowId }));
+      diagnostics.push(diagnostic("snapshot.invalid_watermark", "error", detail));
     }
-    if (keys.has(key)) diagnostics.push(diagnostic("snapshot.duplicate_watermark", "error", { sourceId: watermark.sourceId, scopeRef: watermark.scopeRef, windowId: watermark.windowId }));
+    if (keys.has(key)) diagnostics.push(diagnostic("snapshot.duplicate_watermark", "error", detail));
     keys.add(key);
   }
   return diagnostics;
 }
 
-function matchingWatermark(signal: EconomicSignal, window: AllowanceWindow, watermarks: EconomicSnapshot["watermarks"]) {
-  return watermarks.find((item) => item && typeof item === "object" && !Array.isArray(item)
-    && watermarkKey(item) === watermarkKey({ sourceId: signal.sourceId, scopeRef: signal.scopeRef, windowId: window.id }));
+function matchingWatermark(signal: Fields, window: Fields, watermarks: readonly unknown[]) {
+  const key = JSON.stringify([signal["sourceId"], signal["scopeRef"], window["id"]]);
+  for (const value of watermarks) {
+    const item = record(value);
+    if (item !== undefined && rawWatermarkKey(item) === key) return item;
+  }
+  return undefined;
 }
 
-function missingWatermark(signal: EconomicSignal, window: AllowanceWindow, watermarks: EconomicSnapshot["watermarks"]): boolean {
+function missingWatermark(signal: Fields, window: Fields, watermarks: readonly unknown[]): boolean {
   const watermark = matchingWatermark(signal, window, watermarks);
-  return !watermark || !window.period || watermark.periodId !== window.period.id
-    || watermark.periodSequence !== window.period.sequence || watermark.revision < effectiveWindowStamp(signal, window).revision;
+  const period = objectFields(window["period"]);
+  if (!watermark || !period || watermark["periodId"] !== period["id"]
+    || watermark["periodSequence"] !== period["sequence"]) return true;
+  const stamp = isRuntimeEconomicSignal(signal) ? objectFields(window["stamp"]) : signal;
+  const revision = stamp?.["revision"];
+  const recorded = watermark["revision"];
+  return typeof recorded === "number" && typeof revision === "number" && recorded < revision;
 }
 
-function signalWatermarkDiagnostic(signal: EconomicSignal, window: AllowanceWindow): EconomicDiagnostic {
-  return diagnostic("snapshot.watermark_missing", "error", { sourceId: signal.sourceId, scopeRef: signal.scopeRef, windowId: window.id });
+function validateSignalWatermarkWindow(signal: Fields, value: unknown, watermarks: readonly unknown[]): EconomicDiagnostic[] {
+  const window = objectFields(value);
+  if (!window || !boundedId(window["id"])) return [];
+  return missingWatermark(signal, window, watermarks)
+    ? [diagnostic("snapshot.watermark_missing", "error", { sourceId: signal["sourceId"], scopeRef: signal["scopeRef"], windowId: window["id"] })] : [];
 }
 
-function validateSignalWatermarkWindow(
-  signal: EconomicSignal,
-  window: AllowanceWindow,
-  watermarks: EconomicSnapshot["watermarks"],
-): EconomicDiagnostic[] {
-  if (!window || typeof window !== "object" || !boundedId(window.id)) return [];
-  return missingWatermark(signal, window, watermarks) ? [signalWatermarkDiagnostic(signal, window)] : [];
-}
-
-function validateSignalWatermarks(snapshot: EconomicSnapshot): EconomicDiagnostic[] {
+function validateSignalWatermarks(snapshot: Fields): EconomicDiagnostic[] {
   const diagnostics: EconomicDiagnostic[] = [];
-  const watermarks = Array.isArray(snapshot?.watermarks) ? snapshot.watermarks : [];
-  for (const signal of Array.isArray(snapshot?.signals) ? snapshot.signals : []) {
-    if (!signal || typeof signal !== "object" || !Array.isArray(signal.windows)) continue;
-    for (const window of signal.windows) diagnostics.push(...validateSignalWatermarkWindow(signal, window, watermarks));
+  const watermarks = arrayItems(snapshot["watermarks"]);
+  for (const value of arrayItems(snapshot["signals"])) {
+    const signal = objectFields(value);
+    if (!signal) continue;
+    for (const window of arrayItems(signal["windows"])) diagnostics.push(...validateSignalWatermarkWindow(signal, window, watermarks));
   }
   return diagnostics;
 }
 
-function validateSignals(snapshot: EconomicSnapshot, policy: EconomicEvidencePolicy): EconomicDiagnostic[] {
+function validateSignals(snapshot: Fields, policy: EconomicEvidencePolicy): EconomicDiagnostic[] {
   const diagnostics: EconomicDiagnostic[] = [];
   const signalKeys = new Set<string>();
-  for (const signal of Array.isArray(snapshot?.signals) ? snapshot.signals : []) {
-    if (!signal || typeof signal !== "object" || Array.isArray(signal)) {
+  for (const value of arrayItems(snapshot["signals"])) {
+    const signal = record(value);
+    if (!signal) {
       diagnostics.push(diagnostic("snapshot.invalid_signal"));
       continue;
     }
     diagnostics.push(...validateEconomicSignal(signal, policy, isRuntimeEconomicSignal(signal)));
-    const key = JSON.stringify([signal.sourceId, signal.scopeRef]);
-    if (signalKeys.has(key)) diagnostics.push(diagnostic("snapshot.duplicate_signal", "error", { sourceId: signal.sourceId, scopeRef: signal.scopeRef }));
+    const key = JSON.stringify([signal["sourceId"], signal["scopeRef"]]);
+    if (signalKeys.has(key)) diagnostics.push(diagnostic("snapshot.duplicate_signal", "error", { sourceId: signal["sourceId"], scopeRef: signal["scopeRef"] }));
     signalKeys.add(key);
   }
   return diagnostics;
 }
 
-function validateSnapshotHeader(snapshot: EconomicSnapshot): EconomicDiagnostic[] {
+function validateSnapshotHeader(snapshot: Fields): EconomicDiagnostic[] {
   const diagnostics: EconomicDiagnostic[] = [];
-  if (!safeRevision(snapshot?.revision)) diagnostics.push(diagnostic("snapshot.invalid_revision"));
-  if (!Array.isArray(snapshot?.signals) || snapshot.signals.length > MAX_ECONOMIC_SIGNALS) diagnostics.push(diagnostic("snapshot.signal_limit"));
-  if (!Array.isArray(snapshot?.watermarks) || snapshot.watermarks.length > MAX_ECONOMIC_WATERMARKS) diagnostics.push(diagnostic("snapshot.watermark_limit"));
+  if (!safeRevision(snapshot["revision"])) diagnostics.push(diagnostic("snapshot.invalid_revision"));
+  const { signals, watermarks } = snapshot;
+  if (!Array.isArray(signals) || signals.length > MAX_ECONOMIC_SIGNALS) diagnostics.push(diagnostic("snapshot.signal_limit"));
+  if (!Array.isArray(watermarks) || watermarks.length > MAX_ECONOMIC_WATERMARKS) diagnostics.push(diagnostic("snapshot.watermark_limit"));
   return diagnostics;
 }
 
-export function validateEconomicSnapshotShape(snapshot: EconomicSnapshot, policy: EconomicEvidencePolicy): EconomicDiagnostic[] {
-  if (!policy || typeof policy !== "object") return [diagnostic("snapshot.invalid_policy")];
+export function validateEconomicSnapshotShape(value: EconomicSnapshot, policy: EconomicEvidencePolicy): EconomicDiagnostic[] {
+  if (!objectFields(policy)) return [diagnostic("snapshot.invalid_policy")];
+  const snapshot = objectFields(value) ?? {};
   return [
     ...validateSnapshotHeader(snapshot),
     ...validateSignals(snapshot, policy),

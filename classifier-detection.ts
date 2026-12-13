@@ -17,7 +17,7 @@ export interface DetectionFacts {
 }
 
 export interface DetectionDeps {
-  readonly readStoredCredential: (providerId: string) => unknown | undefined;
+  readonly readStoredCredential: (providerId: string) => unknown;
   /** Registry auth view. Absent outside a request context. */
   readonly getProviderAuthStatus?: (providerId: string) => { configured: boolean; source?: string };
   readonly env: Record<string, string | undefined>;
