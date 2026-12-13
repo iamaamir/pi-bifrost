@@ -2171,6 +2171,8 @@ async function handleInitInner(
   state.enabled = runtimeState.enabled;
   state.legacyClassifierEnabled = runtimeState.legacyClassifierEnabled;
   state.classifierRuntimeStateIssue = runtimeState.runtimeStateIssue;
+  // Runtime state is installed after config invalidation; observe effective off again.
+  state.invalidatePipeline();
   state.reliabilityStore.reload(state.config.reliability, process.cwd());
   state.classifierMetricsStore.reload({
     cwd: process.cwd(),
@@ -2744,6 +2746,8 @@ export function reloadBifrostConfig(state: BifrostState, ctx: ExtensionContext):
   state.enabled = runtimeState.enabled;
   state.legacyClassifierEnabled = runtimeState.legacyClassifierEnabled;
   state.classifierRuntimeStateIssue = runtimeState.runtimeStateIssue;
+  // Runtime state is installed after config invalidation; observe effective off again.
+  state.invalidatePipeline();
   state.cacheEntries = loadCache(
     cachePath(process.cwd(), state.config.cache?.path),
     (state.config.cache?.ttlHours ?? 720) * 60 * 60 * 1000,
