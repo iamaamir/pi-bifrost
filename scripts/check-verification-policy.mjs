@@ -270,7 +270,25 @@ function suppressionChanged(path, previous, next, hasSuppression) {
   return [previous, next].some((entry) => entry !== undefined && hasSuppression(entry, path));
 }
 
-function changedReason(path, previous, next, hasSuppression) {
+// Owner-reviewed migration candidate for #591 at 029b07f9. Exact old/new
+// regular-file object identities only; no path-wide permission or reverse credit.
+// Retire after the admitted transition lands. The judge remains base-owned.
+const ADMITTED_TRANSITIONS = new Map([
+  ["scripts/fake-provider-server.mjs", [
+    "bdb7d4b44de73c58c7477da674a19ceb2b3a7d68", "0dddb7bb0456bb2437894ee51e1f917497626a0d",
+  ]],
+  ["scripts/ui-smoke.py", [
+    "0606d87bdc0ce074865e1cbb0caa72395ae4c109", "5a980c49a2228a78baf38e0cd0d333471bef3915",
+  ]],
+  ["tests/bifrost-commands.test.ts", [
+    "b6811bf9a7f587010e5888b46bc99d4d7c5b0a98", "f92c83e4c93277a571ac17667599c6ad01f16c05",
+  ]],
+]);
+
+export function changedReason(path, previous, next, hasSuppression) {
+  const transition = ADMITTED_TRANSITIONS.get(path);
+  if (transition && previous?.mode === "100644" && next?.mode === "100644"
+    && previous.id === transition[0] && next.id === transition[1]) return null;
   if (protectedPath(path)) return "protected-input-changed";
   if (nonregular(previous) || nonregular(next)) return "nonregular-entry";
   if (!previous && next && !admittedSource(path, next)) return "unadmitted-source-path";

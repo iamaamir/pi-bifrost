@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { fixtureGitEnv } from "./fixtures/git-env.mjs";
-import { checkPolicy, hasDirective, protectedPath } from "../scripts/check-verification-policy.mjs";
+import { changedReason, checkPolicy, hasDirective, protectedPath } from "../scripts/check-verification-policy.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../scripts/check-verification-policy.mjs", import.meta.url));
 const REQUIRED = [
@@ -472,4 +472,40 @@ test("historical baseline without the new mandatory policy input fails with reba
     assert.match(report.delta.error, /rebase required/u);
     assert.equal(report.proposedMerge.status, "invalid");
   });
+});
+
+// Exact #591 transitions are the only admitted changes to these protected inputs.
+// Every other identity, path or mode remains subject to the existing judge.
+const transitionEntries = [
+  ["scripts/fake-provider-server.mjs", "bdb7d4b44de73c58c7477da674a19ceb2b3a7d68", "0dddb7bb0456bb2437894ee51e1f917497626a0d"],
+  ["scripts/ui-smoke.py", "0606d87bdc0ce074865e1cbb0caa72395ae4c109", "5a980c49a2228a78baf38e0cd0d333471bef3915"],
+  ["tests/bifrost-commands.test.ts", "b6811bf9a7f587010e5888b46bc99d4d7c5b0a98", "f92c83e4c93277a571ac17667599c6ad01f16c05"],
+];
+for (const [path, before, after] of transitionEntries) {
+  test(`#591 exact transition: ${path}`, () => {
+    const oldEntry = { mode: "100644", id: before };
+    const newEntry = { mode: "100644", id: after };
+    const suppression = () => true;
+    assert.equal(changedReason(path, oldEntry, newEntry, suppression), null);
+    const rejected = [
+      [newEntry, oldEntry],
+      [{ ...oldEntry, id: "0".repeat(40) }, newEntry],
+      [oldEntry, { ...newEntry, id: "0".repeat(40) }],
+      [undefined, newEntry], [oldEntry, undefined],
+      [{ ...oldEntry, mode: "100755" }, newEntry],
+      [oldEntry, { ...newEntry, mode: "100755" }],
+    ];
+    for (const [previous, next] of rejected) {
+      assert.notEqual(changedReason(path, previous, next, suppression), null);
+    }
+    assert.equal(changedReason("scripts/other.mjs", oldEntry, newEntry, suppression),
+      "protected-input-changed");
+  });
+}
+
+test("arbitrary fixture script changes remain protected in both comparisons", () => {
+  checkChange(({ put }) => {
+    put("scripts/fake-provider-server.mjs", "export const fake = 1;\n");
+    put("scripts/ui-smoke.py", "print('fake')\n");
+  }, ["scripts/fake-provider-server.mjs", "scripts/ui-smoke.py"]);
 });
