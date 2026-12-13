@@ -97,7 +97,7 @@ export type ClassificationResult =
 
 /** Terminal diagnostic disposition. Present only for diagnostic-purpose calls. */
 export type DiagnosticTermination = {
-  readonly reason: "direct_stage_absent" | "context_denied" | "authority_revoked" | "no_attempt_regex" | "no_attempt_zero_tiers";
+  readonly reason: "direct_stage_absent" | "context_denied" | "authority_revoked" | "no_attempt_regex" | "no_attempt_zero_tiers" | "direct_error";
   /** Observed sends. 0 is asserted only for initial denial; revocation reports the observed count when known. */
   readonly sends?: number;
 };
@@ -498,28 +498,6 @@ function abortedDiagnosticResult(
     : stop("aborted");
 }
 
-/**
- * Scope-only revocation before a prompt-fallback send. The synthetic
- * authority has no signal, so each prompt send rechecks its predicate.
- */
-function promptFallbackRevoked(
-  options: ClassifyOptions<unknown> | undefined,
-  observation: DirectClassifierObservation | undefined,
-): ClassificationResult | undefined {
-  if (diagnosticPurposeOf(options) !== "diagnostic-context") return undefined;
-  const context = options?.directContext as { readonly isCurrent?: unknown } | undefined;
-  if (typeof context?.isCurrent !== "function" || context.isCurrent()) return undefined;
-  return {
-    kind: "unclassified",
-    classificationOutcome: "aborted",
-    ...(observation ? { classifierAttempt: { ...observation, fallbackKind: "none" as const } } : {}),
-    diagnosticTermination: {
-      reason: "authority_revoked",
-      ...(observation?.delegatedSends !== undefined ? { sends: observation.delegatedSends } : {}),
-    },
-  };
-}
-
 function normalizeJudgment(output: ClassifierOutput, backend: ClassifierBackend): ClassificationJudgment {
   return typeof output === "string"
     ? { tier: output, backend }
@@ -725,14 +703,18 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
       } catch {
         finishDirect({ outcome: signal?.aborted ? "aborted" : "error" });
         emitDebug("pipeline", "direct.error", { aborted: signal?.aborted ?? false });
+        if (options?.purpose === "diagnostic-context" && !signal?.aborted) {
+          return withOutcome({ kind: "unclassified", diagnosticTermination: { reason: "direct_error" } });
+        }
       }
-      if (directCancelled(signal, options?.directContext, directObservation)) return stop("aborted");
+      if (directCancelled(signal, options?.directContext, directObservation)) return abortedDiagnosticResult(options, stop);
     }
+
+    // Context diagnostics report only the direct attempt, including failure/deadline.
+    if (options?.purpose === "diagnostic-context") return withOutcome({ kind: "unclassified" });
 
     // Existing prompt classifier — try each model in priority order.
     for (const model of options?.offline || disableExternalForInvalidTimeout ? [] : classifierModels) {
-      const revoked = promptFallbackRevoked(options as ClassifyOptions<unknown>, directObservation);
-      if (revoked) return revoked;
       if (classificationOutcome === "deadline") break;
       const endLLM = measureDebug("pipeline", "classifier.attempt");
       let llmMeasured = false;

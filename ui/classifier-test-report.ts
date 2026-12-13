@@ -24,7 +24,7 @@ export type ClassifierTestReportInput = {
   contextReason?: string;
   elapsedMs?: number;
   tiers?: readonly string[];
-  budgets?: { readonly timeoutMs?: number; readonly maxAttempts?: number; readonly fallback?: string };
+  budgets?: { readonly totalTimeoutMs?: number; readonly timeoutMs?: number; readonly maxAttempts?: number; readonly fallback?: string };
 };
 
 function formatProbability(value: number): string {
@@ -192,6 +192,7 @@ function terminationVerdict(
   if (termination.reason === "authority_revoked") return revokedVerdict(sends);
   if (termination.reason === "context_denied") return deniedVerdict(sends);
   if (termination.reason === "direct_stage_absent") return "Not sent: no direct classifier stage is configured";
+  if (termination.reason === "direct_error") return "Direct classifier failed — no route was taken";
   if (termination.reason === "no_attempt_regex") return "Not sent: a direct model rule matched before the classifier";
   return "Not sent: no tiers are configured";
 }
@@ -222,6 +223,7 @@ function verdictOf(
   const { result } = input;
   if (result.diagnosticTermination) return terminationVerdict(result.diagnosticTermination, result.classifierAttempt);
   if (accepted) return `Accepted: ${judgment?.tier ?? "unknown"}`;
+  if (!result.classifierAttempt && result.classificationOutcome === "deadline") return `Classifier deadline exceeded — ${usedLabel(input)}`;
   if (!result.classifierAttempt) return `No confirmed classifier judgment — ${usedLabel(input)}`;
   return rejectedVerdict(input, backend);
 }
@@ -259,7 +261,9 @@ function contextReasonLabel(input: ClassifierTestReportInput): string {
 function budgetsLabel(input: ClassifierTestReportInput): string {
   const budgets = input.budgets;
   if (!budgets) return "budgets: unknown (not observed)";
-  return `budgets (configured): timeout ${budgets.timeoutMs ?? "unknown"} ms, attempts ${budgets.maxAttempts ?? "unknown"}, fallback ${budgets.fallback ?? "unknown"}`;
+  const total = budgets.totalTimeoutMs === undefined ? "none configured" : `${budgets.totalTimeoutMs} ms`;
+  const transport = budgets.timeoutMs === undefined ? "transport-specific" : `${budgets.timeoutMs} ms`;
+  return `budgets (configured): total deadline ${total}, backend timeout ${transport}, attempts ${budgets.maxAttempts ?? "unknown"}, fallback ${budgets.fallback ?? "unknown"}`;
 }
 
 function diagnosticLines(input: ClassifierTestReportInput): string[] {

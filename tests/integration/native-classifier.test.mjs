@@ -384,6 +384,14 @@ it("qualifies the complete native contextual user journey and discriminating fau
     await fault(source, "debug.ts", "...requestDebugFields(), ...meta", "...meta", /TypeSafe trace must share routing request correlation/, correction);
     await fault(source, "modules/pi/classifier-context.ts", '"witness_missing"', '"unknown"', /undeclared context reason: history_omitted\/unknown/, correction);
     await green(source, correction, /D03 correction receipt /);
+    const diagnostic = "tests/fixtures/native-classifier-diagnostic-child.mjs";
+    await green(root, diagnostic, /D07 diagnostic isolation receipt /);
+    await fault(source, "index.ts",
+      'options?.purpose === undefined || options.purpose === "routing"',
+      "true",
+      /(?=[\s\S]*prompt: false)(?=[\s\S]*context: false)both diagnostic modes must preserve the last Auto observation/,
+      diagnostic);
+    await green(source, diagnostic, /D07 diagnostic isolation receipt /);
   } finally {
     if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
   }
