@@ -34,7 +34,7 @@ describe("classifier session isolation", () => {
         totalTimeoutMs: 10_000,
         typesafe: { timeoutMs: 5_000, maxAttempts: 1, debug: false },
       },
-      cache: { enabled: false, threshold: 1, ttlHours: 1 },
+      cache: { enabled: true, threshold: 1, ttlHours: 1 },
       models: { quick: ["fixture/quick"], general: ["fixture/general"] },
       rules: [],
     };
@@ -81,6 +81,7 @@ describe("classifier session isolation", () => {
     let directRequests = 0;
     let promptRequests = 0;
     const pendingSignals = new Map<number, AbortSignal>();
+    let releaseSessionA: ((response: Response) => void) | undefined;
     let releaseSessionB: ((response: Response) => void) | undefined;
     const choiceResponse = (choice: string): Response => new Response(JSON.stringify({
       model: "jev-1.13.0",
@@ -93,11 +94,16 @@ describe("classifier session isolation", () => {
       process.env[TYPE_SAFE_API_KEY_ENV] = "test-only-key";
       globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
         directRequests += 1;
-        if (directRequests === 3 || directRequests === 4 || directRequests === 6) {
+        if (directRequests === 3 || directRequests === 4 || directRequests === 7) {
           const requestNumber = directRequests;
           const signal = init?.signal ?? undefined;
           if (signal) pendingSignals.set(requestNumber, signal);
           return await new Promise<Response>((resolve, reject) => {
+            if (requestNumber === 3) {
+              // Deliberately ignore the abort; settle only after off/on.
+              releaseSessionA = resolve;
+              return;
+            }
             if (requestNumber === 4) releaseSessionB = resolve;
             const abort = () => reject(signal?.reason ?? new Error("aborted"));
             if (signal?.aborted) abort();
@@ -134,13 +140,14 @@ describe("classifier session isolation", () => {
         assert.ok(pendingSignals.has(number), `TypeSafe request ${number} started`);
       };
       const pendingRouteA = route(request("pending classification A"), ctxA);
+      const rejectedA = assert.rejects(pendingRouteA, /no configured tier|classifier settings changed/i);
       await waitForRequest(3);
       const pendingRouteB = route(request("pending classification B"), ctxB);
       await waitForRequest(4);
       await command("classifier off", ctxA);
       assert.equal(pendingSignals.get(3)?.aborted, true, "session A off aborts its in-flight classifier request");
       assert.equal(pendingSignals.get(4)?.aborted, false, "session A off does not abort session B's classifier request");
-      await assert.rejects(pendingRouteA, /no configured tier|classifier settings changed/i);
+      await rejectedA;
       assert.ok(releaseSessionB);
       releaseSessionB(choiceResponse("general"));
       assert.equal((await pendingRouteB).model, general, "session B's in-flight classification completes");
@@ -151,12 +158,20 @@ describe("classifier session isolation", () => {
       assert.equal(directRequests, 5, "session B still makes its own direct classifier request");
       assert.equal(promptRequests, 0, "aborting direct classification must not start prompt fallback");
 
+      assert.equal((await route(request("shared prompt"), ctxB)).model, general, "B retains its local hit");
+      assert.equal(directRequests, 5);
       await command("classifier on", ctxA);
+      assert.ok(releaseSessionA);
+      releaseSessionA(choiceResponse("quick"));
+      assert.equal((await route(request("pending classification A"), ctxA)).model, general, "late old result must not be reused");
+      assert.equal(directRequests, 6, "fresh result requires a new request");
+      assert.equal((await route(request("pending classification A"), ctxA)).model, general);
+      assert.equal(directRequests, 6, "fresh session-local decision is reusable");
       const replacedRoute = route(request("pending old session"), ctxA);
-      await waitForRequest(6);
+      await waitForRequest(7);
       sessionAId = "session-c";
       await command("classifier status", ctxA);
-      assert.equal(pendingSignals.get(6)?.aborted, true, "replacing session aborts old classifier");
+      assert.equal(pendingSignals.get(7)?.aborted, true, "replacing session aborts old classifier");
       await assert.rejects(replacedRoute, /classifier settings changed/i);
       assert.equal(promptRequests, 0, "replaced session cannot start prompt fallback");
 

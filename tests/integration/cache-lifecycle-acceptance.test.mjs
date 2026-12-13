@@ -505,41 +505,36 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
   });
 
   it("O-T1: off revokes shared access and re-enable starts empty local cache", async () => {
+    await offIsolationScenario();
+  });
+
+  it("O-T4: reload and inherit do not restore revoked shared authority", async () => {
     await scenario({
       body: async ({ env, sessions }) => {
         await seedConflictingShared(env, sessions);
-        const a = await startSharedRpc(env, sessions);
-        const b = await startSharedRpc(env, sessions);
-        await expectTurn(a, SEED_PROMPT, { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "A admitted shared hit");
+        const rpc = await startSharedRpc(env, sessions);
         const bytes = readFileSync(cacheFile(env.project));
-        await a.prompt("/bifrost classifier off");
-        await expectTurn(a, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "O-T1 off bypass");
-        assert.deepEqual(readFileSync(cacheFile(env.project)), bytes, "off must not write shared cache");
-        await expectTurn(b, SEED_PROMPT, { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "O-T2 unaffected B shared hit");
-        await a.prompt("/bifrost classifier on");
-        await expectTurn(a, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "O-T1 re-enable must miss");
-        await expectTurn(a, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "O-T1 fresh local hit");
-        assert.deepEqual(readFileSync(cacheFile(env.project)), bytes, "local write must not modify shared cache");
-        await a.prompt("/bifrost classifier off");
-        await a.prompt("/bifrost classifier on");
-        await expectTurn(a, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "repeated off retires local decisions");
+        const config = readConfig(env.project);
+        config.classifier.enabled = false;
+        writeConfigObject(env.project, config);
+        await rpc.prompt("/bifrost reload");
+        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "reload off bypass");
+        config.classifier.enabled = true;
+        writeConfigObject(env.project, config);
+        await rpc.prompt("/bifrost reload");
+        await rpc.prompt("/bifrost classifier inherit");
+        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "reload on must miss revoked shared cache");
+        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "reload on fresh local hit");
         assert.deepEqual(readFileSync(cacheFile(env.project)), bytes);
+        await rpc.prompt("/bifrost cache clear");
+        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "explicit clear also clears local decisions");
+        assert.deepEqual(readCacheEntries(env.project), [], "local result must not repopulate cleared shared cache");
       },
     });
   });
 
   it("O-T4: ambiguous initial startup never uses seeded shared decisions", async () => {
-    await scenario({
-      body: async ({ env, sessions }) => {
-        await seedConflictingShared(env, sessions);
-        const bytes = readFileSync(cacheFile(env.project));
-        const rpc = startRpc(env);
-        sessions.push(rpc);
-        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "O-T4 startup must miss shared");
-        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "startup local hit");
-        assert.deepEqual(readFileSync(cacheFile(env.project)), bytes, "startup local partition stays private");
-      },
-    });
+    await startupIsolationScenario();
   });
 
   it("O-T4: persisted same-session resume cannot reopen shared authority", async () => {
@@ -674,6 +669,30 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
     });
   });
 
+  it("O-T1 fault control: removal of the revocation fence must fail", async () => {
+    await cacheAuthorityFault(
+      "session.sharedCacheAdmitted = false;\n    session.localCacheEntries = [];",
+      "session.localCacheEntries = [];",
+      offIsolationScenario, /O-T1 re-enable must miss/u,
+    );
+  });
+
+  it("O-T4 fault control: admitting startup must fail", async () => {
+    await cacheAuthorityFault(
+      'event.reason === "new"',
+      '(event.reason === "new" || event.reason === "startup")',
+      startupIsolationScenario, /O-T4 startup must miss shared/u,
+    );
+  });
+
+  it("O-T1 fault control: local write sent to shared partition must fail", async () => {
+    await cacheAuthorityFault(
+      "if (session.sharedCacheAdmitted === true) {",
+      "if (session.sharedCacheAdmitted !== undefined) {",
+      offIsolationScenario, /O-T1 fresh local hit/u,
+    );
+  });
+
   it("a changed classifier criterion (semantic key) invalidates the cached decision", async () => {
     assert.equal(await semanticInvalidationScenario(join(ROOT, "index.ts")), true, "semantic-key change must reclassify");
   });
@@ -753,4 +772,72 @@ async function semanticInvalidationScenario(extension) {
     },
   });
   return true;
+}
+async function offIsolationScenario(extension = join(ROOT, "index.ts")) {
+  await scenario({
+    fixtureOptions: { extension },
+    body: async ({ env, sessions }) => {
+      await seedConflictingShared(env, sessions);
+      const a = await startSharedRpc(env, sessions);
+      const b = await startSharedRpc(env, sessions);
+      await expectTurn(a, SEED_PROMPT, { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "A admitted shared hit");
+      const bytes = readFileSync(cacheFile(env.project));
+      await a.prompt("/bifrost classifier off");
+      await expectTurn(a, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "O-T1 off bypass");
+      assert.deepEqual(readFileSync(cacheFile(env.project)), bytes, "off must not write shared cache");
+      await expectTurn(b, SEED_PROMPT, { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "O-T2 unaffected B shared hit");
+      await a.prompt("/bifrost classifier on");
+      await expectTurn(a, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "O-T1 re-enable must miss");
+      await expectTurn(a, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "O-T1 fresh local hit");
+      assert.deepEqual(readFileSync(cacheFile(env.project)), bytes, "local write must not modify shared cache");
+      await a.prompt("/bifrost classifier off");
+      await a.prompt("/bifrost classifier on");
+      await expectTurn(a, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "repeated off retires local decisions");
+      assert.deepEqual(readFileSync(cacheFile(env.project)), bytes);
+    },
+  });
+}
+
+async function startupIsolationScenario(extension = join(ROOT, "index.ts")) {
+  await scenario({
+    fixtureOptions: { extension },
+    body: async ({ env, sessions }) => {
+      await seedConflictingShared(env, sessions);
+      const bytes = readFileSync(cacheFile(env.project));
+      const rpc = startRpc(env);
+      sessions.push(rpc);
+      await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "O-T4 startup must miss shared");
+      await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "startup local hit");
+      assert.deepEqual(readFileSync(cacheFile(env.project)), bytes, "startup local partition stays private");
+    },
+  });
+}
+
+async function cacheAuthorityFault(anchor, replacement, runScenario, expectedFailure) {
+  const source = join(ROOT, "index.ts");
+  const original = readFileSync(source, "utf8");
+  assert.equal(original.split(anchor).length, 2, "fault anchor must occur exactly once");
+  const mutated = original.replace(anchor, replacement);
+  assert.notEqual(sha256(mutated), sha256(original));
+  const copy = mkdtempSync(join(tmpdir(), "bifrost-cache-authority-fault-"));
+  try {
+    for (const file of readdirSync(ROOT)) {
+      if (file.endsWith(".ts") || file === "schema.json" || file === "package.json") {
+        copyFileSync(join(ROOT, file), join(copy, file));
+      }
+    }
+    copyModuleSources(ROOT, copy);
+    cpSync(join(ROOT, "ui"), join(copy, "ui"), { recursive: true });
+    symlinkSync(join(ROOT, "node_modules"), join(copy, "node_modules"));
+    writeFileSync(join(copy, "index.ts"), mutated);
+    await assert.rejects(runScenario(join(copy, "index.ts")), {
+      name: "AssertionError",
+      message: expectedFailure,
+    });
+    assert.equal(sha256(readFileSync(join(copy, "index.ts"), "utf8")), sha256(mutated));
+    assert.equal(sha256(readFileSync(source, "utf8")), sha256(original));
+    await runScenario(source);
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
+  }
 }

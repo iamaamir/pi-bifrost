@@ -991,7 +991,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   const shouldNotifyDetection = createDetectionNoticeGate();
 
   function classifierSessionFor(manager: ExtensionContext["sessionManager"]): ClassifierSessionRuntime {
-    const sessionId = observedClassifierSessionId(manager);
+    const observedId = observedClassifierSessionId(manager);
+    const sessionId = typeof observedId === "string" && observedId.length > 0 ? observedId : undefined;
     let session = classifierSessions.get(manager);
     if (!session || session.sessionId !== sessionId) {
       session?.controller.abort(new Error("Classifier session changed"));
@@ -1257,6 +1258,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       : effectiveBackendOf(targetConfig, detectionEngine),
     getPipeline,
     invalidatePipeline,
+    clearLocalClassifierCaches: () => {
+      for (const session of classifierSessions.values()) session.localCacheEntries = [];
+    },
     saveModeState: () => saveRuntimeState(runtimeStateFile,
       state.enabled === (state.config.enabled ?? true) ? {} : { enabled: state.enabled }),
     lastRegistryRefreshAt: undefined,

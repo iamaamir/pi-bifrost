@@ -95,6 +95,7 @@ export interface BifrostState {
   effectiveClassifierBackend: (config: BifrostConfig, ctx?: ExtensionContext) => EffectiveBackend;
   getPipeline: (ctx: ExtensionContext) => ClassificationPipeline;
   invalidatePipeline: (session?: ExtensionContext["sessionManager"]) => void;
+  clearLocalClassifierCaches?: () => void;
   /** Leave Bifrost's virtual selection for its last dispatched physical model. */
   selectPhysicalFromVirtual?: (ctx: ExtensionContext) => Promise<boolean>;
   /** Persist Bifrost's enabled mode while preserving legacy and unknown state fields. */
