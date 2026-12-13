@@ -1,0 +1,20 @@
+id: no-trivial-boolean-wrapper
+valid:
+  - 'function hasText(value: string | undefined): value is string { return value !== undefined && value.length > 0; }'
+  - 'const isNonzero = (value: number) => value !== 0;'
+  - 'const enabled = Boolean(input);'
+  - 'function build(value: unknown) { return { enabled: Boolean(value) }; }'
+  - 'function hasFlag(value: { flag: boolean }): boolean { return value.flag; }'
+invalid:
+  - 'function hasValue(value: unknown) { return Boolean(value); }'
+  - 'function hasValue(value: unknown): boolean { return Boolean(value); }'
+  - 'function hasValue(value: unknown) { return !!value; }'
+  - 'function hasValue(value: unknown): boolean { return !!value; }'
+  - 'const hasValue = (value: unknown) => Boolean(value);'
+  - 'const hasValue = (value: unknown): boolean => Boolean(value);'
+  - 'const hasValue = (value: unknown) => !!value;'
+  - 'const hasValue = (value: unknown): boolean => !!value;'
+  - 'const hasValue = (value: unknown) => { return Boolean(value); };'
+  - 'const hasValue = (value: unknown): boolean => { return Boolean(value); };'
+  - 'const hasValue = (value: unknown) => { return !!value; };'
+  - 'const hasValue = (value: unknown): boolean => { return !!value; };'
