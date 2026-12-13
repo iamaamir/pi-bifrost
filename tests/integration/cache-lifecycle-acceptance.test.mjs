@@ -533,6 +533,52 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
     });
   });
 
+  it("O-T4: legacy conflict and invalid runtime state revoke shared access", async () => {
+    await scenario({
+      body: async ({ env, sessions }) => {
+        await seedConflictingShared(env, sessions);
+        const rpc = await startSharedRpc(env, sessions);
+        const runtimePath = join(env.project, "bifrost-state.json");
+        const bytes = readFileSync(cacheFile(env.project));
+        writeFileSync(runtimePath, JSON.stringify({ classifierEnabled: false }));
+        await rpc.prompt("/bifrost reload");
+        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "legacy conflict off");
+        writeFileSync(runtimePath, "{}");
+        await rpc.prompt("/bifrost reload");
+        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "legacy repair cannot restore shared access");
+        writeFileSync(runtimePath, "{");
+        await rpc.prompt("/bifrost reload");
+        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "invalid state off");
+        writeFileSync(runtimePath, "{}");
+        await rpc.prompt("/bifrost reload");
+        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "invalid state repair starts fresh");
+        assert.deepEqual(readFileSync(cacheFile(env.project)), bytes);
+      },
+    });
+  });
+
+  it("O-T5: off preserves explicit tier, direct model rule, tier rule and fallback", async () => {
+    await scenario({
+      body: async ({ env, sessions }) => {
+        await seedConflictingShared(env, sessions);
+        const config = readConfig(env.project);
+        config.rules = [
+          { pattern: "^DIRECT_CASE", model: "fake/chat" },
+          { pattern: "^TIER_CASE", model: "quick" },
+        ];
+        writeConfigObject(env.project, config);
+        const rpc = await startSharedRpc(env, sessions);
+        await rpc.prompt("/bifrost classifier off");
+        const bytes = readFileSync(cacheFile(env.project));
+        await expectTurn(rpc, "quick DIRECT_CASE", { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "O-T5 inline tier wins");
+        await expectTurn(rpc, "DIRECT_CASE", { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "O-T5 direct model rule");
+        await expectTurn(rpc, "TIER_CASE", { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "O-T5 tier rule");
+        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "O-T5 default instead of old shared tier");
+        assert.deepEqual(readFileSync(cacheFile(env.project)), bytes);
+      },
+    });
+  });
+
   it("O-T4: ambiguous initial startup never uses seeded shared decisions", async () => {
     await startupIsolationScenario();
   });

@@ -1027,13 +1027,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   }
 
   function classifierEnablementForManager(manager: ExtensionContext["sessionManager"], targetConfig = state.config) {
-    const session = classifierSessionFor(manager);
-    const enablement = effectiveSessionEnablement(session, targetConfig);
-    if (targetConfig === state.config && !enablement.enabled
-      && (session.sharedCacheAdmitted !== false || session.localCacheEntries.length > 0)) {
-      invalidatePipeline(manager);
-    }
-    return enablement;
+    return effectiveSessionEnablement(classifierSessionFor(manager), targetConfig);
   }
 
   function classifierEnablementFor(ctx: ExtensionContext) {
@@ -1229,8 +1223,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     getClassifierEnablementForSession: classifierEnablementForManager,
     setClassifierSessionOverride: (manager, enabled) => {
       conversationContext.invalidate(manager, "classifier_override");
-      classifierEnablementForManager(manager);
-      classifierSessionFor(manager).override = enabled;
+      const session = classifierSessionFor(manager);
+      if (!effectiveSessionEnablement(session).enabled) revokeClassifierCache(session);
+      session.override = enabled;
       invalidatePipeline(manager);
     },
     classifyForSession,
@@ -1258,6 +1253,13 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       : effectiveBackendOf(targetConfig, detectionEngine),
     getPipeline,
     invalidatePipeline,
+    reconcileClassifierCacheAuthority: () => {
+      // Configuration installation already invalidated the pipelines. Observe
+      // the effective state again after the runtime-state file is installed.
+      for (const session of classifierSessions.values()) {
+        if (!effectiveSessionEnablement(session).enabled) revokeClassifierCache(session);
+      }
+    },
     clearLocalClassifierCaches: () => {
       for (const session of classifierSessions.values()) session.localCacheEntries = [];
     },
