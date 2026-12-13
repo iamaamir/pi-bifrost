@@ -24,6 +24,7 @@ export type ClassifierTestReportInput = {
   contextReason?: string;
   elapsedMs?: number;
   tiers?: readonly string[];
+  budgets?: { readonly timeoutMs?: number; readonly maxAttempts?: number; readonly fallback?: string };
 };
 
 function formatProbability(value: number): string {
@@ -255,6 +256,12 @@ function contextReasonLabel(input: ClassifierTestReportInput): string {
   return input.result.diagnosticTermination?.reason ?? "unknown (not observed)";
 }
 
+function budgetsLabel(input: ClassifierTestReportInput): string {
+  const budgets = input.budgets;
+  if (!budgets) return "budgets: unknown (not observed)";
+  return `budgets (configured): timeout ${budgets.timeoutMs ?? "unknown"} ms, attempts ${budgets.maxAttempts ?? "unknown"}, fallback ${budgets.fallback ?? "unknown"}`;
+}
+
 function diagnosticLines(input: ClassifierTestReportInput): string[] {
   if (!input.mode) return [];
   const attempt = input.result.classifierAttempt;
@@ -272,7 +279,7 @@ function diagnosticLines(input: ClassifierTestReportInput): string[] {
     `transport: ${observedLabel(attempt?.backend)}`,
     `transport trace: ${observedLabel(attempt?.traceId)}`,
     `attempts: ${observedLabel(attempt?.attempts)}`,
-    "attempt budget: unknown (not observed)",
+    budgetsLabel(input),
     "usage: unknown (not observed)",
   ];
 }

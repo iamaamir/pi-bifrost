@@ -375,6 +375,40 @@ describe("classification-pipeline", () => {
       assert.equal(r.classifierAttempt, undefined);
     });
 
+    it("terminates before prompt fallback when diagnostic authority is revoked after an authorized failure", async () => {
+      let promptCalls = 0;
+      let current = true;
+      const scopedCtx = { capture: ctx.capture, isCurrent: () => current };
+      const p = createPipeline(deps({
+        classifyDirect: async () => {
+          current = false;
+          return { kind: "direct-classifier-attempt" as const, observation: { backend: "typesafe" as const, outcome: "timeout" as const, delegatedSends: 1 } };
+        },
+        classifierModels: [makeClassifierModel("a", "one")],
+        classifyWithLLM: async () => { promptCalls++; return "economical"; },
+        defaultTier: "frontier",
+      }) as PipelineDeps<{ id: string }, Ctx>);
+      const r = await p.classify("hello", undefined, { ...opts, directContext: scopedCtx });
+      assert.equal(promptCalls, 0);
+      assert.deepEqual(r.diagnosticTermination, { reason: "authority_revoked", sends: 1 });
+      assert.equal(r.classifierAttempt?.delegatedSends, 1);
+    });
+
+    it("terminates diagnostic context offline with zero sends and no fallback", async () => {
+      let promptCalls = 0;
+      let directCalls = 0;
+      const p = createPipeline(deps({
+        classifyDirect: async () => { directCalls++; return { tier: "frontier", backend: "typesafe" }; },
+        classifierModels: [makeClassifierModel("a", "one")],
+        classifyWithLLM: async () => { promptCalls++; return "frontier"; },
+        defaultTier: "frontier",
+      }) as PipelineDeps<{ id: string }, Ctx>);
+      const r = await p.classify("hello", undefined, { ...opts, offline: true });
+      assert.equal(directCalls, 0);
+      assert.equal(promptCalls, 0);
+      assert.deepEqual(r.diagnosticTermination, { reason: "direct_stage_absent", sends: 0 });
+    });
+
     it("preserves ordinary prompt fallback after an authorized direct failure", async () => {
       let promptCalls = 0;
       const p = createPipeline(deps({

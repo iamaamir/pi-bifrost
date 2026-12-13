@@ -1638,7 +1638,7 @@ def capture(
             config["classifier"] = {"enabled": False, "backend": "prompt"}
             if config_override:
                 config.update(config_override)
-            config_path = (home / ".pi" / "agent" / "bifrost.json" if name.startswith("d04-context-") or name == "classifier-test-context"
+            config_path = (home / ".pi" / "agent" / "bifrost.json" if name.startswith("d04-context-") or name.startswith("classifier-test-context")
                            else workspace / ".pi" / "bifrost.json"
                            if name in ("init-refresh", "classifier-select-provider", "classifier-clear-pin")
                            else workspace / "bifrost.json")
@@ -1675,7 +1675,7 @@ def capture(
         launch_options: dict[str, Any] = {"extension": extension} if automatic_allowance else {}
         if name in ("notice-collapsed", "notice-expanded"):
             launch_options["extension"] = ROOT / "tests/fixtures/ui-expandable-notice.mjs"
-        if name in ("classifier-select-provider", "classifier-clear-pin", "classifier-search", "classifier-search-empty", "classifier-test-context") or name.startswith("d04-context-"):
+        if name in ("classifier-select-provider", "classifier-clear-pin", "classifier-search", "classifier-search-empty") or name.startswith("classifier-test-context") or name.startswith("d04-context-"):
             launch_options["classifier_fixture"] = True
         capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size,
                            fake_port=fake_port, **launch_options)
@@ -2232,7 +2232,7 @@ def validate_capture_assertions(name: str) -> None:
     if name.startswith("classifier-test"):
         test_text = (OUT / f"{name}.txt").read_text(errors="ignore")
         required = ["backend:", "cache: bypassed (diagnostic)"]
-        if name == "classifier-test-context":
+        if name.startswith("classifier-test-context") and name != "classifier-test-context-denied":
             required += ["mode: synthetic context", "history: included", "Accepted:"]
         elif name == "classifier-test-context-denied":
             required += ["mode: synthetic context", "Not sent: context denied"]
@@ -2750,6 +2750,20 @@ def main() -> int:
             False,
             False,
             False,
+            None,
+            None,
+            False,
+            (60, 36),
+        ),
+        (
+            "classifier-test-context-narrow",
+            True,
+            [(0.5, "/bifrost classifier test context\r"), (1.0, "")],
+            d04_context_config,
+            [],
+            False,
+            False,
+            True,
             None,
             None,
             False,
