@@ -203,9 +203,9 @@ export function createPiClassifierContext(deps: Dependencies) {
    * Read-only diagnostic authority snapshot. Reuses the scope and epoch
    * owners; creates no witness, active route or observation.
    */
-  function diagnosticAuthority(ctx: ExtensionContext, scoped = false): { readonly admitted: boolean; readonly isCurrent: () => boolean } {
+  function diagnosticAuthority(ctx: ExtensionContext, scoped = false): { readonly admitted: boolean; readonly isCurrent: () => boolean; readonly publishCurrent: () => boolean } {
     const sessionId = observedClassifierSessionId(ctx.sessionManager);
-    if (!sessionId) return { admitted: false, isCurrent: () => false };
+    if (!sessionId) return { admitted: false, isCurrent: () => false, publishCurrent: () => false };
     const epochs = deps.getEpochs(ctx.sessionManager);
     const boundary: Authority = {
       ...epochs,
@@ -220,9 +220,14 @@ export function createPiClassifierContext(deps: Dependencies) {
         && !ctx.signal?.aborted;
     };
     const admitted = enabled(ctx) && identityCurrent();
-    // Scoped currency recomputes the owner's scope decision on every check;
-    // identity currency (publication) never freezes it.
-    return { admitted, isCurrent: () => identityCurrent() && (!scoped || enabled(ctx)) };
+    // Scoped currency recomputes the owner's scope decision on every check.
+    // Publication requires scoped currency when the snapshot was admitted;
+    // an initially denied snapshot may still publish its denial report.
+    return {
+      admitted,
+      isCurrent: () => identityCurrent() && (!scoped || enabled(ctx)),
+      publishCurrent: () => identityCurrent() && (!admitted || enabled(ctx)),
+    };
   }
 
   function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {

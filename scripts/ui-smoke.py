@@ -843,7 +843,7 @@ def spawn_pi(
             "TERM": "xterm-256color",
             "COLORTERM": "truecolor",
         })
-        if log_path.name.startswith("d04-context-"):
+        if log_path.name.startswith("d04-context-") or log_path.name.startswith("classifier-test-context"):
             env["BIFROST_UI_CONTEXT"] = "1"
         capture = spawn_anchor(
             [
@@ -1638,7 +1638,7 @@ def capture(
             config["classifier"] = {"enabled": False, "backend": "prompt"}
             if config_override:
                 config.update(config_override)
-            config_path = (home / ".pi" / "agent" / "bifrost.json" if name.startswith("d04-context-")
+            config_path = (home / ".pi" / "agent" / "bifrost.json" if name.startswith("d04-context-") or name == "classifier-test-context"
                            else workspace / ".pi" / "bifrost.json"
                            if name in ("init-refresh", "classifier-select-provider", "classifier-clear-pin")
                            else workspace / "bifrost.json")
@@ -1675,7 +1675,7 @@ def capture(
         launch_options: dict[str, Any] = {"extension": extension} if automatic_allowance else {}
         if name in ("notice-collapsed", "notice-expanded"):
             launch_options["extension"] = ROOT / "tests/fixtures/ui-expandable-notice.mjs"
-        if name in ("classifier-select-provider", "classifier-clear-pin", "classifier-search", "classifier-search-empty") or name.startswith("d04-context-"):
+        if name in ("classifier-select-provider", "classifier-clear-pin", "classifier-search", "classifier-search-empty", "classifier-test-context") or name.startswith("d04-context-"):
             launch_options["classifier_fixture"] = True
         capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size,
                            fake_port=fake_port, **launch_options)
@@ -2229,16 +2229,18 @@ def validate_capture_assertions(name: str) -> None:
         # the real signal: the 42-column endpoint only stays contiguous
         # when no renderer line wrapped it. Renderer width is asserted
         # in tests/classifier-status.test.ts, before terminal replay.
-    if name == "classifier-test":
+    if name.startswith("classifier-test"):
         test_text = (OUT / f"{name}.txt").read_text(errors="ignore")
-        for required in (
-            "classifier test",
-            "mode: synthetic prompt only",
-            "backend:",
-            "cache: bypassed (diagnostic)",
-        ):
-            if required not in test_text:
-                raise AssertionError(f"classifier test lost {required!r}; captured screen:\n{test_text}")
+        required = ["backend:", "cache: bypassed (diagnostic)"]
+        if name == "classifier-test-context":
+            required += ["mode: synthetic context", "history: included", "Accepted:"]
+        elif name == "classifier-test-context-denied":
+            required += ["mode: synthetic context", "Not sent: context denied"]
+        else:
+            required += ["mode: synthetic prompt only", "Accepted:"]
+        for item in required:
+            if item not in test_text:
+                raise AssertionError(f"classifier test lost {item!r}; captured screen:\n{test_text}")
     if name in ("classifier-search", "classifier-search-empty"):
         picker_text = " ".join((OUT / f"{name}.txt").read_text(errors="ignore").split())
         expected = "fixture-model [fixture-class-b]" if name == "classifier-search" else "No matching models"
@@ -2722,6 +2724,36 @@ def main() -> int:
             True,
             [(0.5, "/bifrost classifier test\r"), (1.0, "")],
             {"classifier": {"enabled": True, "backend": "prompt", "model": "fake/classifier", "criteria": {"general": "Ordinary implementation work."}}},
+        ),
+        (
+            "classifier-test-context",
+            True,
+            [(0.5, "/bifrost classifier test context\r"), (1.0, "")],
+            d04_context_config,
+            [],
+            False,
+            False,
+            True,
+        ),
+        (
+            "classifier-test-context-denied",
+            True,
+            [(0.5, "/bifrost classifier test context\r"), (1.0, "")],
+            {"classifier": {"enabled": True, "backend": "typesafe", "fallback": "prompt", "model": "fake/classifier", "criteria": {"general": "Ordinary implementation work."}}},
+        ),
+        (
+            "classifier-test-narrow",
+            True,
+            [(0.5, "/bifrost classifier test\r"), (1.0, "")],
+            {"classifier": {"enabled": True, "backend": "prompt", "model": "fake/classifier", "criteria": {"general": "Ordinary implementation work."}}},
+            [],
+            False,
+            False,
+            False,
+            None,
+            None,
+            False,
+            (60, 36),
         ),
         ("d04-context-wide", True, [], d04_context_config, [], False, False, True, None, None, False, (120, 40)),
         ("d04-context-narrow", True, [], d04_context_config, [], False, False, True, None, None, False, (60, 36)),

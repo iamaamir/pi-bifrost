@@ -496,6 +496,7 @@ describe("classifier test command rejected direct confidence", () => {
             fallbackKind: "prompt" as const,
             fallbackModel: "fixture/classifier",
             model: "jev-1.13.0",
+            tier: "quick",
             confidence: 0.73,
           },
         };
@@ -507,7 +508,8 @@ describe("classifier test command rejected direct confidence", () => {
     })).join("\n");
 
     assert.match(lines, /backend: typesafe/u);
-    assert.match(lines, /backend result: quick/u);
+    assert.match(lines, /proposed: quick/u);
+    assert.match(lines, /Rejected: quick at 0\.73 \(threshold 0\.8\) — used frontier \(prompt classifier\)/u);
     assert.match(lines, /^confidence: 0\.73$/mu);
     assert.match(lines, /accepted: no/u);
     assert.match(lines, /final result: frontier/u);
@@ -523,7 +525,7 @@ describe("classifier test command rejected direct confidence", () => {
 
     for (const [attempt, expectedConfidence] of [
       [{ backend: "typesafe" as const, outcome: "low_confidence" as const, fallbackKind: "default" as const, model: "jev-1.13.0", confidence: 0 }, /^confidence: 0$/mu],
-      [{ backend: "typesafe" as const, outcome: "low_confidence" as const, fallbackKind: "default" as const, model: "jev-1.13.0" }, /^confidence: <0\.8$/mu],
+      [{ backend: "typesafe" as const, outcome: "low_confidence" as const, fallbackKind: "default" as const, model: "jev-1.13.0" }, /^confidence: unknown$/mu],
     ] as const) {
       const before = {
         version: 1, model: "jev-1.13.0", total: 0, outcomes: {}, tiers: {}, confidenceBands: {}, latencyBuckets: {}, totalLatencyMs: 0, totalAttempts: 0,
@@ -627,7 +629,7 @@ describe("classifier test modes", () => {
       tier: "general",
       classifierAttempt: {
         backend: "typesafe" as const, outcome: "low_confidence" as const, fallbackKind: "default" as const,
-        model: "jev-1.13.0", confidence: 0.34,
+        model: "jev-1.13.0", tier: "quick", confidence: 0.34,
         rejectedProbabilities: { quick: 0.34, general: 0.33, frontier: 0.33 },
         requestId: options.requestId, delegatedSends: 1, historyObservation: "prompt-only" as const,
         credentialSource: "supplied" as const, credentialAcquisition: "bifrost" as const,
@@ -638,7 +640,7 @@ describe("classifier test modes", () => {
       await createCommandRouter(state as never)("classifier test", printModeCtx(ctx));
     })).join("\n");
     assert.match(lines, /probabilities: quick=0\.34 general=0\.33 frontier=0\.33/u);
-    assert.match(lines, /metric delta: \+0 observation/u);
+    assert.equal(lines.includes("metric delta"), false);
     assert.match(lines, /delegated sends: 1/u);
   });
 
@@ -1262,7 +1264,7 @@ describe("bifrost command ui", () => {
     assert(lines.includes("backend: auto: pi-native (Pi-managed TypeSafe credential)"));
     assert(lines.includes("model: typesafe/jev-latest"));
     assert(lines.includes("accepted: yes"));
-    assert(lines.includes("outcome: success"));
+    assert(lines.includes("Accepted: quick"));
   });
 
   it("separates a rejected TypeSafe judgment from the final fallback route", () => {
@@ -1291,6 +1293,7 @@ describe("bifrost command ui", () => {
           fallbackKind: "prompt",
           fallbackModel: "fixture/classifier",
           model: "jev-1.13.0",
+          tier: "quick",
           confidence: 0.73,
         },
       },
@@ -1301,7 +1304,7 @@ describe("bifrost command ui", () => {
 
     assert(lines.includes("backend: typesafe"));
     assert(lines.includes("model: jev-1.13.0"));
-    assert(lines.includes("backend result: quick"));
+    assert(lines.includes("proposed: quick"));
     assert(lines.includes("confidence: 0.73"));
     assert(lines.includes("accepted: no"));
     assert(lines.includes("final result: frontier"));
@@ -1309,7 +1312,7 @@ describe("bifrost command ui", () => {
     assert(lines.includes("final backend: prompt"));
     assert(lines.includes("final model: fixture/classifier"));
     assert(lines.includes("classifier fallback: prompt"));
-    assert(lines.includes("outcome: low_confidence"));
+    assert(lines.includes("reason: low_confidence"));
   });
 
   it("attributes a rejected auto-resolved pi-native attempt to the observed model", () => {
@@ -1410,10 +1413,10 @@ describe("bifrost command ui", () => {
     });
 
     assert(lines.includes("model: typesafe/configured"), JSON.stringify(lines));
-    assert(lines.includes("confidence: n/a"), JSON.stringify(lines));
+    assert(lines.includes("confidence: unknown"), JSON.stringify(lines));
   });
 
-  it("falls back to confidence bands when a rejected attempt has no exact confidence", () => {
+  it("reports unknown confidence when a rejected attempt has no exact confidence", () => {
     const before = {
       version: 1, model: "jev-1.13.0", total: 0, outcomes: {}, tiers: {}, confidenceBands: {}, latencyBuckets: {}, totalLatencyMs: 0, totalAttempts: 0,
     } as const;
@@ -1446,7 +1449,7 @@ describe("bifrost command ui", () => {
       credential: "environment",
     });
 
-    assert(lines.includes("confidence: <0.8"));
+    assert(lines.includes("confidence: unknown"));
   });
 
   it("reports the tier a rejected attempt proposed when metrics are disabled", () => {
@@ -1475,13 +1478,13 @@ describe("bifrost command ui", () => {
     // No metric delta exists, so without the attempt's own tier the exact
     // confidence would be attributable to nothing.
     const rejected = report({ tier: "quick", confidence: 0.73 });
-    assert(rejected.includes("backend result: quick"), JSON.stringify(rejected));
+    assert(rejected.includes("proposed: quick"), JSON.stringify(rejected));
     assert(rejected.includes("confidence: 0.73"));
-    assert.equal(rejected.includes("backend result: none"), false);
+    assert.equal(rejected.includes("proposed: unknown"), false);
 
     // A timeout proposes nothing, so the honest answer is still absent.
     const timedOut = report({ outcome: "timeout" });
-    assert(timedOut.includes("backend result: none"), JSON.stringify(timedOut));
+    assert(timedOut.includes("proposed: unknown"), JSON.stringify(timedOut));
   });
 
   it("shows zero confidence for a rejected direct classifier attempt", () => {
@@ -1507,6 +1510,7 @@ describe("bifrost command ui", () => {
           outcome: "low_confidence",
           fallbackKind: "default",
           model: "jev-1.13.0",
+          tier: "quick",
           confidence: 0,
         },
       },
@@ -1515,7 +1519,7 @@ describe("bifrost command ui", () => {
       credential: "environment",
     });
 
-    assert(lines.includes("backend result: quick"));
+    assert(lines.includes("proposed: quick"));
     assert(lines.includes("confidence: 0"));
     assert(lines.includes("accepted: no"));
     assert(lines.includes("final result: frontier"));

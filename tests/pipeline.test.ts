@@ -356,6 +356,25 @@ describe("classification-pipeline", () => {
       assert.equal(r.classifierAttempt?.delegatedSends, 1);
     });
 
+    it("synthesizes authority_revoked when the abort race wins over a pending direct call", async () => {
+      let promptCalls = 0;
+      const p = createPipeline(deps({
+        classifyDirect: async () => new Promise<never>(() => {}),
+        classifierModels: [makeClassifierModel("a", "one")],
+        classifyWithLLM: async () => { promptCalls++; return "frontier"; },
+        defaultTier: "frontier",
+      }) as PipelineDeps<{ id: string }, Ctx>);
+      const controller = new AbortController();
+      const pending = p.classify("hello", controller.signal, opts);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      controller.abort(new DOMException("Aborted", "AbortError"));
+      const r = await pending;
+      assert.equal(promptCalls, 0);
+      assert.equal(r.diagnosticTermination?.reason, "authority_revoked");
+      assert.equal(r.diagnosticTermination?.sends, undefined);
+      assert.equal(r.classifierAttempt, undefined);
+    });
+
     it("preserves ordinary prompt fallback after an authorized direct failure", async () => {
       let promptCalls = 0;
       const p = createPipeline(deps({
