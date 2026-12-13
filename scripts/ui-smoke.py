@@ -2546,6 +2546,7 @@ def consolidate_interaction_evidence() -> None:
     paths = sorted(path for path in OUT.glob("*.ansi.log") if path != target)
     paths.extend(OUT / f"{name}.txt" for name in names[1:])
     paths.extend(sorted(OUT.glob("d04-context-*.txt")))
+    paths.extend(sorted(OUT.glob("classifier-test*.txt")))
     with target.open("wb") as output:
         for path in paths:
             output.write(f"\n--- {path.name} ---\n".encode())
