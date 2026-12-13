@@ -140,6 +140,7 @@ const configIssueMap: Readonly<Record<string, { code: string; repair: string }>>
   "config.tier_policy_self_fallback": { code: "config.tier_policy_self_fallback", repair: "Remove the tier from its own fallback list." },
   "config.tier_policy_duplicate_fallback": { code: "config.tier_policy_duplicate_fallback", repair: "List each fallback tier only once." },
   "config.tier_policy_cycle": { code: "config.tier_policy_cycle", repair: "Remove a fallback edge to break the cycle." },
+  "config.classifier_max_prompt_chars_invalid": { code: "config.classifier_max_prompt_chars_invalid", repair: "Set classifier.maxPromptChars to an integer between 1 and 32768 (default 16000)." },
   "config.routing_scope_requires_v2": { code: "config.routing_scope_requires_v2", repair: "Set schemaVersion to 2 or remove routingScope." },
   "config.routing_scope_invalid": { code: "config.routing_scope_invalid", repair: "Set routingScope to an object with optional providers and tiers." },
   "config.routing_scope_unknown_field": { code: "config.routing_scope_unknown_field", repair: "Remove unsupported fields from routingScope." },
@@ -161,6 +162,7 @@ function safeConfigIssuePath(value: unknown): string | undefined {
   if (value === "requirements") return value;
   if (value === "routingScope" || value === "routingScope.providers" || value === "routingScope.tiers") return value;
   if (value === "routingScope.tiers.*" || value === "routingScope.tiers.*.providers") return value;
+  if (value === "classifier.maxPromptChars") return value;
   if (typeof value !== "string" || value.length > 280) return undefined;
   const match = /^tierPolicies\.([A-Za-z0-9_-][A-Za-z0-9._-]{0,127})(?:\.fallbackTiers)?$/.exec(value);
   return match ? value : undefined;

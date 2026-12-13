@@ -209,6 +209,13 @@
           "maximum": 60000,
           "description": "Optional total budget for external classification across direct backends, retries, and prompt fallback. When it expires, Bifrost stops external classifier attempts and continues with local regex/default routing. Caller cancellation stops routing. If omitted, backend-specific timeouts remain unchanged."
         },
+        "maxPromptChars": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32768,
+          "default": 16000,
+          "description": "Maximum prompt length sent to the classifier, in UTF-16 code units (JavaScript string length), not tokens. The classifier receives a bounded prefix; generation always receives the full prompt. The ceiling keeps the formatted prompt within classifier transport limits, including the subprocess argument limit. Default: 16000."
+        },
         "typesafe": {
           "type": "object",
           "additionalProperties": false,
