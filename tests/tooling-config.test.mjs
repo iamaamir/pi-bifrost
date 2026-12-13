@@ -218,6 +218,7 @@ const KNIP_BINARY_EXCEPTIONS = {
   vale: "optional local prose linter for check:docs-style; CI uses the pinned vale-action",
   stryker: "binary provided by @stryker-mutator/core, which the mutation runner invokes",
   bun: "host test runner for the default mutation runner, documented in docs/mutation-testing.md",
+  mkfifo: "POSIX system utility used by the nonblocking named-pipe regression test",
 };
 
 function escapeRegExp(text) {

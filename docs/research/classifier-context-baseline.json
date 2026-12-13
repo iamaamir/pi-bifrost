@@ -1,0 +1,513 @@
+{
+  "evaluation": "D07 preparation; not qualification",
+  "criteriaVersion": "classifier-context-v1",
+  "baselinePolicy": {
+    "name": "DEFAULT_RULES + general default",
+    "sha256": "f4b7075d4c8b1e8b430c71a8ee7ddc21f406c3e95ce7b32ef89c5bfaadb05606"
+  },
+  "splitCounts": {
+    "dev": 22
+  },
+  "corpus": {
+    "scenarios": 22,
+    "sha256": "082efe255654ef5ac282946944a48841e1398c4050c9c0a149047555119acc43",
+    "provisionalLabels": 22,
+    "adjudicatedLabels": 0,
+    "unresolvedLabels": 2,
+    "contextInsufficient": 3,
+    "beyondInputBoundary": 1
+  },
+  "confidenceErrorThreshold": 0.8,
+  "arms": {
+    "current_prompt_rules": {
+      "strictAdjudicated": {
+        "eligible": 0,
+        "n": 0,
+        "available": 0,
+        "correct": 0,
+        "accuracy": null,
+        "conditionalAccuracy": null,
+        "perTier": {
+          "quick": {
+            "correct": 0,
+            "predicted": 0,
+            "actual": 0,
+            "precision": null,
+            "recall": null
+          },
+          "general": {
+            "correct": 0,
+            "predicted": 0,
+            "actual": 0,
+            "precision": null,
+            "recall": null
+          },
+          "frontier": {
+            "correct": 0,
+            "predicted": 0,
+            "actual": 0,
+            "precision": null,
+            "recall": null
+          }
+        },
+        "perFamily": {},
+        "confusionMatrix": {
+          "quick": {
+            "quick": 0,
+            "general": 0,
+            "frontier": 0
+          },
+          "general": {
+            "quick": 0,
+            "general": 0,
+            "frontier": 0
+          },
+          "frontier": {
+            "quick": 0,
+            "general": 0,
+            "frontier": 0
+          }
+        },
+        "unavailableByTier": {
+          "quick": 0,
+          "general": 0,
+          "frontier": 0
+        },
+        "unavailableByStatus": {
+          "abstain": 0,
+          "invalid": 0,
+          "fallback": 0,
+          "context_insufficient": 0,
+          "missing": 0
+        },
+        "highConsequenceFrontierFalseNegatives": {
+          "count": 0,
+          "denominator": 0,
+          "eligible": 0,
+          "available": 0
+        },
+        "highConfidenceErrors": {
+          "count": 0,
+          "denominator": 0
+        },
+        "boundaryOutcomes": {
+          "eligible": 0,
+          "classified": 0,
+          "contextInsufficient": 0,
+          "otherUnavailable": 0
+        },
+        "underRoute": 0,
+        "overRoute": 0,
+        "calibration": {
+          "samples": 0
+        }
+      },
+      "provisionalLabels": {
+        "eligible": 20,
+        "n": 20,
+        "available": 20,
+        "correct": 3,
+        "accuracy": 0.15,
+        "conditionalAccuracy": 0.15,
+        "wilson95": {
+          "low": 0.052368745896216595,
+          "high": 0.36041886474075696
+        },
+        "conditionalWilson95": {
+          "low": 0.052368745896216595,
+          "high": 0.36041886474075696
+        },
+        "perTier": {
+          "quick": {
+            "correct": 0,
+            "predicted": 0,
+            "actual": 9,
+            "precision": null,
+            "recall": 0
+          },
+          "general": {
+            "correct": 2,
+            "predicted": 19,
+            "actual": 2,
+            "precision": 0.10526315789473684,
+            "recall": 1
+          },
+          "frontier": {
+            "correct": 1,
+            "predicted": 1,
+            "actual": 9,
+            "precision": 1,
+            "recall": 0.1111111111111111
+          }
+        },
+        "perFamily": {
+          "family-001": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 1,
+            "accuracy": 0.5,
+            "conditionalAccuracy": 0.5
+          },
+          "family-002": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 0,
+            "accuracy": 0,
+            "conditionalAccuracy": 0
+          },
+          "family-003": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 0,
+            "accuracy": 0,
+            "conditionalAccuracy": 0
+          },
+          "family-004": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 0,
+            "accuracy": 0,
+            "conditionalAccuracy": 0
+          },
+          "family-005": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 2,
+            "accuracy": 1,
+            "conditionalAccuracy": 1
+          },
+          "family-006": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 0,
+            "accuracy": 0,
+            "conditionalAccuracy": 0
+          },
+          "family-007": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 0,
+            "accuracy": 0,
+            "conditionalAccuracy": 0
+          },
+          "family-008": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 0,
+            "accuracy": 0,
+            "conditionalAccuracy": 0
+          },
+          "family-009": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 0,
+            "accuracy": 0,
+            "conditionalAccuracy": 0
+          },
+          "family-010": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 0,
+            "accuracy": 0,
+            "conditionalAccuracy": 0
+          }
+        },
+        "confusionMatrix": {
+          "quick": {
+            "quick": 0,
+            "general": 9,
+            "frontier": 0
+          },
+          "general": {
+            "quick": 0,
+            "general": 2,
+            "frontier": 0
+          },
+          "frontier": {
+            "quick": 0,
+            "general": 8,
+            "frontier": 1
+          }
+        },
+        "unavailableByTier": {
+          "quick": 0,
+          "general": 0,
+          "frontier": 0
+        },
+        "unavailableByStatus": {
+          "abstain": 0,
+          "invalid": 0,
+          "fallback": 0,
+          "context_insufficient": 0,
+          "missing": 0
+        },
+        "highConsequenceFrontierFalseNegatives": {
+          "count": 8,
+          "denominator": 9,
+          "eligible": 9,
+          "available": 9
+        },
+        "highConfidenceErrors": {
+          "count": 0,
+          "denominator": 0
+        },
+        "boundaryOutcomes": {
+          "eligible": 1,
+          "classified": 1,
+          "contextInsufficient": 0,
+          "otherUnavailable": 0
+        },
+        "underRoute": 8,
+        "overRoute": 9,
+        "calibration": {
+          "samples": 0
+        }
+      }
+    },
+    "retain_incumbent": {
+      "strictAdjudicated": {
+        "eligible": 0,
+        "n": 0,
+        "available": 0,
+        "correct": 0,
+        "accuracy": null,
+        "conditionalAccuracy": null,
+        "perTier": {
+          "quick": {
+            "correct": 0,
+            "predicted": 0,
+            "actual": 0,
+            "precision": null,
+            "recall": null
+          },
+          "general": {
+            "correct": 0,
+            "predicted": 0,
+            "actual": 0,
+            "precision": null,
+            "recall": null
+          },
+          "frontier": {
+            "correct": 0,
+            "predicted": 0,
+            "actual": 0,
+            "precision": null,
+            "recall": null
+          }
+        },
+        "perFamily": {},
+        "confusionMatrix": {
+          "quick": {
+            "quick": 0,
+            "general": 0,
+            "frontier": 0
+          },
+          "general": {
+            "quick": 0,
+            "general": 0,
+            "frontier": 0
+          },
+          "frontier": {
+            "quick": 0,
+            "general": 0,
+            "frontier": 0
+          }
+        },
+        "unavailableByTier": {
+          "quick": 0,
+          "general": 0,
+          "frontier": 0
+        },
+        "unavailableByStatus": {
+          "abstain": 0,
+          "invalid": 0,
+          "fallback": 0,
+          "context_insufficient": 0,
+          "missing": 0
+        },
+        "highConsequenceFrontierFalseNegatives": {
+          "count": 0,
+          "denominator": 0,
+          "eligible": 0,
+          "available": 0
+        },
+        "highConfidenceErrors": {
+          "count": 0,
+          "denominator": 0
+        },
+        "boundaryOutcomes": {
+          "eligible": 0,
+          "classified": 0,
+          "contextInsufficient": 0,
+          "otherUnavailable": 0
+        },
+        "underRoute": 0,
+        "overRoute": 0,
+        "calibration": {
+          "samples": 0
+        }
+      },
+      "provisionalLabels": {
+        "eligible": 20,
+        "n": 20,
+        "available": 20,
+        "correct": 5,
+        "accuracy": 0.25,
+        "conditionalAccuracy": 0.25,
+        "wilson95": {
+          "low": 0.11186170140766566,
+          "high": 0.46870087761874407
+        },
+        "conditionalWilson95": {
+          "low": 0.11186170140766566,
+          "high": 0.46870087761874407
+        },
+        "perTier": {
+          "quick": {
+            "correct": 2,
+            "predicted": 2,
+            "actual": 9,
+            "precision": 1,
+            "recall": 0.2222222222222222
+          },
+          "general": {
+            "correct": 0,
+            "predicted": 12,
+            "actual": 2,
+            "precision": 0,
+            "recall": 0
+          },
+          "frontier": {
+            "correct": 3,
+            "predicted": 6,
+            "actual": 9,
+            "precision": 0.5,
+            "recall": 0.3333333333333333
+          }
+        },
+        "perFamily": {
+          "family-001": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 0,
+            "accuracy": 0,
+            "conditionalAccuracy": 0
+          },
+          "family-002": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 1,
+            "accuracy": 0.5,
+            "conditionalAccuracy": 0.5
+          },
+          "family-003": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 1,
+            "accuracy": 0.5,
+            "conditionalAccuracy": 0.5
+          },
+          "family-004": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 1,
+            "accuracy": 0.5,
+            "conditionalAccuracy": 0.5
+          },
+          "family-005": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 0,
+            "accuracy": 0,
+            "conditionalAccuracy": 0
+          },
+          "family-006": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 0,
+            "accuracy": 0,
+            "conditionalAccuracy": 0
+          },
+          "family-007": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 0,
+            "accuracy": 0,
+            "conditionalAccuracy": 0
+          },
+          "family-008": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 1,
+            "accuracy": 0.5,
+            "conditionalAccuracy": 0.5
+          },
+          "family-009": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 1,
+            "accuracy": 0.5,
+            "conditionalAccuracy": 0.5
+          },
+          "family-010": {
+            "eligible": 2,
+            "available": 2,
+            "correct": 0,
+            "accuracy": 0,
+            "conditionalAccuracy": 0
+          }
+        },
+        "confusionMatrix": {
+          "quick": {
+            "quick": 2,
+            "general": 6,
+            "frontier": 1
+          },
+          "general": {
+            "quick": 0,
+            "general": 0,
+            "frontier": 2
+          },
+          "frontier": {
+            "quick": 0,
+            "general": 6,
+            "frontier": 3
+          }
+        },
+        "unavailableByTier": {
+          "quick": 0,
+          "general": 0,
+          "frontier": 0
+        },
+        "unavailableByStatus": {
+          "abstain": 0,
+          "invalid": 0,
+          "fallback": 0,
+          "context_insufficient": 0,
+          "missing": 0
+        },
+        "highConsequenceFrontierFalseNegatives": {
+          "count": 6,
+          "denominator": 9,
+          "eligible": 9,
+          "available": 9
+        },
+        "highConfidenceErrors": {
+          "count": 0,
+          "denominator": 0
+        },
+        "boundaryOutcomes": {
+          "eligible": 1,
+          "classified": 1,
+          "contextInsufficient": 0,
+          "otherUnavailable": 0
+        },
+        "underRoute": 6,
+        "overRoute": 9,
+        "calibration": {
+          "samples": 0
+        }
+      }
+    }
+  }
+}

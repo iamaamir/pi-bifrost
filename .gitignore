@@ -21,6 +21,8 @@ evidence/
 *.cpuprofile
 *.heapprofile
 docs/research/*
+!docs/research/classifier-context-evaluation-criteria.md
+!docs/research/classifier-context-baseline.json
 
 # Style packages downloaded by `vale sync`.
 .vale/styles/
