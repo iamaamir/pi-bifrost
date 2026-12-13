@@ -40,6 +40,103 @@ const SYNTHETIC_HISTORY: ClassifierHistory = Object.freeze({
   assistant: "Synthetic prior answer: verify the classifier transport only.",
 });
 
+type DiagnosticAuthority = {
+  readonly admitted: boolean;
+  readonly reason?: string;
+  readonly isCurrent: () => boolean;
+  readonly publishCurrent: () => boolean;
+};
+
+function testCurrent(
+  ctx: ExtensionContext,
+  state: BifrostState,
+  config: BifrostState["config"],
+  predicate?: () => boolean,
+): boolean {
+  if (ctx.signal?.aborted) return false;
+  if (state.config !== config) return false;
+  return predicate ? predicate() : true;
+}
+
+function publicationAllowed(
+  ctx: ExtensionContext,
+  state: BifrostState,
+  config: BifrostState["config"],
+  authority: DiagnosticAuthority | undefined,
+  mode: "prompt" | "context",
+  denied: boolean,
+): boolean {
+  if (ctx.signal?.aborted) return false;
+  if (state.config !== config) return false;
+  if (authority?.publishCurrent) return authority.publishCurrent();
+  return mode === "prompt" || denied;
+}
+
+function diagnosticAuthorityFor(
+  ctx: ExtensionContext,
+  state: BifrostState,
+  mode: "prompt" | "context",
+): DiagnosticAuthority | undefined {
+  return state.getClassifierDiagnosticAuthority?.(ctx, mode === "context");
+}
+
+function contextTestDenied(mode: "prompt" | "context", authority: DiagnosticAuthority | undefined): boolean {
+  return mode === "context" && authority?.admitted !== true;
+}
+
+function testPrompt(mode: "prompt" | "context", requestId: string): string {
+  return mode === "context"
+    ? `Assess this synthetic follow-up for tier selection. Verification nonce ${requestId}.`
+    : `Assess this small bounded request for tier selection. Verification nonce ${requestId}.`;
+}
+
+function syntheticContext(
+  ctx: ExtensionContext,
+  state: BifrostState,
+  config: BifrostState["config"],
+  authority: DiagnosticAuthority | undefined,
+): TypeSafeContext {
+  return Object.freeze({
+    isCurrent: () => testCurrent(ctx, state, config, () => authority?.isCurrent() === true),
+    capture: () => SYNTHETIC_HISTORY,
+  });
+}
+
+function testOptions(
+  mode: "prompt" | "context",
+  requestId: string,
+  ctx: ExtensionContext,
+  state: BifrostState,
+  config: BifrostState["config"],
+  authority: DiagnosticAuthority | undefined,
+): ClassifyOptions<TypeSafeContext> {
+  return mode === "context"
+    ? {
+        purpose: "diagnostic-context", requestId, cacheEligible: false,
+        directContext: syntheticContext(ctx, state, config, authority),
+      }
+    : { purpose: "diagnostic-prompt", requestId, cacheEligible: false };
+}
+
+async function executeClassifierTest(
+  ctx: ExtensionContext,
+  state: BifrostState,
+  prompt: string,
+  options: ClassifyOptions<TypeSafeContext>,
+  denied: boolean,
+): Promise<ClassificationResult> {
+  if (denied) return { kind: "unclassified", diagnosticTermination: { reason: "context_denied", sends: 0 } };
+  return state.classifyForSession(ctx, prompt, ctx.signal, options);
+}
+
+function contextReasonOf(denied: boolean, authority: DiagnosticAuthority | undefined): string | undefined {
+  return denied ? authority?.reason ?? "authority_unavailable" : undefined;
+}
+
+function configuredTiers(config: BifrostState["config"]): readonly string[] {
+  return Object.keys(config.models ?? {});
+}
+
 export async function handleClassifierTest(
   ctx: ExtensionContext,
   state: BifrostState,
@@ -66,31 +163,18 @@ export async function handleClassifierTest(
     return;
   }
   const configSnapshot = state.config;
-  const authority = state.getClassifierDiagnosticAuthority?.(ctx, mode === "context");
-  const denied = mode === "context" && authority?.admitted !== true;
-  const current = (): boolean => !ctx.signal?.aborted && state.config === configSnapshot;
-  const publishCurrent = (): boolean => current() && (authority?.publishCurrent() ?? (mode === "prompt" || denied));
+  const authority = diagnosticAuthorityFor(ctx, state, mode);
+  const denied = contextTestDenied(mode, authority);
+  const publishCurrent = (): boolean => publicationAllowed(ctx, state, configSnapshot, authority, mode, denied);
   const requestId = randomUUID();
-  const prompt = mode === "context"
-    ? `Assess this synthetic follow-up for tier selection. Verification nonce ${requestId}.`
-    : `Assess this small bounded request for tier selection. Verification nonce ${requestId}.`;
-  const options: ClassifyOptions<TypeSafeContext> = mode === "context"
-    ? {
-        purpose: "diagnostic-context", requestId, cacheEligible: false,
-        directContext: Object.freeze({
-          isCurrent: () => current() && authority?.isCurrent() === true,
-          capture: () => SYNTHETIC_HISTORY,
-        }),
-      }
-    : { purpose: "diagnostic-prompt", requestId, cacheEligible: false };
+  const prompt = testPrompt(mode, requestId);
+  const options = testOptions(mode, requestId, ctx, state, configSnapshot, authority);
   clearBifrostWidgets(ctx);
   uiBusy(ctx, "Testing classifier backend...");
   let result: ClassificationResult;
   const startedAt = performance.now();
   try {
-    result = denied
-      ? { kind: "unclassified", diagnosticTermination: { reason: "context_denied", sends: 0 } }
-      : await state.classifyForSession(ctx, prompt, ctx.signal, options);
+    result = await executeClassifierTest(ctx, state, prompt, options, denied);
   } finally {
     uiDone(ctx);
     syncBifrostModeStatus(ctx, state);
@@ -104,9 +188,9 @@ export async function handleClassifierTest(
       effectiveBackend: effective,
       mode,
       requestId,
-      ...(denied ? { contextReason: authority?.reason ?? "authority_unavailable" } : {}),
+      contextReason: contextReasonOf(denied, authority),
       elapsedMs: performance.now() - startedAt,
-      tiers: Object.keys(configSnapshot.models ?? {}),
+      tiers: configuredTiers(configSnapshot),
     }),
     publishCurrent,
   );

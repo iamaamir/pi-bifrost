@@ -245,6 +245,16 @@ function elapsedLabel(elapsedMs: number | undefined): string {
   return elapsedMs === undefined ? "unknown" : `${Math.round(elapsedMs)} ms`;
 }
 
+function observedLabel(value: string | number | undefined): string {
+  return String(value ?? "unknown (not observed)");
+}
+
+function contextReasonLabel(input: ClassifierTestReportInput): string {
+  if (input.contextReason) return input.contextReason;
+  if (input.mode === "prompt") return "not applicable";
+  return input.result.diagnosticTermination?.reason ?? "unknown (not observed)";
+}
+
 function diagnosticLines(input: ClassifierTestReportInput): string[] {
   if (!input.mode) return [];
   const attempt = input.result.classifierAttempt;
@@ -253,15 +263,15 @@ function diagnosticLines(input: ClassifierTestReportInput): string[] {
   const elapsed = elapsedLabel(input.elapsedMs);
   return [
     "",
-    `history: ${attempt?.historyObservation ?? "unknown (not observed)"}`,
+    `history: ${observedLabel(attempt?.historyObservation)}`,
     `delegated sends: ${sends ?? "unknown"}`,
     `elapsed: ${elapsed}`,
     `correlation: ${correlation ?? "unknown"}`,
     "cache: bypassed (diagnostic)",
-    `context reason: ${input.contextReason ?? (input.mode === "prompt" ? "not applicable" : input.result.diagnosticTermination?.reason ?? "unknown (not observed)")}`,
-    `transport: ${attempt?.backend ?? "unknown (not observed)"}`,
-    `transport trace: ${attempt?.traceId ?? "unknown (not observed)"}`,
-    `attempts: ${attempt?.attempts ?? "unknown (not observed)"}`,
+    `context reason: ${contextReasonLabel(input)}`,
+    `transport: ${observedLabel(attempt?.backend)}`,
+    `transport trace: ${observedLabel(attempt?.traceId)}`,
+    `attempts: ${observedLabel(attempt?.attempts)}`,
     "attempt budget: unknown (not observed)",
     "usage: unknown (not observed)",
   ];
