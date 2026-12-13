@@ -64,7 +64,7 @@ class ResultViewer {
   private readonly requestRender: () => void;
   private readonly terminalRows: () => number;
   private readonly isCurrent?: () => boolean;
-  private presented = false;
+  private presentation: "pending" | "presented" | "suppressed" = "pending";
 
   constructor(
     title: string,
@@ -85,6 +85,7 @@ class ResultViewer {
   }
 
   handleInput(data: string): void {
+    if (this.presentation === "suppressed") return;
     if (isEscapeKey(data) || data === "\x03") {
       this.done();
       return;
@@ -100,10 +101,12 @@ class ResultViewer {
   }
 
   private firstRenderAllowed(): boolean {
-    if (this.presented) return true;
-    if (this.isCurrent && !this.isCurrent()) return false;
-    this.presented = true;
-    return true;
+    if (this.presentation === "presented") return true;
+    if (this.presentation === "suppressed") return false;
+    if (!this.isCurrent || this.isCurrent()) return true;
+    this.presentation = "suppressed";
+    this.done();
+    return false;
   }
 
   render(width: number): string[] {
@@ -127,6 +130,10 @@ class ResultViewer {
       ? `${this.scrollOffset + 1}-${this.scrollOffset + visible.length}/${lines.length} · ↑↓/jk scroll · esc close`
       : "esc close";
 
+    // A resize hint or empty viewport is not a report-bearing render.
+    if (contentWidth > 1 && visible.some((line) => truncateToWidth(line, contentWidth, "").trim() !== "")) {
+      this.presentation = "presented";
+    }
     return [
       ...(framed ? [border(`╭${"─".repeat(contentWidth + 2)}╮`)] : []),
       ...(header ? [row(title, "accent"), row(scroll, "dim")] : []),
