@@ -100,7 +100,7 @@ function fixture(options: {
   let primary: ReturnType<typeof createContext>;
   function createContext(sessionId: string, activeModel: Model<Api>) {
     const branch: any[] = [];
-    const sessionManager = { getHeader: () => ({ id: sessionId }), getBranch: () => branch };
+    const sessionManager = { getSessionId: () => sessionId, getHeader: () => ({ id: sessionId }), getBranch: () => branch };
     const ctx = {
       cwd,
       mode: "rpc",
@@ -368,6 +368,8 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
       const auto = { ...makeModel(BIFROST_AUTO_PROVIDER, BIFROST_AUTO_ID), api: "pi-virtual" } as Model<Api>;
       const a = h.createContext("pending-cache-a", auto);
       const b = h.createContext("pending-cache-b", auto);
+      await h.handlers.get("session_start")!({ type: "session_start", reason: "new" }, a.ctx);
+      await h.handlers.get("session_start")!({ type: "session_start", reason: "new" }, b.ctx);
       const pending = routeAuto(h, b, addUser(b, "pending", "pending unrelated unique task").message);
       await entered;
       await routeAuto(h, a, addUser(a, "writer", "different writer prompt").message);
@@ -389,6 +391,8 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
       const auto = { ...makeModel(BIFROST_AUTO_PROVIDER, BIFROST_AUTO_ID), api: "pi-virtual" } as Model<Api>;
       const a = h.createContext("cache-a", auto);
       const b = h.createContext("cache-b", auto);
+      await h.handlers.get("session_start")!({ type: "session_start", reason: "new" }, a.ctx);
+      await h.handlers.get("session_start")!({ type: "session_start", reason: "new" }, b.ctx);
       await routeAuto(h, a, addUser(a, "a0", "initial distinct seed text").message);
       await routeAuto(h, b, addUser(b, "b1", "initial distinct seed text").message);
       assert.equal(calls, 1, "session B retains its pipeline after a cache hit");

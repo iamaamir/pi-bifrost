@@ -562,7 +562,7 @@ function directClassifierAttempt(
 function buildPipeline(
   ctx: ExtensionContext,
   config: BifrostConfig,
-  cacheEntries: CacheEntry[],
+  readCacheEntries: () => CacheEntry[] | undefined,
   classifierEnabled: boolean,
   reliabilityStore: ReliabilityStore,
   classifierMetricsStore: ClassifierMetricsStore,
@@ -673,7 +673,9 @@ function buildPipeline(
     totalTimeoutMs: config.classifier?.totalTimeoutMs,
     cacheLookup: (text) => {
       if (!cacheEnabled) return undefined;
-      const entry = lookupCache(cacheEntries, text, threshold, cacheSemanticKey, cacheMaxAgeMs);
+      const entries = readCacheEntries();
+      if (!entries) return undefined;
+      const entry = lookupCache(entries, text, threshold, cacheSemanticKey, cacheMaxAgeMs);
       if (entry) {
         touchCacheEntry(entry);
         return entry.category;
@@ -975,6 +977,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   interface ClassifierSessionRuntime {
     readonly sessionId?: string;
     override?: boolean;
+    // Undefined only before the first lifecycle observation or cache effect.
+    sharedCacheAdmitted: boolean | undefined;
+    localCacheEntries: CacheEntry[];
     generation: number;
     controller: AbortController;
     pipeline?: ClassificationPipeline<TypeSafeContext>;
@@ -986,11 +991,18 @@ export default function bifrostExtension(pi: ExtensionAPI) {
   const shouldNotifyDetection = createDetectionNoticeGate();
 
   function classifierSessionFor(manager: ExtensionContext["sessionManager"]): ClassifierSessionRuntime {
-    const sessionId = observedClassifierSessionId(manager);
+    const observedId = observedClassifierSessionId(manager);
+    const sessionId = typeof observedId === "string" && observedId.length > 0 ? observedId : undefined;
     let session = classifierSessions.get(manager);
     if (!session || session.sessionId !== sessionId) {
       session?.controller.abort(new Error("Classifier session changed"));
-      session = { sessionId, generation: 0, controller: new AbortController() };
+      session = {
+        sessionId,
+        sharedCacheAdmitted: session ? false : undefined,
+        localCacheEntries: [],
+        generation: 0,
+        controller: new AbortController(),
+      };
       classifierSessions.set(manager, session);
     }
     return session;
@@ -1000,13 +1012,35 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     return classifierSessionFor(manager) === session && session.generation === generation && !session.controller.signal.aborted;
   }
 
-  function classifierEnablementFor(ctx: ExtensionContext, targetConfig: BifrostConfig = state.config) {
+  function effectiveSessionEnablement(session: ClassifierSessionRuntime, targetConfig = state.config) {
     return resolveClassifierEnablement(
       targetConfig.classifier?.enabled !== false,
       state.legacyClassifierEnabled,
-      classifierSessionFor(ctx.sessionManager).override,
+      session.override,
       state.classifierRuntimeStateIssue,
     );
+  }
+
+  function revokeClassifierCache(session: ClassifierSessionRuntime): void {
+    session.sharedCacheAdmitted = false;
+    session.localCacheEntries = [];
+  }
+
+  function classifierEnablementForManager(manager: ExtensionContext["sessionManager"], targetConfig = state.config) {
+    return effectiveSessionEnablement(classifierSessionFor(manager), targetConfig);
+  }
+
+  function classifierEnablementFor(ctx: ExtensionContext) {
+    return classifierEnablementForManager(ctx.sessionManager);
+  }
+
+  function classifierCacheEntriesFor(
+    ctx: ExtensionContext, session: ClassifierSessionRuntime, generation: number,
+  ): CacheEntry[] | undefined {
+    if (!classifierEnablementFor(ctx).enabled || !session.sessionId
+      || !classifierSessionIsCurrent(ctx.sessionManager, session, generation)) return undefined;
+    session.sharedCacheAdmitted ??= false;
+    return session.sharedCacheAdmitted ? state.cacheEntries : session.localCacheEntries;
   }
 
   function classifierSignalFor(ctx: ExtensionContext, signal?: AbortSignal): AbortSignal {
@@ -1042,11 +1076,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       const pipelineConfig = state.config;
       const pipelineGeneration = state.configGeneration;
       const pipelineSignal = session.controller.signal;
+      const cacheGeneration = session.generation;
       const pipelineSessionId = ctx.sessionManager.getHeader?.()?.id;
       session.pipeline = buildPipeline(
         ctx,
         state.config,
-        state.cacheEntries,
+        () => classifierCacheEntriesFor(ctx, session, cacheGeneration),
         enablement.enabled,
         reliabilityStore,
         classifierMetricsStore,
@@ -1111,6 +1146,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     signal?: AbortSignal,
     options?: ClassifyOptions<TypeSafeContext>,
   ): Promise<ClassificationResult> {
+    classifierEnablementFor(ctx);
     const session = classifierSessionFor(ctx.sessionManager);
     const generation = session.generation;
     const sessionSignal = classifierSignalFor(ctx, signal);
@@ -1148,6 +1184,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     debug("bifrost", "pipeline.invalidate", { scope: manager ? "session" : "all" });
     const sessions = manager ? [classifierSessions.get(manager)].filter((value): value is ClassifierSessionRuntime => Boolean(value)) : [...classifierSessions.values()];
     for (const session of sessions) {
+      if (!effectiveSessionEnablement(session).enabled) revokeClassifierCache(session);
       session.generation += 1;
       session.controller.abort(new Error("Classifier state changed"));
       session.controller = new AbortController();
@@ -1183,15 +1220,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     enabled: runtimeState.enabled,
     legacyClassifierEnabled: runtimeState.legacyClassifierEnabled,
     classifierRuntimeStateIssue: runtimeState.runtimeStateIssue,
-    getClassifierEnablementForSession: (manager, targetConfig = state.config) => resolveClassifierEnablement(
-      targetConfig.classifier?.enabled !== false,
-      state.legacyClassifierEnabled,
-      classifierSessionFor(manager).override,
-      state.classifierRuntimeStateIssue,
-    ),
+    getClassifierEnablementForSession: classifierEnablementForManager,
     setClassifierSessionOverride: (manager, enabled) => {
       conversationContext.invalidate(manager, "classifier_override");
-      classifierSessionFor(manager).override = enabled;
+      const session = classifierSessionFor(manager);
+      if (!effectiveSessionEnablement(session).enabled) revokeClassifierCache(session);
+      session.override = enabled;
       invalidatePipeline(manager);
     },
     classifyForSession,
@@ -1219,6 +1253,16 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       : effectiveBackendOf(targetConfig, detectionEngine),
     getPipeline,
     invalidatePipeline,
+    reconcileClassifierCacheAuthority: () => {
+      // Configuration installation already invalidated the pipelines. Observe
+      // the effective state again after the runtime-state file is installed.
+      for (const session of classifierSessions.values()) {
+        if (!effectiveSessionEnablement(session).enabled) revokeClassifierCache(session);
+      }
+    },
+    clearLocalClassifierCaches: () => {
+      for (const session of classifierSessions.values()) session.localCacheEntries = [];
+    },
     saveModeState: () => saveRuntimeState(runtimeStateFile,
       state.enabled === (state.config.enabled ?? true) ? {} : { enabled: state.enabled }),
     lastRegistryRefreshAt: undefined,
@@ -3289,17 +3333,28 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     autoRouteProofsBySession.set(session, proofs);
   }
 
-  function saveClassifierDecision(prompt: string, result: ClassificationResult, cacheEligible: boolean): void {
+  function saveClassifierDecision(
+    ctx: ExtensionContext, prompt: string, result: ClassificationResult, cacheEligible: boolean,
+    authority: { session: ClassifierSessionRuntime; generation: number },
+  ): void {
     try {
-      if (result.kind !== "classified" || result.source !== "classifier"
-        || !cacheEligible) return;
+      if (result.kind !== "classified" || result.source !== "classifier" || !cacheEligible || ctx.signal?.aborted) return;
+      const { session, generation } = authority;
+      const entries = classifierCacheEntriesFor(ctx, session, generation);
+      if (!entries) return;
       const maxEntries = state.config.cache?.maxEntries ?? DEFAULT_MAX_ENTRIES;
-      state.cacheEntries = updateCache(state.cacheEntries, prompt, result.tier, maxEntries, activeClassifierCacheKey(state.config, detectionEngine));
-      discardAllClassifierPipelines();
-      saveCache(cachePath(process.cwd(), state.config.cache?.path), state.cacheEntries);
+      const key = activeClassifierCacheKey(state.config, detectionEngine);
+      const updated = updateCache(entries, prompt, result.tier, maxEntries, key);
+      if (session.sharedCacheAdmitted === true) {
+        state.cacheEntries = updated;
+        discardAllClassifierPipelines();
+        saveCache(cachePath(process.cwd(), state.config.cache?.path), updated);
+      } else {
+        session.localCacheEntries = updated;
+      }
     } catch {
       // Cache persistence must never fail the route.
-      debug("virtual", "cache.save_error", { category: "cache_write_failed" });
+      debug("classifier", "cache.save_error", { category: "cache_write_failed" });
     }
   }
 
@@ -3800,14 +3855,14 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           }
           const classificationConfig = state.config;
           const contextualDecision = conversationContext.eligibleForDecision(ctx, request);
-          const cacheEligible = classifierCacheEnabled(classificationConfig, effectiveBackendOf(classificationConfig, detectionEngine).backend, contextualDecision);
+          const classifierWasEnabled = classifierEnablementFor(ctx).enabled;
+          const cacheEligible = classifierWasEnabled && classifierCacheEnabled(classificationConfig, effectiveBackendOf(classificationConfig, detectionEngine).backend, contextualDecision);
           debugLifecycle("classifier-context", "cache_policy", ctx.sessionManager, correlationTurn, {
             request_correlation_id: requestCorrelationId ?? null, eligible: cacheEligible, reason: contextualDecision ? "contextual_decision" : "prompt_only_policy",
           });
           const classificationGeneration = state.configGeneration ?? 0;
           const classifierSession = classifierSessionFor(ctx.sessionManager);
           const classifierGeneration = classifierSession.generation;
-          const classifierWasEnabled = classifierEnablementFor(ctx).enabled;
           classifierDispatchGeneration = classifierGeneration;
           classifierDispatchSession = classifierSession;
           classifierDispatchGuardEnabled = classifierWasEnabled;
@@ -4023,7 +4078,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             throw new Error("Bifrost classifier settings changed during routing; no model was dispatched. Resubmit after repair.");
           }
           assertClassifierCurrent();
-          saveClassifierDecision(prompt, classification, cacheEligible);
+          saveClassifierDecision(ctx, prompt, classification, cacheEligible, { session: classifierSession, generation: classifierGeneration });
           const dimoutDetail = dimoutRouteDetail(resolved);
           const classificationLabel = activeRecoveryToken
             ? "allowance recovery"
@@ -4246,7 +4301,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     handler: (args, ctx) => runBifrostCommand(args, ctx, handleCommand),
   });
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", async (event, ctx) => {
     conversationContext.invalidate(ctx.sessionManager, "session_start");
     v2Receipts.advanceBranch(ctx.sessionManager);
     // Native RPC can bind the same replacement twice; do not cancel its startup read.
@@ -4258,7 +4313,15 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     dimoutInputs.delete(ctx.sessionManager);
     pendingInferredRateBySession.delete(ctx.sessionManager);
     allowanceActivityBySession.delete(ctx.sessionManager);
-    classifierSessionFor(ctx.sessionManager);
+    const classifierSession = classifierSessionFor(ctx.sessionManager);
+    if (classifierSession.sharedCacheAdmitted === undefined) {
+      classifierSession.sharedCacheAdmitted = event.reason === "new"
+        && Boolean(classifierSession.sessionId) && classifierEnablementFor(ctx).enabled;
+    } else if (event.reason === "resume" || event.reason === "fork" || event.reason === "reload") {
+      revokeClassifierCache(classifierSession);
+      invalidatePipeline(ctx.sessionManager);
+    }
+    classifierEnablementFor(ctx);
     advanceAutoBootstrapLifecycle(ctx.sessionManager, false, ctx);
     cancelAutoBootstrap(ctx.sessionManager, ctx);
     const branch = ctx.sessionManager.getBranch();
@@ -4929,12 +4992,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       setBifrostWorkingMessage(ctx, forcedTier ? `Bifrost using ${forcedTier}...` : "Bifrost classifying...");
       const endClassify = debugMeasure("input", "classify");
       const classificationConfig = state.config;
-      const cacheEligible = classifierCacheEnabled(classificationConfig, effectiveBackendOf(classificationConfig, detectionEngine).backend);
+      const classifierWasEnabled = classifierEnablementFor(ctx).enabled;
+      const cacheEligible = classifierWasEnabled && classifierCacheEnabled(classificationConfig, effectiveBackendOf(classificationConfig, detectionEngine).backend);
       const classificationGeneration = state.configGeneration ?? 0;
       const observationOwner = dimoutObservations.capture(ctx, classificationGeneration, state.dimoutPolicy?.mode, state.dimoutPolicy?.enabled);
       const classifierSession = classifierSessionFor(ctx.sessionManager);
       const classifierGeneration = classifierSession.generation;
-      const classifierWasEnabled = classifierEnablementFor(ctx).enabled;
       if (classifierWasEnabled) admissionClassifier = { session: classifierSession, generation: classifierGeneration };
       let classification = forcedTier
         ? { kind: "classified" as const, tier: forcedTier, source: "inline" as const }
@@ -5142,19 +5205,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           : defaultAction;
       }
 
-      if (
-        classification.kind === "classified" &&
-        classification.source === "classifier"
-      ) {
-        const maxEntries = state.config.cache?.maxEntries ?? DEFAULT_MAX_ENTRIES;
-        if (cacheEligible) {
-          const endCacheSave = debugMeasure("input", "cacheSave");
-          state.cacheEntries = updateCache(state.cacheEntries, promptText, tier, maxEntries, activeClassifierCacheKey(state.config, detectionEngine));
-          discardAllClassifierPipelines();
-          saveCache(cachePath(process.cwd(), state.config.cache?.path), state.cacheEntries);
-          endCacheSave({ entries: state.cacheEntries.length });
-        }
+      if (!physicalRouteCurrent(classifierWasEnabled, classifierSession, classifierGeneration)) {
+        return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Routing settings changed; the turn was not sent. Resubmit after repair.");
       }
+      saveClassifierDecision(ctx, promptText, classification, cacheEligible, { session: classifierSession, generation: classifierGeneration });
 
       if (modelKey(model) === modelKey(ctx.model)) {
         uiDone(ctx);

@@ -10,6 +10,7 @@ import { makeModel } from "../helpers.ts";
 import bifrostExtension from "../../index.ts";
 import { TYPE_SAFE_API_KEY_ENV } from "../../classifier-backends.ts";
 import { copyModuleSources } from "../../scripts/module-tests.mjs";
+import { ProviderCooldownStore } from "../../provider-cooldowns.ts";
 
 function strictConfig(overrides = {}) {
   return {
@@ -55,9 +56,14 @@ function makeHarness(config, available = [], options = {}) {
     getModelOfType: (type, provider, id) => options.classifierModel?.provider === provider && options.classifierModel.id === id ? options.classifierModel : undefined,
     getAvailableOfType: async () => options.classifierModel ? [options.classifierModel] : [],
     classify: options.classify ?? (async () => { throw new Error("unexpected fake classifier request"); }),
+    streamSimple: options.streamSimple,
     refresh: options.refresh ?? (async () => ({ refreshed: [], errors: [] })),
   };
-  const sessionManager = { getBranch: () => [] };
+  const sessionManager = {
+    getBranch: () => [],
+    getSessionId: () => options.sessionId,
+    getHeader: () => ({ id: options.sessionId }),
+  };
   const ui = {
     getEditorText: () => editor.value,
     setEditorText: (text) => { editor.value = text; },
@@ -71,7 +77,7 @@ function makeHarness(config, available = [], options = {}) {
     setWorkingVisible: () => {},
     notify: (message) => { notices.push(String(message)); },
     custom: async () => null,
-    theme: { fg: (color, text) => text },
+    theme: { fg: (_color, text) => text },
   };
   const ctx = {
     cwd,
@@ -129,7 +135,202 @@ function sendInput(harness, text = "do the task") {
   return harness.input({ text, source: "interactive", streamingBehavior: "steer" });
 }
 
+function latch() {
+  let release;
+  const promise = new Promise((resolve) => { release = resolve; });
+  return { promise, release };
+}
+
+function assertStaleClassifierTurn({ mode, boundary, settled, dispatchAttempts, before, after }) {
+  if (mode === "physical") assert.deepEqual(settled.result, { action: "handled" }, "O-T3 physical stale turn is handled");
+  else assert.match(String(settled.error?.message), /classifier|context|aborted|configured tier/i, "O-T3 virtual stale route is rejected");
+  const authorizedActivations = boundary === "activation" ? ["fixture/allowed"] : [];
+  assert.deepEqual(dispatchAttempts, authorizedActivations, "O-T3 no stale physical activation");
+  assert.equal(after, before, "O-T3 stale completion cannot persist a cache decision");
+  return authorizedActivations;
+}
+
+async function classifierOffRace(extension, mode, backend, boundary, CooldownStore = ProviderCooldownStore) {
+  const target = makeModel("fixture", "allowed");
+  const started = latch();
+  const held = latch();
+  let calls = 0;
+  const nativeResult = {
+    api: "systemone", provider: "typesafe", model: "fixture",
+    answers: { tier: { type: "choice", choice: "restricted", confidence: 0.9, probabilities: { restricted: 1 } } },
+    stopReason: "stop", timestamp: Date.now(),
+  };
+  const judgment = async () => {
+    calls += 1;
+    if (boundary === "backend" && calls === 1) {
+      started.release();
+      await held.promise; // Deliberately ignores cancellation.
+    }
+    return backend === "prompt" ? { content: [{ type: "text", text: "restricted" }] } : nativeResult;
+  };
+  const originalClaim = CooldownStore.prototype.claimTrial;
+  const harness = makeHarness(strictConfig({
+    models: { restricted: ["fixture/allowed"] },
+    cache: { enabled: true, threshold: 1 },
+    classifier: {
+      enabled: true, backend, model: "fixture/allowed", fallback: "regex",
+      criteria: { restricted: "Bounded fixture work." }, minConfidence: 0.1,
+      piNative: { model: "typesafe/fixture", timeoutMs: 5000, maxAttempts: 1 },
+    },
+  }), [target], {
+    extension, sessionId: `off-race-${mode}-${backend}-${boundary}`,
+    classifierModel: { type: "classifier", provider: "typesafe", id: "fixture" },
+    classify: judgment, streamSimple: () => ({ result: judgment }),
+    setModel: async () => {
+      if (boundary === "activation" && calls === 1) {
+        started.release();
+        await held.promise;
+      }
+      return true;
+    },
+  });
+  const cachePath = join(harness.cwd, ".pi", "bifrost-cache.jsonl");
+  const cacheBytes = () => {
+    try { return readFileSync(cachePath, "utf8"); }
+    catch (error) { if (error.code === "ENOENT") return undefined; throw error; }
+  };
+  const before = cacheBytes();
+  let pending;
+  let deadline;
+  const timeout = new Promise((_, reject) => {
+    deadline = setTimeout(() => reject(new Error("classifier-off race exceeded 5-second deadline")), 5000);
+  });
+  const turn = () => mode === "physical" ? sendInput(harness, "bounded race task") : harness.route({
+    model: harness.ctx.model, reason: "user", thinkingLevel: "low",
+    messages: [{ role: "user", content: [{ type: "text", text: "bounded race task" }] }],
+  }, harness.ctx);
+  try {
+    if (boundary === "admission") {
+      CooldownStore.prototype.claimTrial = async function (...args) {
+        started.release();
+        await held.promise;
+        return originalClaim.apply(this, args);
+      };
+    }
+    pending = turn().then((result) => ({ result }), (error) => ({ error }));
+    await Promise.race([started.promise, timeout]);
+    assert.equal(calls, 1, "O-T3 reached selected boundary after exactly one classifier call");
+    await harness.command("bifrost", "classifier off");
+    await harness.command("bifrost", "classifier on");
+    const noticesBeforeRelease = harness.notices.length;
+    held.release();
+    const settled = await Promise.race([pending, timeout]);
+    assert.equal(harness.notices.slice(noticesBeforeRelease).some((notice) => notice.includes(" → ")), false,
+      "O-T3 stale completion cannot publish a new route decision");
+    const authorizedActivations = assertStaleClassifierTurn({
+      mode, boundary, settled, dispatchAttempts: harness.dispatchAttempts, before, after: cacheBytes(),
+    });
+    CooldownStore.prototype.claimTrial = originalClaim;
+    const fresh = await turn();
+    assert.equal(calls, 2, "O-T3 fresh turn must classify, not reuse stale decision");
+    if (mode === "virtual") assert.equal(fresh.model.id, target.id);
+    else assert.deepEqual(harness.dispatchAttempts, [...authorizedActivations, "fixture/allowed"], "fresh physical turn activates once");
+    await turn();
+    assert.equal(calls, 2, "O-T3 fresh local result is reusable");
+  } finally {
+    held.release();
+    await pending;
+    clearTimeout(deadline);
+    CooldownStore.prototype.claimTrial = originalClaim;
+    harness.cleanup();
+  }
+}
+
+async function withClassifierFault(anchor, replacement, check) {
+  const source = readFileSync(join(ROOT, "index.ts"), "utf8");
+  assert.equal(source.split(anchor).length, 2, "classifier fault anchor is unique");
+  const copy = mkdtempSync(join(tmpdir(), "bifrost-off-fault-"));
+  try {
+    for (const file of readdirSync(ROOT)) {
+      if (file.endsWith(".ts") || file === "schema.json" || file === "package.json") copyFileSync(join(ROOT, file), join(copy, file));
+    }
+    copyModuleSources(ROOT, copy);
+    cpSync(join(ROOT, "ui"), join(copy, "ui"), { recursive: true });
+    symlinkSync(join(ROOT, "node_modules"), join(copy, "node_modules"));
+    writeFileSync(join(copy, "index.ts"), source.replace(anchor, replacement));
+    const extension = (await import(pathToFileURL(join(copy, "index.ts")).href)).default;
+    const { ProviderCooldownStore: CooldownStore } = await import(pathToFileURL(join(copy, "provider-cooldowns.ts")).href);
+    await check(extension, CooldownStore);
+    assert.equal(readFileSync(join(ROOT, "index.ts"), "utf8"), source, "fault leaves production source unchanged");
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
+  }
+}
+
 describe("activation cancellation acceptance", { timeout: 120_000 }, () => {
+  it("O-T3 fault: virtual dispatch generation guard rejects stale admission", async () => {
+    const anchor = 'if (classifierDispatchGuardEnabled\n          && (classifierDispatchGeneration === undefined || !classifierDispatchSession\n            || !classifierSessionIsCurrent(ctx.sessionManager, classifierDispatchSession, classifierDispatchGeneration))) {';
+    await withClassifierFault(anchor, 'if (false) {', async (extension, CooldownStore) => {
+      await assert.rejects(classifierOffRace(extension, "virtual", "prompt", "admission", CooldownStore), {
+        name: "AssertionError", message: /O-T3 virtual stale route is rejected/u,
+      });
+    });
+    await classifierOffRace(bifrostExtension, "virtual", "prompt", "admission");
+  });
+
+  it("O-T3 fault: physical route guard prevents stale activation", async () => {
+    await withClassifierFault(
+      'physicalDimoutCurrent() && (!enabled || classifierSessionIsCurrent(ctx.sessionManager, session, generation));',
+      'physicalDimoutCurrent();',
+      async (extension, CooldownStore) => {
+        await assert.rejects(classifierOffRace(extension, "physical", "pi-native", "admission", CooldownStore), {
+          name: "AssertionError", message: /O-T3 no stale physical activation/u,
+        });
+      },
+    );
+  });
+
+  it("O-T3 fault: final physical admission has an independent pre-activation guard", async () => {
+    await withClassifierFault(
+      '&& (!admissionClassifier || classifierSessionIsCurrent(admissionSession, admissionClassifier.session, admissionClassifier.generation))',
+      '&& true',
+      async (extension, CooldownStore) => { await classifierOffRace(extension, "physical", "prompt", "admission", CooldownStore); },
+    );
+  });
+
+  it("O-T3 fault: producer generation guard is backed by route authority", async () => {
+    await withClassifierFault(
+      'const current: ClassificationResult = classifierSessionIsCurrent(ctx.sessionManager, session, generation)\n      ? result',
+      'const current: ClassificationResult = true\n      ? result',
+      async (extension) => { await classifierOffRace(extension, "virtual", "pi-native", "backend"); },
+    );
+  });
+  for (const [mode, backend, boundary] of [
+    ["physical", "pi-native", "backend"], ["physical", "pi-native", "admission"], ["physical", "pi-native", "activation"],
+    ["physical", "prompt", "backend"], ["physical", "prompt", "admission"], ["physical", "prompt", "activation"],
+    ["virtual", "pi-native", "backend"], ["virtual", "pi-native", "admission"],
+    ["virtual", "prompt", "backend"], ["virtual", "prompt", "admission"],
+  ]) {
+    it(`O-T3: ${mode} ${backend} rejects off/on at ${boundary}`, async () => {
+      await classifierOffRace(bifrostExtension, mode, backend, boundary);
+    });
+  }
+  it("O-T5: disabled classifier preserves configured fallback and physical continuation", async () => {
+    const active = makeModel("fixture", "allowed");
+    const harness = makeHarness(strictConfig({
+      models: { restricted: ["fixture/allowed"] }, classifier: { enabled: false }, cache: { enabled: true },
+    }), [active], { active, sessionId: "off-continuation" });
+    const request = (reason) => ({
+      model: active, reason, previous: { model: active, thinkingLevel: "low" }, thinkingLevel: "low",
+      messages: [{ role: "user", content: [{ type: "text", text: "unmatched zero tier task" }] }],
+    });
+    try {
+      assert.deepEqual(await sendInput(harness), { action: "continue" }, "O-T5 physical fallback keeps already active model");
+      assert.deepEqual(harness.dispatchAttempts, [], "fallback must not reactivate the already active model");
+      assert.equal((await harness.route(request("user"), harness.ctx)).model, active, "O-T5 Auto uses configured default without classifier");
+      for (const reason of ["tool", "retry"]) {
+        assert.equal((await harness.route(request(reason), harness.ctx)).model, active, `O-T5 ${reason} keeps original physical model`);
+      }
+    } finally {
+      harness.cleanup();
+    }
+  });
+
   it("handles false and throwing physical activation without late dispatch", async () => {
     for (const activate of [async () => false, async () => { throw new Error("injected activation failure"); }]) {
       const target = makeModel("fixture", "allowed");

@@ -79,7 +79,7 @@ function assertRequestCorrelations(events, records, requests) {
   }
 }
 
-async function checkTrace(debugPath, requests) {
+async function checkTrace(debugPath, requests, virtualRequestCount) {
   await flushDebug();
   const raw = readFileSync(debugPath, "utf8");
   const events = raw.trim().split("\n").map(line => JSON.parse(line));
@@ -102,7 +102,12 @@ async function checkTrace(debugPath, requests) {
   assert.ok(contexts.some(record => record.event === "witness_settled"));
   assert.ok(contexts.some(record => record.event === "witness_invalidated" && record.reason === "classifier_override"));
   assert.ok(contexts.some(record => record.event === "permission_revoked" && record.reason === "activation_rejected"));
-  assertRequestCorrelations(events, records, requests);
+  // The correlation contract joins virtual request and dispatch events. The
+  // physical input route has a separate trace contract and no virtual dispatch.
+  assertRequestCorrelations(events, records.slice(0, virtualRequestCount), requests);
+  const physicalSends = records.slice(virtualRequestCount);
+  assert.equal(physicalSends.length, 1, "physical local miss must send exactly once");
+  assert.equal(physicalSends[0].history, "prompt-only", "physical local miss must never send history");
   return { sends: records.map(({ endpoint, history, request_correlation_id }) => ({ endpoint, history, request_correlation_id })),
     contextEvents: contexts.map(({ event, reason, request_correlation_id, turn_correlation_id }) => ({ event, reason, request_correlation_id, turn_correlation_id })),
     correlated: records.length };
@@ -244,6 +249,7 @@ it("qualifies disclosure notices, cache scope and rejected activation", async ()
   let harness;
   try {
     harness = await startFauxHarness({
+      freshSession: true,
       scratch, providers: [{ provider: "faux", models: [{ id: "fast" }, { id: "capable" }, { id: "classifier" }], response: "unused" }],
       startModel: "faux/fast",
     });
@@ -267,11 +273,6 @@ it("qualifies disclosure notices, cache scope and rejected activation", async ()
     assert.equal(fallbackInputs.length, 1);
     assert.match(fallbackInputs[0], /repair sapphire parser fallback/);
     assert.doesNotMatch(fallbackInputs[0], /synthetic-history-canary-549/, "prompt fallback must never receive prior exchange");
-    await checkSessionControls(session, requests, output);
-    await checkRevocation(session, configPath, config, requests, output);
-    await checkRevokedRetry(session, configPath, config, requests, dispatches, output, held);
-    await checkOtherScopes(session, configPath, config, requests, output);
-
     // Physical routing still uses its existing cache; manual selection pins,
     // so unpin through the real command before submitting the cached prompt.
     await session.setModel(harness.getModel("faux/capable"));
@@ -280,8 +281,32 @@ it("qualifies disclosure notices, cache scope and rejected activation", async ()
     await session.prompt(prompt);
     assert.equal(requests.length, beforePhysical, "physical routing must preserve prompt-only cache hit");
     assert.equal(dispatches.at(-1), "fast", "physical cache hit must dispatch its tier");
+    await session.setModel(harness.getModel("bifrost/auto"));
+    // Model selection invalidated the earlier witness. Establish a new one
+    // so the opt-out must itself invalidate settled context.
+    await session.prompt("establish fresh witness before classifier opt-out");
+    assert.equal(requests.at(-1), "establish fresh witness before classifier opt-out");
+    await checkSessionControls(session, requests, output);
+    await checkRevocation(session, configPath, config, requests, output);
+    await checkRevokedRetry(session, configPath, config, requests, dispatches, output, held);
+    await checkOtherScopes(session, configPath, config, requests, output);
+
+    // Off/on retired shared authority. Physical routing must now classify
+    // this formerly shared prompt, then reuse only its fresh local decision.
+    await session.setModel(harness.getModel("faux/capable"));
+    await session.prompt("/bifrost unpin");
+    const beforeLocal = requests.length;
+    const beforeBytes = readFileSync(cachePath, "utf8");
+    await session.prompt(prompt);
+    assert.equal(requests.length, beforeLocal + 1, "physical routing after off/on must miss shared cache");
+    assert.equal(requests.at(-1), prompt, "physical local miss must send only the current prompt");
+    assert.equal(dispatches.at(-1), "capable");
+    await session.prompt(prompt);
+    assert.equal(requests.length, beforeLocal + 1, "fresh physical local cache hit");
+    assert.equal(dispatches.at(-1), "capable");
+    assert.equal(readFileSync(cachePath, "utf8"), beforeBytes, "physical local decisions must not write shared cache");
     assert.ok(fallbackInputs.every(input => !input.includes(canary)), "other recipient must never receive prior history");
-    const trace = await checkTrace(debugPath, requests);
+    const trace = await checkTrace(debugPath, requests, beforeLocal);
     assert.ok(trace.sends.some(record => record.history === "included"));
     assert.ok(trace.sends.some(record => record.history === "prompt-only"));
     assert.equal(readFileSync(violations, "utf8"), "");
