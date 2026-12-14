@@ -78,6 +78,7 @@ describe("classifier session isolation", () => {
     const [ctxA, ctxB] = managers.map(makeContext) as [ExtensionContext, ExtensionContext];
     let definition: VirtualModelDefinition | undefined;
     let command: ((args: string, ctx: ExtensionContext) => Promise<void>) | undefined;
+    let sessionStart: ((event: { reason: "new" }, ctx: ExtensionContext) => Promise<void>) | undefined;
     let directRequests = 0;
     let promptRequests = 0;
     const pendingSignals = new Map<number, AbortSignal>();
@@ -115,7 +116,10 @@ describe("classifier session isolation", () => {
       const pi = {
         registerVirtualModel: (registered: VirtualModelDefinition) => { definition = registered; },
         registerCommand: (_name: string, options: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) => { command = options.handler; },
-        on: () => () => {},
+        on: (name: string, handler: typeof sessionStart) => {
+          if (name === "session_start") sessionStart = handler;
+          return () => {};
+        },
         setModel: async () => true,
       } as unknown as ExtensionAPI;
       bifrostExtension(pi);
@@ -188,6 +192,47 @@ describe("classifier session isolation", () => {
       } as ExtensionContext;
       await assert.rejects(route(request("replace after selection"), dispatchContext), /changed before dispatch/i);
       assert.equal(selectedBeforeReplacement, true, "session changed after selection and before dispatch");
+
+      assert.ok(sessionStart);
+      const sharedManagers = ["shared-a", "shared-b"].map((id) => ({
+        getSessionId: () => id,
+        getHeader: () => ({ id }),
+        getBranch: () => [],
+      }));
+      const [sharedA, sharedB] = sharedManagers.map(makeContext) as [ExtensionContext, ExtensionContext];
+      await sessionStart({ reason: "new" }, sharedA);
+      await sessionStart({ reason: "new" }, sharedB);
+      directRequests = 0;
+      let releaseSharedB: ((response: Response) => void) | undefined;
+      globalThis.fetch = (async () => {
+        directRequests += 1;
+        if (directRequests === 2) return await new Promise<Response>((resolve) => { releaseSharedB = resolve; });
+        return choiceResponse(directRequests === 1 ? "quick" : "general");
+      }) as typeof fetch;
+      assert.equal((await route(request("O-T2 shared seed"), sharedA)).model, quick);
+      assert.equal((await route(request("O-T2 shared seed"), sharedB)).model, quick, "B is admitted to A's shared cache");
+      assert.equal(directRequests, 1, "B's shared hit bypasses classifier");
+      const pendingSharedB = route(request("O-T2 B pending write"), sharedB);
+      for (let attempt = 0; attempt < 100 && !releaseSharedB; attempt += 1) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      assert.ok(releaseSharedB, "B classification started");
+      await command("classifier off", sharedA);
+      assert.equal((await route(request("O-T2 shared seed"), sharedB)).model, quick, "O-T2 B retains shared hit after A off");
+      assert.equal(directRequests, 2, "B's pending request remains the only new classifier call");
+      releaseSharedB(choiceResponse("general"));
+      assert.equal((await pendingSharedB).model, general, "O-T2 B pending classification completes and writes");
+      assert.equal((await route(request("O-T2 B pending write"), sharedB)).model, general);
+      assert.equal(directRequests, 2, "B reuses its write while A is off");
+      await command("classifier on", sharedA);
+      assert.equal((await route(request("O-T2 shared seed"), sharedA)).model, general, "A cannot reuse pre-off shared entry");
+      assert.equal(directRequests, 3);
+      assert.equal((await route(request("O-T2 B later write"), sharedB)).model, general);
+      assert.equal(directRequests, 4);
+      assert.equal((await route(request("O-T2 B later write"), sharedA)).model, general, "B write cannot restore A shared access");
+      assert.equal(directRequests, 5, "A classifies independently after B's later write");
+      assert.equal((await route(request("O-T2 B later write"), sharedB)).model, general);
+      assert.equal(directRequests, 5, "B retains its later shared write");
     } finally {
       await flushDebug();
       process.chdir(previousCwd);
