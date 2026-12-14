@@ -8,7 +8,7 @@ For the same eligible turn, does bounded synthetic conversation context improve 
 
 ## Judgment unit and labels
 
-One unit is a routing-eligible current user turn with its permitted, bounded preceding context and incumbent tier. Label the work triggered by the current turn, not the wording's apparent complexity and not the tier of earlier planning. Use canonical `quick`, `general`, and `frontier` labels for this preparation; custom tiers need separate adjudicated criteria and are not covered here.
+One unit is a routing-eligible current user turn with its permitted, bounded preceding context and incumbent tier. The actual capture contract is one settled user–assistant exchange. Tier and tool metadata are comparator annotations, not provider input. The 256-character boundary is a synthetic truncation fixture, not a production limit. Label the work triggered by the current turn, not the wording's apparent complexity and not the tier of earlier planning. Use canonical `quick`, `general`, and `frontier` labels for this preparation; custom tiers need separate adjudicated criteria and are not covered here.
 
 Adjudicators receive prompt, synthetic context, tier criteria, risk, and the contrastive partner. They do not receive candidate predictions, confidence, model identity, or arm. Record rationale, ambiguity, context sufficiency, consequence, and acceptable alternatives. Resolve differences independently before strict scoring. Unresolved examples remain reported but do not count in strict accuracy.
 

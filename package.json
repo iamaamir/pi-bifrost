@@ -98,7 +98,6 @@
     "typecheck": "tsc --noEmit",
     "lint": "oxlint",
     "benchmark:jev": "node --experimental-strip-types scripts/jev-benchmark.ts",
-    "benchmark:classifier-context": "node --experimental-strip-types scripts/classifier-context-evaluation.ts",
     "release": "node --experimental-strip-types scripts/release.mjs",
     "acceptance": "node scripts/acceptance.mjs",
     "acceptance:deterministic": "node scripts/acceptance-deterministic.mjs",

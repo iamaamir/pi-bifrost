@@ -103,7 +103,11 @@ function validScenarioLabels(s: Scenario): boolean {
 }
 
 function validTurns(s: Scenario): boolean {
-  return Array.isArray(s.context?.turns) && s.context.turns.length <= 16 && s.context.turns.every((turn) => turn && boundedText(turn.role, 32) && typeof turn.text === "string" && turn.text.length <= 2048);
+  if (!Array.isArray(s.context?.turns)) return false;
+  const turns = s.context.turns;
+  if (turns.length === 0) return true;
+  return turns.length === 2 && turns[0]?.role === "user" && turns[1]?.role === "assistant"
+    && turns.every((turn) => boundedText(turn.text, 2048));
 }
 
 function validPriorTiers(s: Scenario): boolean {
@@ -677,7 +681,7 @@ export function buildReport(scenarios: readonly Scenario[], judgments?: Judgment
 }
 
 function usage(): never {
-  console.error("Usage: npm run benchmark:classifier-context -- [--corpus path] [--split dev|selection] [--judgments path]");
+  console.error("Usage: node scripts/classifier-context-evaluation.ts [--corpus path] [--split dev|selection] [--judgments path]");
   process.exit(2);
 }
 
