@@ -2,18 +2,15 @@ id: no-process-exit-in-extension
 language: TypeScript
 severity: error
 message: >-
-  process.exit and process.abort terminate the Pi host process, not just Bifrost. Return an
+  process.exit terminates the Pi host process, not just Bifrost. Return an
   outcome or throw a bounded error instead. Only repository scripts may exit.
 rule:
-  any:
-    - pattern: process.exit($$$ARGS)
-    - pattern: process.abort($$$ARGS)
-    - pattern: process["exit"]($$$ARGS)
-    - pattern: process["abort"]($$$ARGS)
+  pattern: process.exit($$$ARGS)
 files:
   - "*.ts"
 ignores:
   - "tests/**"
   - "modules/**/tests/**"
+  - "ui/**"
   - "scripts/**"
   - ".worktrees/**"

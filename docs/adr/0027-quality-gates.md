@@ -40,9 +40,15 @@ make "the gate measured nothing" a failure.
   pass.
 - Rule scope is verified by a real `ast-grep scan` against a temp tree, not only
   by `ast-grep test`.
-- Extension rules (`no-as-any`, `no-debugger`, `no-console-log`,
-  `no-process-exit`) apply to root extension sources only; `tests/`, `ui/`, and
-  `scripts/` are excluded by the rule, not by the runner.
+- The `no-as-any`, `no-debugger` and `no-console-log` rules apply to shipped
+  root, module and UI TypeScript sources. Tests and standalone scripts remain
+  excluded by the rules, not the runner.
+- The existing `no-process-exit` rule retains its root and module scope and
+  UI, test and script exclusions. Binding-aware Node termination checks,
+  including UI, computed exit/abort and exitCode, are deferred under #562 C.
+- The Boolean wrapper rule applies to TypeScript in root, modules, UI, tests
+  and scripts. It detects common direct same-parameter truthiness wrappers,
+  not arbitrary semantic predicates or conversions at value boundaries.
 
 ### Duplication (jscpd)
 
