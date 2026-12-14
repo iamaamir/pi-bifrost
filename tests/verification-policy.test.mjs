@@ -536,6 +536,27 @@ for (const [path, before, after] of [
   });
 }
 
+// #595 packed-consumer oracle transition (issue #439), admitted under #566.
+test("#595 exact transition: tests/router-package.test.mjs", () => {
+  const path = "tests/router-package.test.mjs";
+  const previous = { mode: "100644", id: "a53b91c2865157157c347e9c104d8011f379b801" };
+  const next = { mode: "100644", id: "ed8ec9b076ffe2febdbe32dd49f52efd7091d4a7" };
+  const suppressed = () => true;
+  assert.equal(changedReason(path, previous, next, suppressed), null);
+  const alternatives = [
+    [next, previous],
+    [{ ...previous, id: "0".repeat(40) }, next],
+    [previous, { ...next, id: "0".repeat(40) }],
+    [undefined, next], [previous, undefined],
+    [{ ...previous, mode: "100755" }, next],
+    [previous, { ...next, mode: "100755" }],
+  ];
+  for (const [a, b] of alternatives) {
+    assert.notEqual(changedReason(path, a, b, suppressed), null);
+  }
+  assert.notEqual(changedReason("tests/other.test.ts", previous, next, suppressed), null);
+});
+
 test("arbitrary UI harness and suppression-bearing test changes still reject", () => {
   checkChange(({ put }) => {
     put("scripts/ui-smoke.py", "print('fake')\n");

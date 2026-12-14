@@ -298,7 +298,7 @@ function suppressionChanged(path, previous, next, hasSuppression) {
   return [previous, next].some((entry) => entry !== undefined && hasSuppression(entry, path));
 }
 
-// Temporary owner-directed migration for #591. Retire under #605.
+// Temporary owner-directed migrations for #591 and #595 (under #566). Retire under #605.
 // Match exact path, old/new blob and regular mode; no general path exemption.
 const ADMITTED_TRANSITIONS = new Map([
   ["scripts/ui-smoke.py", [
@@ -306,6 +306,9 @@ const ADMITTED_TRANSITIONS = new Map([
   ]],
   ["tests/bifrost-commands.test.ts", [
     "b6811bf9a7f587010e5888b46bc99d4d7c5b0a98", "f92c83e4c93277a571ac17667599c6ad01f16c05",
+  ]],
+  ["tests/router-package.test.mjs", [
+    "a53b91c2865157157c347e9c104d8011f379b801", "ed8ec9b076ffe2febdbe32dd49f52efd7091d4a7",
   ]],
 ]);
 
