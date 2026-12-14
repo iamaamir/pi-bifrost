@@ -78,7 +78,7 @@ describe("classifier session isolation", () => {
     const [ctxA, ctxB] = managers.map(makeContext) as [ExtensionContext, ExtensionContext];
     let definition: VirtualModelDefinition | undefined;
     let command: ((args: string, ctx: ExtensionContext) => Promise<void>) | undefined;
-    let sessionStart: ((event: { reason: "new" | "fork" }, ctx: ExtensionContext) => Promise<void>) | undefined;
+    let sessionStart: ((event: { reason: "new" | "fork" | "resume" | "reload" | "startup" }, ctx: ExtensionContext) => Promise<void>) | undefined;
     let directRequests = 0;
     let promptRequests = 0;
     const pendingSignals = new Map<number, AbortSignal>();
@@ -242,6 +242,26 @@ describe("classifier session isolation", () => {
       assert.equal(directRequests, 7, "O-T4 fork must classify instead of reading shared cache");
       assert.equal((await route(request("O-T2 shared seed"), fork)).model, general);
       assert.equal(directRequests, 7, "fork may reuse its fresh local decision");
+      async function assertUncertainLifecycles(): Promise<void> {
+        assert.ok(sessionStart);
+        for (const reason of ["resume", "reload", "startup"] as const) {
+          const uncertain = makeContext({ getSessionId: () => reason, getHeader: () => ({ id: reason }), getBranch: () => [] });
+          await sessionStart({ reason }, uncertain);
+          const before: number = directRequests;
+          assert.equal((await route(request("O-T2 shared seed"), uncertain)).model, general, `O-T4 ${reason} cannot inherit shared quick decision`);
+          assert.equal(directRequests, before + 1);
+          await sessionStart({ reason: "new" }, uncertain);
+          assert.equal((await route(request("O-T2 B pending write"), uncertain)).model, general);
+          assert.equal(directRequests, before + 2, `O-T4 ${reason} then duplicate new cannot restore shared authority`);
+        }
+        const missing = makeContext({ getSessionId: () => "", getHeader: () => ({ id: "" }), getBranch: () => [] });
+        await sessionStart({ reason: "new" }, missing);
+        const beforeMissing = directRequests;
+        await route(request("O-T2 shared seed"), missing);
+        await route(request("O-T2 shared seed"), missing);
+        assert.equal(directRequests, beforeMissing + 2, "O-T4 missing identity bypasses both shared and local reuse");
+      }
+      await assertUncertainLifecycles();
     } finally {
       await flushDebug();
       process.chdir(previousCwd);

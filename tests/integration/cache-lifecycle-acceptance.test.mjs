@@ -126,9 +126,10 @@ function writeConfigObject(project, config) {
 
 // ── owned RPC session ───────────────────────────────────────────
 
-function startRpc({ home, work, extension, persisted = false, resumeFile }) {
+function startRpc({ home, work, extension, persisted = false, resumeFile, sessionId }) {
   const sessionArgs = resumeFile ? ["--session", resumeFile] : persisted ? [] : ["--no-session"];
-  const child = spawn(PI, ["-e", extension, "--mode", "rpc", ...sessionArgs, "--no-tools", "--model", "fake/chat"], {
+  const identityArgs = sessionId ? ["--session-id", sessionId] : [];
+  const child = spawn(PI, ["-e", extension, "--mode", "rpc", ...sessionArgs, ...identityArgs, "--no-tools", "--model", "fake/chat"], {
     cwd: work,
     stdio: ["pipe", "pipe", "pipe"],
     env: piEnvironment(home, extension),
@@ -259,7 +260,13 @@ function startRpc({ home, work, extension, persisted = false, resumeFile }) {
     });
   }
 
-  return { request, prompt, userTurn, close };
+  async function interrupt() {
+    assert.equal(child.kill("SIGKILL"), true, "abrupt-exit control signals its owned Pi child");
+    const result = await Promise.race([childClosed, new Promise((resolve) => setTimeout(() => resolve(undefined), 2_000))]);
+    assert.equal(result?.signal, "SIGKILL", "abrupt-exit control observes child termination");
+  }
+
+  return { request, prompt, userTurn, close, interrupt };
 }
 
 // Shared-cache scenarios require positive native new-session authority (#179).
@@ -511,28 +518,7 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
   });
 
   it("O-T4: reload and inherit do not restore revoked shared authority", async () => {
-    await scenario({
-      body: async ({ env, sessions }) => {
-        await seedConflictingShared(env, sessions);
-        const rpc = await startSharedRpc(env, sessions);
-        const bytes = readFileSync(cacheFile(env.project));
-        const config = readConfig(env.project);
-        config.classifier.enabled = false;
-        writeConfigObject(env.project, config);
-        await rpc.prompt("/bifrost reload");
-        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "reload off bypass");
-        config.classifier.enabled = true;
-        writeConfigObject(env.project, config);
-        await rpc.prompt("/bifrost reload");
-        await rpc.prompt("/bifrost classifier inherit");
-        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "reload on must miss revoked shared cache");
-        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "reload on fresh local hit");
-        assert.deepEqual(readFileSync(cacheFile(env.project)), bytes);
-        await rpc.prompt("/bifrost cache clear");
-        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "explicit clear also clears local decisions");
-        assert.deepEqual(readCacheEntries(env.project), [], "local result must not repopulate cleared shared cache");
-      },
-    });
+    await reloadIsolationScenario();
   });
 
   it("O-T4: legacy conflict and invalid runtime state revoke shared access", async () => {
@@ -560,52 +546,30 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
   });
 
   it("O-T5: off preserves explicit tier, direct model rule, tier rule and fallback", async () => {
-    await scenario({
-      body: async ({ env, sessions }) => {
-        await seedConflictingShared(env, sessions);
-        const config = readConfig(env.project);
-        config.rules = [
-          { pattern: "^DIRECT_CASE", model: "fake/chat" },
-          { pattern: "^TIER_CASE", model: "quick" },
-        ];
-        writeConfigObject(env.project, config);
-        const rpc = await startSharedRpc(env, sessions);
-        await rpc.prompt("/bifrost classifier off");
-        const bytes = readFileSync(cacheFile(env.project));
-        await expectTurn(rpc, "quick DIRECT_CASE", { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "O-T5 inline tier wins");
-        await expectTurn(rpc, "DIRECT_CASE", { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "O-T5 direct model rule");
-        await expectTurn(rpc, "TIER_CASE", { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "O-T5 tier rule");
-        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "O-T5 default instead of old shared tier");
-        assert.deepEqual(readFileSync(cacheFile(env.project)), bytes);
-      },
-    });
+    await routePrecedenceScenario();
   });
 
   it("O-T4: ambiguous initial startup never uses seeded shared decisions", async () => {
     await startupIsolationScenario();
   });
 
-  it("O-T4: persisted same-session resume cannot reopen shared authority", async () => {
-    await scenario({
-      body: async ({ env, sessions }) => {
-        await seedConflictingShared(env, sessions);
-        const rpc = await startSharedRpc({ ...env, persisted: true }, sessions);
-        await expectTurn(rpc, SEED_PROMPT, { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "positive native new");
-        const saved = (await rpc.request({ type: "get_state" })).response.data;
-        assert.ok(saved.sessionFile);
-        await rpc.prompt("/bifrost classifier off");
-        await rpc.close(env.home);
-        const bytes = readFileSync(cacheFile(env.project));
-        const resumed = startRpc({ ...env, resumeFile: saved.sessionFile });
-        sessions.push(resumed);
-        const observed = (await resumed.request({ type: "get_state" })).response.data;
-        assert.equal(observed.sessionId, saved.sessionId, "actual same logical session resumed");
-        await expectTurn(resumed, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "O-T4 resumed must miss shared");
-        await expectTurn(resumed, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "resumed fresh local hit");
-        assert.deepEqual(readFileSync(cacheFile(env.project)), bytes);
-      },
-    });
+  it("O-T4: custom startup identity cannot establish shared admission", async () => {
+    await startupIsolationScenario(join(ROOT, "index.ts"), "179-explicit-startup-id");
   });
+
+  it("O-T4: native fork retires parent shared authority", async () => {
+    await forkIsolationScenario();
+  });
+
+  it("O-T4: persisted same-session resume cannot reopen shared authority", async () => {
+    await resumeIsolationScenario();
+  });
+
+  for (const [priorOff, abrupt] of [[false, false], [false, true], [true, true]]) {
+    it(`O-T4: persisted resume after ${abrupt ? "abrupt" : "clean"} exit with prior off=${priorOff}`, async () => {
+      await resumeIsolationScenario(join(ROOT, "index.ts"), priorOff, abrupt);
+    });
+  }
 
   it("TTL expiry invalidates the entry using a persisted out-of-window timestamp", async () => {
     await scenario({
@@ -725,11 +689,47 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
     );
   });
 
+  it("O-T4 fault control: removing reload revocation must fail", async () => {
+    await cacheAuthorityFault(
+      "session.sharedCacheAdmitted = false;\n    session.localCacheEntries = [];",
+      "session.localCacheEntries = [];",
+      reloadIsolationScenario, /reload on must miss revoked shared cache/u,
+    );
+  });
+
   it("O-T4 fault control: admitting startup must fail", async () => {
     await cacheAuthorityFault(
       'event.reason === "new"',
       '(event.reason === "new" || event.reason === "startup")',
       startupIsolationScenario, /O-T4 startup must miss shared/u,
+    );
+  });
+
+  it("O-T4 fault control: regranting shared authority on native fork must fail", async () => {
+    await cacheAuthorityFault(
+      'event.reason === "new"',
+      '(event.reason === "new" || event.reason === "fork")',
+      forkIsolationScenario, /O-T4 native fork must miss shared/u,
+    );
+  });
+
+  it("O-T5: direct-model rule wins before a conflicting eligible shared decision", async () => {
+    await directCachePrecedenceScenario();
+  });
+
+  it("O-T5 fault control: deleting direct-model precedence must fail", async () => {
+    await cacheAuthorityFault(
+      'if (pre && pre.includes("/") && !tiers.includes(pre)) {',
+      'if (false) {',
+      directCachePrecedenceScenario, /O-T5 direct model before conflicting cache/u, "classification-pipeline.ts",
+    );
+  });
+
+  it("O-T4 fault control: admitting persisted startup or resume as new must fail", async () => {
+    await cacheAuthorityFault(
+      'event.reason === "new"',
+      '(event.reason === "new" || event.reason === "startup" || event.reason === "resume")',
+      resumeIsolationScenario, /O-T4 resumed must miss shared/u,
     );
   });
 
@@ -846,13 +846,122 @@ async function offIsolationScenario(extension = join(ROOT, "index.ts")) {
   });
 }
 
-async function startupIsolationScenario(extension = join(ROOT, "index.ts")) {
+async function reloadIsolationScenario(extension = join(ROOT, "index.ts")) {
+    await scenario({
+      fixtureOptions: { extension },
+      body: async ({ env, sessions }) => {
+        await seedConflictingShared(env, sessions);
+        const rpc = await startSharedRpc(env, sessions);
+        const bytes = readFileSync(cacheFile(env.project));
+        const config = readConfig(env.project);
+        config.classifier.enabled = false;
+        writeConfigObject(env.project, config);
+        await rpc.prompt("/bifrost reload");
+        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "reload off bypass");
+        config.classifier.enabled = true;
+        writeConfigObject(env.project, config);
+        await rpc.prompt("/bifrost reload");
+        await rpc.prompt("/bifrost classifier inherit");
+        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "reload on must miss revoked shared cache");
+        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "reload on fresh local hit");
+        assert.deepEqual(readFileSync(cacheFile(env.project)), bytes);
+        await rpc.prompt("/bifrost cache clear");
+        await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "explicit clear also clears local decisions");
+        assert.deepEqual(readCacheEntries(env.project), [], "local result must not repopulate cleared shared cache");
+      },
+    });
+}
+
+async function directCachePrecedenceScenario(extension = join(ROOT, "index.ts")) {
+  await scenario({
+    fixtureOptions: { extension },
+    body: async ({ env, sessions }) => {
+      await seedConflictingShared(env, sessions);
+      const config = readConfig(env.project);
+      config.rules = [{ pattern: ".*", model: "fake/chat" }];
+      writeConfigObject(env.project, config);
+      const rpc = await startSharedRpc(env, sessions);
+      await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "O-T5 direct model before conflicting cache");
+    },
+  });
+}
+
+async function routePrecedenceScenario(extension = join(ROOT, "index.ts")) {
+  await scenario({
+    fixtureOptions: { extension },
+    body: async ({ env, sessions }) => {
+      await seedConflictingShared(env, sessions);
+      const config = readConfig(env.project);
+      config.rules = [
+        { pattern: "^DIRECT_CASE", model: "fake/chat" },
+        { pattern: "^TIER_CASE", model: "quick" },
+      ];
+      writeConfigObject(env.project, config);
+      const rpc = await startSharedRpc(env, sessions);
+      await rpc.prompt("/bifrost classifier off");
+      const bytes = readFileSync(cacheFile(env.project));
+      await expectTurn(rpc, "quick DIRECT_CASE", { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "O-T5 inline tier wins");
+      await expectTurn(rpc, "DIRECT_CASE", { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "O-T5 direct model rule");
+      await expectTurn(rpc, "TIER_CASE", { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "O-T5 tier rule");
+      await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "O-T5 default instead of old shared tier");
+      assert.deepEqual(readFileSync(cacheFile(env.project)), bytes);
+    },
+  });
+}
+
+async function resumeIsolationScenario(extension = join(ROOT, "index.ts"), priorOff = true, abrupt = false) {
+  await scenario({
+    fixtureOptions: { extension },
+    body: async ({ env, sessions }) => {
+      await seedConflictingShared(env, sessions);
+      const rpc = await startSharedRpc({ ...env, persisted: true }, sessions);
+      await expectTurn(rpc, SEED_PROMPT, { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "positive native new");
+      const saved = (await rpc.request({ type: "get_state" })).response.data;
+      assert.ok(saved.sessionFile);
+      if (priorOff) await rpc.prompt("/bifrost classifier off");
+      if (abrupt) await rpc.interrupt();
+      await rpc.close(env.home);
+      const bytes = readFileSync(cacheFile(env.project));
+      const resumed = startRpc({ ...env, resumeFile: saved.sessionFile });
+      sessions.push(resumed);
+      const observed = (await resumed.request({ type: "get_state" })).response.data;
+      assert.equal(observed.sessionId, saved.sessionId, "actual same logical session resumed");
+      await expectTurn(resumed, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "O-T4 resumed must miss shared");
+      await expectTurn(resumed, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "resumed fresh local hit");
+      assert.deepEqual(readFileSync(cacheFile(env.project)), bytes);
+    },
+  });
+}
+
+async function forkIsolationScenario(extension = join(ROOT, "index.ts")) {
+  await scenario({
+    fixtureOptions: { extension },
+    body: async ({ env, sessions }) => {
+      await seedConflictingShared(env, sessions);
+      const rpc = await startSharedRpc({ ...env, persisted: true }, sessions);
+      await expectTurn(rpc, SEED_PROMPT, { chat: 0, classifier: 0, quick: 1, alt: 0, decoy: 0 }, "native fork parent admitted shared hit");
+      const parent = (await rpc.request({ type: "get_state" })).response.data;
+      const messages = (await rpc.request({ type: "get_fork_messages" })).response.data.messages;
+      assert.equal(typeof messages[0]?.entryId, "string", "real Pi provides user fork entry");
+      const result = (await rpc.request({ type: "fork", entryId: messages[0].entryId })).response.data;
+      assert.equal(result.cancelled, false);
+      const child = (await rpc.request({ type: "get_state" })).response.data;
+      assert.notEqual(child.sessionId, parent.sessionId, "native fork replaces logical identity");
+      const bytes = readFileSync(cacheFile(env.project));
+      await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "O-T4 native fork must miss shared");
+      await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "native fork fresh local hit");
+      assert.deepEqual(readFileSync(cacheFile(env.project)), bytes);
+    },
+  });
+}
+
+async function startupIsolationScenario(extension = join(ROOT, "index.ts"), sessionId) {
   await scenario({
     fixtureOptions: { extension },
     body: async ({ env, sessions }) => {
       await seedConflictingShared(env, sessions);
       const bytes = readFileSync(cacheFile(env.project));
-      const rpc = startRpc(env);
+      const rpc = startRpc({ ...env, sessionId });
       sessions.push(rpc);
       await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 1, quick: 0, alt: 0, decoy: 0 }, "O-T4 startup must miss shared");
       await expectTurn(rpc, SEED_PROMPT, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "startup local hit");
@@ -861,8 +970,8 @@ async function startupIsolationScenario(extension = join(ROOT, "index.ts")) {
   });
 }
 
-async function cacheAuthorityFault(anchor, replacement, runScenario, expectedFailure) {
-  const source = join(ROOT, "index.ts");
+async function cacheAuthorityFault(anchor, replacement, runScenario, expectedFailure, sourceFile = "index.ts") {
+  const source = join(ROOT, sourceFile);
   const original = readFileSync(source, "utf8");
   assert.equal(original.split(anchor).length, 2, "fault anchor must occur exactly once");
   const mutated = original.replace(anchor, replacement);
@@ -877,14 +986,14 @@ async function cacheAuthorityFault(anchor, replacement, runScenario, expectedFai
     copyModuleSources(ROOT, copy);
     cpSync(join(ROOT, "ui"), join(copy, "ui"), { recursive: true });
     symlinkSync(join(ROOT, "node_modules"), join(copy, "node_modules"));
-    writeFileSync(join(copy, "index.ts"), mutated);
+    writeFileSync(join(copy, sourceFile), mutated);
     await assert.rejects(runScenario(join(copy, "index.ts")), {
       name: "AssertionError",
       message: expectedFailure,
     });
-    assert.equal(sha256(readFileSync(join(copy, "index.ts"), "utf8")), sha256(mutated));
+    assert.equal(sha256(readFileSync(join(copy, sourceFile), "utf8")), sha256(mutated));
     assert.equal(sha256(readFileSync(source, "utf8")), sha256(original));
-    await runScenario(source);
+    await runScenario(join(ROOT, "index.ts"));
   } finally {
     rmSync(copy, { recursive: true, force: true });
   }
