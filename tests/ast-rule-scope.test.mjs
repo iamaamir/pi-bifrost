@@ -91,6 +91,23 @@ test("scanner paths normalize to forward slashes on Windows", () => {
   assert.equal(toPosix(win32.join("tests", "nested", "probe.test.mjs")), "tests/nested/probe.test.mjs");
 });
 
+function scanAst(directory) {
+  const result = spawnSync(binary, ["scan", "--config", "sgconfig.yml", "--json"], {
+    cwd: directory,
+    encoding: "utf8",
+    shell: process.platform === "win32",
+  });
+  assert.ok(result.status === 0 || result.status === 1, result.stderr || result.stdout);
+  return JSON.parse(result.stdout);
+}
+
+function filesFor(matches, ruleId) {
+  return matches
+    .filter((match) => match.ruleId === ruleId)
+    .map((match) => toPosix(match.file))
+    .sort();
+}
+
 // self-tests cannot catch an inert scope. Only a real scan can.
 test("committed ast-grep rules match their intended scope through the real scanner", () => {
   const dir = mkdtempSync(join(tmpdir(), "bifrost-ast-scope-"));
@@ -124,20 +141,8 @@ test("committed ast-grep rules match their intended scope through the real scann
     writeFileSync(join(dir, "modules", "beta", "tests", "probe.test.mjs"), 'test.skip("x", () => {});\n');
     writeFileSync(join(dir, "modules", "beta", "tests", "fixtures", "helper.test.mjs"), 'test.skip("x", () => {});\n');
 
-    const result = spawnSync(binary, ["scan", "--config", "sgconfig.yml", "--json"], {
-      cwd: dir,
-      encoding: "utf8",
-      shell: process.platform === "win32",
-    });
-    assert.equal(result.status, 1, result.stderr || result.stdout);
-    const matches = JSON.parse(result.stdout);
-    // ast-grep returns native separators on Windows; the assertions below are
-    // repository-relative with forward slashes.
-    const filesFor = (ruleId) =>
-      matches
-        .filter((match) => match.ruleId === ruleId)
-        .map((match) => toPosix(match.file))
-        .sort();
+    const matches = scanAst(dir);
+    assert.ok(matches.length > 0, "seeded production and test violations must be detected");
 
     for (const ruleId of [
       "no-as-any-in-extension",
@@ -152,13 +157,58 @@ test("committed ast-grep rules match their intended scope through the real scann
         "no-console-log-in-extension": common,
         "no-process-exit-in-extension": ["modules/alpha/widget.ts", "probe.ts", "ui/abort.ts", "ui/probe.ts"],
       }[ruleId];
-      assert.deepEqual(filesFor(ruleId), expected, `${ruleId} must scan root, module and UI sources`);
+      assert.deepEqual(filesFor(matches, ruleId), expected, `${ruleId} must scan root, module and UI sources`);
     }
-    assert.deepEqual(filesFor("no-focused-or-skipped-test-typescript"), ["modules/alpha/tests/widget.test.ts", "tests/probe.test.ts"],
+    assert.deepEqual(filesFor(matches, "no-focused-or-skipped-test-typescript"), ["modules/alpha/tests/widget.test.ts", "tests/probe.test.ts"],
       "the TypeScript skipped-test rule must reach module-local tests and not nested fixtures");
-    assert.deepEqual(filesFor("no-focused-or-skipped-test-javascript"), [
+    assert.deepEqual(filesFor(matches, "no-focused-or-skipped-test-javascript"), [
       "modules/beta/tests/fixtures/helper.test.mjs", "modules/beta/tests/probe.test.mjs", "tests/probe.test.mjs",
     ], "the JavaScript skipped-test rule must reach module-local test-suffix files; misplacement is rejected by the focused discovery test");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Boolean wrapper rule reaches its intended scope and rejects coverage faults", () => {
+  const dir = mkdtempSync(join(tmpdir(), "bifrost-boolean-scope-"));
+  try {
+    cpSync(join(root, "rules"), join(dir, "rules"), { recursive: true });
+    cpSync(join(root, "sgconfig.yml"), join(dir, "sgconfig.yml"));
+    const probe = "const hasValue: (value: unknown) => boolean = value => !!value;\n";
+    const expected = [
+      "modules/alpha/probe.ts", "modules/alpha/tests/probe.test.ts",
+      "probe.ts", "scripts/probe.ts", "tests/probe.test.ts", "ui/probe.ts",
+    ];
+    for (const file of expected) {
+      const path = join(dir, file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, probe);
+    }
+    // A conversion at a value boundary and a predicate with logic are valid.
+    writeFileSync(join(dir, "ui", "valid.ts"),
+      "const enabled = Boolean(input);\nconst hasText = (value: string) => !!value && value.length > 0;\n");
+    const rulePath = join(dir, "rules", "no-trivial-boolean-wrapper.yml");
+    const original = readFileSync(rulePath, "utf8");
+    const ruleId = "no-trivial-boolean-wrapper";
+    const assertScope = (matches) => assert.deepEqual(filesFor(matches, ruleId), expected,
+      "Boolean wrapper must scan root, modules, UI, tests and scripts");
+    assertScope(scanAst(dir));
+
+    // Each fault changes only the disposable rule; restore before the next.
+    const scopeFault = original.replace("ignores:\n", 'ignores:\n  - "ui/**"\n');
+    assert.notEqual(scopeFault, original);
+    const patternFault = original.replace("    - pattern: '$VALUE => !!$VALUE'\n", "");
+    assert.notEqual(patternFault, original);
+    for (const fault of [scopeFault, patternFault]) {
+      try {
+        writeFileSync(rulePath, fault);
+        const findings = scanAst(dir);
+        assert.throws(() => assertScope(findings), /Boolean wrapper must scan root/);
+      } finally {
+        writeFileSync(rulePath, original);
+      }
+      assertScope(scanAst(dir));
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
