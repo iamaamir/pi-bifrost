@@ -122,6 +122,27 @@ describe("classifier", () => {
     assert.equal(dispatches, 1);
   });
 
+  it("reports endpoint dispatch only after fetch is invoked", async () => {
+    const endpoint = { kind: "endpoint", id: "fixture-endpoint", baseUrl: "http://fixture.invalid/v1" } as const;
+    let dispatches = 0;
+    const result = await classifyWithLLM({ cwd: process.cwd() } as never, endpoint, ["frontier"], "request", {
+      method: "direct",
+      onDispatch: () => { dispatches++; },
+      fetchImpl: async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: "frontier" } }] }) }) as Response,
+    });
+    assert.equal(result, "frontier");
+    assert.equal(dispatches, 1);
+
+    dispatches = 0;
+    const failed = await classifyWithLLM({ cwd: process.cwd() } as never, endpoint, ["frontier"], "request", {
+      method: "direct",
+      onDispatch: () => { dispatches++; },
+      fetchImpl: (() => { throw new Error("sync fetch failure"); }) as typeof fetch,
+    });
+    assert.equal(failed, undefined);
+    assert.equal(dispatches, 0, "a fetch that throws synchronously never dispatched");
+  });
+
   it("reports subprocess dispatch on spawn and stays silent when spawn fails", async () => {
     const model = { kind: "registry", model: makeModel("fixture", "classifier") } as const;
     const fakeChild = () => {

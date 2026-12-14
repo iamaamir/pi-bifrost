@@ -263,7 +263,7 @@ Capability requirements are advisory-only in this release. `requirements.mode: "
 
 Set optional `classifier.totalTimeoutMs` to bound all external classifier work for one request. It accepts an integer from `1` to `60000`; when the budget expires, Bifrost stops classifier calls and continues with local regex/default routing. Caller cancellation stops routing. When omitted, existing backend timeout and retry settings remain in effect. See the [classifier guide](classifiers.md#prompt-classifier) for details.
 
-Set optional `classifier.maxPromptChars` to bound classifier input size (default `16000`, integer `1` to `32768`, in UTF-16 code units). The classifier receives only that prefix; generation always receives the full prompt. The first time a Pi session sends truncated classifier input at a given cap, Bifrost shows a one-time warning with the configured limit and original length (no prompt text); after editing the config, run `/bifrost reload` to apply the new cap. See the [classifier guide](classifiers.md#prompt-classifier) for details.
+Set optional `classifier.maxPromptChars` to bound classifier input size (default `16000`, integer `1` to `32768`, in UTF-16 code units). The classifier receives only that prefix; generation always receives the full prompt. The first time a routing turn confirms a truncated classifier send at a given cap (diagnostic classifier calls excluded), Bifrost shows a one-time warning with the configured limit and original length (no prompt text); after editing the config, run `/bifrost reload` to apply the new cap. See the [classifier guide](classifiers.md#prompt-classifier) for details.
 
 ## Complete example
 

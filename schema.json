@@ -214,7 +214,7 @@
           "minimum": 1,
           "maximum": 32768,
           "default": 16000,
-          "description": "Maximum prompt length sent to the classifier, in UTF-16 code units (JavaScript string length), not tokens. The classifier receives a bounded prefix; generation always receives the full prompt. The ceiling keeps the formatted prompt within classifier transport limits, including the subprocess argument limit. Default: 16000."
+          "description": "Maximum prompt length sent to the classifier, in UTF-16 code units (JavaScript string length), not tokens. The classifier receives a bounded prefix; generation always receives the full prompt. The ceiling keeps a ceiling-sized prompt within the subprocess single-argument limit under Linux/macOS-class limits; the formatting wrapper adds tier names, which are small for realistic tier lists. Default: 16000."
         },
         "typesafe": {
           "type": "object",

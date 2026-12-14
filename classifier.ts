@@ -241,13 +241,14 @@ async function classifyWithDirectHttp(
   const url = new URL("chat/completions", baseUrl).toString();
 
   try {
-    options.onDispatch?.();
-    const response = await (options.fetchImpl ?? fetch)(url, {
+    const pending = (options.fetchImpl ?? fetch)(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
       signal: promptHttpSignal(ctx, signal),
     });
+    options.onDispatch?.();
+    const response = await pending;
 
     if (!response.ok) {
       debug("classifier", "http.error", { status: response.status });
