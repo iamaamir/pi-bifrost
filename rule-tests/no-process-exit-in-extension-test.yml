@@ -2,6 +2,8 @@ id: no-process-exit-in-extension
 valid:
   - 'throw new Error("bounded failure");'
   - 'return { status: "cancelled" };'
+  - 'function cancel(other: { abort(): void }) { other.abort(); }'
+  - 'function finish(other: { exit(code: number): void }) { other.exit(1); }'
 invalid:
   - 'process.exit(1);'
   - 'process.abort();'
