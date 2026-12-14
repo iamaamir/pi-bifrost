@@ -98,7 +98,10 @@ function scanAst(directory) {
     shell: process.platform === "win32",
   });
   assert.ok(result.status === 0 || result.status === 1, result.stderr || result.stdout);
-  return JSON.parse(result.stdout);
+  const matches = JSON.parse(result.stdout);
+  assert.ok(Array.isArray(matches), "ast-grep must return a finding array");
+  assert.equal(result.status, matches.length === 0 ? 0 : 1, "ast-grep exit must agree with findings");
+  return matches;
 }
 
 function filesFor(matches, ruleId) {
@@ -199,10 +202,15 @@ test("Boolean wrapper rule reaches its intended scope and rejects coverage fault
     assert.notEqual(scopeFault, original);
     const patternFault = original.replace("    - pattern: '$VALUE => !!$VALUE'\n", "");
     assert.notEqual(patternFault, original);
-    for (const fault of [scopeFault, patternFault]) {
+    const controls = [
+      { fault: scopeFault, files: expected.filter((file) => file !== "ui/probe.ts") },
+      { fault: patternFault, files: [] },
+    ];
+    for (const control of controls) {
       try {
-        writeFileSync(rulePath, fault);
+        writeFileSync(rulePath, control.fault);
         const findings = scanAst(dir);
+        assert.deepEqual(filesFor(findings, ruleId), control.files);
         assert.throws(() => assertScope(findings), /Boolean wrapper must scan root/);
       } finally {
         writeFileSync(rulePath, original);
