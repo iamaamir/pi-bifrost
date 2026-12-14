@@ -1859,6 +1859,41 @@ describe("preview is offline, deterministic, and non-mutating", () => {
     }
   });
 
+  it("previews offline when the effective classifier prompt cap is configured", async () => {
+    const harness = freshHarness();
+    try {
+      harness.writeFile("agent/bifrost.json", { schemaVersion: 2, classifier: { backend: "typesafe", maxPromptChars: 100 } });
+      harness.writeFile(".pi/bifrost.json", { schemaVersion: 2, default: "general", models: { general: ["alpha/strong"] } });
+      const before = harness.readFile(".pi/bifrost.json");
+      const result = detailsOf<ConfigAgentPreviewResult>(await harness.run({
+        operation: "preview", patch: { default: "general" }, prompts: ["make the change"],
+      }));
+      assert.equal(result.status, "ok", result.notes.join("; "));
+      assert.equal(result.network, "disabled");
+      assert.equal(result.promptExecution, "none");
+      assert.equal(harness.classifyCalls(), 0);
+      assert.equal(harness.readFile(".pi/bifrost.json"), before);
+
+      const validCandidate = detailsOf<ConfigAgentPreviewResult>(await harness.run({
+        operation: "preview", source: "user",
+        candidate: { schemaVersion: 2, classifier: { backend: "typesafe", maxPromptChars: 100 } },
+        prompts: ["make the change"],
+      }));
+      assert.equal(validCandidate.status, "ok", validCandidate.notes.join("; "));
+      const invalid = detailsOf<ConfigAgentPreviewResult>(await harness.run({
+        operation: "preview", source: "user",
+        candidate: { schemaVersion: 2, classifier: { backend: "typesafe", maxPromptChars: 0 } },
+        prompts: ["make the change"],
+      }));
+      assert.notEqual(invalid.status, "ok", "an invalid prompt cap must not preview as valid");
+      assert.match(invalid.notes.join("; "), /passes validation/);
+      assert.equal(harness.classifyCalls(), 0);
+      assert.equal(harness.readFile(".pi/bifrost.json"), before);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
   it("marks a rule that binds a physical model deterministic even with the classifier enabled", async () => {
     const harness = freshHarness();
     try {

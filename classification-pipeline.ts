@@ -415,6 +415,7 @@ export interface PipelineDeps<MClassifier extends { readonly id: string } = { re
     text: string,
     tiers: readonly string[],
     signal?: AbortSignal,
+    diagnostic?: { readonly purpose: "diagnostic-prompt" | "diagnostic-context"; readonly requestId: string },
   ) => Promise<ClassifierOutput | undefined>;
   /** Regex routing rules. First match wins. */
   readonly regexRules: readonly RouteRule[];
@@ -728,7 +729,7 @@ export function createPipelineFromCompiledRules<MClassifier extends { readonly i
         endLLM(meta);
       };
       try {
-        const attempt = await invokeExternal((attemptSignal) => classifyWithLLM(model, text, tiers, attemptSignal));
+        const attempt = await invokeExternal((attemptSignal) => classifyWithLLM(model, text, tiers, attemptSignal, diagnosticArgOf(options)));
         if (attempt.status !== "completed") finishLLM({ outcome: attempt.status });
         if (attempt.status === "aborted") return stop("aborted");
         if (attempt.status === "deadline") {

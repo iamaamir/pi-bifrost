@@ -76,6 +76,7 @@ Strategies: `first` (pool order), `cheapest` (input+output per 1M), `cheapest_in
 | `model` | `provider/id` or list | prompt-classifier model, resolved from the catalog |
 | `criteria` | `{ tier: "what it is for" \| { what, notFor, examples } }` | required for every tier when a direct backend is used, unless the tier is one of the three defaults with bundled criteria |
 | `totalTimeoutMs` | 1..60000 | total classifier budget per prompt |
+| `maxPromptChars` | 1..32768 (default 16000) | classifier input prefix cap in UTF-16 code units; generation still receives the full prompt, with a one-time truncation warning |
 | `minConfidence` | 0..1 | direct backends only |
 | `fallback` | `prompt`, `regex` | direct backends only |
 

@@ -69,7 +69,7 @@ function projectClassifier(source: unknown): PlainRecord | undefined {
   if (!record) return undefined;
   const result = projectKnownFields(record, [
     "enabled", "model", "method", "maxTokens", "temperature", "fallbackToRegex",
-    "totalTimeoutMs", "minConfidence", "fallback",
+    "totalTimeoutMs", "maxPromptChars", "minConfidence", "fallback",
   ]) ?? {};
   if (typeof record.backend === "string" && isClassifierBackend(record.backend)) result.backend = record.backend;
   if (typeof record.model === "string" || (Array.isArray(record.model) && record.model.every((item) => typeof item === "string"))) {
