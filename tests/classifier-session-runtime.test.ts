@@ -50,7 +50,7 @@ describe("classifier session isolation", () => {
       getHeader: () => ({ id }),
       getBranch: () => [],
     }));
-    const makeContext = (sessionManager: typeof managers[number]): ExtensionContext => ({
+    const makeContext = (sessionManager: Pick<typeof managers[number], "getSessionId" | "getHeader"> & Pick<ExtensionContext["sessionManager"], "getBranch">): ExtensionContext => ({
       cwd,
       mode: "rpc",
       hasUI: false,
@@ -194,10 +194,11 @@ describe("classifier session isolation", () => {
       assert.equal(selectedBeforeReplacement, true, "session changed after selection and before dispatch");
 
       assert.ok(sessionStart);
+      let sharedBranch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]> = [];
       const sharedManagers = ["shared-a", "shared-b"].map((id) => ({
         getSessionId: () => id,
         getHeader: () => ({ id }),
-        getBranch: () => [],
+        getBranch: () => sharedBranch,
       }));
       const [sharedA, sharedB] = sharedManagers.map(makeContext) as [ExtensionContext, ExtensionContext];
       await sessionStart({ reason: "new" }, sharedA);
@@ -262,6 +263,12 @@ describe("classifier session isolation", () => {
         assert.equal(directRequests, beforeMissing + 2, "O-T4 missing identity bypasses both shared and local reuse");
       }
       await assertUncertainLifecycles();
+      sharedBranch = [{ type: "custom", customType: "fixture-branch", data: {}, id: "alternate", parentId: null, timestamp: new Date().toISOString() }];
+      const beforeBranch = directRequests;
+      await route(request("O-T4 peer write on alternate branch"), sharedB);
+      await sessionStart({ reason: "new" }, sharedA);
+      await route(request("O-T4 peer write on alternate branch"), sharedA);
+      assert.equal(directRequests, beforeBranch + 2, "O-T4 same-identity alternate branch cannot regrant A shared access");
     } finally {
       await flushDebug();
       process.chdir(previousCwd);

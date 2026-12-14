@@ -1095,8 +1095,10 @@ describe("auto virtual production path", { timeout: 240_000, concurrency: 1 }, (
     }
   });
 
+  // Owner-authorized #598 quarantine: flaky Pi RPC shutdown tracked in #536.
+  // Restore with its acceptance journey after #536 qualification; boolean skip preserves reporter evidence.
   it("does not replay an unsafe tool turn and dispatches its queued follow-up once on a distinct provider",
-    { skip: "Owner-authorized #598 quarantine: flaky Pi RPC shutdown tracked in #536; restore with its acceptance journey after #536 qualification." }, async () => {
+    { skip: true }, async () => {
     const home = mkdtempSync(join(tmpdir(), "bifrost-queued-effect-home-"));
     const work = mkdtempSync(join(tmpdir(), "bifrost-queued-effect-work-"));
     const extensionDir = mkdtempSync(join(tmpdir(), "bifrost-queued-effect-extension-"));
