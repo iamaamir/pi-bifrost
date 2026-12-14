@@ -123,10 +123,9 @@ test("committed ast-grep rules match their intended scope through the real scann
     );
     mkdirSync(join(dir, "tests"));
     writeFileSync(join(dir, "tests", "probe.test.mjs"), 'test.skip("x", () => {});\n');
-    writeFileSync(join(dir, "tests", "probe.test.ts"), 'test.skip("x", () => {});\n');
+    writeFileSync(join(dir, "tests", "probe.test.ts"), 'test.skip("x", () => {});\nprocess.exit(1);\n');
     mkdirSync(join(dir, "ui"));
     writeFileSync(join(dir, "ui", "probe.ts"), 'export const bad = value as any;\ndebugger;\nconsole.log("x");\nprocess.exit(1);\n');
-    writeFileSync(join(dir, "ui", "abort.ts"), 'process["abort"]();\n');
     writeFileSync(join(dir, "ui", "valid.ts"), 'export const value = 1;\n');
     mkdirSync(join(dir, "scripts"));
     writeFileSync(join(dir, "scripts", "probe.mjs"), 'console.log("x");\n');
@@ -139,7 +138,7 @@ test("committed ast-grep rules match their intended scope through the real scann
       join(dir, "modules", "alpha", "widget.ts"),
       'export const bad = value as any;\ndebugger;\nconsole.log("x");\nprocess.exit(1);\n',
     );
-    writeFileSync(join(dir, "modules", "alpha", "tests", "widget.test.ts"), 'export const bad = value as any;\ntest.skip("x", () => {});\n');
+    writeFileSync(join(dir, "modules", "alpha", "tests", "widget.test.ts"), 'export const bad = value as any;\ntest.skip("x", () => {});\nprocess.exit(1);\n');
     mkdirSync(join(dir, "modules", "beta", "tests", "fixtures"), { recursive: true });
     writeFileSync(join(dir, "modules", "beta", "tests", "probe.test.mjs"), 'test.skip("x", () => {});\n');
     writeFileSync(join(dir, "modules", "beta", "tests", "fixtures", "helper.test.mjs"), 'test.skip("x", () => {});\n');
@@ -151,16 +150,36 @@ test("committed ast-grep rules match their intended scope through the real scann
       "no-as-any-in-extension",
       "no-debugger-in-extension",
       "no-console-log-in-extension",
-      "no-process-exit-in-extension",
     ]) {
-      const common = ["modules/alpha/widget.ts", "probe.ts", "ui/probe.ts"];
-      const expected = {
-        "no-as-any-in-extension": common,
-        "no-debugger-in-extension": common,
-        "no-console-log-in-extension": common,
-        "no-process-exit-in-extension": ["modules/alpha/widget.ts", "probe.ts", "ui/abort.ts", "ui/probe.ts"],
-      }[ruleId];
-      assert.deepEqual(filesFor(matches, ruleId), expected, `${ruleId} must scan root, module and UI sources`);
+      assert.deepEqual(filesFor(matches, ruleId), ["modules/alpha/widget.ts", "probe.ts", "ui/probe.ts"],
+        `${ruleId} must scan root, module and UI sources`);
+    }
+    const terminationRule = "no-process-exit-in-extension";
+    const assertTermination = (findings) => assert.deepEqual(filesFor(findings, terminationRule),
+      ["modules/alpha/widget.ts", "probe.ts"], "termination rule must retain baseline root and module scope");
+    assertTermination(matches);
+
+    // Verify that the baseline termination restriction and its UI exemption
+    // are both load-bearing. Only modify the disposable copy.
+    const terminationPath = join(dir, "rules", `${terminationRule}.yml`);
+    const terminationOriginal = readFileSync(terminationPath, "utf8");
+    const noPattern = terminationOriginal.replace("pattern: process.exit($$ARGS)", "pattern: process.other($$ARGS)");
+    const noUiExemption = terminationOriginal.replace('  - "ui/**"\n', "");
+    const terminationControls = [
+      { fault: noPattern, files: [] },
+      { fault: noUiExemption, files: ["modules/alpha/widget.ts", "probe.ts", "ui/probe.ts"] },
+    ];
+    for (const control of terminationControls) {
+      assert.notEqual(control.fault, terminationOriginal);
+      try {
+        writeFileSync(terminationPath, control.fault);
+        const findings = scanAst(dir);
+        assert.deepEqual(filesFor(findings, terminationRule), control.files);
+        assert.throws(() => assertTermination(findings), /termination rule must retain baseline/);
+      } finally {
+        writeFileSync(terminationPath, terminationOriginal);
+      }
+      assertTermination(scanAst(dir));
     }
     assert.deepEqual(filesFor(matches, "no-focused-or-skipped-test-typescript"), ["modules/alpha/tests/widget.test.ts", "tests/probe.test.ts"],
       "the TypeScript skipped-test rule must reach module-local tests and not nested fixtures");
