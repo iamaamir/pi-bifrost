@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { buildReport, readCorpus, readJudgments, type Judgments } from "../scripts/classifier-context-evaluation.ts";
+import { captureClassifierHistory } from "../modules/conversation-context/capture.ts";
 
 const corpusPath = "tests/corpus/classifier-context/scenarios.jsonl";
 
@@ -32,6 +33,36 @@ test("context corpus includes paired short replies, boundary, multilingual and u
   assert.equal(approvals.length, 2);
   assert.equal(approvals[0].prompt, approvals[1].prompt);
   assert.notEqual(approvals[0].goldTier, approvals[1].goldTier);
+});
+
+test("context fixtures use the production settled-exchange capture boundary", () => {
+  for (const scenario of readCorpus(corpusPath)) {
+    if (scenario.context.turns.length === 0) {
+      assert.ok(scenario.unresolved);
+      continue;
+    }
+    const [priorUser, priorAssistant] = scenario.context.turns;
+    const user = { role: priorUser.role, content: priorUser.text };
+    const assistant = { role: priorAssistant.role, content: priorAssistant.text };
+    const current = { role: "user", content: scenario.prompt };
+    assert.notEqual(user.content, current.content);
+    assert.deepEqual(
+      captureClassifierHistory([user, assistant, current], current, { user, assistant }),
+      { user: priorUser.text, assistant: priorAssistant.text },
+    );
+  }
+});
+
+test("single-turn controls run as a separate offline development cohort", () => {
+  const scenarios = readCorpus("tests/corpus/classifier-context/single-turn.jsonl");
+  assert.equal(scenarios.length, 4);
+  assert.ok(scenarios.every((row) => row.context.turns.length === 0 &&
+    row.contextSufficiency === "sufficient" && !row.unresolved &&
+    row.adjudication === "provisional"));
+  const report = buildReport(scenarios, fixture(scenarios));
+  assert.equal(report.arms.current_prompt_rules!.provisionalLabels.eligible, 4);
+  assert.equal(report.arms.bounded_context!.provisionalLabels.available, 4);
+  assert.equal(report.arms.bounded_context!.strictAdjudicated.eligible, 0);
 });
 
 test("offline baseline reports separate current rules and incumbent with provisional-only counts", () => {
