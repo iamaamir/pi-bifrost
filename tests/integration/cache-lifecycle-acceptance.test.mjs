@@ -483,24 +483,26 @@ describe("cache lifecycle acceptance", { timeout: 600_000, concurrency: 1 }, () 
     });
   });
 
-  it("native new after process restart preserves the shared cache hit with empty network violations", async () => {
-    await scenario({
-      body: async ({ env, sessions }) => {
-        const first = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
-        await first.userTurn(SEED_PROMPT);
-        const closed = await first.close(env.home);
-        assert.equal(closed.closed, true);
-        assert.equal(closed.groupGone, true);
-        assert.equal(closed.violations, "", "seed session must record no network violations");
+  describe("native new admission after process restart", () => {
+    it("restart preserves the cache hit with empty network violations", async () => {
+      await scenario({
+        body: async ({ env, sessions }) => {
+          const first = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
+          await first.userTurn(SEED_PROMPT);
+          const closed = await first.close(env.home);
+          assert.equal(closed.closed, true);
+          assert.equal(closed.groupGone, true);
+          assert.equal(closed.violations, "", "seed session must record no network violations");
 
-        const before = await stats();
-        const restarted = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
-        await restarted.userTurn(SEED_PROMPT);
-        const after = await stats();
-        assertExactRequestDelta(before, after, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "native new after restart preserves shared hit");
-        const restartReceipt = await restarted.close(env.home);
-        assert.equal(restartReceipt.violations, "", "restarted session must record no network violations");
-      },
+          const before = await stats();
+          const restarted = await startSharedRpc({ home: env.home, work: env.work, extension: env.extension }, sessions);
+          await restarted.userTurn(SEED_PROMPT);
+          const after = await stats();
+          assertExactRequestDelta(before, after, { chat: 1, classifier: 0, quick: 0, alt: 0, decoy: 0 }, "native new after restart preserves shared hit");
+          const restartReceipt = await restarted.close(env.home);
+          assert.equal(restartReceipt.violations, "", "restarted session must record no network violations");
+        },
+      });
     });
   });
 

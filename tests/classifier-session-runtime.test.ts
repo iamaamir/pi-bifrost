@@ -233,6 +233,9 @@ describe("classifier session isolation", () => {
       assert.equal(directRequests, 5, "A classifies independently after B's later write");
       assert.equal((await route(request("O-T2 B later write"), sharedB)).model, general);
       assert.equal(directRequests, 5, "B retains its later shared write");
+      await sessionStart({ reason: "new" }, sharedA);
+      assert.equal((await route(request("O-T2 B pending write"), sharedA)).model, general);
+      assert.equal(directRequests, 6, "O-T4 duplicate new cannot read B's shared write after A off/on");
     } finally {
       await flushDebug();
       process.chdir(previousCwd);
