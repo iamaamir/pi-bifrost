@@ -266,7 +266,7 @@ const routerSnapshotSchema: DataSchema = {
     categoryStrategies: { map: scalar }, models: { map: modelTier },
     rules: { array: { pattern: scalar, model: scalar } },
     classifier: {
-      enabled: scalar, backend: scalar, totalTimeoutMs: scalar, model: classifierModel, endpoint: scalar,
+      enabled: scalar, backend: scalar, context: { enabled: scalar }, totalTimeoutMs: scalar, model: classifierModel, endpoint: scalar,
       method: scalar, systemPrompt: scalar, maxTokens: scalar, temperature: scalar, fallbackToRegex: scalar,
       criteria: { map: criterion }, typesafe: {
         model: scalar, endpoint: scalar, timeoutMs: scalar, maxAttempts: scalar, debug: scalar, metrics: { enabled: scalar },
