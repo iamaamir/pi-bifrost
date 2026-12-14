@@ -255,6 +255,10 @@ const ON_DEMAND_CHECKS = {
     why: "compares a pull request body with the live head and optional removed phrases; needs a live PR and gh",
     evidence: /node scripts\/check-pr-evidence\.mjs/u,
   },
+  "check:ts-ratchet": {
+    why: "strict TypeScript ratchet needs explicit immutable revisions; protected deployment is held under issue 566",
+    evidence: /node scripts\/check-ts-ratchet\.mjs/u,
+  },
 };
 
 function uncoveredGates(names, commands, equivalents, onDemand = {}) {
@@ -292,7 +296,7 @@ test("every check: script is covered by CI or by asserted exception evidence", (
   // An on-demand check may be documented in either developer guide; its
   // evidence line still has to exist.
   assert.deepEqual(staleEvidence(ON_DEMAND_CHECKS, `${guide}\n${trackerGuide}`), []);
-  assert.deepEqual(staleEvidence(ON_DEMAND_CHECKS, "no evidence"), ["check:issue-refs", "check:pr-evidence"]);
+  assert.deepEqual(staleEvidence(ON_DEMAND_CHECKS, "no evidence"), ["check:issue-refs", "check:pr-evidence", "check:ts-ratchet"]);
 });
 
 test("every check: script appears in the developer guide", () => {
