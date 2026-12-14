@@ -78,7 +78,7 @@ describe("classifier session isolation", () => {
     const [ctxA, ctxB] = managers.map(makeContext) as [ExtensionContext, ExtensionContext];
     let definition: VirtualModelDefinition | undefined;
     let command: ((args: string, ctx: ExtensionContext) => Promise<void>) | undefined;
-    let sessionStart: ((event: { reason: "new" }, ctx: ExtensionContext) => Promise<void>) | undefined;
+    let sessionStart: ((event: { reason: "new" | "fork" }, ctx: ExtensionContext) => Promise<void>) | undefined;
     let directRequests = 0;
     let promptRequests = 0;
     const pendingSignals = new Map<number, AbortSignal>();
@@ -236,6 +236,12 @@ describe("classifier session isolation", () => {
       await sessionStart({ reason: "new" }, sharedA);
       assert.equal((await route(request("O-T2 B pending write"), sharedA)).model, general);
       assert.equal(directRequests, 6, "O-T4 duplicate new cannot read B's shared write after A off/on");
+      const fork = makeContext({ getSessionId: () => "fork", getHeader: () => ({ id: "fork" }), getBranch: () => [] });
+      await sessionStart({ reason: "fork" }, fork);
+      assert.equal((await route(request("O-T2 shared seed"), fork)).model, general, "O-T4 fork cannot inherit the shared quick decision");
+      assert.equal(directRequests, 7, "O-T4 fork must classify instead of reading shared cache");
+      assert.equal((await route(request("O-T2 shared seed"), fork)).model, general);
+      assert.equal(directRequests, 7, "fork may reuse its fresh local decision");
     } finally {
       await flushDebug();
       process.chdir(previousCwd);
