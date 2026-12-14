@@ -163,7 +163,7 @@ test("committed ast-grep rules match their intended scope through the real scann
     // are both load-bearing. Only modify the disposable copy.
     const terminationPath = join(dir, "rules", `${terminationRule}.yml`);
     const terminationOriginal = readFileSync(terminationPath, "utf8");
-    const noPattern = terminationOriginal.replace("pattern: process.exit($$ARGS)", "pattern: process.other($$ARGS)");
+    const noPattern = terminationOriginal.replace("pattern: process.exit($$$ARGS)", () => "pattern: process.other($$$ARGS)");
     const noUiExemption = terminationOriginal.replace('  - "ui/**"\n', "");
     const terminationControls = [
       { fault: noPattern, files: [] },
