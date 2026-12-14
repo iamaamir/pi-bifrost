@@ -112,9 +112,20 @@ test("changing or removing verification authority remains prohibited", () => {
     ["scripts/verification-worker.mjs"]);
 });
 
-test("unlisted scripts cannot bypass source admission or suppression checks", () => {
-  checkChange(({ put }) => put("scripts/new-helper.mjs", "export const helper = 1;\n"),
-    ["scripts/new-helper.mjs"]);
+test("ordinary script source is admitted under the known scripts root", () => {
+  checkChange(({ put }) => {
+    put("scripts/new-helper.mjs", "export const helper = 1;\n");
+    put("scripts/scorer/case.ts", "export const scorer = 1;\n");
+  }, []);
+});
+
+test("new host scripts, hidden paths and suppression still reject", () => {
+  checkChange(({ put }) => put("scripts/new-host.sh", "#!/bin/sh\n"), ["scripts/new-host.sh"]);
+  checkChange(({ put }) => put("scripts/new-host.py", "print(1)\n"), ["scripts/new-host.py"]);
+  checkChange(({ put }) => put("scripts/.hidden.mjs", "export const x = 1;\n"),
+    ["scripts/.hidden.mjs"]);
+  checkChange(({ put }) => put("scripts/suppressed.mjs", "// @ts-nocheck\nexport const x = 1;\n"),
+    ["scripts/suppressed.mjs"]);
   checkChange(({ put }) => put("scripts/fake-provider-server.mjs",
     "// @ts-nocheck\nexport const fixture = 2;\n"),
     ["scripts/fake-provider-server.mjs"]);
@@ -517,6 +528,35 @@ for (const [path, before, after] of [
     "f92c83e4c93277a571ac17667599c6ad01f16c05"],
 ]) {
   test(`#591 exact transition: ${path}`, () => {
+    const previous = { mode: "100644", id: before };
+    const next = { mode: "100644", id: after };
+    const suppressed = () => true;
+    assert.equal(changedReason(path, previous, next, suppressed), null);
+    const alternatives = [
+      [next, previous],
+      [{ ...previous, id: "0".repeat(40) }, next],
+      [previous, { ...next, id: "0".repeat(40) }],
+      [undefined, next], [previous, undefined],
+      [{ ...previous, mode: "100755" }, next],
+      [previous, { ...next, mode: "100755" }],
+    ];
+    for (const [a, b] of alternatives) {
+      assert.notEqual(changedReason(path, a, b, suppressed), null);
+    }
+    assert.notEqual(changedReason("tests/other.test.ts", previous, next, suppressed), null);
+  });
+}
+
+// #609 tooling admission (POSIX mkfifo host utility), admitted under #566.
+for (const [path, before, after] of [
+  ["knip.jsonc",
+    "11ab998019831ac3a7b3a4237a1611b1c0ac31e8",
+    "4b95c420038c531f2dab0734894f543f5f472827"],
+  ["tests/tooling-config.test.mjs",
+    "1e550c19f8fc56148c927603c21b8dcbe36a95e5",
+    "2915fc217a6702f71224e5d20589d3e902407e73"],
+]) {
+  test(`#609 exact transition: ${path}`, () => {
     const previous = { mode: "100644", id: before };
     const next = { mode: "100644", id: after };
     const suppressed = () => true;

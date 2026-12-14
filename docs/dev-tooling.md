@@ -247,10 +247,12 @@ The verification policy judge uses an explicit script authority inventory in
 `scripts/check-verification-policy.mjs`. Gate control, test discovery, evidence
 validation, network boundaries and their critical dependencies remain protected.
 Existing ordinary fixture and development scripts can change under normal
-verification and review. New executable paths still require source admission.
-Mixed UI harnesses remain protected while they contain shared verification
-authority. Suppression checks, protected oracles and both immutable revision
-comparisons are unchanged. The inventory is a policy boundary: review new
+verification and review. Ordinary JavaScript and TypeScript source added under
+`scripts/` is admitted like source in `tests/` or `examples/`. New host scripts,
+hidden paths and unsupported extensions still require explicit source
+admission. Mixed UI harnesses remain protected while they contain shared
+verification authority. Suppression checks, protected oracles and both immutable
+revision comparisons are unchanged. The inventory is a policy boundary: review new
 authority dependencies through the protected migration procedure. It does not
 replace review of behavioral test assertions or fixture correctness.
 

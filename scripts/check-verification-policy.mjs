@@ -150,7 +150,12 @@ function admittedSource(path, entry) {
   }
   if (parts.length === 1) return path.endsWith(".ts");
   if (["ui", "modules"].includes(parts[0])) return path.endsWith(".ts");
-  if (["tests", "examples"].includes(parts[0])) return /\.(?:ts|mjs|cjs|js)$/u.test(path);
+  // The #566 admission contract names scripts as a known source root. Admit
+  // ordinary JS/TS there; host scripts, hidden paths and unsupported
+  // extensions still need an explicit owner disposition.
+  if (["tests", "examples", "scripts"].includes(parts[0])) {
+    return /\.(?:ts|mjs|cjs|js)$/u.test(path);
+  }
   return false;
 }
 
@@ -298,8 +303,9 @@ function suppressionChanged(path, previous, next, hasSuppression) {
   return [previous, next].some((entry) => entry !== undefined && hasSuppression(entry, path));
 }
 
-// Temporary owner-directed migrations for #591 and #595 (under #566). Retire under #605.
-// Match exact path, old/new blob and regular mode; no general path exemption.
+// Temporary owner-directed migrations for #591, #595 and #609 (under #566).
+// Retire under #605. Match exact path, old/new blob and regular mode; no
+// general path exemption.
 const ADMITTED_TRANSITIONS = new Map([
   ["scripts/ui-smoke.py", [
     "0606d87bdc0ce074865e1cbb0caa72395ae4c109", "5a980c49a2228a78baf38e0cd0d333471bef3915",
@@ -309,6 +315,14 @@ const ADMITTED_TRANSITIONS = new Map([
   ]],
   ["tests/router-package.test.mjs", [
     "a53b91c2865157157c347e9c104d8011f379b801", "ed8ec9b076ffe2febdbe32dd49f52efd7091d4a7",
+  ]],
+  // #609 adds the POSIX mkfifo host utility to Knip's documented binary
+  // exceptions and to its matching tooling oracle. No other content changes.
+  ["knip.jsonc", [
+    "11ab998019831ac3a7b3a4237a1611b1c0ac31e8", "4b95c420038c531f2dab0734894f543f5f472827",
+  ]],
+  ["tests/tooling-config.test.mjs", [
+    "1e550c19f8fc56148c927603c21b8dcbe36a95e5", "2915fc217a6702f71224e5d20589d3e902407e73",
   ]],
 ]);
 
