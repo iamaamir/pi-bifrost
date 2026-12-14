@@ -1,0 +1,62 @@
+name: TS ratchet qualification (disposable, unprivileged)
+
+# Disposable hosted qualification for #594. Unprivileged pull_request /
+# workflow_dispatch only: candidate code runs as ordinary CI code, never as
+# the protected judge. Delete this branch after evidence capture.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Paired strict ratchet observations and adjacent parity
+        run: |
+          set -uo pipefail
+          mkdir -p qualification
+          BASE=db60b55c2e2064b01e27bb998cb5be272bf82dbc
+          HEAD_SHA=2012c1d7a60a8adca3d4609133382eb9689e0d46
+          git fetch --no-tags origin e5b0ed642e197f665707d0a8a8840866075aca45 || git fetch --no-tags origin delivery/562-wave1-production-corrections
+          git config user.email "qualification@localhost"
+          git config user.name "TS ratchet qualification"
+          MERGE_TREE="$(git merge-tree --write-tree "$BASE" "$HEAD_SHA")"
+          MERGE_SHA="$(git commit-tree "$MERGE_TREE" -p "$BASE" -p "$HEAD_SHA" -m qualification-merge)"
+          echo "base=$BASE head=$HEAD_SHA merge=$MERGE_SHA" | tee qualification/identities.txt
+          set +e
+          node scripts/check-ts-ratchet.mjs --target "$BASE" --candidate "$HEAD_SHA" --repo . > qualification/delta.json; echo "delta exit=$?"
+          node scripts/check-ts-ratchet.mjs --target "$BASE" --candidate "$MERGE_SHA" --repo . > qualification/proposed-merge.json; echo "proposed-merge exit=$?"
+          node scripts/check-ts-ratchet.mjs --target "$BASE" --candidate e5b0ed642e197f665707d0a8a8840866075aca45 --repo . > qualification/snapshot-590.json; echo "snapshot-590 exit=$?"
+          npm run typecheck > qualification/typecheck.log 2>&1; echo "typecheck exit=$?"
+          npm run lint > qualification/lint.log 2>&1; echo "lint exit=$?"
+          node --test tests/ts-ratchet.test.mjs > qualification/ts-ratchet-tests.log 2>&1; echo "ts-ratchet-tests exit=$?"
+          python3 - <<'PY'
+          import json
+          expected = {"delta": "passed", "proposed-merge": "passed", "snapshot-590": "failed"}
+          for name, want in expected.items():
+              r = json.load(open(f"qualification/{name}.json"))
+              print(name, r["status"], r["pair"]["baseline"], r["pair"]["candidate"], r["pair"]["matched"], r["pair"]["new"], r["pair"]["removed"], "wallMs", r["wallMs"])
+              assert r["status"] == want, name
+              assert r["pair"]["identity"]["baselineIsMatchedPlusRemoved"]
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ts-ratchet-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qualification
+          if-no-files-found: warn
+          retention-days: 30
