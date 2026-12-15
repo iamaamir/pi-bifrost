@@ -1,0 +1,70 @@
+name: TS ratchet qualification (disposable, unprivileged)
+
+# Disposable hosted qualification for #594 hardening (7727383545).
+# Replicates the integrated complexity-gate step commands exactly, plus
+# container-spec probes. Unprivileged only; delete after evidence capture.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Paired containerized observations, probes, and adjacent parity
+        run: |
+          set -uo pipefail
+          mkdir -p qualification
+          BASE=eaae3f7ce0dd2af28174dc27900e3a3d8a5fdc1a
+          HEAD_SHA=840ee2f97f9080e1b2ba011866b25a810d8a2fa5
+          IMAGE="node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8"
+          git fetch --no-tags origin e5b0ed642e197f665707d0a8a8840866075aca45 || git fetch --no-tags origin delivery/562-wave1-production-corrections
+          git config user.email "qualification@localhost"
+          git config user.name "TS ratchet qualification"
+          MERGE_TREE="$(git merge-tree --write-tree "$BASE" "$HEAD_SHA")"
+          MERGE_SHA="$(git commit-tree "$MERGE_TREE" -p "$BASE" -p "$HEAD_SHA" -m qualification-merge)"
+          echo "base=$BASE head=$HEAD_SHA merge=$MERGE_SHA" | tee qualification/identities.txt
+          PULL_START=$(date +%s)
+          docker pull "$IMAGE" > qualification/docker-pull.log 2>&1; echo "docker-pull exit=$? wall=$(( $(date +%s) - PULL_START ))s"
+          set +e
+          node scripts/check-ts-ratchet.mjs --target "$BASE" --candidate "$HEAD_SHA" --repo . > qualification/delta.json; echo "delta exit=$?"
+          node scripts/check-ts-ratchet.mjs --target "$BASE" --candidate "$MERGE_SHA" --repo . > qualification/proposed-merge.json; echo "proposed-merge exit=$?"
+          node scripts/check-ts-ratchet.mjs --target "$BASE" --candidate e5b0ed642e197f665707d0a8a8840866075aca45 --repo . > qualification/snapshot-590.json; echo "snapshot-590 exit=$?"
+          npm run typecheck > qualification/typecheck.log 2>&1; echo "typecheck exit=$?"
+          npm run lint > qualification/lint.log 2>&1; echo "lint exit=$?"
+          node --test tests/ts-ratchet.test.mjs > qualification/ts-ratchet-tests.log 2>&1; echo "ts-ratchet-tests exit=$?"
+          PROBE_FLAGS="--rm --network none --read-only --user 65534:65534 --memory 4g --cpus 2 --pids-limit 128 --tmpfs /scratch:rw,noexec,nosuid,size=256m -v $PWD:/judge:ro -e HOME=/scratch -e TMPDIR=/scratch"
+          docker run $PROBE_FLAGS "$IMAGE" node -e "require('net').connect(81,'1.1.1.1').on('error',e=>{console.log('network-blocked:',e.code);process.exit(3)}).on('connect',()=>{console.log('network-OPEN');process.exit(0)})" > qualification/probe-network.log 2>&1; echo "probe-network exit=$?"
+          docker run $PROBE_FLAGS "$IMAGE" node -e "try{require('fs').writeFileSync('/judge/probe.txt','x');console.log('write-OPEN')}catch(e){console.log('write-blocked:',e.code);process.exit(3)}" > qualification/probe-write.log 2>&1; echo "probe-write exit=$?"
+          docker run $PROBE_FLAGS -e SECRET_MARKER=should-not-pass "$IMAGE" node -e "console.log('env-keys:',Object.keys(process.env).sort().join(','))" > qualification/probe-env.log 2>&1; echo "probe-env exit=$?"
+          docker ps -aq --filter name=bifrost-ts- > qualification/worker-survivors.txt; echo "worker-survivors: $(test -s qualification/worker-survivors.txt && echo PRESENT || echo none)"
+          python3 - <<'PY'
+          import json
+          expected = {"delta": "passed", "proposed-merge": "passed", "snapshot-590": "failed"}
+          for name, want in expected.items():
+              r = json.load(open(f"qualification/{name}.json"))
+              print(name, r["status"], r["pair"]["baseline"], r["pair"]["candidate"], r["pair"]["matched"], r["pair"]["new"], r["pair"]["removed"], "wallMs", r["wallMs"], "peaks", [w["memoryPeakBytes"] for w in r["workers"]])
+              assert r["status"] == want, name
+              assert r["pair"]["identity"]["baselineIsMatchedPlusRemoved"]
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ts-ratchet-qualification2-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qualification
+          if-no-files-found: warn
+          retention-days: 30
