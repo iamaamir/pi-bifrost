@@ -107,7 +107,13 @@ diagnostics forward.
 
 `node scripts/check-ts-ratchet.mjs --target <rev> --candidate <rev>` (also
 `npm run check:ts-ratchet -- --target <rev> --candidate <rev>`) runs the
-trusted judge. It extracts both revisions
+trusted judge. Revisions are inventoried and rejected when they contain
+symlinks, gitlinks, non-regular entries, path escapes, or a top-level
+`node_modules`; regular blobs are extracted into bounded scratch and the
+judge profile is overlaid without following links. Collection runs in an
+isolated container from a digest-pinned image: no network, read-only
+judge and tree mounts, an unprivileged user, and memory/cpu/pid caps. The
+named worker container is killed and verified settled on timeout. It extracts both revisions
 as data, overlays the judge checkout's own `tsconfig.json` and
 `tsconfig.strict.json`, and runs the pinned TypeScript from the judge
 checkout on both trees. Candidate configuration is never trusted and
@@ -120,9 +126,11 @@ count as new. The judge prints one JSON receipt and exits `0` when no new
 occurrence exists, `1` when one does, and `2` when identity, profile,
 deadline, or analysis fails.
 
-Protected deployment is separate work under issue 566. Until that migration
-lands, the base-side judge reports this profile as a protected-input change
-and the ratchet is qualification evidence only, not a required check.
+The candidate also carries the protected `complexity-trusted` workflow step
+and judge enrollment. Activation completes only when the issue 566 migration
+admits those exact blobs; until then the base-side judge reports them as
+protected changes and the ratchet is qualification evidence only, not a
+required check. The existing absolute typecheck and lint gates are unchanged.
 
 `npm run check:package` builds `dist/router` first. Then publint packs the
 package and reads each `exports` and `types` target. Publint reports missing
