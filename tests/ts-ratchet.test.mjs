@@ -334,6 +334,20 @@ test("ratchet passes unchanged debt and fails same-count replacement", (t) => {
   );
 });
 
+test("related-location diagnostics survive the container boundary", (t) => {
+  if (!requireDocker(t)) return;
+  const { dir, write, commit } = gitRepo(t);
+  write("a.ts", 'interface Shape { size: number }\nexport const s: Shape = { size: "big" };\n');
+  const base = commit("base with related debt");
+  write("b.ts", "export const other = 1;\n");
+  const cand = commit("unrelated");
+  const result = compareRevisions(dir, base, cand);
+  assert.equal(result.status, "passed", JSON.stringify(result));
+  assert.ok(result.pair.matched >= 1);
+  assert.equal(result.pair.new, 0);
+  assert.ok(result.workers.every((w) => typeof w.memoryPeakBytes === "number" && w.memoryPeakBytes > 0));
+});
+
 test("candidate config manipulation cannot shrink strict scope", (t) => {
   if (!requireDocker(t)) return;
   const { dir, write, commit } = gitRepo(t);

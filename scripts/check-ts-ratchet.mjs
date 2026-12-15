@@ -230,7 +230,9 @@ function validateRecordShape(record) {
   if (record === null || typeof record !== "object") return false;
   if (!(record.file === null || (typeof record.file === "string" && isSafeTreePath(record.file)))) return false;
   if (!spanValueOk(record.start) || !spanValueOk(record.length)) return false;
-  return Array.isArray(record.related) && record.related.every(validateRecordShape);
+  // Related-location leaf records carry no `related` field (collect.mjs).
+  return record.related === undefined
+    || (Array.isArray(record.related) && record.related.every(validateRecordShape));
 }
 
 function validateCollected(value) {
