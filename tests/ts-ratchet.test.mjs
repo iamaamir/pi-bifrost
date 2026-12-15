@@ -9,7 +9,7 @@ import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { matchPair, DEFAULT_LIMITS } from "../scripts/ts-ratchet/matcher.mjs";
-import { collectDiagnostics, compareRevisions } from "../scripts/check-ts-ratchet.mjs";
+import { collectDiagnostics, compareRevisions, workerContainerArgs, WORKER_IMAGE } from "../scripts/check-ts-ratchet.mjs";
 import { fixtureGitEnv } from "./fixtures/git-env.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -284,7 +284,34 @@ function gitRepo(t) {
   return { dir, git, write, commit, env };
 }
 
+let dockerCache;
+function dockerAvailable() {
+  if (dockerCache === undefined) {
+    const info = spawnSync("docker", ["info"], { encoding: "utf8", timeout: 10_000 });
+    if (info.status !== 0) {
+      dockerCache = false;
+    } else {
+      const present = spawnSync("docker", ["image", "inspect", WORKER_IMAGE], { encoding: "utf8", timeout: 10_000 });
+      dockerCache = present.status === 0
+        || spawnSync("docker", ["pull", WORKER_IMAGE], { encoding: "utf8", timeout: 300_000 }).status === 0;
+    }
+  }
+  return dockerCache;
+}
+function requireDocker(t) {
+  if (!dockerAvailable()) {
+    t.skip("docker unavailable: containerized ratchet cannot run");
+    return false;
+  }
+  return true;
+}
+function survivingWorkers() {
+  const r = spawnSync("docker", ["ps", "-aq", "--filter", "name=bifrost-ts-"], { encoding: "utf8" });
+  return r.status === 0 ? r.stdout.trim() : "unknown";
+}
+
 test("ratchet passes unchanged debt and fails same-count replacement", (t) => {
+  if (!requireDocker(t)) return;
   const { dir, write, commit } = gitRepo(t);
   write("a.ts", 'export const value: number = "x";\n');
   const base = commit("base");
@@ -308,6 +335,7 @@ test("ratchet passes unchanged debt and fails same-count replacement", (t) => {
 });
 
 test("candidate config manipulation cannot shrink strict scope", (t) => {
+  if (!requireDocker(t)) return;
   const { dir, write, commit } = gitRepo(t);
   write("a.ts", "export const value = 1;\n");
   const base = commit("base");
@@ -322,6 +350,7 @@ test("candidate config manipulation cannot shrink strict scope", (t) => {
 });
 
 test("divergent base resurrection fails the proposed-merge pair while delta passes", (t) => {
+  if (!requireDocker(t)) return;
   const { dir, git, write, commit } = gitRepo(t);
   write("types.ts", 'export function status(): string { return "ok"; }\n');
   write("use.ts", 'import { status } from "./types.ts";\nexport const n: number = status();\n');
@@ -346,6 +375,7 @@ test("divergent base resurrection fails the proposed-merge pair while delta pass
 });
 
 test("syntax error in candidate is new debt, never a silent pass", (t) => {
+  if (!requireDocker(t)) return;
   const { dir, write, commit } = gitRepo(t);
   write("a.ts", "export const value = 1;\n");
   const base = commit("base");
@@ -357,6 +387,7 @@ test("syntax error in candidate is new debt, never a silent pass", (t) => {
 });
 
 test("CLI prints one JSON receipt and maps status to exit code", (t) => {
+  if (!requireDocker(t)) return;
   const { dir, write, commit, env } = gitRepo(t);
   write("a.ts", "export const value = 1;\n");
   const base = commit("base");
@@ -372,4 +403,99 @@ test("CLI prints one JSON receipt and maps status to exit code", (t) => {
   const missing = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8", env, cwd: dir });
   assert.equal(missing.status, 2);
   assert.equal(JSON.parse(missing.stdout).status, "invalid");
+});
+
+// --- Unsafe tree entries: rejected before extraction, overlay cannot escape ---
+
+test("candidate symlink at the profile path is rejected and cannot redirect the overlay", (t) => {
+  if (!requireDocker(t)) return;
+  const { dir, git, write, commit } = gitRepo(t);
+  write("a.ts", "export const value = 1;\n");
+  const base = commit("base");
+  const sentinel = path.join(path.dirname(dir), `sentinel-${path.basename(dir)}.txt`);
+  fs.writeFileSync(sentinel, "do-not-touch");
+  t.after(() => fs.rmSync(sentinel, { force: true }));
+  fs.rmSync(path.join(dir, "tsconfig.strict.json"));
+  fs.symlinkSync(sentinel, path.join(dir, "tsconfig.strict.json"));
+  const cand = commit("symlink profile");
+  const result = compareRevisions(dir, base, cand);
+  assert.equal(result.status, "invalid");
+  assert.equal(fs.readFileSync(sentinel, "utf8"), "do-not-touch");
+  void git;
+});
+
+test("candidate symlink source and gitlink entries are rejected", (t) => {
+  if (!requireDocker(t)) return;
+  const { dir, git, write, commit } = gitRepo(t);
+  write("a.ts", "export const value = 1;\n");
+  const base = commit("base");
+  fs.symlinkSync("/etc/hostname", path.join(dir, "linked.ts"));
+  const linked = commit("symlink source");
+  assert.equal(compareRevisions(dir, base, linked).status, "invalid");
+
+  fs.rmSync(path.join(dir, "linked.ts"));
+  git("update-index", "--add", "--cacheinfo", `160000,${base},submodule`);
+  git("commit", "-qm", "gitlink");
+  const gitlinked = git("rev-parse", "HEAD");
+  assert.equal(compareRevisions(dir, base, gitlinked).status, "invalid");
+});
+
+test("candidate tree carrying node_modules is rejected before extraction", (t) => {
+  if (!requireDocker(t)) return;
+  const { dir, write, commit } = gitRepo(t);
+  write("a.ts", "export const value = 1;\n");
+  const base = commit("base");
+  write("node_modules/evil.ts", "export const evil = 1;\n");
+  const cand = commit("vendored deps");
+  assert.equal(compareRevisions(dir, base, cand).status, "invalid");
+});
+
+// --- Container worker bounds ---
+
+test("worker container spec is networkless, read-only, unprivileged and bounded", () => {
+  const args = workerContainerArgs({
+    name: "bifrost-ts-test",
+    judgeRoot: "/judge",
+    baseTree: "/work/base",
+    candTree: "/work/cand",
+    side: "/work/cand",
+    memory: "4g",
+  });
+  const joined = args.join(" ");
+  assert.match(joined, /--network none/);
+  assert.match(joined, /--read-only/);
+  assert.match(joined, /--user 65534:65534/);
+  assert.match(joined, /--memory 4g/);
+  assert.match(joined, /--pids-limit \d+/);
+  assert.match(joined, /\/judge:ro/);
+  assert.match(joined, /\/work\/cand:ro/);
+  assert.match(joined, /collect-worker\.mjs/);
+  assert.doesNotMatch(joined, /--privileged|--network host/u);
+  const mounts = args.flatMap((arg, i) => (arg === "-v" ? [args[i + 1]] : []));
+  assert.equal(mounts.length, 5);
+  assert.ok(mounts.every((mount) => mount.endsWith(":ro")), mounts.join(" "));
+});
+
+test("pair deadline kills the worker container and leaves no survivors", (t) => {
+  if (!requireDocker(t)) return;
+  const { dir, write, commit } = gitRepo(t);
+  write("a.ts", "export const value = 1;\n");
+  const base = commit("base");
+  write("b.ts", "export const other = 2;\n");
+  const cand = commit("candidate");
+  const result = compareRevisions(dir, base, cand, { timeMs: 30 });
+  assert.equal(result.status, "invalid");
+  assert.equal(survivingWorkers(), "");
+});
+
+test("worker memory cap failure is invalid, never a pass", (t) => {
+  if (!requireDocker(t)) return;
+  const { dir, write, commit } = gitRepo(t);
+  write("a.ts", "export const value = 1;\n");
+  const base = commit("base");
+  write("b.ts", "export const other = 2;\n");
+  const cand = commit("candidate");
+  const result = compareRevisions(dir, base, cand, { containerMemory: "32m" });
+  assert.equal(result.status, "invalid");
+  assert.equal(survivingWorkers(), "");
 });
