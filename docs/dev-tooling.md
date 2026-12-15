@@ -42,6 +42,7 @@ CI installs the same versions. Do not upgrade one side alone.
 | `npm run check:duplication` | Copy-paste detection and threshold (`.jscpd.json`: TypeScript and JavaScript, `minTokens 50`, `minLines 10`, budget 3.3%) | `npm ci` |
 | `npm run check:complexity` | Per-function complexity against a target revision measured from source (see [Complexity against a target revision](#complexity-against-a-target-revision)) | `npm ci`, git |
 | `npm run check:complexity:base` | The tree against an explicit revision, such as the base commit of a pull request | `npm ci`, git |
+| `npm run check:ts-ratchet` | Strict-profile TypeScript diagnostic ratchet between two revisions (see [Strict TypeScript ratchet](#strict-typescript-ratchet)); held pending protected deployment under issue 566 | `npm ci`, git |
 | `npm run check:contracts` | Host integration contracts read from `index.ts` and `debug.ts` (`scripts/check-contracts.mjs`) | `npm ci` |
 | `npm run check:actions` | Workflow syntax and expressions (actionlint) | actionlint |
 | `npm run check:sast` | Repository Semgrep rules | semgrep |
@@ -90,8 +91,46 @@ and a bad configuration stop CI.
 GitHub shows ten annotations for one step. The step summary lists all warnings
 and errors by rule. An annotation is not a review comment. You cannot reply to it.
 
-`npm run typecheck` runs `tsc --noEmit`. It reports type errors only.
-`verification.yml` runs it. Lint and typecheck do not depend on each other.
+`npm run typecheck` runs `tsc --noEmit` against `tsconfig.json`. It reports
+type errors only. `verification.yml` runs it. Lint and typecheck do not
+depend on each other. The absolute `tsconfig.json` gate is unchanged by the
+strict ratchet below.
+
+### Strict TypeScript ratchet
+
+`tsconfig.strict.json` is a second, protected compiler profile. It extends
+`tsconfig.json` and adds `noUncheckedIndexedAccess`,
+`exactOptionalPropertyTypes`, and `noPropertyAccessFromIndexSignature`. Its
+scope adds `ui/**`, `scripts/**/*.ts`, and `examples/**/*.ts` to the absolute
+profile scope. No baseline file, count, or suppression carries strict
+diagnostics forward.
+
+`node scripts/check-ts-ratchet.mjs --target <rev> --candidate <rev>` (also
+`npm run check:ts-ratchet -- --target <rev> --candidate <rev>`) runs the
+trusted judge. Revisions are inventoried and rejected when they contain
+symlinks, gitlinks, non-regular entries, path escapes, or a top-level
+`node_modules`; regular blobs are extracted into bounded scratch and the
+judge profile is overlaid without following links. Collection runs in an
+isolated container from a digest-pinned image: no network, read-only
+judge and tree mounts, an unprivileged user, and memory/cpu/pid caps. The
+named worker container is killed and verified settled on timeout. It extracts both revisions
+as data, overlays the judge checkout's own `tsconfig.json` and
+`tsconfig.strict.json`, and runs the pinned TypeScript from the judge
+checkout on both trees. Candidate configuration is never trusted and
+candidate code is never executed. The bounded matcher in
+`scripts/ts-ratchet/matcher.mjs` then pairs each candidate diagnostic with
+at most one baseline occurrence: same path, full payload and related
+locations, unchanged-site identity or a unique anchored mapping through the
+bounded line diff. Ambiguous, moved, or structurally over-limit occurrences
+count as new. The judge prints one JSON receipt and exits `0` when no new
+occurrence exists, `1` when one does, and `2` when identity, profile,
+deadline, or analysis fails.
+
+The candidate also carries the protected `complexity-trusted` workflow step
+and judge enrollment. Activation completes only when the issue 566 migration
+admits those exact blobs; until then the base-side judge reports them as
+protected changes and the ratchet is qualification evidence only, not a
+required check. The existing absolute typecheck and lint gates are unchanged.
 
 `npm run check:package` builds `dist/router` first. Then publint packs the
 package and reads each `exports` and `types` target. Publint reports missing

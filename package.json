@@ -109,6 +109,7 @@
     "check:duplication": "node scripts/toolbox.mjs duplication",
     "check:complexity": "node scripts/check-complexity.mjs",
     "check:complexity:base": "node scripts/check-complexity.mjs --target",
+    "check:ts-ratchet": "node scripts/check-ts-ratchet.mjs",
     "ast:scan": "ast-grep scan --config sgconfig.yml",
     "ast:test": "ast-grep test --skip-snapshot-tests",
     "check:actions": "node scripts/toolbox.mjs actions",
