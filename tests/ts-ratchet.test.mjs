@@ -514,6 +514,17 @@ test("pair deadline kills the worker container and leaves no survivors", (t) => 
   assert.equal(survivingWorkers(), "");
 });
 
+test("trusted workflow activates both ratchet pairs with the pinned worker image", () => {
+  const workflow = fs.readFileSync(path.join(ROOT, ".github/workflows/complexity-gate.yml"), "utf8");
+  assert.ok(workflow.includes(`docker pull "${WORKER_IMAGE}"`), "workflow pulls the judge-pinned image");
+  assert.match(workflow, /check-ts-ratchet\.mjs --target "\$MERGE_BASE" --candidate "\$HEAD_SHA"/u);
+  assert.match(workflow, /check-ts-ratchet\.mjs --target "\$BASE_SHA" --candidate "\$MERGE_SHA"/u);
+  assert.match(workflow, /ts-delta\.json/u);
+  assert.match(workflow, /ts-merge\.json/u);
+  assert.match(workflow, /profile\?\.digest/u);
+  assert.match(workflow, /pair\.identity\?\.baselineIsMatchedPlusRemoved === true/u);
+});
+
 test("worker memory cap failure is invalid, never a pass", (t) => {
   if (!requireDocker(t)) return;
   const { dir, write, commit } = gitRepo(t);

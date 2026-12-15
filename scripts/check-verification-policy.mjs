@@ -38,7 +38,9 @@ const SCRIPT_AUTHORITIES = [
   "git-hooks/pre-push", "module-tests.mjs", "resolve-test-binary.mjs",
   "run-ui-tests.py", "test-quick.mjs",
   // Evidence, merge and release authority.
-  "campaign-run.mjs", "ci-report-attach-crap.mjs", "ci-report-publish.mjs",
+  "campaign-run.mjs", "check-ts-ratchet.mjs", "ts-ratchet/collect.mjs",
+  "ts-ratchet/collect-worker.mjs", "ts-ratchet/matcher.mjs",
+  "ci-report-attach-crap.mjs", "ci-report-publish.mjs",
   "ci-report.mjs", "crap-history.mjs", "crap-report.mjs", "lint-summary.mjs",
   "merge-controller.mjs", "merge-eligibility.mjs", "release.mjs",
   "routing-release-benchmark.ts", "verification-artifact-id.mjs",
@@ -61,7 +63,7 @@ distributed-verification duplication-audit git-fixture-env isolated-package lint
 merge-ancestry merge-controller merge-eligibility module-discovery module-gates-execution
 mutation-enrollment mutation-workflow outbound-guard-real outbound-guard-validation outbound-guard
 pi-version pr-evidence pr-labels-workflow quality-gates-fault-controls receipt-fixture-stall
-resolve-test-binary router-package toolbox tooling-config ui-test-discovery verification-policy
+resolve-test-binary router-package toolbox tooling-config ts-ratchet ui-test-discovery verification-policy
 verification-verdict verification-workflow verify-release-native verify-release docs-executable
 docs-links docs-guide-map`.split(/\s+/u).map((name) => `tests/${name}.test.mjs`);
 const EXACT = new Set([
