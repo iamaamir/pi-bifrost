@@ -9,7 +9,7 @@ import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { matchPair, DEFAULT_LIMITS } from "../scripts/ts-ratchet/matcher.mjs";
-import { collectDiagnostics, compareRevisions, workerContainerArgs, WORKER_IMAGE } from "../scripts/check-ts-ratchet.mjs";
+import { collectDiagnostics, compareRevisions, workerContainerArgs, normalizeWorkerPaths, WORKER_IMAGE } from "../scripts/check-ts-ratchet.mjs";
 import { fixtureGitEnv } from "./fixtures/git-env.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -465,6 +465,18 @@ test("candidate tree carrying node_modules is rejected before extraction", (t) =
 });
 
 // --- Container worker bounds ---
+
+test("worker path normalization makes both sides comparable", () => {
+  const records = [{
+    code: 7016, category: "Error", message: "in '/work/cand/scripts/x.mjs' and '/work/base/scripts/x.mjs'",
+    file: "a.ts", start: 1, length: 2,
+    related: [{ code: 1, category: "Message", message: "see '/work/cand/a.ts'", file: "a.ts", start: 0, length: 0 }],
+  }];
+  const [normalized] = normalizeWorkerPaths(records);
+  assert.equal(normalized.message, "in '<ROOT>/scripts/x.mjs' and '<ROOT>/scripts/x.mjs'");
+  assert.equal(normalized.related[0].message, "see '<ROOT>/a.ts'");
+  assert.equal(records[0].message.includes("/work/cand"), true); // inputs not mutated
+});
 
 test("worker container spec is networkless, read-only, unprivileged and bounded", () => {
   const args = workerContainerArgs({

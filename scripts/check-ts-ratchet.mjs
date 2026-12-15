@@ -310,6 +310,19 @@ function pairReceipt(targetSha, candidateSha, digest, pair, workers, typescriptV
   };
 }
 
+// Worker messages embed container mount paths (/work/base, /work/cand);
+// normalize both sides to one token so payloads stay comparable.
+export function normalizeWorkerPaths(records) {
+  const rewrite = (value) => value
+    .split("/work/base").join("<ROOT>")
+    .split("/work/cand").join("<ROOT>");
+  return records.map((record) => ({
+    ...record,
+    message: rewrite(record.message),
+    related: (record.related ?? []).map((rel) => ({ ...rel, message: rewrite(rel.message) })),
+  }));
+}
+
 function runPair(repo, targetSha, candidateSha, judgeRoot, deadlineMs, memory) {
   const budget = { total: 0 };
   return withExtractedTree(repo, targetSha, judgeRoot, deadlineMs, budget, (baseTree) =>
@@ -319,7 +332,8 @@ function runPair(repo, targetSha, candidateSha, judgeRoot, deadlineMs, memory) {
       const cand = runWorker({ judgeRoot, baseTree, candTree, side: "candidate", deadlineMs, memory });
       requireWithinDeadline(deadlineMs);
       const pair = matchPair({
-        baseRecords: base.records, candRecords: cand.records,
+        baseRecords: normalizeWorkerPaths(base.records),
+        candRecords: normalizeWorkerPaths(cand.records),
         baseRoot: baseTree, candRoot: candTree, details: true,
       });
       return { pair, base, cand };
