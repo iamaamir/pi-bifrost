@@ -374,9 +374,11 @@ test("package scripts expose on-demand performance entry points", () => {
   });
 });
 
-test("Knip treats Hyperfine as an optional host binary", () => {
+test("Knip treats Hyperfine and FIFO test utility as optional host binaries", () => {
   assert.equal(Object.hasOwn(packageManifest.devDependencies, "hyperfine"), false);
+  assert.equal(Object.hasOwn(packageManifest.devDependencies, "mkfifo"), false);
   assert.match(knipConfig, /"ignoreBinaries"\s*:\s*\[[\s\S]*?"hyperfine"/u);
+  assert.match(knipConfig, /"ignoreBinaries"\s*:\s*\[[\s\S]*?"mkfifo"/u);
 });
 
 function assertScopedGitleaksGuidance(text) {

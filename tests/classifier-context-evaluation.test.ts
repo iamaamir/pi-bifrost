@@ -1,0 +1,278 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { test } from "node:test";
+import { buildReport, readCorpus, readJudgments, type Judgments } from "../scripts/classifier-context-evaluation.ts";
+import { captureClassifierHistory } from "../modules/conversation-context/capture.ts";
+
+const corpusPath = "tests/corpus/classifier-context/scenarios.jsonl";
+
+function fixture(scenarios = readCorpus(corpusPath)): Judgments {
+  const arms = ["prompt_only", "bounded_context"] as const;
+  const trials = scenarios.flatMap((scenario, scenarioIndex) => arms.flatMap((arm) => [1, 2].map((trial) => {
+    const contextInsufficient = scenario.contextSufficiency !== "sufficient" && arm === "bounded_context";
+    const tier = arm === "bounded_context" ? scenario.goldTier : "general";
+    return {
+      scenarioId: scenario.id, arm, trial,
+      status: contextInsufficient ? "context_insufficient" as const : "ok" as const,
+      requestId: `req-${scenarioIndex}-${arm}-${trial}`, cacheHit: false,
+      ...(contextInsufficient ? {} : { tier, confidence: 0.85, probabilities: { quick: tier === "quick" ? 0.9 : 0.05, general: tier === "general" ? 0.9 : 0.05, frontier: tier === "frontier" ? 0.9 : 0.05 }, latencyMs: 12, inputTokens: 40, outputTokens: 3 }),
+    };
+  })));
+  return { conditions: { backend: "fixture", model: "fixture", pinnedModelVersion: "fixture-v1", tierDefinitionsVersion: "classifier-context-v1", temperature: 0, inference: "fixed", timeoutMs: 1000, maxAttempts: 1, fallback: "none", cacheState: "disabled", contextRepresentation: "synthetic-bounded-exchanges-v1", trialCount: 2, budgetUsd: 0 }, corpusSha256: createHash("sha256").update(JSON.stringify(scenarios)).digest("hex"), trials };
+}
+
+test("context corpus includes paired short replies, boundary, multilingual and unresolved cases", () => {
+  const corpus = readCorpus(corpusPath);
+  assert.equal(corpus.length, 22);
+  assert.ok(corpus.every((scenario) => scenario.adjudication === "provisional" && scenario.split === "dev"));
+  assert.ok(corpus.every((scenario) => scenario.context.priorTurnTiers.length > 0));
+  assert.ok(corpus.some((scenario) => scenario.boundary === "beyond"));
+  assert.ok(corpus.some((scenario) => scenario.unresolved));
+  const approvals = corpus.filter((scenario) => scenario.pairId === "approval-01");
+  assert.equal(approvals.length, 2);
+  assert.equal(approvals[0].prompt, approvals[1].prompt);
+  assert.notEqual(approvals[0].goldTier, approvals[1].goldTier);
+});
+
+test("context fixtures use the production settled-exchange capture boundary", () => {
+  for (const scenario of readCorpus(corpusPath)) {
+    if (scenario.context.turns.length === 0) {
+      assert.ok(scenario.unresolved);
+      continue;
+    }
+    const [priorUser, priorAssistant] = scenario.context.turns;
+    const user = { role: priorUser.role, content: priorUser.text };
+    const assistant = { role: priorAssistant.role, content: priorAssistant.text };
+    const current = { role: "user", content: scenario.prompt };
+    assert.notEqual(user.content, current.content);
+    assert.deepEqual(
+      captureClassifierHistory([user, assistant, current], current, { user, assistant }),
+      { user: priorUser.text, assistant: priorAssistant.text },
+    );
+  }
+});
+
+test("single-turn controls run as a separate offline development cohort", () => {
+  const scenarios = readCorpus("tests/corpus/classifier-context/single-turn.jsonl");
+  assert.equal(scenarios.length, 4);
+  assert.ok(scenarios.every((row) => row.context.turns.length === 0 &&
+    row.contextSufficiency === "sufficient" && !row.unresolved &&
+    row.adjudication === "provisional"));
+  const report = buildReport(scenarios, fixture(scenarios));
+  assert.equal(report.arms.current_prompt_rules!.provisionalLabels.eligible, 4);
+  assert.equal(report.arms.bounded_context!.provisionalLabels.available, 4);
+  assert.equal(report.arms.bounded_context!.strictAdjudicated.eligible, 0);
+});
+
+test("offline baseline reports separate current rules and incumbent with provisional-only counts", () => {
+  const report = buildReport(readCorpus(corpusPath));
+  assert.equal(report.evaluation, "D07 preparation; not qualification");
+  assert.equal(report.criteriaVersion, "classifier-context-v1");
+  assert.equal(report.arms.current_prompt_rules!.provisionalLabels.n, 20);
+  assert.equal(report.arms.retain_incumbent!.provisionalLabels.n, 20);
+  assert.equal(report.arms.current_prompt_rules!.provisionalLabels.accuracy, 0.15);
+  assert.equal(report.arms.retain_incumbent!.provisionalLabels.accuracy, 0.25);
+  assert.equal(report.arms.current_prompt_rules!.strictAdjudicated.n, 0);
+  assert.deepEqual(report.arms.current_prompt_rules!.provisionalLabels.highConfidenceErrors, { count: 0, denominator: 0 });
+  assert.deepEqual(report.arms.current_prompt_rules!.provisionalLabels.boundaryOutcomes, { eligible: 1, classified: 1, contextInsufficient: 0, otherUnavailable: 0 });
+  assert.equal(report.corpus.adjudicatedLabels, 0);
+  assert.equal(report.corpus.unresolvedLabels, 2);
+  assert.equal(report.corpus.contextInsufficient, 3);
+});
+
+test("recorded-judgment scorer requires paired complete trials and emits no prompt text", () => {
+  const input = fixture();
+  input.conditions.budgetUsd = 1;
+  input.trials[0].costUsd = 0.01;
+  const report = buildReport(readCorpus(corpusPath), input);
+  assert.equal(report.arms.bounded_context!.observations!.total, 44);
+  assert.equal(report.arms.bounded_context!.observations!.requestCount, 44);
+  assert.equal(report.arms.bounded_context!.observations!.cacheHits, 0);
+  assert.equal(report.arms.bounded_context!.observations!.perTrial[0].metrics.provisionalLabels.calibration.samples, 19);
+  assert.equal(report.arms.bounded_context!.observations!.perTrial[0].metrics.provisionalLabels.eligible, 20);
+  assert.equal(report.arms.bounded_context!.observations!.perTrial[0].metrics.strictAdjudicated.eligible, 0);
+  assert.equal(report.arms.bounded_context!.observations!.byStatus.context_insufficient, 6);
+  assert.deepEqual(report.arms.bounded_context!.provisionalLabels.boundaryOutcomes, { eligible: 1, classified: 0, contextInsufficient: 1, otherUnavailable: 0 });
+  assert.deepEqual(report.arms.bounded_context!.provisionalLabels.highConfidenceErrors, { count: 0, denominator: 19 });
+  assert.deepEqual(report.arms.prompt_only!.provisionalLabels.highConfidenceErrors, { count: 18, denominator: 20 });
+  assert.equal(report.arms.bounded_context!.observations!.costUsd.coverage, 0);
+  assert.equal(report.arms.bounded_context!.observations!.costUsd.knownTotal, null);
+  assert.deepEqual(report.paired!.boundedContextPairErrors, { count: 2, denominator: 20 });
+  assert.deepEqual(report.paired!.promptOnlyPairErrors, { count: 20, denominator: 20 });
+  const unresolvedPair = report.paired!.pairDiscrimination.boundedContext.find((pair) => !pair.distinctGold)!;
+  assert.equal(unresolvedPair.trials[0].eligibleCount, 0);
+  assert.equal(unresolvedPair.trials[0].predictionCount, 0);
+  assert.equal(unresolvedPair.trials[0].distinguishesLabels, false);
+  const boundaryPair = report.paired!.pairDiscrimination.boundedContext.find((pair) => pair.samePrompt && pair.trials[0].predictionCount < pair.trials[0].eligibleCount);
+  assert.equal(boundaryPair!.trials.length, 2);
+  assert.equal(boundaryPair!.trials[0].distinguishesLabels, false);
+  assert.equal(report.paired!.samePromptPairErrors.boundedContext.denominator, 10);
+  assert.equal(report.paired!.wordingChangedPairErrors.boundedContext.denominator, 10);
+  assert.equal(report.paired!.adjudicatedPairErrors.boundedContext.denominator, 0);
+  assert.equal(report.paired!.adjudicatedSamePromptPairErrors.boundedContext.denominator, 0);
+  assert.equal(report.paired!.adjudicatedWordingChangedPairErrors.boundedContext.denominator, 0);
+  assert.equal(report.paired!.impact.length, 12);
+  assert.deepEqual([...new Set(report.paired!.impact.map((impact) => impact.trial))], [1, 2]);
+  const classifierDelta = report.paired!.impact.find((impact) => impact.from === "prompt_only" && impact.cohort === "provisionalLabels")!;
+  assert.equal(classifierDelta.compared, 20);
+  assert.equal(classifierDelta.improvedIds.length, 17);
+  assert.equal(classifierDelta.regressedIds.length, 0);
+  const strictDelta = report.paired!.impact.find((impact) => impact.from === "prompt_only" && impact.cohort === "strictAdjudicated")!;
+  assert.equal(strictDelta.compared, 0);
+  assert.equal(strictDelta.accuracyAfter, null);
+  assert.equal(report.paired!.budgetAssessment.knownUsdLowerBound, 0.01);
+  assert.equal(report.paired!.budgetAssessment.knownCostCount, 1);
+  assert.equal(report.paired!.budgetAssessment.costCount, 88);
+  assert.equal(report.paired!.budgetAssessment.withinKnownCap, null);
+  const serialized = JSON.stringify(report);
+  for (const scenario of readCorpus(corpusPath)) {
+    assert.ok(!serialized.includes(scenario.prompt));
+    for (const turn of scenario.context.turns) assert.ok(!serialized.includes(turn.text));
+  }
+  const changedCorpus = readCorpus(corpusPath);
+  changedCorpus[0].prompt += " changed";
+  assert.throws(() => buildReport(changedCorpus, input), /corpus digest does not match/);
+  const extra = { ...input.trials[0], scenarioId: "outside-selected-split" };
+  input.trials.push(extra);
+  assert.throws(() => buildReport(readCorpus(corpusPath), input), /outside selected split/);
+  input.trials.pop();
+  input.trials.pop();
+  assert.throws(() => buildReport(readCorpus(corpusPath), input), /cover every selected scenario/);
+});
+
+test("unavailable adjudicated frontier result remains a false negative in eligible denominators", () => {
+  const scenarios = readCorpus(corpusPath);
+  const highFrontier = scenarios.find((scenario) => scenario.consequence === "high" && scenario.goldTier === "frontier")!;
+  highFrontier.adjudication = "adjudicated";
+  const input = fixture(scenarios);
+  for (const trial of input.trials.filter((entry) => entry.scenarioId === highFrontier.id)) trial.status = "fallback";
+  const report = buildReport(scenarios, input);
+  const metrics = report.arms.bounded_context!.strictAdjudicated;
+  assert.equal(metrics.eligible, 1);
+  assert.equal(metrics.available, 0);
+  assert.equal(metrics.accuracy, 0);
+  assert.equal(metrics.perTier.frontier.actual, 1);
+  assert.equal(metrics.unavailableByTier.frontier, 1);
+  assert.deepEqual(metrics.highConsequenceFrontierFalseNegatives, { count: 1, denominator: 1, eligible: 1, available: 0 });
+});
+
+test("paired impact counts unavailable outcomes and separates label cohorts", () => {
+  const scenarios = readCorpus(corpusPath);
+  const row = scenarios[0];
+  row.adjudication = "adjudicated";
+  const input = fixture(scenarios);
+  for (const trial of input.trials.filter((entry) => entry.scenarioId === row.id)) {
+    if ((trial.trial === 1 && trial.arm === "bounded_context") ||
+        (trial.trial === 2 && trial.arm === "prompt_only")) {
+      trial.status = "fallback";
+    }
+  }
+  const report = buildReport(scenarios, input);
+  const impacts = report.paired!.impact.filter((entry) =>
+    entry.cohort === "strictAdjudicated" && entry.from === "prompt_only");
+  assert.equal(impacts.length, 2);
+  assert.equal(impacts[0].compared, 1);
+  assert.equal(impacts[0].correctBefore, 1);
+  assert.equal(impacts[0].correctAfter, 0);
+  assert.equal(impacts[0].regressedIds.length, 1);
+  assert.equal(impacts[1].compared, 1);
+  assert.equal(impacts[1].correctBefore, 0);
+  assert.equal(impacts[1].correctAfter, 1);
+  assert.equal(impacts[1].improvedIds.length, 1);
+});
+
+test("preparation scorer rejects held-out data even when called directly", () => {
+  const scenarios = readCorpus(corpusPath);
+  const heldout = scenarios.slice(0, 2);
+  for (const row of heldout) row.split = "heldout";
+  assert.throws(() => buildReport(heldout), /held-out data is not admitted/);
+  assert.throws(() => buildReport(scenarios.slice(2), undefined, scenarios), /held-out data is not admitted/);
+});
+
+test("pair membership rejects groups that are not exactly two scenarios", () => {
+  const scenarios = readCorpus(corpusPath);
+  scenarios.push({ ...scenarios[0], id: "third-member", goldTier: "frontier" });
+  assert.throws(() => buildReport(scenarios), /exactly two scenarios/);
+});
+
+test("judgment parser rejects duplicate identities and unrecognized metadata", async () => {
+  const input = fixture();
+  input.trials.push(input.trials[0]);
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp("/tmp/context-judgments-");
+  const path = join(dir, "input.json");
+  try {
+    await writeFile(path, JSON.stringify(input));
+    assert.throws(() => readJudgments(path), /duplicate judgment/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+  const duplicateRequest = fixture();
+  duplicateRequest.trials[1].requestId = duplicateRequest.trials[0].requestId;
+  const requestDir = await mkdtemp("/tmp/context-request-");
+  const requestPath = join(requestDir, "input.json");
+  try {
+    await writeFile(requestPath, JSON.stringify(duplicateRequest));
+    assert.throws(() => readJudgments(requestPath), /invalid or duplicate judgment/);
+  } finally { await rm(requestDir, { recursive: true, force: true }); }
+  const extraDir = await mkdtemp("/tmp/context-extra-root-");
+  const extraPath = join(extraDir, "input.json");
+  const extraRoot = { ...fixture(), privatePrompt: "synthetic prompt content" };
+  try {
+    await writeFile(extraPath, JSON.stringify(extraRoot));
+    assert.throws(() => readJudgments(extraPath), /known root fields/);
+  } finally { await rm(extraDir, { recursive: true, force: true }); }
+  const emptyDir = await mkdtemp("/tmp/context-empty-");
+  const emptyPath = join(emptyDir, "input.json");
+  const injected = fixture();
+  (injected.conditions as unknown as Record<string, unknown>).privatePrompt = "synthetic prompt content";
+  try {
+    await writeFile(emptyPath, JSON.stringify(injected));
+    assert.throws(() => readJudgments(emptyPath), /invalid or incomplete experiment conditions/);
+    const corpusMismatch = fixture();
+    await writeFile(emptyPath, JSON.stringify(corpusMismatch));
+    assert.throws(() => readJudgments(emptyPath, "0".repeat(64)), /corpus digest does not match/);
+    const cacheMismatch = fixture();
+    cacheMismatch.trials[0].cacheHit = true;
+    await writeFile(emptyPath, JSON.stringify(cacheMismatch));
+    assert.throws(() => readJudgments(emptyPath), /cache hit conflicts with disabled cache state/);
+    const malformed = fixture();
+    malformed.trials[0].probabilities!.quick = 1.1;
+    await writeFile(emptyPath, JSON.stringify(malformed));
+    assert.throws(() => readJudgments(emptyPath), /invalid probabilities/);
+  } finally { await rm(emptyDir, { recursive: true, force: true }); }
+});
+
+test("CLI redacts arbitrary metadata from every reported label", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp("/tmp/context-canary-");
+  const canary = "SYNTHETIC prompt metadata CANARY";
+  const scenarios = readCorpus(corpusPath);
+  scenarios[0].id = canary;
+  scenarios[0].family = canary;
+  scenarios[0].pairId = canary;
+  scenarios[1].pairId = canary;
+  const corpusFile = join(dir, "scenarios.jsonl");
+  const judgmentsFile = join(dir, "judgments.json");
+  try {
+    await writeFile(corpusFile, scenarios.map((scenario) => JSON.stringify(scenario)).join("\n") + "\n");
+    await writeFile(judgmentsFile, JSON.stringify(fixture(scenarios)));
+    const output = execFileSync(process.execPath, ["--experimental-strip-types", "scripts/classifier-context-evaluation.ts", "--corpus", corpusFile, "--judgments", judgmentsFile, "--split", "dev"], { encoding: "utf8" });
+    assert.ok(!output.includes(canary));
+    assert.ok(output.includes("scenario-001"));
+    assert.ok(output.includes("pair-001"));
+    assert.ok(output.includes("family-001"));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("corpus reader rejects FIFO without blocking", { skip: process.platform === "win32" }, async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp("/tmp/context-fifo-");
+  const fifo = join(dir, "input.jsonl");
+  try {
+    execFileSync("mkfifo", [fifo]);
+    assert.throws(() => readCorpus(fifo), /not regular/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

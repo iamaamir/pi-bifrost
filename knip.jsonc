@@ -62,7 +62,9 @@
     "stryker",
     // Bun runs the `bun test` suite for the default mutation runner. It is a
     // host tool, not an npm dependency, documented in docs/mutation-testing.md.
-    "bun"
+    "bun",
+    // POSIX-only FIFO regression test creates a named pipe with this system utility.
+    "mkfifo"
   ],
   // Entry exports are the package's public API, so unused exports are not
   // actionable here. Unused *files* would also be public subpaths.
