@@ -84,6 +84,54 @@ test("readCorpus measures truncation in captured history, not padded annotations
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("boundary needle must occur in redacted captured text and use escaped serialized offsets", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp("/tmp/context-needle-");
+  const path = join(dir, "scenarios.jsonl");
+  const corpus = readCorpus(corpusPath);
+  const beyond = corpus.find((scenario) => scenario.boundary === "beyond")!;
+  const pair = corpus.filter((scenario) => scenario.pairId === beyond.pairId);
+  const writePair = () => writeFile(path, pair.map((scenario) => JSON.stringify(scenario)).join("\n"));
+  const [priorUser, priorAssistant] = beyond.context.turns;
+  try {
+    beyond.decisiveContextNeedle = "assistant";
+    beyond.contextCharLimit = 8;
+    await writePair();
+    assert.throws(() => readCorpus(path), /invalid scenario context/);
+
+    const needle = 'needle"\\\\line\\n';
+    priorUser.text = `prefix "\\\\ ${needle} and later ${needle}`;
+    beyond.decisiveContextNeedle = needle;
+    const user = { role: "user", content: priorUser.text };
+    const assistant = { role: "assistant", content: priorAssistant.text };
+    const current = { role: "user", content: beyond.prompt };
+    const history = captureClassifierHistory([user, assistant, current], current, { user, assistant })!;
+    const offset = JSON.stringify(history).indexOf(JSON.stringify(needle).slice(1, -1));
+    beyond.contextCharLimit = offset;
+    await writePair();
+    assert.equal(readCorpus(path).length, 2);
+    beyond.contextCharLimit = offset + 1;
+    await writePair();
+    assert.throws(() => readCorpus(path), /invalid scenario context/);
+
+    priorUser.text = "😀";
+    beyond.decisiveContextNeedle = "\uDE00";
+    beyond.contextCharLimit = '{"user":"'.length + 1;
+    await writePair();
+    assert.equal(readCorpus(path).length, 2);
+    beyond.contextCharLimit++;
+    await writePair();
+    assert.throws(() => readCorpus(path), /invalid scenario context/);
+
+    priorUser.text = "access_token: hidden-token";
+    beyond.decisiveContextNeedle = "hidden-token";
+    beyond.contextCharLimit = 0;
+    await writePair();
+    assert.throws(() => readCorpus(path), /invalid scenario context/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test("single-turn controls run as a separate offline development cohort", () => {
   const scenarios = readCorpus("tests/corpus/classifier-context/single-turn.jsonl");
   assert.equal(scenarios.length, 4);

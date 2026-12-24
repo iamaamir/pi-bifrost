@@ -134,7 +134,18 @@ function validBoundary(s: Scenario): boolean {
   const assistant = { role: priorAssistant.role, content: priorAssistant.text };
   const current = { role: "user", content: s.prompt };
   const history = captureClassifierHistory([user, assistant, current], current, { user, assistant });
-  return history !== undefined && JSON.stringify(history).indexOf(JSON.stringify(needle).slice(1, -1)) >= limit;
+  if (!history) return false;
+  const serialized = JSON.stringify(history);
+  for (const field of ["user", "assistant"] as const) {
+    const text = history[field];
+    const match = text.indexOf(needle);
+    if (match < 0) continue;
+    const fieldStart = serialized.indexOf(`"${field}":"`) + field.length + 4;
+    const splitSurrogate = match > 0 && /[\uD800-\uDBFF]/u.test(text[match - 1]!) && /[\uDC00-\uDFFF]/u.test(text[match]!);
+    const serializedPrefix = JSON.stringify(text.slice(0, match - Number(splitSurrogate))).slice(1, -1);
+    return fieldStart + serializedPrefix.length + Number(splitSurrogate) >= limit;
+  }
+  return false;
 }
 
 function parseScenario(line: string, number: number): Scenario {
