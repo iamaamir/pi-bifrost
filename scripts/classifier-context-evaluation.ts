@@ -124,17 +124,7 @@ function validContext(s: Scenario): boolean {
   return validTurns(s) && validPriorTiers(s) && validTools(s) && JSON.stringify(s.context).length <= MAX_CONTEXT_CHARS;
 }
 
-function validBoundary(s: Scenario): boolean {
-  if (s.boundary !== "beyond") return true;
-  const { contextCharLimit: limit, decisiveContextNeedle: needle } = s;
-  if (!boundedText(needle, 256) || typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0 || limit > MAX_CONTEXT_CHARS) return false;
-  const [priorUser, priorAssistant] = s.context.turns;
-  if (!priorUser || !priorAssistant) return false;
-  const user = { role: priorUser.role, content: priorUser.text };
-  const assistant = { role: priorAssistant.role, content: priorAssistant.text };
-  const current = { role: "user", content: s.prompt };
-  const history = captureClassifierHistory([user, assistant, current], current, { user, assistant });
-  if (!history) return false;
+function needleBeyondBoundary(history: { user: string; assistant: string }, needle: string, limit: number): boolean {
   const serialized = JSON.stringify(history);
   for (const field of ["user", "assistant"] as const) {
     const text = history[field];
@@ -146,6 +136,19 @@ function validBoundary(s: Scenario): boolean {
     return fieldStart + serializedPrefix.length + Number(splitSurrogate) >= limit;
   }
   return false;
+}
+
+function validBoundary(s: Scenario): boolean {
+  if (s.boundary !== "beyond") return true;
+  const { contextCharLimit: limit, decisiveContextNeedle: needle } = s;
+  if (!boundedText(needle, 256) || typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0 || limit > MAX_CONTEXT_CHARS) return false;
+  const [priorUser, priorAssistant] = s.context.turns;
+  if (!priorUser || !priorAssistant) return false;
+  const user = { role: priorUser.role, content: priorUser.text };
+  const assistant = { role: priorAssistant.role, content: priorAssistant.text };
+  const current = { role: "user", content: s.prompt };
+  const history = captureClassifierHistory([user, assistant, current], current, { user, assistant });
+  return history !== undefined && needleBeyondBoundary(history, needle, limit);
 }
 
 function parseScenario(line: string, number: number): Scenario {
