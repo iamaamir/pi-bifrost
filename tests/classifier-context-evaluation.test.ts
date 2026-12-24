@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { buildReport, readCorpus, readJudgments, type Judgments } from "../scripts/classifier-context-evaluation.ts";
+import { buildReport, readCorpus, readJudgments, type EvaluationReport, type Judgments } from "../scripts/classifier-context-evaluation.ts";
 import { captureClassifierHistory } from "../modules/conversation-context/capture.ts";
 
 const corpusPath = "tests/corpus/classifier-context/scenarios.jsonl";
@@ -46,11 +46,42 @@ test("context fixtures use the production settled-exchange capture boundary", ()
     const assistant = { role: priorAssistant.role, content: priorAssistant.text };
     const current = { role: "user", content: scenario.prompt };
     assert.notEqual(user.content, current.content);
-    assert.deepEqual(
-      captureClassifierHistory([user, assistant, current], current, { user, assistant }),
-      { user: priorUser.text, assistant: priorAssistant.text },
-    );
+    const history = captureClassifierHistory([user, assistant, current], current, { user, assistant });
+    assert.deepEqual(history, { user: priorUser.text, assistant: priorAssistant.text });
+    if (scenario.boundary === "beyond") {
+      assert.ok(JSON.stringify(history).indexOf(scenario.decisiveContextNeedle!) >= scenario.contextCharLimit!);
+    }
   }
+});
+
+test("readCorpus measures truncation in captured history, not padded annotations", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp("/tmp/context-boundary-");
+  const path = join(dir, "scenarios.jsonl");
+  const corpus = readCorpus(corpusPath);
+  const beyond = corpus.find((scenario) => scenario.boundary === "beyond")!;
+  const pair = corpus.filter((scenario) => scenario.pairId === beyond.pairId);
+  const needle = beyond.decisiveContextNeedle!;
+  const padding = "x".repeat(beyond.contextCharLimit! - '{"user":"'.length);
+  const priorUser = { role: "user", text: padding + needle };
+  beyond.context = {
+    priorTurnTiers: Array.from({ length: 64 }, () => "general"),
+    incumbentTier: "general",
+    toolSummary: [],
+    turns: [priorUser, { role: "assistant", text: "The action is ready." }],
+  };
+  const writePair = () => writeFile(path, pair.map((scenario) => JSON.stringify(scenario)).join("\n"));
+  try {
+    await writePair();
+    assert.equal(readCorpus(path).length, 2);
+    priorUser.text = priorUser.text.slice(1);
+    await writePair();
+    assert.throws(() => readCorpus(path), /invalid scenario context/);
+    priorUser.text = `${padding}\`\`\`${needle}\`\`\``;
+    await writePair();
+    assert.throws(() => readCorpus(path), /invalid scenario context/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test("single-turn controls run as a separate offline development cohort", () => {
@@ -139,6 +170,13 @@ test("recorded-judgment scorer requires paired complete trials and emits no prom
   input.trials.pop();
   input.trials.pop();
   assert.throws(() => buildReport(readCorpus(corpusPath), input), /cover every selected scenario/);
+});
+
+test("buildReport rejects a missing declared trial replaced by an extra trial", () => {
+  const scenarios = readCorpus(corpusPath);
+  const judgments = fixture(scenarios);
+  judgments.trials[0].trial = judgments.conditions.trialCount + 1;
+  assert.throws(() => buildReport(scenarios, judgments), /every selected scenario, arm, and declared trial/);
 });
 
 test("unavailable adjudicated frontier result remains a false negative in eligible denominators", () => {
@@ -243,11 +281,32 @@ test("judgment parser rejects duplicate identities and unrecognized metadata", a
   } finally { await rm(emptyDir, { recursive: true, force: true }); }
 });
 
-test("CLI redacts arbitrary metadata from every reported label", async () => {
+test("readJudgments requires supplied fallback tiers to be nonempty strings", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp("/tmp/context-tier-");
+  const path = join(dir, "input.json");
+  const { conditions, corpusSha256, trials: [first] } = fixture();
+  const fallback = { ...first, status: "fallback" as const, tier: "backend-specific-tier" };
+  try {
+    for (const tier of [undefined, fallback.tier]) {
+      await writeFile(path, JSON.stringify({ conditions, corpusSha256, trials: [{ ...fallback, tier }] }));
+      assert.equal(readJudgments(path).trials[0].tier, tier);
+    }
+    for (const tier of [{ toString: 0 }, "", null, 7]) {
+      await writeFile(path, JSON.stringify({ conditions, corpusSha256, trials: [{ ...fallback, tier }] }));
+      assert.throws(() => readJudgments(path), /invalid tier at judgment row 1/);
+    }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("CLI labels trial 1 headlines and aliases per-scenario disagreement", async () => {
   const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { join } = await import("node:path");
   const dir = await mkdtemp("/tmp/context-canary-");
   const canary = "SYNTHETIC prompt metadata CANARY";
+  const tierCanary = "SYNTHETIC fallback tier CANARY";
+  const requestCanary = "synthetic-request-id-canary";
   const scenarios = readCorpus(corpusPath);
   scenarios[0].id = canary;
   scenarios[0].family = canary;
@@ -255,14 +314,30 @@ test("CLI redacts arbitrary metadata from every reported label", async () => {
   scenarios[1].pairId = canary;
   const corpusFile = join(dir, "scenarios.jsonl");
   const judgmentsFile = join(dir, "judgments.json");
+  const judgments = fixture(scenarios);
+  const disputed = judgments.trials.find((trial) => trial.scenarioId === canary && trial.arm === "bounded_context" && trial.trial === 2)!;
+  disputed.status = "fallback";
+  disputed.tier = tierCanary;
+  disputed.requestId = requestCanary;
   try {
     await writeFile(corpusFile, scenarios.map((scenario) => JSON.stringify(scenario)).join("\n") + "\n");
-    await writeFile(judgmentsFile, JSON.stringify(fixture(scenarios)));
+    await writeFile(judgmentsFile, JSON.stringify(judgments));
     const output = execFileSync(process.execPath, ["--experimental-strip-types", "scripts/classifier-context-evaluation.ts", "--corpus", corpusFile, "--judgments", judgmentsFile, "--split", "dev"], { encoding: "utf8" });
-    assert.ok(!output.includes(canary));
+    for (const value of [canary, tierCanary, requestCanary]) assert.ok(!output.includes(value));
     assert.ok(output.includes("scenario-001"));
     assert.ok(output.includes("pair-001"));
     assert.ok(output.includes("family-001"));
+    const report: EvaluationReport = JSON.parse(output);
+    const context = report.arms.bounded_context!;
+    const prompt = report.arms.prompt_only!;
+    assert.equal(context.headlineTrial, 1);
+    assert.equal(prompt.headlineTrial, 1);
+    assert.equal(report.arms.current_prompt_rules!.headlineTrial, undefined);
+    assert.deepEqual(context.provisionalLabels, context.observations!.perTrial[0].metrics.provisionalLabels);
+    assert.equal(context.observations!.perTrial[1].metrics.provisionalLabels.correct, context.provisionalLabels.correct - 1);
+    assert.equal(context.observations!.trialDisagreement, 1);
+    assert.deepEqual(context.observations!.disagreeingScenarioIds, ["scenario-001"]);
+    assert.deepEqual(prompt.observations!.disagreeingScenarioIds, []);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -273,6 +348,12 @@ test("corpus reader rejects FIFO without blocking", { skip: process.platform ===
   const fifo = join(dir, "input.jsonl");
   try {
     execFileSync("mkfifo", [fifo]);
-    assert.throws(() => readCorpus(fifo), /not regular/);
+    const result = spawnSync(process.execPath, ["--experimental-strip-types", "scripts/classifier-context-evaluation.ts", "--corpus", fifo], {
+      encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL",
+    });
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /not regular/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

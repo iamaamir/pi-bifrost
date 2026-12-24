@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { captureClassifierHistory } from "../modules/conversation-context/capture.ts";
 import { baselineTier, TIERS, type Tier } from "./jev-benchmark.ts";
 
 const CORPUS = "tests/corpus/classifier-context/scenarios.jsonl";
@@ -46,7 +47,8 @@ interface Conditions {
 }
 export interface Judgments { conditions: Conditions; corpusSha256: string; trials: Trial[] }
 interface ArmReport extends MetricSet {
-  observations?: { total: number; byStatus: Record<Status, number>; requestCount: number; cacheHits: number; latencyMs: { p50: number | null; p95: number | null; coverage: number }; inputTokens: { knownTotal: number | null; coverage: number }; outputTokens: { knownTotal: number | null; coverage: number }; costUsd: { knownTotal: number | null; coverage: number }; trialDisagreement: number; perTrial: { trial: number; metrics: MetricSet }[] };
+  headlineTrial?: number;
+  observations?: { total: number; byStatus: Record<Status, number>; requestCount: number; cacheHits: number; latencyMs: { p50: number | null; p95: number | null; coverage: number }; inputTokens: { knownTotal: number | null; coverage: number }; outputTokens: { knownTotal: number | null; coverage: number }; costUsd: { knownTotal: number | null; coverage: number }; trialDisagreement: number; disagreeingScenarioIds: string[]; perTrial: { trial: number; metrics: MetricSet }[] };
 }
 interface PairResult { pairId: string; distinctGold: boolean; samePrompt: boolean; adjudicatedGold: boolean; trials: { trial: number; eligibleCount: number; predictionCount: number; distinguishesLabels: boolean }[] }
 type LabelCohort = "strictAdjudicated" | "provisionalLabels";
@@ -124,8 +126,15 @@ function validContext(s: Scenario): boolean {
 
 function validBoundary(s: Scenario): boolean {
   if (s.boundary !== "beyond") return true;
-  if (!boundedText(s.decisiveContextNeedle, 256) || !Number.isSafeInteger(s.contextCharLimit) || (s.contextCharLimit as number) < 0 || (s.contextCharLimit as number) > MAX_CONTEXT_CHARS) return false;
-  return JSON.stringify(s.context).indexOf(s.decisiveContextNeedle) >= (s.contextCharLimit as number);
+  const { contextCharLimit: limit, decisiveContextNeedle: needle } = s;
+  if (!boundedText(needle, 256) || typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0 || limit > MAX_CONTEXT_CHARS) return false;
+  const [priorUser, priorAssistant] = s.context.turns;
+  if (!priorUser || !priorAssistant) return false;
+  const user = { role: priorUser.role, content: priorUser.text };
+  const assistant = { role: priorAssistant.role, content: priorAssistant.text };
+  const current = { role: "user", content: s.prompt };
+  const history = captureClassifierHistory([user, assistant, current], current, { user, assistant });
+  return history !== undefined && JSON.stringify(history).indexOf(JSON.stringify(needle).slice(1, -1)) >= limit;
 }
 
 function parseScenario(line: string, number: number): Scenario {
@@ -196,6 +205,7 @@ function trialKey(trial: Trial, row: number, seen: Set<string>, requests: Set<st
 function validateTrialResult(trial: Trial, row: number): void {
   if (!["ok", "abstain", "invalid", "fallback", "context_insufficient"].includes(trial.status)) throw new Error(`invalid status at judgment row ${row}`);
   if (trial.status === "ok" && !TIERS.includes(trial.tier as Tier)) throw new Error(`successful judgment lacks valid tier at row ${row}`);
+  if (trial.tier !== undefined && (typeof trial.tier !== "string" || trial.tier.length === 0)) throw new Error(`invalid tier at judgment row ${row}`);
 }
 
 function validateConfidence(trial: Trial, row: number): void {
@@ -410,14 +420,14 @@ function knownTotal(values: readonly (number | undefined)[]): number | null {
   return total;
 }
 
-function disagreementCount(scenarios: readonly Scenario[], armTrials: readonly Trial[]): number {
+function disagreeingIds(scenarios: readonly Scenario[], armTrials: readonly Trial[]): string[] {
   const outcomes = new Map<string, Set<string>>();
   for (const trial of armTrials) {
     const values = outcomes.get(trial.scenarioId) ?? new Set<string>();
     values.add(`${trial.status}:${trial.tier ?? ""}`);
     outcomes.set(trial.scenarioId, values);
   }
-  return scenarios.filter((scenario) => (outcomes.get(scenario.id)?.size ?? 0) > 1).length;
+  return scenarios.filter((scenario) => (outcomes.get(scenario.id)?.size ?? 0) > 1).map((scenario) => scenario.id);
 }
 
 function summarizeObservations(scenarios: readonly Scenario[], armTrials: readonly Trial[], trialCount: number): NonNullable<ArmReport["observations"]> {
@@ -427,6 +437,7 @@ function summarizeObservations(scenarios: readonly Scenario[], armTrials: readon
   const inputTokens = armTrials.map((trial) => trial.inputTokens);
   const outputTokens = armTrials.map((trial) => trial.outputTokens);
   const costs = armTrials.map((trial) => trial.costUsd);
+  const disagreeingScenarioIds = disagreeingIds(scenarios, armTrials);
   const perTrial = Array.from({ length: trialCount }, (_, index) => {
     const trial = index + 1;
     const predictions = new Map(armTrials.filter((entry) => entry.trial === trial).map((entry) => [entry.scenarioId, entry]));
@@ -441,7 +452,8 @@ function summarizeObservations(scenarios: readonly Scenario[], armTrials: readon
     inputTokens: { knownTotal: knownTotal(inputTokens), coverage: inputTokens.filter((value) => value !== undefined).length },
     outputTokens: { knownTotal: knownTotal(outputTokens), coverage: outputTokens.filter((value) => value !== undefined).length },
     costUsd: { knownTotal: knownTotal(costs), coverage: costs.filter((value) => value !== undefined).length },
-    trialDisagreement: disagreementCount(scenarios, armTrials),
+    trialDisagreement: disagreeingScenarioIds.length,
+    disagreeingScenarioIds,
     perTrial,
   };
 }
@@ -498,8 +510,9 @@ function baselineArms(scenarios: readonly Scenario[]): { arms: EvaluationReport[
 
 function recordClassifierArm(scenarios: readonly Scenario[], arm: "prompt_only" | "bounded_context", trials: readonly Trial[], trialCount: number): { report: ArmReport; predictions: Map<string, Prediction> } {
   const armTrials = trials.filter((trial) => trial.arm === arm);
-  const predictions = new Map<string, Prediction>(armTrials.filter((trial) => trial.trial === 1).map((trial) => [trial.scenarioId, trial]));
-  return { report: { ...metricSet(scenarios, predictions), observations: summarizeObservations(scenarios, armTrials, trialCount) }, predictions };
+  const headlineTrial = 1;
+  const predictions = new Map<string, Prediction>(armTrials.filter((trial) => trial.trial === headlineTrial).map((trial) => [trial.scenarioId, trial]));
+  return { report: { ...metricSet(scenarios, predictions), headlineTrial, observations: summarizeObservations(scenarios, armTrials, trialCount) }, predictions };
 }
 
 function validatePairMembership(scenarios: readonly Scenario[]): void {
@@ -632,13 +645,19 @@ function redactMetricSet(metrics: MetricSet, families: Map<string, string>): Met
   return { strictAdjudicated: redactMetrics(metrics.strictAdjudicated, families), provisionalLabels: redactMetrics(metrics.provisionalLabels, families) };
 }
 
-function redactArm(arm: ArmReport, families: Map<string, string>): ArmReport {
-  const { observations, ...metrics } = arm;
-  return { ...redactMetricSet(metrics, families), ...(observations ? { observations: { ...observations, perTrial: observations.perTrial.map((entry) => ({ trial: entry.trial, metrics: redactMetricSet(entry.metrics, families) })) } } : {}) };
+function redactArm(arm: ArmReport, labels: PublicLabels): ArmReport {
+  const { observations } = arm;
+  const metrics = redactMetricSet(arm, labels.family);
+  if (!observations) return metrics;
+  return { ...metrics, headlineTrial: arm.headlineTrial, observations: {
+    ...observations,
+    disagreeingScenarioIds: observations.disagreeingScenarioIds.map((id) => publicLabel(labels.scenario, id)),
+    perTrial: observations.perTrial.map((entry) => ({ trial: entry.trial, metrics: redactMetricSet(entry.metrics, labels.family) })),
+  } };
 }
 
 function redactReport(report: EvaluationReport, labels: PublicLabels): EvaluationReport {
-  const arms = Object.fromEntries(Object.entries(report.arms).map(([name, arm]) => [name, redactArm(arm!, labels.family)])) as EvaluationReport["arms"];
+  const arms = Object.fromEntries(Object.entries(report.arms).map(([name, arm]) => [name, redactArm(arm!, labels)])) as EvaluationReport["arms"];
   if (!report.paired) return { ...report, arms };
   const redactPairs = (pairs: PairResult[]) => pairs.map((pair) => ({ ...pair, pairId: publicLabel(labels.pair, pair.pairId) }));
   const redactImpacts = (impacts: Impact[]) => impacts.map((impact) => ({ ...impact, improvedIds: impact.improvedIds.map((id) => publicLabel(labels.scenario, id)), regressedIds: impact.regressedIds.map((id) => publicLabel(labels.scenario, id)) }));
