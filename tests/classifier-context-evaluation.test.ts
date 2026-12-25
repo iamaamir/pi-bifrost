@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+const Ajv2020 = createRequire(import.meta.url)("ajv/dist/2020.js").default;
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { test } from "node:test";
@@ -177,8 +180,9 @@ test("recorded-judgment scorer requires paired complete trials and emits no prom
   assert.deepEqual(report.arms.prompt_only!.provisionalLabels.highConfidenceErrors, { count: 18, denominator: 20 });
   assert.equal(report.arms.bounded_context!.observations!.costUsd.coverage, 0);
   assert.equal(report.arms.bounded_context!.observations!.costUsd.knownTotal, null);
-  assert.deepEqual(report.paired!.boundedContextPairErrors, { count: 2, denominator: 20 });
-  assert.deepEqual(report.paired!.promptOnlyPairErrors, { count: 20, denominator: 20 });
+  assert.deepEqual(report.paired!.allLabelCohortsPairErrors.boundedContext, { count: 2, denominator: 20 });
+  assert.deepEqual(report.paired!.allLabelCohortsPairErrors.promptOnly, { count: 20, denominator: 20 });
+  assert.deepEqual(report.paired!.provisionalPairErrors.promptOnly, { count: 20, denominator: 20 });
   const unresolvedPair = report.paired!.pairDiscrimination.boundedContext.find((pair) => !pair.distinctGold)!;
   assert.equal(unresolvedPair.trials[0].eligibleCount, 0);
   assert.equal(unresolvedPair.trials[0].predictionCount, 0);
@@ -186,8 +190,8 @@ test("recorded-judgment scorer requires paired complete trials and emits no prom
   const boundaryPair = report.paired!.pairDiscrimination.boundedContext.find((pair) => pair.samePrompt && pair.trials[0].predictionCount < pair.trials[0].eligibleCount);
   assert.equal(boundaryPair!.trials.length, 2);
   assert.equal(boundaryPair!.trials[0].distinguishesLabels, false);
-  assert.equal(report.paired!.samePromptPairErrors.boundedContext.denominator, 10);
-  assert.equal(report.paired!.wordingChangedPairErrors.boundedContext.denominator, 10);
+  assert.equal(report.paired!.allLabelCohortsSamePromptPairErrors.boundedContext.denominator, 10);
+  assert.equal(report.paired!.allLabelCohortsWordingChangedPairErrors.boundedContext.denominator, 10);
   assert.equal(report.paired!.adjudicatedPairErrors.boundedContext.denominator, 0);
   assert.equal(report.paired!.adjudicatedSamePromptPairErrors.boundedContext.denominator, 0);
   assert.equal(report.paired!.adjudicatedWordingChangedPairErrors.boundedContext.denominator, 0);
@@ -282,6 +286,38 @@ test("pair membership rejects groups that are not exactly two scenarios", () => 
   assert.throws(() => buildReport(scenarios), /exactly two scenarios/);
 });
 
+test("paired error report separates provisional cohort from all-label totals", () => {
+  const scenarios = readCorpus(corpusPath);
+  for (const scenario of scenarios.filter((entry) => entry.pairId === scenarios[0].pairId)) scenario.adjudication = "adjudicated";
+  const report = buildReport(scenarios, fixture(scenarios));
+  assert.deepEqual(report.paired!.allLabelCohortsPairErrors.promptOnly, { count: 20, denominator: 20 });
+  assert.deepEqual(report.paired!.adjudicatedPairErrors.promptOnly, { count: 2, denominator: 2 });
+  assert.deepEqual(report.paired!.provisionalPairErrors.promptOnly, { count: 18, denominator: 18 });
+  assert.deepEqual(report.paired!.provisionalPairErrors.boundedContext, { count: 2, denominator: 18 });
+  assert.deepEqual(report.paired!.adjudicatedPairErrors.boundedContext, { count: 0, denominator: 2 });
+  assert.deepEqual(report.paired!.provisionalSamePromptPairErrors.boundedContext, { count: 2, denominator: 8 });
+  assert.deepEqual(report.paired!.provisionalWordingChangedPairErrors.boundedContext, { count: 0, denominator: 10 });
+  scenarios[0].adjudication = "provisional";
+  const mixed = buildReport(scenarios, fixture(scenarios));
+  assert.deepEqual(mixed.paired!.adjudicatedPairErrors.promptOnly, { count: 0, denominator: 0 });
+  assert.deepEqual(mixed.paired!.provisionalPairErrors.promptOnly, { count: 20, denominator: 20 });
+});
+
+test("judgments schema validates conditional successful-tier requirements", () => {
+  const schema = JSON.parse(readFileSync("tests/corpus/classifier-context/judgments.schema.json", "utf8"));
+  const validateDocument = new Ajv2020({ strict: true }).compile(schema);
+  const document = fixture();
+  assert.equal(validateDocument(document), true);
+  const validate = new Ajv2020({ strict: true }).compile(schema.properties.trials.items);
+  const judgment = fixture().trials[0];
+  const valid = { ...judgment, tier: "general" };
+  assert.equal(validate(valid), true);
+  assert.equal(validate({ ...valid, tier: "backend-specific-tier" }), false);
+  const { tier: _tier, ...missingTier } = valid;
+  assert.equal(validate(missingTier), false);
+  assert.equal(validate({ ...valid, status: "fallback", tier: "backend-specific-tier" }), true);
+});
+
 test("judgment parser rejects duplicate identities and unrecognized metadata", async () => {
   const input = fixture();
   input.trials.push(input.trials[0]);
@@ -345,6 +381,27 @@ test("readJudgments requires supplied fallback tiers to be nonempty strings", as
       await writeFile(path, JSON.stringify({ conditions, corpusSha256, trials: [{ ...fallback, tier }] }));
       assert.throws(() => readJudgments(path), /invalid tier at judgment row 1/);
     }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("CLI entry guard handles special path characters and imports stay quiet", async () => {
+  const { mkdtemp, mkdir, realpath, rm, copyFile, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { pathToFileURL } = await import("node:url");
+  const dir = await mkdtemp(join(tmpdir(), "classifier scorer # "));
+  const scriptsDir = join(dir, "scripts");
+  const path = join(scriptsDir, "classifier context #eval.ts");
+  try {
+    await mkdir(scriptsDir);
+    await mkdir(join(dir, "modules/conversation-context"), { recursive: true });
+    await copyFile("scripts/classifier-context-evaluation.ts", path);
+    await writeFile(join(dir, "modules/conversation-context/capture.ts"), `export * from ${JSON.stringify(pathToFileURL(join(process.cwd(), "modules/conversation-context/capture.ts")).href)};`);
+    await writeFile(join(scriptsDir, "jev-benchmark.ts"), `export * from ${JSON.stringify(pathToFileURL(join(process.cwd(), "scripts/jev-benchmark.ts")).href)};`);
+    const output = execFileSync(process.execPath, ["--experimental-strip-types", await realpath(path), "--help"], { encoding: "utf8" });
+    assert.match(output, /Offline D07 preparation scorer/);
+    const imported = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `await import(${JSON.stringify(new URL("../scripts/classifier-context-evaluation.ts", import.meta.url).href)})`], { encoding: "utf8" });
+    assert.equal(imported, "");
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
