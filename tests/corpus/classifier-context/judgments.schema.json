@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Recorded classifier evaluation judgments",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["conditions", "corpusSha256", "trials"],
+  "properties": {
+    "corpusSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "SHA-256 of the complete parsed corpus array as serialized by JSON.stringify, before split selection." },
+    "conditions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["backend", "model", "pinnedModelVersion", "tierDefinitionsVersion", "temperature", "inference", "timeoutMs", "maxAttempts", "fallback", "cacheState", "contextRepresentation", "trialCount", "budgetUsd"],
+      "properties": {
+        "backend": { "type": "string", "minLength": 1, "maxLength": 96, "pattern": "^[A-Za-z0-9._:/+-]+$" },
+        "model": { "type": "string", "minLength": 1, "maxLength": 96, "pattern": "^[A-Za-z0-9._:/+-]+$" },
+        "pinnedModelVersion": { "type": "string", "minLength": 1, "maxLength": 96, "pattern": "^[A-Za-z0-9._:/+-]+$" },
+        "tierDefinitionsVersion": { "type": "string", "minLength": 1, "maxLength": 96, "pattern": "^[A-Za-z0-9._:/+-]+$" },
+        "temperature": { "type": ["number", "null"], "minimum": 0 },
+        "inference": { "type": "string", "minLength": 1, "maxLength": 96, "pattern": "^[A-Za-z0-9._:/+-]+$" },
+        "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 86400000 },
+        "maxAttempts": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "fallback": { "type": "string", "minLength": 1, "maxLength": 96, "pattern": "^[A-Za-z0-9._:/+-]+$" },
+        "cacheState": { "enum": ["disabled", "cold", "warm"] },
+        "contextRepresentation": { "type": "string", "minLength": 1, "maxLength": 96, "pattern": "^[A-Za-z0-9._:/+-]+$" },
+        "trialCount": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "budgetUsd": { "type": "number", "minimum": 0, "maximum": 1000000, "description": "USD amount representable as integer micro-USD (1e-6 USD). JSON number precision is enforced by the scorer; do not use multipleOf because binary floating-point can reject valid values such as 0.3." }
+      }
+    },
+    "trials": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scenarioId", "arm", "trial", "status", "requestId", "cacheHit"],
+        "properties": {
+          "scenarioId": { "type": "string", "minLength": 1 },
+          "arm": { "enum": ["prompt_only", "bounded_context"] },
+          "trial": { "type": "integer", "minimum": 1 },
+          "status": { "enum": ["ok", "abstain", "invalid", "fallback", "context_insufficient"] },
+          "requestId": { "type": "string", "minLength": 1, "maxLength": 96, "pattern": "^[A-Za-z0-9._:/+-]+$" },
+          "cacheHit": { "type": "boolean" },
+          "tier": { "type": "string", "minLength": 1 },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "probabilities": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["quick", "general", "frontier"],
+            "properties": {
+              "quick": { "type": "number", "minimum": 0, "maximum": 1 },
+              "general": { "type": "number", "minimum": 0, "maximum": 1 },
+              "frontier": { "type": "number", "minimum": 0, "maximum": 1 }
+            }
+          },
+          "latencyMs": { "type": "number", "minimum": 0, "maximum": 86400000 },
+          "inputTokens": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+          "outputTokens": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+          "costUsd": { "type": "number", "minimum": 0, "maximum": 1000000, "description": "Known per-trial USD cost representable as integer micro-USD (1e-6 USD); omit when unknown." }
+        },
+        "allOf": [{
+          "if": { "properties": { "status": { "const": "ok" } }, "required": ["status"] },
+          "then": { "required": ["tier"], "properties": { "tier": { "enum": ["quick", "general", "frontier"] } } }
+        }]
+      }
+    }
+  }
+}
