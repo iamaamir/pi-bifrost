@@ -23,7 +23,7 @@
         "cacheState": { "enum": ["disabled", "cold", "warm"] },
         "contextRepresentation": { "type": "string", "minLength": 1, "maxLength": 96, "pattern": "^[A-Za-z0-9._:/+-]+$" },
         "trialCount": { "type": "integer", "minimum": 1, "maximum": 10 },
-        "budgetUsd": { "type": "number", "minimum": 0, "maximum": 1000000 }
+        "budgetUsd": { "type": "number", "minimum": 0, "maximum": 1000000, "description": "USD amount representable as integer micro-USD (1e-6 USD). JSON number precision is enforced by the scorer; do not use multipleOf because binary floating-point can reject valid values such as 0.3." }
       }
     },
     "trials": {
@@ -54,7 +54,7 @@
           "latencyMs": { "type": "number", "minimum": 0, "maximum": 86400000 },
           "inputTokens": { "type": "integer", "minimum": 0, "maximum": 1000000 },
           "outputTokens": { "type": "integer", "minimum": 0, "maximum": 1000000 },
-          "costUsd": { "type": "number", "minimum": 0, "maximum": 1000000 }
+          "costUsd": { "type": "number", "minimum": 0, "maximum": 1000000, "description": "Known per-trial USD cost representable as integer micro-USD (1e-6 USD); omit when unknown." }
         },
         "allOf": [{
           "if": { "properties": { "status": { "const": "ok" } }, "required": ["status"] },

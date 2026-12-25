@@ -87,6 +87,28 @@ test("readCorpus measures truncation in captured history, not padded annotations
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("corpus rejects unrepresentable exchanges and unknown nested metadata before serialization", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp("/tmp/context-shape-");
+  const path = join(dir, "scenarios.jsonl");
+  const pair = readCorpus(corpusPath).slice(0, 2);
+  try {
+    pair[0].context.turns = [
+      { role: "user", text: "界".repeat(2000) },
+      { role: "assistant", text: "界".repeat(2000) },
+    ];
+    await writeFile(path, pair.map((scenario) => JSON.stringify(scenario)).join("\n"));
+    assert.throws(() => readCorpus(path), /invalid scenario context/);
+
+    pair[0].context.turns = [];
+    const deep = `${'{"next":'.repeat(20_000)}null${"}".repeat(20_000)}`;
+    const malformed = JSON.stringify(pair[0]).replace('"context":{', `"context":{"unrecognized":${deep},`);
+    await writeFile(path, [malformed, JSON.stringify(pair[1])].join("\n"));
+    assert.throws(() => readCorpus(path), /invalid scenario context/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test("boundary needle must occur in redacted captured text and use escaped serialized offsets", async () => {
   const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { join } = await import("node:path");
@@ -163,6 +185,20 @@ test("offline baseline reports separate current rules and incumbent with provisi
   assert.equal(report.corpus.contextInsufficient, 3);
 });
 
+test("baseline identity and predictions do not depend on process working directory", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp("/tmp/context-cwd-");
+  const original = process.cwd();
+  try {
+    const before = buildReport(readCorpus(corpusPath));
+    process.chdir(dir);
+    const after = buildReport(readCorpus(join(original, corpusPath)));
+    assert.equal(after.baselinePolicy.sha256, before.baselinePolicy.sha256);
+    assert.deepEqual(after.arms.current_prompt_rules, before.arms.current_prompt_rules);
+  } finally { process.chdir(original); await rm(dir, { recursive: true, force: true }); }
+});
+
 test("recorded-judgment scorer requires paired complete trials and emits no prompt text", () => {
   const input = fixture();
   input.conditions.budgetUsd = 1;
@@ -222,6 +258,92 @@ test("recorded-judgment scorer requires paired complete trials and emits no prom
   input.trials.pop();
   input.trials.pop();
   assert.throws(() => buildReport(readCorpus(corpusPath), input), /cover every selected scenario/);
+});
+
+test("budget uses exact micro-USD units at equality, overage, and unknown cost", () => {
+  const scenarios = readCorpus(corpusPath);
+  const judgments = fixture(scenarios);
+  judgments.conditions.budgetUsd = 0.30;
+  judgments.trials.forEach((trial) => { trial.costUsd = 0; });
+  judgments.trials[0].costUsd = 0.10;
+  judgments.trials[1].costUsd = 0.20;
+  assert.equal(buildReport(scenarios, judgments).paired!.budgetAssessment.withinKnownCap, true);
+  judgments.trials[1].costUsd = 0.200001;
+  assert.equal(buildReport(scenarios, judgments).paired!.budgetAssessment.withinKnownCap, false);
+  delete judgments.trials[1].costUsd;
+  assert.equal(buildReport(scenarios, judgments).paired!.budgetAssessment.withinKnownCap, null);
+  judgments.trials[0].costUsd = 0.300001;
+  assert.equal(buildReport(scenarios, judgments).paired!.budgetAssessment.withinKnownCap, false);
+  judgments.trials[1].costUsd = 0.2000001;
+  assert.throws(() => buildReport(scenarios, judgments), /invalid or out-of-range usage/);
+  judgments.trials[1].costUsd = 0.20;
+  judgments.conditions.budgetUsd = 0.3000001;
+  assert.throws(() => buildReport(scenarios, judgments), /invalid or incomplete experiment conditions/);
+});
+
+test("readJudgments accepts decimal USD and rejects values finer than one micro-USD", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp("/tmp/context-micro-usd-");
+  const path = join(dir, "input.json");
+  const input = fixture();
+  input.conditions.budgetUsd = 0.3;
+  input.trials[0].costUsd = 0.1;
+  input.trials[1].costUsd = 0.2;
+  try {
+    await writeFile(path, JSON.stringify(input));
+    assert.equal(readJudgments(path).conditions.budgetUsd, 0.3);
+    input.conditions.budgetUsd = 0.3000001;
+    await writeFile(path, JSON.stringify(input));
+    assert.throws(() => readJudgments(path), /invalid or incomplete experiment conditions/);
+    input.conditions.budgetUsd = 0.3;
+    input.trials[1].costUsd = 0.2000001;
+    await writeFile(path, JSON.stringify(input));
+    assert.throws(() => readJudgments(path), /invalid or out-of-range usage/);
+
+    input.trials[1].costUsd = 999_999.999999;
+    await writeFile(path, JSON.stringify(input));
+    assert.equal(readJudgments(path).trials[1].costUsd, 999_999.999999);
+    input.conditions.budgetUsd = 999_999.0000000003;
+    await writeFile(path, JSON.stringify(input));
+    assert.throws(() => readJudgments(path), /invalid or incomplete experiment conditions/);
+    input.conditions.budgetUsd = 0.3;
+    input.trials[1].costUsd = 999_999.0000000003;
+    await writeFile(path, JSON.stringify(input));
+    assert.throws(() => readJudgments(path), /invalid or out-of-range usage/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("valid maximum-size replay sums raw tokens and large costs without overflow", async () => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const pair = readCorpus(corpusPath).slice(0, 2);
+  const scenarios = Array.from({ length: 2_000 }, (_, index) => ({
+    ...pair[index % 2], id: String(index), pairId: String(Math.floor(index / 2)),
+  }));
+  const conditions = { ...fixture(pair).conditions, trialCount: 10, budgetUsd: 1_000_000 };
+  const trials = scenarios.flatMap(({ id: scenarioId }) => (["prompt_only", "bounded_context"] as const).flatMap((arm, armIndex) =>
+    Array.from({ length: conditions.trialCount }, (_, index) => ({
+      scenarioId, arm, trial: index + 1, status: "ok", tier: "general",
+      requestId: `${scenarioId}-${armIndex}-${index}`, cacheHit: false,
+      inputTokens: 1_000_000, outputTokens: 999_999, costUsd: 1_000_000,
+    }))));
+  trials[trials.length - 1].costUsd = 999_999.999999;
+  const corpusSha256 = createHash("sha256").update(JSON.stringify(scenarios)).digest("hex");
+  const dir = await mkdtemp(join(tmpdir(), "context-aggregate-"));
+  try {
+    const path = join(dir, "judgments.json");
+    await writeFile(path, JSON.stringify({ conditions, corpusSha256, trials }));
+    const report = buildReport(scenarios, readJudgments(path, corpusSha256));
+    assert.deepEqual(report.arms.prompt_only!.observations!.inputTokens, { knownTotal: 20_000_000_000, coverage: 20_000 });
+    assert.deepEqual(report.arms.bounded_context!.observations!.outputTokens, { knownTotal: 19_999_980_000, coverage: 20_000 });
+    assert.deepEqual(report.arms.prompt_only!.observations!.costUsd, { knownTotal: 20_000_000_000, coverage: 20_000 });
+    assert.deepEqual(report.paired!.budgetAssessment, {
+      declaredUsd: 1_000_000, knownUsdLowerBound: 39_999_999_999.99999,
+      knownCostCount: 40_000, costCount: 40_000, withinKnownCap: false,
+    });
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test("buildReport rejects a missing declared trial replaced by an extra trial", () => {
@@ -308,6 +430,11 @@ test("judgments schema validates conditional successful-tier requirements", () =
   const validateDocument = new Ajv2020({ strict: true }).compile(schema);
   const document = fixture();
   assert.equal(validateDocument(document), true);
+  const decimalCosts = fixture();
+  decimalCosts.conditions.budgetUsd = 0.3;
+  decimalCosts.trials[0].costUsd = 0.1;
+  decimalCosts.trials[1].costUsd = 0.2;
+  assert.equal(validateDocument(decimalCosts), true);
   const validate = new Ajv2020({ strict: true }).compile(schema.properties.trials.items);
   const judgment = fixture().trials[0];
   const valid = { ...judgment, tier: "general" };
@@ -351,6 +478,9 @@ test("judgment parser rejects duplicate identities and unrecognized metadata", a
   try {
     await writeFile(emptyPath, JSON.stringify(injected));
     assert.throws(() => readJudgments(emptyPath), /invalid or incomplete experiment conditions/);
+    const malformedIdentity = fixture();
+    await writeFile(emptyPath, JSON.stringify({ ...malformedIdentity, trials: [{ ...malformedIdentity.trials[0], scenarioId: { toString: 0 } }] }));
+    assert.throws(() => readJudgments(emptyPath), /invalid or duplicate judgment at row 1/);
     const corpusMismatch = fixture();
     await writeFile(emptyPath, JSON.stringify(corpusMismatch));
     assert.throws(() => readJudgments(emptyPath, "0".repeat(64)), /corpus digest does not match/);
@@ -395,13 +525,29 @@ test("CLI entry guard handles special path characters and imports stay quiet", a
   try {
     await mkdir(scriptsDir);
     await mkdir(join(dir, "modules/conversation-context"), { recursive: true });
+    await mkdir(join(dir, "modules/rules"), { recursive: true });
     await copyFile("scripts/classifier-context-evaluation.ts", path);
     await writeFile(join(dir, "modules/conversation-context/capture.ts"), `export * from ${JSON.stringify(pathToFileURL(join(process.cwd(), "modules/conversation-context/capture.ts")).href)};`);
+    await writeFile(join(dir, "modules/rules/rules.ts"), `export * from ${JSON.stringify(pathToFileURL(join(process.cwd(), "modules/rules/rules.ts")).href)};`);
+    await writeFile(join(dir, "config.ts"), `export * from ${JSON.stringify(pathToFileURL(join(process.cwd(), "config.ts")).href)};`);
     await writeFile(join(scriptsDir, "jev-benchmark.ts"), `export * from ${JSON.stringify(pathToFileURL(join(process.cwd(), "scripts/jev-benchmark.ts")).href)};`);
     const output = execFileSync(process.execPath, ["--experimental-strip-types", await realpath(path), "--help"], { encoding: "utf8" });
     assert.match(output, /Offline D07 preparation scorer/);
     const imported = execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `await import(${JSON.stringify(new URL("../scripts/classifier-context-evaluation.ts", import.meta.url).href)})`], { encoding: "utf8" });
     assert.equal(imported, "");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("CLI runs when entered through a symlink", { skip: process.platform === "win32" }, async () => {
+  const { mkdtemp, rm, symlink } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "context-entry-"));
+  const link = join(dir, "classifier.ts");
+  try {
+    await symlink(new URL("../scripts/classifier-context-evaluation.ts", import.meta.url), link);
+    const output = execFileSync(process.execPath, ["--experimental-strip-types", link, "--help"], { encoding: "utf8" });
+    assert.match(output, /Offline D07 preparation scorer/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

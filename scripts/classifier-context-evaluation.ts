@@ -1,9 +1,9 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { captureClassifierHistory } from "../modules/conversation-context/capture.ts";
-import { baselineTier, TIERS, type Tier } from "./jev-benchmark.ts";
+import { DEFAULT_RULES } from "../config.ts";
+import { classifyCompiled, compileRules } from "../modules/rules/rules.ts";
+import { TIERS, type Tier } from "./jev-benchmark.ts";
 
 const CORPUS = "tests/corpus/classifier-context/scenarios.jsonl";
 const HIGH_CONFIDENCE = 0.8;
@@ -14,6 +14,7 @@ const MAX_TRIALS = 10;
 const MAX_CONTEXT_CHARS = 20_000;
 const MAX_TOKEN_COUNT = 1_000_000;
 const MAX_COST_USD = 1_000_000;
+const MICROS_PER_USD = 1_000_000;
 const MAX_TIMEOUT_MS = 86_400_000;
 const MAX_JUDGMENT_RECORDS = MAX_SCENARIOS * 2 * MAX_TRIALS;
 type Status = "ok" | "abstain" | "invalid" | "fallback" | "context_insufficient";
@@ -34,18 +35,18 @@ interface MetricSet { strictAdjudicated: ClassificationMetrics; provisionalLabel
 interface Scenario {
   id: string; pairId: string; prompt: string; family: string; goldTier: Tier;
   goldRationale: string; consequence: "normal" | "high" | "unknown";
-  contextSufficiency: string; boundary: string; decisiveContextNeedle?: string; adjudication: "provisional" | "adjudicated";
+  contextSufficiency: string; boundary: string; language?: string; decisiveContextNeedle?: string; adjudication: "provisional" | "adjudicated";
   split: "dev" | "selection" | "heldout"; unresolved?: boolean; contextCharLimit?: number;
   context: { turns: { role: string; text: string }[]; incumbentTier: Tier; priorTurnTiers: Tier[]; toolSummary: { name: string; count: number }[] };
 }
 interface Trial {
   scenarioId: string; arm: "prompt_only" | "bounded_context"; trial: number; status: Status; requestId: string; cacheHit: boolean;
-  tier?: string; confidence?: number; probabilities?: Record<Tier, number>; latencyMs?: number; inputTokens?: number; outputTokens?: number; costUsd?: number;
+  tier?: string; confidence?: number; probabilities?: Record<Tier, number>; latencyMs?: number; inputTokens?: number; outputTokens?: number; costUsd?: number; // USD, quantized to 1e-6 for budget arithmetic.
 }
 interface Conditions {
   backend: string; model: string; pinnedModelVersion: string; tierDefinitionsVersion: string; temperature: number | null; inference: string; timeoutMs: number;
   maxAttempts: number; fallback: string; cacheState: string; contextRepresentation: string;
-  trialCount: number; budgetUsd: number;
+  trialCount: number; budgetUsd: number; // USD, quantized to 1e-6 for budget arithmetic.
 }
 export interface Judgments { conditions: Conditions; corpusSha256: string; trials: Trial[] }
 interface ArmReport extends MetricSet {
@@ -94,12 +95,21 @@ function boundedText(value: unknown, maximum: number): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= maximum;
 }
 
-function hasOnlyKeys(value: object, keys: readonly string[]): boolean {
+function hasOnlyKeys<T extends object>(value: T, keys: readonly string[]): boolean {
   return Object.keys(value).every((key) => keys.includes(key));
 }
 
 function validScenarioFields(s: Scenario): boolean {
-  return boundedText(s.id, 96) && boundedText(s.pairId, 96) && boundedText(s.prompt, 2048) && boundedText(s.family, 96) && boundedText(s.goldRationale, 1024) && TIERS.includes(s.goldTier) && TIERS.includes(s.context?.incumbentTier);
+  return hasOnlyKeys(s, ["id", "pairId", "prompt", "family", "language", "goldTier", "goldRationale", "consequence", "contextSufficiency", "boundary", "decisiveContextNeedle", "adjudication", "split", "unresolved", "contextCharLimit", "context"])
+    && boundedText(s.id, 96) && boundedText(s.pairId, 96) && boundedText(s.prompt, 2048)
+    && boundedText(s.family, 96) && boundedText(s.goldRationale, 1024)
+    && validOptionalScenarioFields(s) && TIERS.includes(s.goldTier) && TIERS.includes(s.context?.incumbentTier);
+}
+
+function validOptionalScenarioFields(s: Scenario): boolean {
+  return (s.language === undefined || boundedText(s.language, 96))
+    && (s.decisiveContextNeedle === undefined || boundedText(s.decisiveContextNeedle, 256))
+    && (s.contextCharLimit === undefined || (Number.isSafeInteger(s.contextCharLimit) && s.contextCharLimit >= 0 && s.contextCharLimit <= MAX_CONTEXT_CHARS));
 }
 
 function validScenarioLabels(s: Scenario): boolean {
@@ -111,15 +121,26 @@ function validTurns(s: Scenario): boolean {
   const turns = s.context.turns;
   if (turns.length === 0) return true;
   return turns.length === 2 && turns[0]?.role === "user" && turns[1]?.role === "assistant"
-    && turns.every((turn) => boundedText(turn.text, 2048));
+    && turns.every((turn) => hasOnlyKeys(turn, ["role", "text"]) && boundedText(turn.text, 2048))
+    && exactCapturedExchange(s);
+}
+
+function exactCapturedExchange(s: Scenario): boolean {
+  const [priorUser, priorAssistant] = s.context.turns;
+  if (!priorUser || !priorAssistant) return false;
+  const user = { role: priorUser.role, content: priorUser.text };
+  const assistant = { role: priorAssistant.role, content: priorAssistant.text };
+  const current = { role: "user", content: s.prompt };
+  const captured = captureClassifierHistory([user, assistant, current], current, { user, assistant });
+  return captured !== undefined && captured.user === priorUser.text && captured.assistant === priorAssistant.text;
 }
 
 function validPriorTiers(s: Scenario): boolean {
-  return Array.isArray(s.context?.priorTurnTiers) && s.context.priorTurnTiers.length <= 128 && s.context.priorTurnTiers.every((tier) => TIERS.includes(tier));
+  return hasOnlyKeys(s.context, ["turns", "incumbentTier", "priorTurnTiers", "toolSummary"]) && Array.isArray(s.context?.priorTurnTiers) && s.context.priorTurnTiers.length <= 128 && s.context.priorTurnTiers.every((tier) => TIERS.includes(tier));
 }
 
 function validTools(s: Scenario): boolean {
-  return Array.isArray(s.context?.toolSummary) && s.context.toolSummary.length <= 64 && s.context.toolSummary.every((tool) => tool && boundedText(tool.name, 64) && Number.isSafeInteger(tool.count) && tool.count >= 0);
+  return Array.isArray(s.context?.toolSummary) && s.context.toolSummary.length <= 64 && s.context.toolSummary.every((tool) => tool && hasOnlyKeys(tool, ["name", "count"]) && boundedText(tool.name, 64) && Number.isSafeInteger(tool.count) && tool.count >= 0);
 }
 
 function validContext(s: Scenario): boolean {
@@ -189,7 +210,16 @@ function hasValidCacheState(c: Conditions): boolean {
 }
 
 function hasValidBudget(c: Conditions): boolean {
-  return typeof c.budgetUsd === "number" && Number.isFinite(c.budgetUsd) && c.budgetUsd >= 0 && c.budgetUsd <= MAX_COST_USD;
+  return validUsd(c.budgetUsd);
+}
+
+function microUsd(value: number): number {
+  return Math.round(value * MICROS_PER_USD);
+}
+
+function validUsd(value: unknown): value is number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > MAX_COST_USD) return false;
+  return value === microUsd(value) / MICROS_PER_USD;
 }
 
 function hasValidTemperature(c: Conditions): boolean {
@@ -212,9 +242,10 @@ function requiredConditions(value: unknown): Conditions {
 }
 
 function trialKey(trial: Trial, row: number, seen: Set<string>, requests: Set<string>): string {
-  const key = `${trial.scenarioId}/${trial.arm}/${trial.trial}`;
   const safeId = /^[A-Za-z0-9._:/+-]{1,96}$/;
-  if (!boundedText(trial.scenarioId, 96) || !boundedText(trial.requestId, 96) || !safeId.test(trial.requestId) || typeof trial.cacheHit !== "boolean" || !["prompt_only", "bounded_context"].includes(trial.arm) || !Number.isSafeInteger(trial.trial) || trial.trial < 1 || seen.has(key) || requests.has(trial.requestId)) throw new Error(`invalid or duplicate judgment at row ${row}`);
+  if (!boundedText(trial.scenarioId, 96) || !boundedText(trial.requestId, 96) || !safeId.test(trial.requestId) || typeof trial.cacheHit !== "boolean" || !["prompt_only", "bounded_context"].includes(trial.arm) || !Number.isSafeInteger(trial.trial) || trial.trial < 1) throw new Error(`invalid or duplicate judgment at row ${row}`);
+  const key = `${trial.scenarioId}/${trial.arm}/${trial.trial}`;
+  if (seen.has(key) || requests.has(trial.requestId)) throw new Error(`invalid or duplicate judgment at row ${row}`);
   return key;
 }
 
@@ -238,7 +269,7 @@ function validUsageValue(value: number | undefined, maximum: number): boolean {
 
 function validateUsage(trial: Trial, row: number): void {
   if (!validTokenCount(trial.inputTokens) || !validTokenCount(trial.outputTokens)) throw new Error(`invalid token count at judgment row ${row}`);
-  if (!validUsageValue(trial.latencyMs, MAX_TIMEOUT_MS) || !validUsageValue(trial.costUsd, MAX_COST_USD)) throw new Error(`invalid or out-of-range usage at judgment row ${row}`);
+  if (!validUsageValue(trial.latencyMs, MAX_TIMEOUT_MS) || (trial.costUsd !== undefined && !validUsd(trial.costUsd))) throw new Error(`invalid or out-of-range usage at judgment row ${row}`);
 }
 
 function validateTrialMeasurements(trial: Trial, row: number): void {
@@ -428,12 +459,23 @@ function percentile(values: readonly number[], p: number): number | null {
   return ordered[Math.min(ordered.length - 1, Math.ceil(ordered.length * p) - 1)];
 }
 
-function knownTotal(values: readonly (number | undefined)[]): number | null {
+function knownTokenTotal(values: readonly (number | undefined)[]): number | null {
   const present = values.filter((value): value is number => value !== undefined);
-  if (!present.length) return null;
-  const total = present.reduce((sum, value) => sum + value, 0);
-  if (!Number.isFinite(total)) throw new Error("measurement total is not finite");
-  return total;
+  // The maximum trial count times the per-trial token limit is below MAX_SAFE_INTEGER.
+  return present.length ? present.reduce((sum, value) => sum + value, 0) : null;
+}
+
+function knownCostMicros(values: readonly (number | undefined)[]): bigint | null {
+  const present = values.filter((value): value is number => value !== undefined);
+  return present.length ? present.reduce((sum, value) => sum + BigInt(microUsd(value)), 0n) : null;
+}
+
+function reportUsd(micros: bigint | null): number | null {
+  if (micros === null) return null;
+  // At 2^33 USD, binary64 spacing exceeds one micro-USD. Round down to ten
+  // micro-USD for display there; spacing stays below that through the $40B limit.
+  if (micros >= BigInt(2 ** 33 * MICROS_PER_USD)) return Number(micros / 10n) / (MICROS_PER_USD / 10);
+  return Number(micros) / MICROS_PER_USD;
 }
 
 function disagreeingIds(scenarios: readonly Scenario[], armTrials: readonly Trial[]): string[] {
@@ -465,9 +507,9 @@ function summarizeObservations(scenarios: readonly Scenario[], armTrials: readon
     requestCount: armTrials.length,
     cacheHits: armTrials.filter((trial) => trial.cacheHit).length,
     latencyMs: { p50: percentile(latencies, 0.5), p95: percentile(latencies, 0.95), coverage: latencies.length },
-    inputTokens: { knownTotal: knownTotal(inputTokens), coverage: inputTokens.filter((value) => value !== undefined).length },
-    outputTokens: { knownTotal: knownTotal(outputTokens), coverage: outputTokens.filter((value) => value !== undefined).length },
-    costUsd: { knownTotal: knownTotal(costs), coverage: costs.filter((value) => value !== undefined).length },
+    inputTokens: { knownTotal: knownTokenTotal(inputTokens), coverage: inputTokens.filter((value) => value !== undefined).length },
+    outputTokens: { knownTotal: knownTokenTotal(outputTokens), coverage: outputTokens.filter((value) => value !== undefined).length },
+    costUsd: { knownTotal: reportUsd(knownCostMicros(costs)), coverage: costs.filter((value) => value !== undefined).length },
     trialDisagreement: disagreeingScenarioIds.length,
     disagreeingScenarioIds,
     perTrial,
@@ -509,15 +551,20 @@ function compareArms(scenarios: readonly Scenario[], cohort: LabelCohort, trial:
   return { cohort, trial, from, to, compared, correctBefore, correctAfter, accuracyBefore: compared ? correctBefore / compared : null, accuracyAfter: compared ? correctAfter / compared : null, improvedIds, regressedIds };
 }
 
-function currentPolicyDigest(): string {
-  return createHash("sha256").update(readFileSync("config.ts")).update(readFileSync("scripts/jev-benchmark.ts")).digest("hex");
+function effectiveBaseline(): { sha256: string; predict: (prompt: string) => string } {
+  const issues: string[] = [];
+  const rules = compileRules(DEFAULT_RULES, (message) => issues.push(message));
+  if (issues.length || rules.length !== DEFAULT_RULES.length) throw new Error("baseline policy is not fully verifiable");
+  const defaultTier = "general";
+  const sha256 = createHash("sha256").update(JSON.stringify({ rules: rules.map(({ re, model }) => ({ pattern: re.source, flags: re.flags, model })), defaultTier })).digest("hex");
+  return { sha256, predict: (prompt) => classifyCompiled(prompt, rules) ?? defaultTier };
 }
 
-function baselineArms(scenarios: readonly Scenario[]): { arms: EvaluationReport["arms"]; predictions: Map<string, Map<string, Prediction>> } {
+function baselineArms(scenarios: readonly Scenario[], baseline: (prompt: string) => string): { arms: EvaluationReport["arms"]; predictions: Map<string, Map<string, Prediction>> } {
   const arms: EvaluationReport["arms"] = {};
   const predictions = new Map<string, Map<string, Prediction>>();
   for (const arm of ["current_prompt_rules", "retain_incumbent"] as const) {
-    const entries = new Map(scenarios.map((s) => [s.id, { status: "ok" as const, tier: arm === "retain_incumbent" ? s.context.incumbentTier : baselineTier(s.prompt).tier }]));
+    const entries = new Map(scenarios.map((s) => [s.id, { status: "ok" as const, tier: arm === "retain_incumbent" ? s.context.incumbentTier : baseline(s.prompt) }]));
     predictions.set(arm, entries);
     arms[arm] = metricSet(scenarios, entries);
   }
@@ -602,10 +649,10 @@ function compareAllArms(scenarios: readonly Scenario[], trials: readonly Trial[]
   }).flat();
 }
 
-function withinKnownCap(knownUsd: number | null, knownCostCount: number, costCount: number, budgetUsd: number): boolean | null {
-  if (knownUsd !== null && knownUsd > budgetUsd) return false;
-  if (knownUsd === null || knownCostCount !== costCount) return null;
-  return true;
+function withinKnownCap(knownMicros: bigint | null, knownCostCount: number, costCount: number, budgetUsd: number): boolean | null {
+  if (knownMicros === null) return null;
+  if (knownMicros > BigInt(microUsd(budgetUsd))) return false;
+  return knownCostCount === costCount ? true : null;
 }
 
 function buildPairReport(scenarios: readonly Scenario[], judgments: Judgments, trials: readonly Trial[], predictions: ReadonlyMap<string, Map<string, Prediction>>, contextInsufficient: number, beyond: number): NonNullable<EvaluationReport["paired"]> {
@@ -613,10 +660,11 @@ function buildPairReport(scenarios: readonly Scenario[], judgments: Judgments, t
   const promptPairs = assessPairs(scenarios, trials, "prompt_only", trialCount);
   const contextPairs = assessPairs(scenarios, trials, "bounded_context", trialCount);
   const costs = trials.map((trial) => trial.costUsd);
-  const knownUsdLowerBound = knownTotal(costs);
+  const knownMicros = knownCostMicros(costs);
   const knownCostCount = costs.filter((cost) => cost !== undefined).length;
   const costCount = costs.length;
-  return { comparedScenarios: scenarios.length, trialCount, conditions: judgments.conditions, budgetAssessment: { declaredUsd: judgments.conditions.budgetUsd, knownUsdLowerBound, knownCostCount, costCount, withinKnownCap: withinKnownCap(knownUsdLowerBound, knownCostCount, costCount, judgments.conditions.budgetUsd) }, pairDiscrimination: { promptOnly: promptPairs, boundedContext: contextPairs }, contextInsufficientCount: contextInsufficient, beyondBoundaryCount: beyond, allLabelCohortsPairErrors: { promptOnly: pairErrors(promptPairs, trialCount), boundedContext: pairErrors(contextPairs, trialCount) }, provisionalPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, undefined, false, true), boundedContext: pairErrors(contextPairs, trialCount, undefined, false, true) }, provisionalSamePromptPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, true, false, true), boundedContext: pairErrors(contextPairs, trialCount, true, false, true) }, provisionalWordingChangedPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, false, false, true), boundedContext: pairErrors(contextPairs, trialCount, false, false, true) }, allLabelCohortsSamePromptPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, true), boundedContext: pairErrors(contextPairs, trialCount, true) }, allLabelCohortsWordingChangedPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, false), boundedContext: pairErrors(contextPairs, trialCount, false) }, adjudicatedPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, undefined, true), boundedContext: pairErrors(contextPairs, trialCount, undefined, true) }, adjudicatedSamePromptPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, true, true), boundedContext: pairErrors(contextPairs, trialCount, true, true) }, adjudicatedWordingChangedPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, false, true), boundedContext: pairErrors(contextPairs, trialCount, false, true) }, impact: compareAllArms(scenarios, trials, predictions, trialCount) };
+  const budgetAssessment = { declaredUsd: judgments.conditions.budgetUsd, knownUsdLowerBound: reportUsd(knownMicros), knownCostCount, costCount, withinKnownCap: withinKnownCap(knownMicros, knownCostCount, costCount, judgments.conditions.budgetUsd) };
+  return { comparedScenarios: scenarios.length, trialCount, conditions: judgments.conditions, budgetAssessment, pairDiscrimination: { promptOnly: promptPairs, boundedContext: contextPairs }, contextInsufficientCount: contextInsufficient, beyondBoundaryCount: beyond, allLabelCohortsPairErrors: { promptOnly: pairErrors(promptPairs, trialCount), boundedContext: pairErrors(contextPairs, trialCount) }, provisionalPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, undefined, false, true), boundedContext: pairErrors(contextPairs, trialCount, undefined, false, true) }, provisionalSamePromptPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, true, false, true), boundedContext: pairErrors(contextPairs, trialCount, true, false, true) }, provisionalWordingChangedPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, false, false, true), boundedContext: pairErrors(contextPairs, trialCount, false, false, true) }, allLabelCohortsSamePromptPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, true), boundedContext: pairErrors(contextPairs, trialCount, true) }, allLabelCohortsWordingChangedPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, false), boundedContext: pairErrors(contextPairs, trialCount, false) }, adjudicatedPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, undefined, true), boundedContext: pairErrors(contextPairs, trialCount, undefined, true) }, adjudicatedSamePromptPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, true, true), boundedContext: pairErrors(contextPairs, trialCount, true, true) }, adjudicatedWordingChangedPairErrors: { promptOnly: pairErrors(promptPairs, trialCount, false, true), boundedContext: pairErrors(contextPairs, trialCount, false, true) }, impact: compareAllArms(scenarios, trials, predictions, trialCount) };
 }
 
 function selectedTrials(scenarios: readonly Scenario[], judgments: Judgments): Trial[] {
@@ -624,6 +672,7 @@ function selectedTrials(scenarios: readonly Scenario[], judgments: Judgments): T
   const trials = judgments.trials.filter((trial) => ids.has(trial.scenarioId));
   if (trials.length !== judgments.trials.length) throw new Error("judgments include scenarios outside selected split");
   assertCompleteTrials(scenarios, trials, judgments.conditions.trialCount);
+  trials.forEach(validateTrialMeasurements);
   return trials;
 }
 
@@ -690,6 +739,7 @@ function validateMeasuredSubset(scenarios: readonly Scenario[], sourceCorpus: re
 }
 
 export function buildReport(scenarios: readonly Scenario[], judgments?: Judgments, sourceCorpus: readonly Scenario[] = scenarios): EvaluationReport {
+  if (judgments) requiredConditions(judgments.conditions);
   if (sourceCorpus.some((scenario) => scenario.split === "heldout")) throw new Error("held-out data is not admitted by the preparation scorer");
   validatePairMembership(scenarios);
   validateMeasuredSubset(scenarios, sourceCorpus);
@@ -699,7 +749,8 @@ export function buildReport(scenarios: readonly Scenario[], judgments?: Judgment
   const unresolvedLabels = scenarios.filter((scenario) => scenario.unresolved).length;
   const contextInsufficient = scenarios.filter((scenario) => scenario.contextSufficiency.startsWith("insufficient")).length;
   const beyond = scenarios.filter((scenario) => scenario.boundary === "beyond").length;
-  const baseline = baselineArms(scenarios);
+  const effective = effectiveBaseline();
+  const baseline = baselineArms(scenarios, effective.predict);
   let paired: EvaluationReport["paired"];
   if (judgments) {
     const trials = selectedTrials(scenarios, judgments);
@@ -711,7 +762,7 @@ export function buildReport(scenarios: readonly Scenario[], judgments?: Judgment
     paired = buildPairReport(scenarios, judgments, trials, baseline.predictions, contextInsufficient, beyond);
   }
   const corpus = { scenarios: scenarios.length, sha256: corpusSha256, provisionalLabels: scenarios.filter((scenario) => scenario.adjudication === "provisional").length, adjudicatedLabels: scenarios.filter((scenario) => scenario.adjudication === "adjudicated").length, unresolvedLabels, contextInsufficient, beyondInputBoundary: beyond };
-  const report: EvaluationReport = { evaluation: "D07 preparation; not qualification", criteriaVersion: "classifier-context-v1", baselinePolicy: { name: "DEFAULT_RULES + general default", sha256: currentPolicyDigest() }, splitCounts, corpus, confidenceErrorThreshold: HIGH_CONFIDENCE, arms: baseline.arms, paired };
+  const report: EvaluationReport = { evaluation: "D07 preparation; not qualification", criteriaVersion: "classifier-context-v1", baselinePolicy: { name: "verified DEFAULT_RULES + general default", sha256: effective.sha256 }, splitCounts, corpus, confidenceErrorThreshold: HIGH_CONFIDENCE, arms: baseline.arms, paired };
   return redactReport(report, publicLabels(scenarios));
 }
 
@@ -754,6 +805,6 @@ export function main(argv = process.argv.slice(2)): void {
   console.log(JSON.stringify(buildReport(scenarios, judgments, corpus), null, 2));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   try { main(); } catch (error) { console.error(error instanceof Error ? error.message : "evaluation failed"); process.exitCode = 1; }
 }
