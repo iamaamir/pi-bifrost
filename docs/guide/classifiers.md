@@ -50,6 +50,8 @@ Set `classifier.totalTimeoutMs` to an integer from `1` to `60000` to cap all ext
 }
 ```
 
+Set `classifier.maxPromptChars` to cap the prompt text sent to the classifier (default `16000`, integer `1` to `32768`). The classifier receives only that prefix; generation always receives the full prompt. The ceiling keeps a ceiling-sized prompt within the subprocess single-argument limit under Linux/macOS-class limits (the formatted wrapper adds tier names, which are small for realistic tier lists); larger values are rejected instead of failing during classification. The first time a routing turn confirms a truncated classifier send at a given cap (diagnostic calls excluded), Bifrost shows a one-time warning with the configured limit and original length (no prompt text), the project config path, and a reminder to run `/bifrost reload` after editing; changing the cap and truncating again notifies once at the new value. Lengths are UTF-16 code units (JavaScript string length), not tokens or bytes. Internal diagnostic classifier calls never show this warning.
+
 <a id="typesafe-classifier"></a>
 
 ## Direct classifier

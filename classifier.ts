@@ -69,6 +69,8 @@ export interface ClassifierOptions {
   method?: "direct" | "subprocess" | "auto";
   /** Test seam for verifying that only the subprocess owned by this attempt is terminated. */
   spawnImpl?: typeof spawn;
+  /** Called when a request is actually dispatched: HTTP initiated or subprocess spawned. Advisory; never changes classification. */
+  onDispatch?: () => void;
   /** Test seam for deterministic prompt HTTP cancellation coverage. */
   fetchImpl?: typeof fetch;
   /** The status is a response hint, not terminal transport proof. Only
@@ -140,6 +142,7 @@ async function classifyWithDirectHttp(
   let providerLimitStatus: number | undefined;
 
   if (classifierModel.kind === "registry") {
+    options.onDispatch?.();
     const stream = ctx.modelRegistry.streamSimple(
       classifierModel.model,
       {
@@ -238,12 +241,14 @@ async function classifyWithDirectHttp(
   const url = new URL("chat/completions", baseUrl).toString();
 
   try {
-    const response = await (options.fetchImpl ?? fetch)(url, {
+    const pending = (options.fetchImpl ?? fetch)(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
       signal: promptHttpSignal(ctx, signal),
     });
+    options.onDispatch?.();
+    const response = await pending;
 
     if (!response.ok) {
       debug("classifier", "http.error", { status: response.status });
@@ -286,6 +291,8 @@ async function classifyWithSubprocess(
   debug("classifier", "subprocess.start", { model: `${model.provider}/${model.id}` });
 
   const systemPrompt = options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT;
+  // The configured cap (MAX_CLASSIFIER_PROMPT_CHARS in config.ts) keeps this
+  // single argv element below the OS per-argument byte limit.
   const userPrompt = classificationPrompt(categories, prompt);
   const { command, args } = piCommand();
 
@@ -321,6 +328,7 @@ async function classifyWithSubprocess(
     const MAX_CHUNK = 2000;
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
+    child.on("spawn", () => options.onDispatch?.());
     child.stdout.on("data", (chunk: string) => {
       stdout += chunk.slice(0, Math.max(0, MAX_CHUNK - stdout.length));
     });

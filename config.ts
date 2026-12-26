@@ -112,6 +112,8 @@ export interface ClassifierConfig {
   context?: { enabled?: boolean };
   /** Optional total external classification budget. Absent preserves backend-specific timeouts. */
   totalTimeoutMs?: number;
+  /** Max prompt chars sent to the classifier. Generation always receives the full prompt. */
+  maxPromptChars?: number;
   /** Existing prompt classifier model. Also used for explicit TypeSafe prompt fallback. */
   model?: string | string[];
   endpoint?: string;
@@ -301,6 +303,37 @@ export function classifierTotalTimeoutIssue(config: BifrostConfig): ConfigIssue 
     code: "config.classifier_total_timeout_invalid",
     path: "classifier.totalTimeoutMs",
     message: "Classifier totalTimeoutMs must be a safe integer between 1 and 60000.",
+  };
+}
+
+/**
+ * Default cap on classifier prompt length, in UTF-16 code units (JavaScript
+ * string length), not tokens. Omitting `classifier.maxPromptChars`
+ * preserves the pre-existing fixed bound.
+ */
+export const CLASSIFIER_PROMPT_MAX_CHARS = 16_000;
+
+/**
+ * Largest accepted configured cap, in UTF-16 code units. One unit encodes
+ * to at most 3 UTF-8 bytes, and the prompt fallback can carry the formatted
+ * prompt as a single subprocess argument, so the ceiling keeps the whole
+ * argument below Linux's ~128 KiB per-argument limit (plus the formatting
+ * wrapper) on every supported transport. Larger values are rejected
+ * rather than silently clamped or allowed to fail in transit.
+ */
+export const MAX_CLASSIFIER_PROMPT_CHARS = 32_768;
+
+export function classifierMaxPromptCharsIssue(config: BifrostConfig): ConfigIssue | undefined {
+  const maxPromptChars = (config.classifier as unknown as Record<string, unknown> | undefined)?.maxPromptChars;
+  if (maxPromptChars === undefined) return undefined;
+  if (typeof maxPromptChars === "number" && Number.isSafeInteger(maxPromptChars) && maxPromptChars >= 1 && maxPromptChars <= MAX_CLASSIFIER_PROMPT_CHARS) {
+    return undefined;
+  }
+  return {
+    severity: "error",
+    code: "config.classifier_max_prompt_chars_invalid",
+    path: "classifier.maxPromptChars",
+    message: `Classifier maxPromptChars must be a safe integer between 1 and ${MAX_CLASSIFIER_PROMPT_CHARS}.`,
   };
 }
 
@@ -777,6 +810,9 @@ export function validateConfig(
       }
     }
   }
+  // The prompt cap is a persisted-config contract: reject invalid values
+  // even when classification is off, so a later enable cannot inherit them.
+  issues.push(...[classifierMaxPromptCharsIssue(config)].filter((issue): issue is ConfigIssue => issue !== undefined));
   issues.push(...classifierContextIssues(classifier?.context));
   const criteriaValue: unknown = classifier?.criteria;
   if (criteriaValue !== undefined && !criterionObject(criteriaValue)) {

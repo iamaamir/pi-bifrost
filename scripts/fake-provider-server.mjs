@@ -370,7 +370,7 @@ function handleFixtureRequest(request, response) {
       model,
       attempt,
       kind,
-      ...(kind === "generation" ? { userMessageDigest: createHash("sha256").update(userMessages.at(-1) ?? "").digest("hex") } : {}),
+      ...(kind !== "probe" ? { userMessageDigest: createHash("sha256").update(userMessages.at(-1) ?? "").digest("hex") } : {}),
       completed: false,
     };
     stats.push(stat);

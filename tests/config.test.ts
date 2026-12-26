@@ -1,7 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { mergeConfig, validateConfig, validateTierPolicyConfig, validateRoutingScopeConfig, validateSignInEligibilityConfig, configHasNoPools, hasClassifierConfigErrors, type BifrostConfig } from "../config.ts";
+import { prospectiveConfigInstallable } from "../modules/pi/commands/config.ts";
 import type { RoutingStrategy } from "../routing.ts";
 
 const baseConfig: BifrostConfig = {
@@ -410,6 +413,50 @@ describe("validateConfig", () => {
     }).find((issue) => issue.code === "config.classifier_total_timeout_invalid");
     assert.equal(secretIssue?.path, "classifier.totalTimeoutMs");
     assert.doesNotMatch(secretIssue?.message ?? "", /PRIVATE_TIMEOUT_VALUE/);
+  });
+
+  it("accepts an optional classifier maxPromptChars and rejects unsafe bounds", () => {
+    assert.equal(validateConfig({ ...baseConfig, classifier: { backend: "prompt", maxPromptChars: 1 } }).length, 0);
+    assert.equal(validateConfig({ ...baseConfig, classifier: {
+      backend: "pi-native", maxPromptChars: 16_000,
+      criteria: { frontier: "complex", economical: "normal" },
+    } }).length, 0);
+    assert.equal(validateConfig({ ...baseConfig, classifier: { backend: "prompt", maxPromptChars: 32_768 } }).length, 0);
+    // Rejected even when classification is disabled: the persisted contract
+    // must not carry a cap that a later enable would inherit.
+    assert.ok(validateConfig({ ...baseConfig, classifier: { enabled: false, maxPromptChars: 0 } })
+      .some((issue) => issue.code === "config.classifier_max_prompt_chars_invalid"));
+    for (const maxPromptChars of [0, -1, 1.5, 32_769, 1_000_000, Number.MAX_SAFE_INTEGER + 1]) {
+      const issues = validateConfig({ ...baseConfig, classifier: { backend: "prompt", maxPromptChars } });
+      assert.ok(issues.some((issue) => issue.code === "config.classifier_max_prompt_chars_invalid"), String(maxPromptChars));
+    }
+    const secretIssue = validateConfig({
+      ...baseConfig,
+      classifier: { backend: "prompt", maxPromptChars: "PRIVATE_PROMPT_CAP" as never },
+    }).find((issue) => issue.code === "config.classifier_max_prompt_chars_invalid");
+    assert.equal(secretIssue?.path, "classifier.maxPromptChars");
+    assert.doesNotMatch(secretIssue?.message ?? "", /PRIVATE_PROMPT_CAP/);
+  });
+
+  it("rejects an invalid classifier prompt cap at the prospective-write gate", () => {
+    const dir = mkdtempSync(join(tmpdir(), "bifrost-cap-gate-"));
+    const previousCwd = process.cwd();
+    process.chdir(dir);
+    try {
+      const state = { extensionDir: dir } as never;
+      const encode = (maxPromptChars: number) => new TextEncoder().encode(JSON.stringify({
+        default: "general",
+        models: { general: ["fixture/model"] },
+        classifier: { backend: "prompt", maxPromptChars },
+      }));
+      assert.equal(prospectiveConfigInstallable("project", encode(100), state), true);
+      assert.equal(prospectiveConfigInstallable("project", encode(32_768), state), true);
+      assert.equal(prospectiveConfigInstallable("project", encode(0), state), false);
+      assert.equal(prospectiveConfigInstallable("project", encode(32_769), state), false);
+    } finally {
+      process.chdir(previousCwd);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("runs the shared direct-backend gate with the backend prefix", () => {
