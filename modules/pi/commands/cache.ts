@@ -26,6 +26,7 @@ export function handleCacheClear(ctx: ExtensionContext, state: BifrostState): vo
   const path = cachePath(process.cwd(), state.config.cache?.path);
   saveCache(path, []);
   state.cacheEntries = [];
+  state.clearLocalClassifierCaches?.();
   state.invalidatePipeline();
   log(ctx, "cache cleared");
 }

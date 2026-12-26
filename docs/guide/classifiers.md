@@ -4,6 +4,8 @@
 
 A classifier is optional and enabled by default. `classifier.enabled` sets its durable default. `/bifrost classifier on|off` changes only the current Pi session. The command changes this session only. After restart, Bifrost uses the configured default. Regular expression rules and the configured default tier can route without an extra classification call. On a local-cache miss, an enabled classifier can receive the current prompt.
 
+Only an explicit new Pi session can use the shared classifier cache. Startup, resume, fork and reload with unknown authority start with an empty session-local cache. Turning the classifier off removes its cache access for that session. Turning it on again starts an empty session-local cache. Other enabled sessions keep their cache access. Session-local decisions are not written to the shared cache file.
+
 `/bifrost init` detects a classifier backend. If the prompt backend needs a model, init selects a probe-verified available chat model when probe results are available. First-use setup can use a provisional chat model while its background probe runs. Run `/bifrost classifier` when you want to change the backend or model. Run `/bifrost classifier off` to turn off the extra call for this session; the configured file stays unchanged. Set `classifier.enabled` to `false` for a durable rules/default-only policy.
 
 Classifiers resolve **tiers**. Model pools, reliability filtering, and strategies choose the exact provider model.

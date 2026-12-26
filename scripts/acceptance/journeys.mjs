@@ -277,15 +277,8 @@ const journeys = [
     evidenceEvents: true,
     requiredEvidenceEvent: "unsafe_tool_no_replay",
   },
-  {
-    id: "auto-queued-followup-no-replay",
-    testFile: "tests/integration/auto-virtual.test.mjs",
-    title: "does not replay an unsafe tool turn and dispatches its queued follow-up once on a distinct provider",
-    requirements: ["R03"],
-    boundary: "real Pi RPC follow-up queue with held fake-provider generation gate and safe message digests",
-    evidenceEvents: true,
-    requiredEvidenceEvent: "queued_work_no_replay",
-  },
+  // Owner-authorized #598 quarantine: restore auto-queued-followup-no-replay with
+  // its integration test after #536 shutdown qualification. Other R03 cases remain required.
   {
     id: "rpc-affinity-branch-lifecycle",
     testFile: "tests/integration/affinity-lifecycle-acceptance.test.mjs",

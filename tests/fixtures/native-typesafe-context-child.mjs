@@ -70,6 +70,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
   let harness;
   try {
     harness = await startFauxHarness({
+      freshSession: true,
       scratch,
       providers: fixtureProviders(),
       extensionFactories: privacyScenario ? [omitFromGeneration] : [],
