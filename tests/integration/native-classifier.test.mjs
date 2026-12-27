@@ -502,7 +502,8 @@ it("qualifies the additional native contextual APIs through the host registry", 
   }
 });
 
-it("retains native classifier scratch when capped child termination is unproved", { timeout: 90_000 }, async () => {
+// The owned runner bounds the child; an outer test timeout could overlap cleanup.
+it("retains native classifier scratch when capped child termination is unproved", async () => {
   let scratch;
   let runs = 0;
   let firstSettled = false;
