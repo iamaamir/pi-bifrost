@@ -584,7 +584,9 @@ async function qualifyNativeHost(api) {
     assert.deepEqual(scopes, { api, witnessSends: 1, previewSends: 1, previewCacheHit: true,
       childSends: 1, childCacheHit: true, dispatches: ["capable", "capable", "capable"] });
     retainTransportReceipts([{ api, host, agent, unsupported, opaque, lifecycle, modelSelection, scopes, sends: received.length, paths: received.map(entry => entry.path) }], api === "typesafe-system-one" ? "d04-native-host" : "d05-native-host-" + api);
-    await assertThreeExchangeCap({ api, root, scratch, origin, violations, guard, runNode, received });
+    cleanupSafe = false;
+    const capped = await assertThreeExchangeCap({ api, root, scratch, origin, violations, guard, runNode, received });
+    cleanupSafe = capped.groupTerminated === true;
     console.log(result.stdout);
   } finally {
     server.closeAllConnections();
@@ -614,6 +616,7 @@ async function assertThreeExchangeCap({ api, root, scratch, origin, violations, 
     ],
   }, "real Pi HTTP receiver must see exactly newest three exchanges in order");
   assert.equal(readFileSync(violations, "utf8"), "", "three-exchange HTTP request made blocked outbound attempt");
+  return result;
 }
 
 function nativeEndpoint(api) {
