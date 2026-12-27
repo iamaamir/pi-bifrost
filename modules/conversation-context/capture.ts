@@ -9,7 +9,7 @@ export interface ContextMessage {
   readonly content: unknown;
 }
 
-export interface ClassifierExchange {
+interface ClassifierExchange {
   readonly user: string;
   readonly assistant: string;
 }
