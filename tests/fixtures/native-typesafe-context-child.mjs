@@ -56,19 +56,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
   const requests = [];
   const generation = [];
   const fallbackInputs = [];
-  globalThis.fetch = async (input, init) => {
-    if (String(input) !== endpoint) return originalFetch(input, init);
-    if (nativeSystemOne) {
-      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture-only");
-    }
-    requests.push({ method: init?.method, redirect: init?.redirect, body: init?.body });
-    if (receiverOrigin) {
-      const response = await originalFetch(input, init);
-      if (responseGate && responseGate.prompt === requestState({ body: init.body }).prompt) responseGate.entered.resolve(init.signal);
-      return response;
-    }
-    return Response.json(fixtureNativeAnswer());
-  };
+  globalThis.fetch = fixtureClassifierFetch(originalFetch, requests);
   let harness;
   try {
     harness = await startFauxHarness({
@@ -106,19 +94,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       return;
     }
     if (historyCountScenario !== undefined) {
-      const requested = historyCountScenario === "default" ? undefined : Number(historyCountScenario);
-      const prompts = Array.from({ length: requested === 10 ? 11 : 4 }, (_, index) => `history count turn ${index + 1}`);
-      for (const prompt of prompts) await harness.session.prompt(prompt);
-      assert.equal(requests.length, prompts.length);
-      const finalState = requestState(requests.at(-1));
-      const count = Math.min(requested ?? 3, prompts.length - 1);
-      const expected = Array.from({ length: count }, (_, index) => ({
-        user: prompts[prompts.length - count - 1 + index],
-        assistant: answers[prompts.length - count - 1 + index],
-      }));
-      if (count === 1) assert.deepEqual(finalState, { prompt: prompts.at(-1), previous_exchange: expected[0] });
-      else assert.deepEqual(finalState, { prompt: prompts.at(-1), previous_exchanges: expected });
-      assert.equal(readFileSync(cachePath, "utf8"), seed, "contextual history decisions must bypass cache reads and writes");
+      await verifyHistoryCount(harness, requests, answers, cachePath, seed);
       assert.equal(readFileSync(violations, "utf8"), "");
       return;
     }
@@ -141,18 +117,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     assert.match(generation[1].messages, /prior native user canary/);
     assertGenerationHistory(generation[1].messages);
     assert.match(generation[1].messages, /continue native request/);
-    if (branchScenario) await verifyBranchRestoration(harness, requests, generation, firstLeaf, secondLeaf);
-    if (receiverOrigin) {
-      await verifyDifferentHistory(harness, requests, generation, cachePath, seed);
-      await verifyFallbackAndPhysical(harness, { requests, generation, cachePath, seed, fallbackInputs });
-      await verifyAgentDiagnostic(harness, requests, cachePath);
-      await verifyNativeLifecycle(harness, requests, cachePath);
-      await verifyModelSelectionCancellation(harness, requests, cachePath);
-      await verifyUnsupportedDiagnostic(harness, requests);
-      await verifyOpaqueDiagnostic(harness, requests);
-      await verifyPreviewAndChild(harness, requests, cachePath);
-    }
-    if (privacyScenario) await verifyPersistedOmission(harness, requests, generation, secondLeaf);
+    await verifyAdditionalScenarios({ harness, requests, generation, cachePath, seed, fallbackInputs, firstLeaf, secondLeaf });
     assert.equal(readFileSync(violations, "utf8"), "");
   } finally {
     harness?.dispose();
@@ -160,10 +125,73 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
   }
 });
 
+async function verifyAdditionalScenarios({ harness, requests, generation, cachePath, seed, fallbackInputs, firstLeaf, secondLeaf }) {
+  if (branchScenario) await verifyBranchRestoration(harness, requests, generation, firstLeaf, secondLeaf);
+  if (receiverOrigin) {
+    await verifyDifferentHistory(harness, requests, generation, cachePath, seed);
+    await verifyFallbackAndPhysical(harness, { requests, generation, cachePath, seed, fallbackInputs });
+    await verifyAgentDiagnostic(harness, requests, cachePath);
+    await verifyNativeLifecycle(harness, requests, cachePath);
+    await verifyModelSelectionCancellation(harness, requests, cachePath);
+    await verifyUnsupportedDiagnostic(harness, requests);
+    await verifyOpaqueDiagnostic(harness, requests);
+    await verifyPreviewAndChild(harness, requests, cachePath);
+  }
+  if (privacyScenario) await verifyPersistedOmission(harness, requests, generation, secondLeaf);
+}
+
+function fixtureClassifierFetch(originalFetch, requests) {
+  return async (input, init) => {
+    if (String(input) !== endpoint) return originalFetch(input, init);
+    if (nativeSystemOne) {
+      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture-only");
+    }
+    requests.push({ method: init?.method, redirect: init?.redirect, body: init?.body });
+    if (receiverOrigin) {
+      const response = await originalFetch(input, init);
+      if (responseGate && responseGate.prompt === requestState({ body: init.body }).prompt) responseGate.entered.resolve(init.signal);
+      return response;
+    }
+    return Response.json(fixtureNativeAnswer());
+  };
+}
+
+async function verifyHistoryCount(harness, requests, answers, cachePath, seed) {
+  const requested = historyCountScenario === "default" ? undefined : Number(historyCountScenario);
+  const prompts = historyCountPrompts(requested);
+  for (const prompt of prompts) await harness.session.prompt(prompt);
+  assert.equal(requests.length, prompts.length);
+  assertHistoryRequest(requestState(requests.at(-1)), prompts, answers, requested);
+  assert.equal(readFileSync(cachePath, "utf8"), seed, "contextual history decisions must bypass cache reads and writes");
+}
+
+function historyCountPrompts(requested) {
+  return Array.from({ length: requested === 10 ? 11 : requested === undefined ? 5 : 4 }, (_, index) => `history count turn ${index + 1}`);
+}
+
+function assertHistoryRequest(finalState, prompts, answers, requested) {
+  const count = Math.min(requested ?? 3, prompts.length - 1);
+  const expected = Array.from({ length: count }, (_, index) => ({
+    user: prompts[prompts.length - count - 1 + index],
+    assistant: answers[prompts.length - count - 1 + index],
+  }));
+  const state = count === 1 ? { prompt: prompts.at(-1), previous_exchange: expected[0] }
+    : { prompt: prompts.at(-1), previous_exchanges: expected };
+  assert.deepEqual(finalState, state);
+}
+
 function fixtureProviders() {
   const providers = [{ provider: "faux", models: [{ id: "fast", reasoning: false }, { id: "capable", reasoning: false }], response: "unused" }];
   if (receiverOrigin) providers.push({ provider: "fallback", models: [{ id: "classifier", reasoning: false }], response: "general" });
   return providers;
+}
+
+function historyConfiguration() {
+  if (!enabled) return {};
+  return { context: { enabled: true,
+    ...(historyCountScenario && historyCountScenario !== "default" ? { maxExchanges: Number(historyCountScenario) } : {}),
+    ...(configuredHistoryCount ? { maxExchanges: Number(configuredHistoryCount) } : {}),
+  } };
 }
 
 function seedConfiguration(agentDir, cachePath, debugPath) {
@@ -179,10 +207,7 @@ function seedConfiguration(agentDir, cachePath, debugPath) {
       ...(nativeSystemOne ? { piNative: { model: nativeModel } } : {}),
       ...(debugTiming ? { typesafe: { debug: debugEnabled } } : {}),
       minConfidence: 0.8, criteria: { quick: "Small task", general: "Ordinary task" },
-      ...(enabled ? { context: { enabled: true,
-        ...(historyCountScenario && historyCountScenario !== "default" ? { maxExchanges: Number(historyCountScenario) } : {}),
-        ...(configuredHistoryCount ? { maxExchanges: Number(configuredHistoryCount) } : {}),
-      } } : {}),
+      ...historyConfiguration(),
     },
     affinity: { mode: "off" },
     reliability: { enabled: false },
@@ -418,6 +443,7 @@ async function verifyFallbackAndPhysical(harness, { requests, generation, cacheP
   assert.equal(fallbackInputs.length, 1, "prompt fallback must run exactly once");
   assert.match(fallbackInputs[0], /repair native fallback/);
   assert.doesNotMatch(fallbackInputs[0], /different history response|original response/, "prompt fallback must never receive prior exchange");
+  assert.doesNotMatch(fallbackInputs[0], /previous_exchange/, "prompt fallback must receive neither contextual wire shape");
   assert.equal(generation[7].model, "capable");
   assert.equal(readFileSync(cachePath, "utf8"), seed, "contextual fallback must not write the prompt cache");
   const records = await inspectContext(session);

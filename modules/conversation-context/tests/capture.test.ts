@@ -99,18 +99,26 @@ it("rejects block, source and serialized-byte overflow", () => {
   }
 });
 
-it("does not inspect a prefix outside the bounded tail", () => {
-  const messages = [user, assistant, current];
-  const tail = new Proxy(messages, { get(target, property, receiver) {
-    if (property === "0") throw new Error("prefix read");
-    if (property === "length") return 40_003;
-    if (property === "40000") return user;
-    if (property === "40001") return assistant;
-    if (property === "40002") return current;
-    return Reflect.get(target, property, receiver);
-  } });
-  assert.deepEqual(captureClassifierHistory(tail, current, settled), { user: "prior user", assistant: "prior answer" });
+it("does not inspect a prefix outside the bounded tail across multiple exchanges", () => {
+  const olderUser = message("user", "older request");
+  const olderAssistant = message("assistant", "older answer");
+  const newerUser = message("user", "newer request");
+  const newerAssistant = message("assistant", "newer answer");
+  const entries = new Map<number, ContextMessage>([[39_971, newerUser], [40_001, newerAssistant], [40_002, current]]);
+  for (let index = 39_972; index < 40_001; index++) entries.set(index, message("toolResult", []));
+  assert.deepEqual(captureClassifierHistory(boundedTail(entries), current, [
+    { user: olderUser, assistant: olderAssistant }, { user: newerUser, assistant: newerAssistant },
+  ]), undefined);
 });
+
+function boundedTail(entries: Map<number, ContextMessage>): ContextMessage[] {
+  return new Proxy([] as ContextMessage[], { get(target, property, receiver) {
+    if (property === "length") return 40_003;
+    if (typeof property !== "string" || !/^\d+$/u.test(property)) return Reflect.get(target, property, receiver);
+    if (Number(property) < 39_971) throw new Error("prefix read");
+    return entries.get(Number(property));
+  } });
+}
 
 it("omits fenced code and obvious credential assignments without reading tool content", () => {
   const prior = message("user", "api_key=synthetic-canary\n```js\nconst synthetic = 1;\n```");

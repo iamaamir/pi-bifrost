@@ -848,6 +848,7 @@ def spawn_pi(
         capture = spawn_anchor(
             [
                 PI,
+                *(["-e", str(ROOT / "tests/fixtures/ui-typesafe-loopback.mjs")] if log_path.name.startswith("direct-context-") else []),
                 "-e",
                 str(extension),
                 *(["-e", str(ROOT / "tests/fixtures/ui-classifier-provider.mjs")] if classifier_fixture else []),
@@ -1430,7 +1431,7 @@ def focus_context_row(master: int, log_path: Path, size: tuple[int, int], label:
     raise AssertionError(f"context Inspect row not reachable: {label}")
 
 
-def context_inspect(master: int, log_path: Path, size: tuple[int, int], prefix: str, cancel: threading.Event) -> None:
+def context_inspect(master: int, log_path: Path, size: tuple[int, int], prefix: str, cancel: threading.Event, expected_max: int | None = None) -> None:
     send(master, "/bifrost inspect\r", cancel=cancel)
     pause(cancel, 0.5)
     send(master, "\r", cancel=cancel)
@@ -1439,7 +1440,10 @@ def context_inspect(master: int, log_path: Path, size: tuple[int, int], prefix: 
     ), cancel)
     focus_context_row(master, log_path, size, "Conversation context:", cancel)
     send(master, "\r", cancel=cancel)
-    allowance_capture_frame(log_path, size, prefix + "-context-expanded", ("Bifrost inspect", "availability: eligible"), cancel)
+    details = ("Bifrost inspect", "availability: eligible")
+    if expected_max is not None:
+        details += (f"maxExchanges: {expected_max}",)
+    allowance_capture_frame(log_path, size, prefix + "-context-expanded", details, cancel)
     send(master, "h", cancel=cancel)
     focus_context_row(master, log_path, size, "Last context decision:", cancel)
     send(master, "\r", cancel=cancel)
@@ -1465,6 +1469,22 @@ def verify_invalid_system_one_requests(port: int) -> None:
             response.read()
     if fake_stats(port) != before:
         raise AssertionError("invalid System One requests changed provider stats")
+
+
+def qualify_direct_history_ui(master: int, log_path: Path, port: int, size: tuple[int, int], prefix: str, cancel: threading.Event) -> None:
+    for index in range(1, 5):
+        context_turn(master, log_path, port, f"ui history turn {index}", cancel)
+    context_status(master, log_path, size, prefix + "-eligible", ("Eligible on Auto", "up to 2 settled exchanges"), cancel)
+    records = fake_stats(port)["stats"]
+    classifiers = [entry for entry in records if entry["kind"] == "classifier"]
+    generations = [entry for entry in records if entry["kind"] == "generation"]
+    if len(classifiers) != 4 or len(generations) != 4:
+        raise AssertionError("direct history requires exactly four classifications and generations")
+    if [entry.get("historyIncluded") for entry in classifiers] != [False, True, True, True]:
+        raise AssertionError("direct history was not sent on each settled follow-up")
+    if classifiers[-1].get("syntheticHistoryMatches") is not True:
+        raise AssertionError("direct history did not contain the newest two synthetic exchanges")
+    context_inspect(master, log_path, size, prefix, cancel, expected_max=2)
 
 
 def qualify_context_ui(master: int, log_path: Path, workspace: Path, agent_dir: Path, port: int, size: tuple[int, int], prefix: str, cancel: threading.Event) -> None:
@@ -1684,7 +1704,7 @@ def capture(
             config["classifier"] = {"enabled": False, "backend": "prompt"}
             if config_override:
                 config.update(config_override)
-            config_path = (home / ".pi" / "agent" / "bifrost.json" if name.startswith("d04-context-") or name.startswith("classifier-test-context")
+            config_path = (home / ".pi" / "agent" / "bifrost.json" if name.startswith(("d04-context-", "classifier-test-context", "direct-context-"))
                            else workspace / ".pi" / "bifrost.json"
                            if name in ("init-refresh", "classifier-select-provider", "classifier-clear-pin")
                            else workspace / "bifrost.json")
@@ -1741,6 +1761,8 @@ def capture(
             qualify_automatic_allowance(master, log_path, workspace, agent_dir, fake_port, size, cancel)
         if name.startswith("d04-context-"):
             qualify_context_ui(master, log_path, workspace, agent_dir, fake_port, size, name, cancel)
+        if name.startswith("direct-context-"):
+            qualify_direct_history_ui(master, log_path, fake_port, size, name, cancel)
         if reload_invalid_economics:
             fixture_config_path = workspace / "bifrost.json"
             fixture_config = json.loads(fixture_config_path.read_text())
@@ -2169,6 +2191,9 @@ def capture(
 
 def capture_outputs(name: str) -> list[Path]:
     paths = [OUT / f"{name}{suffix}" for suffix in (".ansi.log", ".txt", ".png")]
+    if name.startswith("direct-context-"):
+        for stage in ("eligible", "inspect", "context-expanded", "decision-scrolled"):
+            paths.extend(OUT / f"{name}-{stage}{suffix}" for suffix in (".png", ".txt"))
     if name.startswith("d04-context-"):
         for stage in ("pinned", "unknown", "eligible", "inspect", "context-expanded", "decision-scrolled", "aborted", "aborted-inspect", "recovered", "unsupported", "unsupported-inspect",
                       "floating", "missing", "cloudflare", "cloudflare-inspect", "cloudflare-context-expanded",
@@ -2630,6 +2655,9 @@ def main() -> int:
             "piNative": {"model": "typesafe/fixture-jev", "timeoutMs": 10000},
             "context": {"enabled": True}, "fallback": "regex", "criteria": {"general": "General work"}},
             "cache": {"enabled": False}, "reliability": {"enabled": False}}
+        direct_context_config = {"classifier": {"enabled": True, "backend": "typesafe",
+            "context": {"enabled": True, "maxExchanges": 2}, "fallback": "regex", "criteria": {"general": "General work"}},
+            "cache": {"enabled": False}, "reliability": {"enabled": False}}
         context_test_narrow_config = json.loads(json.dumps(d04_context_config))
         context_test_narrow_config["classifier"]["piNative"].update(timeoutMs=3000, maxAttempts=1)
         dimout_observe_config = {
@@ -2827,6 +2855,8 @@ def main() -> int:
             False,
             (60, 36),
         ),
+        ("direct-context-wide", True, [], direct_context_config, [], False, False, True, None, None, False, (120, 40)),
+        ("direct-context-narrow", True, [], direct_context_config, [], False, False, True, None, None, False, (60, 36)),
         ("d04-context-wide", True, [], d04_context_config, [], False, False, True, None, None, False, (120, 40)),
         ("d04-context-narrow", True, [], d04_context_config, [], False, False, True, None, None, False, (60, 36)),
         (

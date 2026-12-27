@@ -15,6 +15,14 @@ const credentials = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "G
 
 const { state: runnerState, runNode } = createOwnedRunner({ defaultTimeoutMs: 90000 });
 
+async function verifyHistoryCounts(runChild, violations) {
+  for (const count of ["default", "1", "10"]) {
+    const history = await runChild({ BIFROST_CONTEXT_ENABLED: "1", BIFROST_CONTEXT_HISTORY_COUNT: count }, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
+    assert.equal(history.status, 0, `${history.stdout}\n${history.stderr}`);
+    assert.equal(readFileSync(violations, "utf8"), "", `history count ${count} scenario made blocked outbound attempt`);
+  }
+}
+
 it("routes real AgentSession through Pi-native classifier behind a proven deny-all fence", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-native-classifier-"));
   const violations = join(scratch, "network-violations.log");
@@ -158,11 +166,7 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     const contextual = await runChild({ BIFROST_CONTEXT_ENABLED: "1", BIFROST_CONTEXT_MAX_EXCHANGES: "1" }, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
     assert.equal(contextual.status, 0, `${contextual.stdout}\n${contextual.stderr}`);
     assert.equal(readFileSync(violations, "utf8"), "", "TypeSafe contextual scenario made blocked outbound attempt");
-    for (const count of ["default", "1", "10"]) {
-      const history = await runChild({ BIFROST_CONTEXT_ENABLED: "1", BIFROST_CONTEXT_HISTORY_COUNT: count }, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
-      assert.equal(history.status, 0, `${history.stdout}\n${history.stderr}`);
-      assert.equal(readFileSync(violations, "utf8"), "", `history count ${count} scenario made blocked outbound attempt`);
-    }
+    await verifyHistoryCounts(runChild, violations);
     const branch = await runChild({ BIFROST_CONTEXT_ENABLED: "1", BIFROST_CONTEXT_BRANCH: "1" }, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
     assert.equal(branch.status, 0, `${branch.stdout}\n${branch.stderr}`);
     assert.match(branch.stdout, /D03 branch receipt/);
@@ -580,12 +584,36 @@ async function qualifyNativeHost(api) {
     assert.deepEqual(scopes, { api, witnessSends: 1, previewSends: 1, previewCacheHit: true,
       childSends: 1, childCacheHit: true, dispatches: ["capable", "capable", "capable"] });
     retainTransportReceipts([{ api, host, agent, unsupported, opaque, lifecycle, modelSelection, scopes, sends: received.length, paths: received.map(entry => entry.path) }], api === "typesafe-system-one" ? "d04-native-host" : "d05-native-host-" + api);
+    await assertThreeExchangeCap({ api, root, scratch, origin, violations, guard, runNode, received });
     console.log(result.stdout);
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
     if (cleanupSafe || runnerState.cleanupSafeForCaller) rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+async function assertThreeExchangeCap({ api, root, scratch, origin, violations, guard, runNode, received }) {
+  const result = await runNode(["--test", "--experimental-strip-types", join(root, "tests/fixtures/native-typesafe-context-child.mjs")], {
+    cwd: root, env: {
+      PATH: process.env.PATH, HOME: join(scratch, "home-capped"),
+      BIFROST_TEST_ALLOWED_ORIGIN: origin, BIFROST_TEST_NETWORK_VIOLATIONS: violations,
+      BIFROST_NATIVE_CLASSIFIER_SCRATCH: join(scratch, "capped"), BIFROST_CONTEXT_ENABLED: "1",
+      BIFROST_CONTEXT_HISTORY_COUNT: "default", BIFROST_CONTEXT_MAX_EXCHANGES: "3",
+      BIFROST_NATIVE_SYSTEM_ONE: "1", BIFROST_NATIVE_TRANSPORT_API: api, BIFROST_NATIVE_RECEIVER_ORIGIN: origin,
+      NODE_OPTIONS: `--require=${guard}`,
+    },
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(received.at(-1).state, {
+    prompt: "history count turn 5",
+    previous_exchanges: [
+      { user: "history count turn 2", assistant: "second response" },
+      { user: "history count turn 3", assistant: "restored response" },
+      { user: "history count turn 4", assistant: "new witness response" },
+    ],
+  }, "real Pi HTTP receiver must see exactly newest three exchanges in order");
+  assert.equal(readFileSync(violations, "utf8"), "", "three-exchange HTTP request made blocked outbound attempt");
 }
 
 function nativeEndpoint(api) {
