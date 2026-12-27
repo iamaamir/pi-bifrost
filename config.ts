@@ -109,7 +109,7 @@ export interface ClassifierConfig {
   enabled?: boolean;
   backend?: ClassifierBackend;
   /** Global opt-in for bounded history on supported direct classifiers. */
-  context?: { enabled?: boolean };
+  context?: { enabled?: boolean; maxExchanges?: number };
   /** Optional total external classification budget. Absent preserves backend-specific timeouts. */
   totalTimeoutMs?: number;
   /** Existing prompt classifier model. Also used for explicit TypeSafe prompt fallback. */
@@ -997,12 +997,13 @@ function mergeObj<T extends object>(
 
 function classifierContextIssues(value: unknown): ConfigIssue[] {
   if (value === undefined || validClassifierContext(value)) return [];
-  return [{ severity: "error", message: "Classifier context must contain only an optional boolean enabled field." }];
+  return [{ severity: "error", message: "Classifier context must contain only an optional boolean enabled field and maxExchanges integer from 1 to 10." }];
 }
 
 export function validClassifierContext(value: unknown): boolean {
-  return criterionObject(value) && Object.keys(value).every(key => key === "enabled")
-    && (value.enabled === undefined || typeof value.enabled === "boolean");
+  return criterionObject(value) && Object.keys(value).every(key => key === "enabled" || key === "maxExchanges")
+    && (value.enabled === undefined || typeof value.enabled === "boolean")
+    && (value.maxExchanges === undefined || (typeof value.maxExchanges === "number" && Number.isSafeInteger(value.maxExchanges) && value.maxExchanges >= 1 && value.maxExchanges <= 10));
 }
 
 function criterionObject(value: unknown): value is Record<string, unknown> {

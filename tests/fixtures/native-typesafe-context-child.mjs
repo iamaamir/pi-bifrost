@@ -12,6 +12,8 @@ import { assertNativeTraceContract } from "./classifier-trace-contract.mjs";
 const scratch = process.env.BIFROST_NATIVE_CLASSIFIER_SCRATCH;
 const violations = process.env.BIFROST_TEST_NETWORK_VIOLATIONS;
 const enabled = process.env.BIFROST_CONTEXT_ENABLED === "1";
+const historyCountScenario = process.env.BIFROST_CONTEXT_HISTORY_COUNT;
+const configuredHistoryCount = process.env.BIFROST_CONTEXT_MAX_EXCHANGES;
 const branchScenario = process.env.BIFROST_CONTEXT_BRANCH === "1";
 const privacyScenario = process.env.BIFROST_CONTEXT_PRIVACY === "1";
 const nativeSystemOne = process.env.BIFROST_NATIVE_SYSTEM_ONE === "1";
@@ -83,7 +85,8 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     await harness.session.setModel(auto);
     const faux = harness.providers.get("faux");
     const answers = timingScenario ? Array(timingSamples + 1).fill("synthetic timing response")
-      : ["first assistant canary", "second response", "restored response", "new witness response", "sibling response", "original response"];
+      : ["first assistant canary", "second response", "restored response", "new witness response", "sibling response", "original response",
+        ...(historyCountScenario ? Array(10).fill("count scenario response") : [])];
     if (receiverOrigin) {
       answers.push("different history response", "fallback response", "physical miss response", "physical hit response");
       harness.providers.get("fallback").setResponses([(context) => {
@@ -99,6 +102,23 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     if (timingScenario) {
       await measureNativeTurns(harness, requests, generation);
       if (debugTiming) await recordDebugTiming(debugPath, requests);
+      assert.equal(readFileSync(violations, "utf8"), "");
+      return;
+    }
+    if (historyCountScenario !== undefined) {
+      const requested = historyCountScenario === "default" ? undefined : Number(historyCountScenario);
+      const prompts = Array.from({ length: requested === 10 ? 11 : 4 }, (_, index) => `history count turn ${index + 1}`);
+      for (const prompt of prompts) await harness.session.prompt(prompt);
+      assert.equal(requests.length, prompts.length);
+      const finalState = requestState(requests.at(-1));
+      const count = Math.min(requested ?? 3, prompts.length - 1);
+      const expected = Array.from({ length: count }, (_, index) => ({
+        user: prompts[prompts.length - count - 1 + index],
+        assistant: answers[prompts.length - count - 1 + index],
+      }));
+      if (count === 1) assert.deepEqual(finalState, { prompt: prompts.at(-1), previous_exchange: expected[0] });
+      else assert.deepEqual(finalState, { prompt: prompts.at(-1), previous_exchanges: expected });
+      assert.equal(readFileSync(cachePath, "utf8"), seed, "contextual history decisions must bypass cache reads and writes");
       assert.equal(readFileSync(violations, "utf8"), "");
       return;
     }
@@ -159,7 +179,10 @@ function seedConfiguration(agentDir, cachePath, debugPath) {
       ...(nativeSystemOne ? { piNative: { model: nativeModel } } : {}),
       ...(debugTiming ? { typesafe: { debug: debugEnabled } } : {}),
       minConfidence: 0.8, criteria: { quick: "Small task", general: "Ordinary task" },
-      ...(enabled ? { context: { enabled: true } } : {}),
+      ...(enabled ? { context: { enabled: true,
+        ...(historyCountScenario && historyCountScenario !== "default" ? { maxExchanges: Number(historyCountScenario) } : {}),
+        ...(configuredHistoryCount ? { maxExchanges: Number(configuredHistoryCount) } : {}),
+      } } : {}),
     },
     affinity: { mode: "off" },
     reliability: { enabled: false },
@@ -225,6 +248,10 @@ function requestState(request) {
   const body = JSON.parse(request.body);
   if (typeof body.input === "string") return JSON.parse(body.input);
   return body.input?.state ?? body.context?.state ?? body.state;
+}
+
+function lastPreviousExchange(state) {
+  return state.previous_exchanges?.at(-1) ?? state.previous_exchange;
 }
 
 async function navigate(session, id) {
@@ -387,7 +414,7 @@ async function verifyDifferentHistory(harness, requests, generation, cachePath, 
 async function verifyFallbackAndPhysical(harness, { requests, generation, cachePath, seed, fallbackInputs }) {
   const session = harness.session;
   await session.prompt("repair native fallback");
-  assert.equal(requestState(requests[7]).previous_exchange.assistant, "different history response");
+  assert.equal(lastPreviousExchange(requestState(requests[7])).assistant, "different history response");
   assert.equal(fallbackInputs.length, 1, "prompt fallback must run exactly once");
   assert.match(fallbackInputs[0], /repair native fallback/);
   assert.doesNotMatch(fallbackInputs[0], /different history response|original response/, "prompt fallback must never receive prior exchange");
@@ -716,12 +743,12 @@ async function measureNativeTurns(harness, requests, generation) {
   assert.ok(generation.every(({ model }) => model === "capable"));
   assert.equal(requests.length, enabled || uncachedTiming ? timingSamples + 1 : 0, "native timing must measure real classifier cache bypass");
   if (enabled) {
-    const withHistory = requests.filter(request => Object.hasOwn(requestState(request), "previous_exchange"));
+    const withHistory = requests.filter(request => Object.hasOwn(requestState(request), "previous_exchange") || Object.hasOwn(requestState(request), "previous_exchanges"));
     assert.equal(withHistory.length, timingSamples, "each timed context-enabled turn must send the previous exchange");
   }
   console.log("D03_NATIVE_TIMING " + JSON.stringify({ enabled, debugEnabled, samplesMs, classifierCalls: requests.length, generationCalls: generation.length }));
   if (adapterTiming) {
-    const historySends = requests.filter(request => Object.hasOwn(requestState(request), "previous_exchange")).length;
+    const historySends = requests.filter(request => Object.hasOwn(requestState(request), "previous_exchange") || Object.hasOwn(requestState(request), "previous_exchanges")).length;
     assert.equal(historySends, enabled ? timingSamples : 0);
     console.log("D05_ADAPTER_TIMING " + JSON.stringify({ api: nativeApi, enabled, uncachedTiming, samplesMs,
       heapDeltas, retainedHeapDelta: heapAfter - heapBefore, sends: requests.length, historySends,

@@ -28,7 +28,7 @@ export const SENSITIVE_KEYS = new Set([
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CONTEXT_REASONS = {
   history_omitted: ["non_user_request", "opt_in_off", "recipient_inactive", "routing_inactive", "physical_model", "child_agent", "classifier_inactive", "boundary_unproved", "witness_missing", "witness_stale_or_unsettled", "witness_collected", "current_mismatch", "assistant_mismatch", "user_mismatch", "projection_boundary", "user_missing", "tail_limit", "block_limit", "text_unavailable_or_limit", "serialized_limit"],
-  history_captured: ["bounded_exchange"],
+  history_captured: ["bounded_exchange", "bounded_exchanges"],
   witness_created: ["completion_observed"],
   witness_settled: ["completion_confirmed"],
   witness_invalidated: ["next_settlement", "settlement_aborted", "settlement_changed", "classifier_override", "manual_control", "session_start", "branch_changed", "session_shutdown", "model_selection"],

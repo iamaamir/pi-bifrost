@@ -181,7 +181,7 @@ Direct-classifier metrics are content-free and local. With global debug enabled,
 
 Detailed TypeSafe traces contain bounded operational metadata. They do not include HTTP headers, credentials, response bodies, provider payloads, or external error text.
 
-When global debug is enabled, Bifrost also records the prepared TypeSafe request body as `module: "classifier", event: "request_content"`. This record is written even when `classifier.typesafe.debug` is off. It includes the current prompt, tier criteria, and `previous_exchange` when history was captured. This creates a local copy of classifier input. Treat `.pi/bifrost-debug.jsonl` and its rotated file as sensitive. Turn off global `debug.enabled` to stop recording future request bodies. Existing log files remain until deleted or replaced by rotation. Debug logging rotates at 10 MiB and keeps one previous file.
+When global debug is enabled, Bifrost also records the prepared TypeSafe request body as `module: "classifier", event: "request_content"`. This record is written even when `classifier.typesafe.debug` is off. It includes the current prompt, tier criteria, and `previous_exchange` or `previous_exchanges` when history was captured. This creates a local copy of classifier input. Treat `.pi/bifrost-debug.jsonl` and its rotated file as sensitive. Turn off global `debug.enabled` to stop recording future request bodies. Existing log files remain until deleted or replaced by rotation. Debug logging rotates at 10 MiB and keeps one previous file.
 
 For TypeSafe System One and other supported Pi-native APIs with history enabled,
 the same event records the prepared
@@ -204,22 +204,22 @@ Add these settings to `~/.pi/agent/bifrost.json` (merge with your existing globa
 {
   "classifier": {
     "backend": "typesafe",
-    "context": { "enabled": true }
+    "context": { "enabled": true, "maxExchanges": 3 }
   }
 }
 ```
 
 History is off by default. Only the global configuration can enable history. The setting applies to the supported classifier implementation selected by the merged configuration. A workspace can select another supported implementation or turn off history. Only the global configuration can turn on history. Set `classifier.context.enabled` to `false` and run `/bifrost reload` to stop sending history. The first eligible turn after enable or reload can use the prompt alone until a new exchange settles. If activation fails, history stays off until you repair the configuration and reload. Use `/bifrost classifier status` to inspect the active scope.
 
-For a new Auto user turn, Bifrost may send one previous settled user/assistant exchange. The direct TypeSafe classifier uses `https://api.typesafe.ai/v1/systemone` (`jev-1.13.0`). With `classifier.backend` set to `pi-native`, history can also go to the built-in TypeSafe System One, Cloudflare Workers AI System One, OpenAI Decisions, and Pi Decision APIs. Pi selects the model and endpoint. OpenAI Decisions requires an API key, not ChatGPT sign-in. Other native APIs receive only the current prompt.
+For a new Auto user turn, Bifrost may send up to three previous settled user/assistant exchanges by default. Set global `classifier.context.maxExchanges` to an integer from 1 to 10 to change that cap. Workspace and project layers may disable history, but cannot enable it or increase the global cap. A single exchange keeps the existing `previous_exchange` request shape; multiple exchanges use `previous_exchanges` in oldest-to-newest order. The direct TypeSafe classifier uses `https://api.typesafe.ai/v1/systemone` (`jev-1.13.0`). With `classifier.backend` set to `pi-native`, history can also go to the built-in TypeSafe System One, Cloudflare Workers AI System One, OpenAI Decisions, and Pi Decision APIs. Pi selects the model and endpoint. OpenAI Decisions requires an API key, not ChatGPT sign-in. Other native APIs receive only the current prompt.
 
 Bifrost uses Pi's routing-time messages, before later generation-context transformations. A later transform has no effect on a classifier request already sent. Bifrost omits tool arguments/results and reasoning, bounds history, and removes some recognizable credentials and fenced code. Sensitive ordinary text can still remain. Eligible Auto context decisions bypass the prompt cache, even when history is missing or classification falls back. Physical routing and preview retain their existing prompt-only cache behavior. The classifier debug request trace reports if Bifrost sent history. The global debug log also records why history was omitted, witness changes, and cache policy. Use `request_correlation_id` to match classification and dispatch events for one Auto request. These operational records contain no conversation text; the separate `request_content` debug event can contain it. Physical routing, preview, unsupported classifier APIs, and child agents never send history.
 
 
 ### Verify native context in a running session
 
-Use `/bifrost classifier status` to check history availability, the previous
-exchange, and the last context decision. For a fixed native
+Use `/bifrost classifier status` to check history availability, settled
+witness state, and the last context decision. For a fixed native
 model, eligibility is based on the last observed API in the current classifier
 and configuration generation. This observation doesn't guarantee that the
 next request uses that API. A floating or unobserved recipient remains unknown. The classifier

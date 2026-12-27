@@ -104,7 +104,8 @@ export function historySummary(current: Evidence | undefined): string {
   const availability = current?.facts?.availability;
   if (availability === "off") return "Off (prompt only)";
   if (availability === "eligible") return current?.reason === "native_api_last_observed"
-    ? "Eligible on Auto (last observed adapter)" : "Eligible on Auto (up to one settled exchange)";
+    ? "Eligible on Auto (last observed adapter)"
+    : `Eligible on Auto (up to ${current?.facts?.maxExchanges ?? 3} settled exchanges)`;
   return unavailableHistory(current);
 }
 

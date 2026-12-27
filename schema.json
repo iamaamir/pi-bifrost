@@ -200,8 +200,11 @@
         "context": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Opt in from global configuration with explicit TypeSafe or Pi-native backend. Supported direct classifiers may receive one bounded prior exchange from Pi routing-time context.",
-          "properties": { "enabled": { "type": "boolean", "default": false } }
+          "description": "Opt in from global configuration with explicit TypeSafe or Pi-native backend. Supported direct classifiers may receive bounded prior settled exchanges from Auto routing-time context.",
+          "properties": {
+            "enabled": { "type": "boolean", "default": false },
+            "maxExchanges": { "type": "integer", "minimum": 1, "maximum": 10, "default": 3, "description": "Maximum prior settled exchanges for opted-in direct classifiers; global configuration only." }
+          }
         },
         "totalTimeoutMs": {
           "type": "integer",

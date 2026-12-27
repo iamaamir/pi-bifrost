@@ -37,8 +37,8 @@ flowchart TD
     A["You send a prompt"] --> B{"Does a rule name a specific model?"}
     B -->|Yes| H["Check which model can answer"]
     B -->|No| C{"Can Bifrost use conversation history?"}
-    C -->|Yes| D{"Is the previous exchange available and within the limits?"}
-    D -->|Yes| E["The classifier reads the prompt and previous exchange"]
+    C -->|Yes| D{"Are prior settled exchanges available and within shared limits?"}
+    D -->|Yes| E["The classifier reads the prompt and bounded prior exchanges"]
     D -->|No| F["Classify the current prompt only"]
     C -->|No| G{"Can Bifrost reuse a saved classification?"}
     G -->|Yes| H
@@ -57,9 +57,12 @@ flowchart TD
 ```
 
 Conversation history is off by default. When enabled, the direct TypeSafe
-backend and Pi's supported built-in classifier APIs can receive one previous
-completed exchange on Auto user turns. See [supported APIs](../../docs/guide/classifiers.md#conversation-context-opt-in). Other classifier APIs receive only
-the current prompt. Pi selects the native model and endpoint.
+backend and Pi's supported built-in classifier APIs can receive up to three
+previous settled exchanges by default on Auto user turns. Global configuration
+can set the count from 1 to 10; workspace and project layers may disable but
+cannot expand it. See [supported APIs](../../docs/guide/classifiers.md#conversation-context-opt-in).
+Other classifier APIs receive only the current prompt. Pi selects the native
+model and endpoint.
 
 Sensitive text can remain after filtering. Bifrost does not save or reuse
 classification results for these decisions, even if no previous exchange
@@ -72,7 +75,7 @@ can answer, Bifrost stops without generation.
 
 ## Example
 
-Given a host-authorized settled user message `{ role: "user", content: "Check the tests" }` and assistant message `{ role: "assistant", content: "Tests passed" }`, followed by a current user message, the function returns `{ user: "Check the tests", assistant: "Tests passed" }` when the supplied identities match. Missing proof returns `undefined`.
+Given exact identities for a host-authorized settled user and assistant message followed by a current user message, the function returns their text only when identities match. A single exchange retains `{ user, assistant }`; multiple exchanges add an oldest-to-newest `exchanges` list. Missing proof or a gap returns `undefined`.
 
 ## Verify
 

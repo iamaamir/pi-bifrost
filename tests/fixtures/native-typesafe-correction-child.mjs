@@ -28,6 +28,10 @@ function deferred() {
   return { promise, resolve };
 }
 
+function lastPreviousExchange(state) {
+  return state.previous_exchanges?.at(-1) ?? state.previous_exchange;
+}
+
 function answer() {
   return Response.json({ model: "jev-1.13.0", answers: { tier: {
     type: "choice", choice: "general", confidence: 0.9, probabilities: { quick: 0.1, general: 0.9 },
@@ -145,7 +149,7 @@ async function checkRevocation(session, configPath, config, requests, output) {
   await session.prompt("repaired fresh witness");
   assert.equal(requests.at(-1), "repaired fresh witness");
   await session.prompt("repaired contextual request");
-  assert.equal(requests.at(-1).previous_exchange.assistant, canary, "repair must restore history only after fresh settlement");
+  assert.equal(lastPreviousExchange(requests.at(-1)).assistant, canary, "repair must restore history only after fresh settlement");
 }
 
 async function checkRevokedRetry(session, configPath, config, requests, dispatches, output, held) {
@@ -153,7 +157,7 @@ async function checkRevokedRetry(session, configPath, config, requests, dispatch
   const pending = session.prompt(revokePrompt);
   const signal = await Promise.race([held.entered.promise, pending.then(() => { throw new Error("revocation did not reach TypeSafe"); })]);
   try {
-    assert.equal(requests.at(-1).previous_exchange.assistant, canary);
+    assert.equal(lastPreviousExchange(requests.at(-1)).assistant, canary);
     writeFileSync(configPath, "{");
     output.push(await captureOutput(session, "/bifrost reload"));
     assert.equal(signal.aborted, true, "rejected activation must abort in-flight classifier transport");
@@ -207,12 +211,12 @@ async function checkSessionControls(session, requests, output) {
   await session.prompt("session disabled distinct");
   assert.equal(requests.length, before);
   const on = await captureOutput(session, "/bifrost classifier on");
-  assert.match(on, /Classifier history: Eligible on Auto \(up to one settled exchange\)/, "enable notice must report history scope");
+  assert.match(on, /Classifier history: Eligible on Auto \(up to 3 settled exchanges\)/, "enable notice must report history scope");
   output.push(on);
   await session.prompt("session enabled fresh");
   assert.equal(requests.at(-1), "session enabled fresh");
   await session.prompt("session enabled followup");
-  assert.equal(requests.at(-1).previous_exchange.assistant, canary);
+  assert.equal(lastPreviousExchange(requests.at(-1)).assistant, canary);
 }
 
 it("qualifies disclosure notices, cache scope and rejected activation", async () => {
@@ -260,7 +264,7 @@ it("qualifies disclosure notices, cache scope and rejected activation", async ()
     }));
     await session.setModel(harness.getModel("bifrost/auto"));
     const status = await captureOutput(session, "/bifrost classifier status");
-    assertStatus(status, /History\s+Eligible on Auto \(up to one settled exchange\)/);
+    assertStatus(status, /History\s+Eligible on Auto \(up to 3 settled exchanges\)/);
     assert.match(status, /https:\/\/api.typesafe.ai\/v1\/systemone/);
     output.push(status);
     output.push(await checkCache(session, requests, dispatches, cachePath, seed));

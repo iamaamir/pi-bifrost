@@ -316,6 +316,28 @@ describe("agent-facing configuration inspection", () => {
       harness.cleanup();
     }
   });
+  it("applies the global classifier history count only after checked approval", async () => {
+    const harness = freshHarness();
+    try {
+      const existing = { schemaVersion: 2, default: "general", models: { general: ["alpha/strong"] },
+        classifier: { backend: "typesafe", context: { enabled: true } } };
+      harness.writeFile("agent/bifrost.json", existing);
+      const patch = { classifier: { context: { maxExchanges: 10 } } };
+      const checked = detailsOf<ConfigAgentCheckResult>(await harness.run({ operation: "check", source: "user", patch }));
+      assert.equal(checked.status, "ok", checked.issues.map(issue => issue.message).join("; "));
+      assert.equal(checked.writeEligible, true);
+      assert.deepEqual(JSON.parse(harness.readFile("agent/bifrost.json")!), existing, "check must not write global consent or count");
+      const applied = detailsOf<ConfigAgentApplyResult>(await harness.run(applyParams(checked, { source: "user", patch })));
+      assert.equal(applied.applied, true);
+      assert.deepEqual(JSON.parse(harness.readFile("agent/bifrost.json")!).classifier, {
+        backend: "typesafe", context: { enabled: true, maxExchanges: 10 },
+      });
+      assert.equal(harness.reloadCalls(), 1, "the applied proposal follows existing validation and reload flow");
+    } finally {
+      harness.cleanup();
+    }
+  });
+
   it("checks and applies the host-only Dimout presentation flag through existing approval", async () => {
     const harness = freshHarness();
     try {

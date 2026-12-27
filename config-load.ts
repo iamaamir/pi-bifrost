@@ -231,8 +231,10 @@ function reservedDescriptionEntries(document: Record<string, unknown>): { readon
 function classifierContextSourceIssues(layer: ConfigSourceLayer, semantic: Record<string, unknown>): string[] {
   const classifier = semantic.classifier;
   if (!criterionObject(classifier) || classifier.context === undefined) return [];
-  if (!validClassifierContext(classifier.context)) return ["classifier.context must contain only an optional boolean enabled field."];
-  if ((classifier.context as { enabled?: boolean }).enabled !== true) return [];
+  if (!validClassifierContext(classifier.context)) return ["classifier.context must contain only an optional boolean enabled field and maxExchanges integer from 1 to 10."];
+  const context = classifier.context as { enabled?: boolean; maxExchanges?: number };
+  if (context.maxExchanges !== undefined && layer !== "global") return ["classifier.context.maxExchanges can only be set in global config."];
+  if (context.enabled !== true) return [];
   return layer === "global" && (classifier.backend === "typesafe" || classifier.backend === "pi-native") ? []
     : ["classifier.context.enabled can only be true in global config with explicit classifier.backend typesafe or pi-native."];
 }

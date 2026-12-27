@@ -34,7 +34,8 @@ function judgment(choice) {
 function choiceFor(state) {
   // Only the actual request payload determines the answer. Identical prompts
   // cannot select different tiers via invocation order or fixture flags.
-  return state?.prompt === repeat && state.previous_exchange?.assistant === "small-context" ? "quick" : "general";
+  const previous = state?.previous_exchanges?.at(-1) ?? state?.previous_exchange;
+  return state?.prompt === repeat && previous?.assistant === "small-context" ? "quick" : "general";
 }
 
 function promptOf(state) {
@@ -126,15 +127,20 @@ it("completes the contextual native Auto user journey", async () => {
       assert.deepEqual([requests.length, generation.length], counts, "reload must not classify or generate");
       assert.equal(session.model.id, "auto");
     }
-    const exchange = (prompt, user, assistant) => ({ prompt, previous_exchange: { user, assistant } });
+    const exchange = (prompt, ...exchanges) => exchanges.length === 1
+      ? { prompt, previous_exchange: exchanges[0] }
+      : { prompt, previous_exchanges: exchanges };
 
     await turn("before opt-in", "capable", "before opt-in", "default off");
     await turn("still before opt-in", "capable", "still before opt-in", "default-off second turn");
     await reload(true);
     await turn("prepare small change", "capable", "prepare small change", "enable excludes prior disabled history");
-    await turn(repeat, "fast", exchange(repeat, "prepare small change", "small-context"), "identical prompt with small context selects quick");
-    await turn("prepare consequential change", "capable", exchange("prepare consequential change", repeat, "settled response"), "prepare different context");
-    await turn(repeat, "capable", exchange(repeat, "prepare consequential change", "large-context"), "identical prompt with consequential context selects general");
+    await turn(repeat, "fast", exchange(repeat, { user: "prepare small change", assistant: "small-context" }), "identical prompt with small context selects quick");
+    await turn("prepare consequential change", "capable", exchange("prepare consequential change",
+      { user: "prepare small change", assistant: "small-context" }, { user: repeat, assistant: "settled response" }), "prepare different context");
+    await turn(repeat, "capable", exchange(repeat,
+      { user: "prepare small change", assistant: "small-context" }, { user: repeat, assistant: "settled response" },
+      { user: "prepare consequential change", assistant: "large-context" }), "identical prompt with consequential context selects general");
 
     // Change a real validated setting while leaving context enabled.
     config.classifier.minConfidence = 0.81;
@@ -145,7 +151,8 @@ it("completes the contextual native Auto user journey", async () => {
     const signal = await Promise.race([entered.promise, pending.then(() => { throw new Error("contextual cancellation did not enter classifier"); })]);
     let abort;
     try {
-      assert.deepEqual(requests.at(-1).state, exchange(cancelPrompt, "prepare after reload", "large-context"), "cancellation must occur during contextual request");
+      assert.deepEqual(requests.at(-1).state, exchange(cancelPrompt,
+        { user: "prepare after reload", assistant: "large-context" }), "cancelled request may use only the exact settled witness before it");
       abort = session.abort();
       assert.equal(await observeAbort(signal), true, "native cancellation must reach the classifier transport signal");
     } finally {
@@ -154,8 +161,9 @@ it("completes the contextual native Auto user journey", async () => {
     }
     assert.deepEqual([requests.length, generation.length], [beforeCancel[0] + 1, beforeCancel[1]], "cancelled late classifier result must not retry or dispatch");
     await turn("resume after cancellation", "capable", "resume after cancellation", "cancelled turn cannot become settled history");
-    await turn(failurePrompt, "fast", exchange(failurePrompt, "resume after cancellation", "large-context"), "contextual classifier failure uses default without replay");
-    await turn("continue after classifier recovery", "capable", exchange("continue after classifier recovery", failurePrompt, "recovery-context"), "successful fallback settlement supports recovery");
+    await turn(failurePrompt, "fast", exchange(failurePrompt, { user: "resume after cancellation", assistant: "large-context" }), "classifier failure keeps the proven contiguous suffix");
+    await turn("continue after classifier recovery", "capable", exchange("continue after classifier recovery",
+      { user: "resume after cancellation", assistant: "large-context" }, { user: failurePrompt, assistant: "recovery-context" }), "history capture carries contiguous exchanges after the gap");
 
     await reload(false);
     await turn("context now disabled", "capable", "context now disabled", "disable excludes old context");
@@ -164,7 +172,7 @@ it("completes the contextual native Auto user journey", async () => {
     await turn("classifier disabled", "fast", undefined, "classifier disabled routes default", 0);
     await reload(true, true);
     await turn("prepare after re-enable", "capable", "prepare after re-enable", "re-enable starts without old authority");
-    await turn(repeat, "fast", exchange(repeat, "prepare after re-enable", "small-context"), "resumed context-sensitive route");
+    await turn(repeat, "fast", exchange(repeat, { user: "prepare after re-enable", assistant: "small-context" }), "resumed context-sensitive route");
     assert.equal(readFileSync(violations, "utf8"), "", "journey must make zero blocked outbound attempts");
     console.log("D03 native journey " + JSON.stringify({ requests, generation, cancelled: signal.aborted }));
   } finally {
