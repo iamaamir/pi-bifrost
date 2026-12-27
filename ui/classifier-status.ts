@@ -103,9 +103,11 @@ function unavailableHistory(current: Evidence | undefined): string {
 export function historySummary(current: Evidence | undefined): string {
   const availability = current?.facts?.availability;
   if (availability === "off") return "Off (prompt only)";
-  if (availability === "eligible") return current?.reason === "native_api_last_observed"
-    ? "Eligible on Auto (last observed adapter)"
-    : `Eligible on Auto (up to ${current?.facts?.maxExchanges ?? 3} settled exchanges)`;
+  if (availability === "eligible") {
+    const limit = current?.facts?.maxExchanges ?? 3;
+    const observation = current?.reason === "native_api_last_observed" ? "; last observed adapter" : "";
+    return `Eligible on Auto (up to ${limit} settled exchanges${observation})`;
+  }
   return unavailableHistory(current);
 }
 

@@ -409,6 +409,7 @@ async function verifyContextInspection(session, requests, cachePath) {
   assert.equal(current.facts.availability, "eligible");
   const status = await captureCommand(session, "/bifrost classifier status");
   assert.match(status, /History\s+Eligible/);
+  assert.ok(status.includes(`up to ${current.facts.maxExchanges} settled exchanges; last observed adapter`), "status must report the cap and observed-adapter caveat");
   assert.ok(status.includes(nativeModel + " · " + nativeApi), "status must report the observed native recipient");
   assert.match(status, /Last decision\s+History delegated; classifier success/);
   assert.doesNotMatch(status, /first assistant canary|prior native user canary|continue native request|fixture-only/);
