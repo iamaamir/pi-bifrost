@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { appendFileSync, cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -502,7 +502,34 @@ it("qualifies the additional native contextual APIs through the host registry", 
   }
 });
 
-async function qualifyNativeHost(api) {
+it("retains native classifier scratch when capped child termination is unproved", { timeout: 90_000 }, async () => {
+  let scratch;
+  let runs = 0;
+  let firstSettled = false;
+  const controlledRun = async (args, options) => {
+    if (++runs === 2) {
+      runnerState.cleanupSafeForCaller = false;
+      throw new Error("controlled unproved capped child termination");
+    }
+    scratch = options.env.BIFROST_NATIVE_CLASSIFIER_SCRATCH;
+    const result = await runNode(args, options);
+    firstSettled = result.groupTerminated === true;
+    return result;
+  };
+  try {
+    await assert.rejects(qualifyNativeHost("typesafe-system-one", controlledRun), /controlled unproved capped child termination/);
+    assert.equal(runs, 2);
+    assert.ok(scratch && existsSync(scratch), "unproved child termination must preserve scratch");
+  } finally {
+    // The controlled second run never starts a child; the first settled normally.
+    if (firstSettled) {
+      runnerState.cleanupSafeForCaller = true;
+      if (scratch) rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+});
+
+async function qualifyNativeHost(api, runOwned = runNode) {
   const scratch = mkdtempSync(join(tmpdir(), "bifrost-native-system-one-"));
   const violations = join(scratch, "violations.log");
   const received = [];
@@ -535,7 +562,7 @@ async function qualifyNativeHost(api) {
     const origin = "http://127.0.0.1:" + server.address().port;
     writeFileSync(violations, "");
     cleanupSafe = false;
-    const result = await runNode(["--test", "--experimental-strip-types", join(root, "tests/fixtures/native-typesafe-context-child.mjs")], {
+    const result = await runOwned(["--test", "--experimental-strip-types", join(root, "tests/fixtures/native-typesafe-context-child.mjs")], {
       cwd: root, env: {
         PATH: process.env.PATH, HOME: join(scratch, "home"),
         BIFROST_TEST_ALLOWED_ORIGIN: origin, BIFROST_TEST_NETWORK_VIOLATIONS: violations,
@@ -585,7 +612,7 @@ async function qualifyNativeHost(api) {
       childSends: 1, childCacheHit: true, dispatches: ["capable", "capable", "capable"] });
     retainTransportReceipts([{ api, host, agent, unsupported, opaque, lifecycle, modelSelection, scopes, sends: received.length, paths: received.map(entry => entry.path) }], api === "typesafe-system-one" ? "d04-native-host" : "d05-native-host-" + api);
     cleanupSafe = false;
-    const capped = await assertThreeExchangeCap({ api, root, scratch, origin, violations, guard, runNode, received });
+    const capped = await assertThreeExchangeCap({ api, root, scratch, origin, violations, guard, runNode: runOwned, received });
     cleanupSafe = capped.groupTerminated === true;
     console.log(result.stdout);
   } finally {
