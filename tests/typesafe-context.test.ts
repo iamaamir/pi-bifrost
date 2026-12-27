@@ -27,6 +27,22 @@ it("captures a contextual TypeSafe payload only at the fixed transport", async (
   assert.equal(requests.length, 1);
 });
 
+it("serializes multiple TypeSafe exchanges oldest-to-newest", async () => {
+  const exchanges = [
+    { user: "older request", assistant: "older answer" },
+    { user: "newer request", assistant: "newer answer" },
+  ];
+  const requests: unknown[] = [];
+  const classify = createTypeSafeClassifier({ apiKey: "fixture", fetchImpl: async (_url, init) => {
+    requests.push(JSON.parse(String(init?.body)));
+    return success();
+  } });
+  assert.equal((await classify(input, undefined, undefined, {
+    isCurrent: () => true, capture: () => ({ user: "newer request", assistant: "newer answer", exchanges }),
+  }))?.tier, "general");
+  assert.deepEqual((requests[0] as { state: unknown }).state, { prompt: input.prompt, previous_exchanges: exchanges });
+});
+
 it("rejects revoked authority before capture or send", async () => {
   const classify = createTypeSafeClassifier({ apiKey: "fixture", fetchImpl: async () => assert.fail("revoked request sent") });
   assert.equal(await classify(input, undefined, undefined, {

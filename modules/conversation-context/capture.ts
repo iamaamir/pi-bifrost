@@ -9,9 +9,14 @@ export interface ContextMessage {
   readonly content: unknown;
 }
 
-export interface ClassifierHistory {
+export interface ClassifierExchange {
   readonly user: string;
   readonly assistant: string;
+}
+
+/** A bounded, oldest-to-newest sequence of prior settled exchanges. */
+export interface ClassifierHistory extends ClassifierExchange {
+  readonly exchanges?: readonly ClassifierExchange[];
 }
 
 type HistoryOmission = "current_mismatch" | "assistant_mismatch" | "user_mismatch" | "projection_boundary" | "user_missing" | "tail_limit" | "block_limit" | "text_unavailable_or_limit" | "serialized_limit";
@@ -31,8 +36,8 @@ export interface SettledClassifierExchange {
  */
 export function captureClassifierHistory(
   messages: readonly ContextMessage[],
-  current: object,
-  settled: SettledClassifierExchange,
+  current: unknown,
+  settled: SettledClassifierExchange | readonly SettledClassifierExchange[],
 ): ClassifierHistory | undefined {
   const result = inspectClassifierHistory(messages, current, settled);
   return "history" in result ? result.history : undefined;
@@ -41,34 +46,57 @@ export function captureClassifierHistory(
 /** Same bounded capture, with a content-free omission reason for the host. */
 export function inspectClassifierHistory(
   messages: readonly ContextMessage[],
-  current: object,
-  settled: SettledClassifierExchange,
+  current: unknown,
+  settled: SettledClassifierExchange | readonly SettledClassifierExchange[],
 ): HistoryCapture {
   const end = messages.length - 1;
   const latest = messages[end];
-  const assistant = messages[end - 1];
   if (latest !== current || latest?.role !== "user") return { reason: "current_mismatch" };
-  if (assistant?.role !== "assistant" || assistant !== settled.assistant) return { reason: "assistant_mismatch" };
-  const user = findWitnessedUser(messages, end, settled.user);
-  return typeof user === "string" ? { reason: user } : buildHistory(user.content, assistant.content);
+  const expected = Array.isArray(settled) ? settled : [settled];
+  if (expected.length < 1 || expected.length > 10) return { reason: "user_missing" };
+  const exchanges: ClassifierExchange[] = [];
+  let sourceUnits = 0;
+  let blocks = blockCount(latest.content);
+  if (blocks > MAX_BLOCKS) return { reason: "block_limit" };
+  let cursor = end - 1;
+  for (let exchangeIndex = expected.length - 1; exchangeIndex >= 0; exchangeIndex--) {
+    const proof = expected[exchangeIndex]!;
+    const finalAssistant = messages[cursor];
+    if (finalAssistant?.role !== "assistant" || finalAssistant !== proof.assistant) return { reason: "assistant_mismatch" };
+    blocks += blockCount(finalAssistant.content);
+    if (blocks > MAX_BLOCKS) return { reason: "block_limit" };
+    cursor--;
+    let user: ContextMessage | undefined;
+    for (; cursor >= Math.max(0, messages.length - MAX_MESSAGES); cursor--) {
+      const message = messages[cursor]!;
+      blocks += blockCount(message.content);
+      if (blocks > MAX_BLOCKS) return { reason: "block_limit" };
+      if (message.role === "user") {
+        if (message !== proof.user) return { reason: "user_mismatch" };
+        user = message;
+        cursor--;
+        break;
+      }
+      if (!isIntermediate(message.role)) return { reason: "projection_boundary" };
+    }
+    if (!user) return messages.length - MAX_MESSAGES > 0 ? { reason: "tail_limit" } : { reason: "user_missing" };
+    const text = buildExchange(user.content, finalAssistant.content, MAX_SOURCE_UNITS - sourceUnits);
+    if ("reason" in text) return text;
+    sourceUnits += text.sourceUnits;
+    exchanges.push(text.exchange);
+  }
+  exchanges.reverse();
+  const latestExchange = exchanges.at(-1);
+  if (!latestExchange) return { reason: "user_missing" };
+  const history: ClassifierHistory = exchanges.length === 1
+    ? latestExchange
+    : { ...latestExchange, exchanges };
+  return Buffer.byteLength(JSON.stringify(history), "utf8") <= MAX_HISTORY_BYTES ? { history } : { reason: "serialized_limit" };
 }
 
 function blockCount(content: unknown): number {
   if (typeof content === "string") return 1;
   return Array.isArray(content) ? content.length : MAX_BLOCKS + 1;
-}
-
-function findWitnessedUser(messages: readonly ContextMessage[], end: number, expected: object): ContextMessage | HistoryOmission {
-  let blocks = 0;
-  const start = Math.max(0, messages.length - MAX_MESSAGES);
-  for (let index = end - 1; index >= start; index--) {
-    const message = messages[index]!;
-    blocks += blockCount(message.content);
-    if (blocks > MAX_BLOCKS) return "block_limit";
-    if (message.role === "user") return message === expected ? message : "user_mismatch";
-    if (!isIntermediate(message.role)) return "projection_boundary";
-  }
-  return start > 0 ? "tail_limit" : "user_missing";
 }
 
 function isIntermediate(role: ContextMessage["role"]): boolean {
@@ -93,13 +121,15 @@ function isTextBlock(block: unknown): block is { type: "text"; text: string } {
     && "text" in block && typeof block.text === "string";
 }
 
-function buildHistory(userContent: unknown, assistantContent: unknown): HistoryCapture {
-  const user = ordinaryText(userContent, false, MAX_SOURCE_UNITS);
+function buildExchange(userContent: unknown, assistantContent: unknown, remaining: number): { exchange: ClassifierExchange; sourceUnits: number } | { reason: "text_unavailable_or_limit" } {
+  const user = ordinaryText(userContent, false, remaining);
   if (!user) return { reason: "text_unavailable_or_limit" };
-  const assistant = ordinaryText(assistantContent, true, MAX_SOURCE_UNITS - user.length);
+  const assistant = ordinaryText(assistantContent, true, remaining - user.length);
   if (!assistant) return { reason: "text_unavailable_or_limit" };
-  const history = { user: redactHistory(user), assistant: redactHistory(assistant) };
-  return Buffer.byteLength(JSON.stringify(history), "utf8") <= MAX_HISTORY_BYTES ? { history } : { reason: "serialized_limit" };
+  return {
+    exchange: { user: redactHistory(user), assistant: redactHistory(assistant) },
+    sourceUnits: user.length + assistant.length,
+  };
 }
 
 /** Best-effort removal of fenced code and recognizable credential assignments. */

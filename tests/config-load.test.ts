@@ -486,16 +486,25 @@ it("allows context opt-in only from global config with explicit supported backen
   try {
     writeJson(global, { classifier: { backend: "typesafe", context: { enabled: true } } });
     assert.equal(loadConfigForReload(cwd, scratch).config.classifier?.context?.enabled, true);
+    assert.equal(loadConfigForReload(cwd, scratch).config.classifier?.context?.maxExchanges, undefined, "runtime default remains three exchanges when omitted");
+    writeJson(global, { classifier: { backend: "typesafe", context: { enabled: true, maxExchanges: 1 } } });
+    assert.equal(loadConfigForReload(cwd, scratch).config.classifier?.context?.maxExchanges, 1);
+    writeJson(global, { classifier: { backend: "typesafe", context: { enabled: true, maxExchanges: 10 } } });
+    assert.equal(loadConfigForReload(cwd, scratch).config.classifier?.context?.maxExchanges, 10);
     writeJson(global, { classifier: { backend: "pi-native", context: { enabled: true } } });
     assert.equal(loadConfigForReload(cwd, scratch).config.classifier?.context?.enabled, true);
     writeJson(project, { classifier: { context: { enabled: false } } });
     assert.equal(loadConfigForReload(cwd, scratch).config.classifier?.context?.enabled, false);
+    writeJson(project, { classifier: { context: { enabled: false, maxExchanges: 10 } } });
+    assert.ok(loadConfigForReload(cwd, scratch).diagnostics.some(issue => issue.layer === "project" && issue.message.includes("maxExchanges")));
     writeJson(project, { classifier: { context: { enabled: true } } });
     assert.ok(loadConfigForReload(cwd, scratch).diagnostics.some(issue => issue.layer === "project" && issue.message.includes("classifier.context.enabled")));
     rmSync(project);
     writeJson(global, { classifier: { context: { enabled: true } } });
     assert.ok(loadConfigForReload(cwd, scratch).diagnostics.some(issue => issue.layer === "global" && issue.message.includes("classifier.context.enabled")));
     writeJson(global, { classifier: { backend: "typesafe", context: { enabled: "true" } } });
+    assert.ok(loadConfigForReload(cwd, scratch).diagnostics.some(issue => issue.layer === "global" && issue.message.includes("classifier.context")));
+    writeJson(global, { classifier: { backend: "typesafe", context: { enabled: true, maxExchanges: 0 } } });
     assert.ok(loadConfigForReload(cwd, scratch).diagnostics.some(issue => issue.layer === "global" && issue.message.includes("classifier.context")));
   } finally {
     restoreContextTestAgentDir(previousAgentDir);

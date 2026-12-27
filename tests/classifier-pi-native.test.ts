@@ -647,6 +647,24 @@ it("passes bounded history and disables native retries only on the qualified API
   assert.equal(result?.tier, "general");
 });
 
+it("serializes multiple native history exchanges oldest-to-newest", async () => {
+  const target = { ...model(), api: "typesafe-system-one" } as ClassifierModel<ClassifierApi>;
+  const h = harness({ listed: [target], results: [answer()] });
+  const history = {
+    user: "new user", assistant: "new answer",
+    exchanges: [{ user: "old user", assistant: "old answer" }, { user: "new user", assistant: "new answer" }],
+  };
+  const registry: PiClassifierRegistry = {
+    ...h.registry,
+    classify: async (_model, context) => {
+      assert.deepEqual(context.state, { prompt: request.prompt, previous_exchanges: history.exchanges });
+      return answer();
+    },
+  };
+  const result = await createPiNativeClassifier({ registry })(request, undefined, undefined, { isCurrent: () => true, capture: () => history });
+  assert.equal(result?.tier, "general");
+});
+
 it("does not capture history for an unqualified native API", async () => {
   const target = { ...model(), api: "fixture-classify" } as unknown as ClassifierModel<ClassifierApi>;
   const h = harness({ listed: [target], results: [answer()] });

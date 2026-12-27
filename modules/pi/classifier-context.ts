@@ -16,7 +16,6 @@ type Epochs = { readonly branchEpoch: number; readonly manualGeneration: number 
 type Authority = Epochs & { readonly sessionId: string; readonly configGeneration: number };
 type Boundary = Authority & { readonly entryId: string; readonly message: object };
 type PriorProof = Authority & { readonly userMessage: WeakRef<object> };
-type SettledExchange = { readonly witness: Witness; readonly user: object; readonly assistant: object };
 type Witness = { readonly proof: PriorProof; readonly assistant: WeakRef<object>; readonly leaf: string; readonly classifierGeneration: number; settled: boolean };
 
 // Store one transport observation, not parallel mutable backend records.
@@ -154,7 +153,7 @@ function completed(event: AgentBeforeSettleEvent, ctx: ExtensionContext): boolea
 
 /** One content-free settlement witness per host session. Epochs belong to the existing dispatch owner. */
 export function createPiClassifierContext(deps: Dependencies) {
-  const witnesses = new WeakMap<object, Witness>();
+  const witnesses = new WeakMap<object, Witness[]>();
   const decisions = new WeakMap<object, DecisionObservation>();
   const activeRoutes = new WeakMap<object, AbortController>();
 
@@ -182,9 +181,10 @@ export function createPiClassifierContext(deps: Dependencies) {
   function invalidate(manager: object, reason: string): void {
     invalidateObservation(manager, reason);
     revokeRoute(manager);
-    const witness = witnesses.get(manager);
+    if (reason === "next_settlement") return;
+    const prior = witnesses.get(manager);
     witnesses.delete(manager);
-    if (witness) deps.trace(manager, witness.proof.userMessage.deref(), "witness_invalidated", reason);
+    for (const witness of prior ?? []) deps.trace(manager, witness.proof.userMessage.deref(), "witness_invalidated", reason);
   }
 
   function scopeReason(ctx: ExtensionContext): string | undefined {
@@ -243,13 +243,16 @@ export function createPiClassifierContext(deps: Dependencies) {
     const leaf = ctx.sessionManager.getLeafId();
     if (!proof || !leaf || assistant?.role !== "assistant" || assistant.stopReason !== "stop") return;
     if (!authority(ctx, proof) || !proof.userMessage.deref() || !entryMatches(ctx, leaf, assistant)) return;
-    witnesses.set(ctx.sessionManager, { proof, assistant: new WeakRef(assistant), leaf, settled: false,
+    const sessionWitnesses = witnesses.get(ctx.sessionManager) ?? [];
+    sessionWitnesses.push({ proof, assistant: new WeakRef(assistant), leaf, settled: false,
       classifierGeneration: deps.classifierGeneration(ctx.sessionManager) });
+    witnesses.set(ctx.sessionManager, sessionWitnesses.slice(-10));
     deps.trace(ctx.sessionManager, proof.userMessage.deref(), "witness_created", "completion_observed");
   }
 
   function settle(ctx: ExtensionContext, aborted: boolean): void {
-    const witness = witnesses.get(ctx.sessionManager);
+    const sessionWitnesses = witnesses.get(ctx.sessionManager);
+    const witness = sessionWitnesses?.at(-1);
     if (!witness) return;
     if (aborted || ctx.sessionManager.getLeafId() !== witness.leaf || !authority(ctx, witness.proof)) {
       invalidate(ctx.sessionManager, aborted ? "settlement_aborted" : "settlement_changed");
@@ -299,19 +302,24 @@ export function createPiClassifierContext(deps: Dependencies) {
       return native ? routeContext(ctx, request, boundary, undefined, decision) : undefined;
     };
     if (!boundary) return missing("boundary_unproved");
-    const witness = witnesses.get(ctx.sessionManager);
-    if (!eligibleWitness(ctx, witness)) return missing(witness ? "witness_stale_or_unsettled" : "witness_missing");
-    const user = witness.proof.userMessage.deref();
-    const assistant = witness.assistant.deref();
-    if (!user || !assistant) return missing("witness_collected");
-    return routeContext(ctx, request, boundary, { witness, user, assistant }, decision);
+    const all = witnesses.get(ctx.sessionManager) ?? [];
+    const maximum = deps.getState().config.classifier?.context?.maxExchanges ?? 3;
+    const recent: Witness[] = [];
+    for (let index = all.length - 1; index >= 0 && recent.length < maximum; index--) {
+      const witness = all[index]!;
+      if (!eligibleWitness(ctx, witness) || !witness.proof.userMessage.deref() || !witness.assistant.deref()) break;
+      recent.push(witness);
+    }
+    recent.reverse();
+    if (!recent.length) return missing(all.length ? "witness_stale_or_unsettled" : "witness_missing");
+    return routeContext(ctx, request, boundary, recent, decision);
   }
 
   function routeContext(
     ctx: ExtensionContext,
     request: ModelRouteRequest,
     boundary: Boundary | undefined,
-    exchange: SettledExchange | undefined,
+    exchanges: readonly Witness[] | undefined,
     decision: DecisionObservation,
   ): TypeSafeContext | undefined {
     const requestId = decision.requestId;
@@ -327,7 +335,7 @@ export function createPiClassifierContext(deps: Dependencies) {
     const current = () => {
       if (deps.getState().config !== config || !authority(ctx, decisionAuthority)) return false;
       if (deps.classifierGeneration(manager) !== generation) return false;
-      if (exchange && witnesses.get(manager) !== exchange.witness) return false;
+      if (exchanges && exchanges.some(witness => !witnesses.get(manager)?.includes(witness))) return false;
       if (boundary && !currentBoundary(ctx, boundary)) return false;
       return !request.signal?.aborted && !ctx.signal?.aborted;
     };
@@ -342,12 +350,14 @@ export function createPiClassifierContext(deps: Dependencies) {
     if (!initiallyCurrent && config.classifier?.backend !== CLASSIFIER_BACKEND_IDS.piNative) return undefined;
     if (initiallyCurrent) activeRoutes.set(manager, controller);
     const capture = () => {
-      if (!boundary || !exchange) return undefined;
-      const result = inspectClassifierHistory(request.messages, boundary.message, { user: exchange.user, assistant: exchange.assistant });
+      if (!boundary || !exchanges) return undefined;
+      const settled = exchanges.map(witness => ({ user: witness.proof.userMessage.deref(), assistant: witness.assistant.deref() }));
+      if (settled.some(exchange => !exchange.user || !exchange.assistant)) return undefined;
+      const result = inspectClassifierHistory(request.messages, boundary.message, settled as { user: object; assistant: object }[]);
       if ("history" in result) {
         decision.history = "captured";
-        decision.reason = "bounded_exchange";
-        deps.trace(ctx.sessionManager, boundary.message, "history_captured", "bounded_exchange", requestId);
+        decision.reason = (result.history.exchanges?.length ?? 1) === 1 ? "bounded_exchange" : "bounded_exchanges";
+        deps.trace(ctx.sessionManager, boundary.message, "history_captured", decision.reason, requestId);
         return result.history;
       }
       decision.history = "omitted";
@@ -367,7 +377,7 @@ export function createPiClassifierContext(deps: Dependencies) {
   }
 
   function witnessState(ctx: ExtensionContext): string {
-    const witness = witnesses.get(ctx.sessionManager);
+    const witness = witnesses.get(ctx.sessionManager)?.at(-1);
     if (!witness) return "missing";
     if (!eligibleWitness(ctx, witness)) return "stale_or_unsettled";
     if (!witness.proof.userMessage.deref() || !witness.assistant.deref()) return "collected";
@@ -412,7 +422,8 @@ export function createPiClassifierContext(deps: Dependencies) {
     return {
       source: "classifier_context", ...availability,
       facts: { configured, availability: availabilityLabel(availability.status, configured),
-        scope: inactive ?? "eligible_auto", witness: witnessState(ctx), ...(native && identifier(model) ? { configuredModel: model } : {}) },
+        scope: inactive ?? "eligible_auto", witness: witnessState(ctx), maxExchanges: classifier?.context?.maxExchanges ?? 3,
+        ...(native && identifier(model) ? { configuredModel: model } : {}) },
     };
   }
 

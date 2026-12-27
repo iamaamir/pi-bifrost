@@ -17,6 +17,64 @@ it("extracts only the exact witnessed prior exchange", () => {
   assert.equal(captureClassifierHistory([user, message("user", "other"), assistant, current], current, settled), undefined);
 });
 
+it("captures exact settled exchanges oldest-to-newest and rejects any identity gap", () => {
+  const olderUser = message("user", "older request");
+  const olderAssistant = message("assistant", "older answer");
+  const newerUser = message("user", "newer request");
+  const newerAssistant = message("assistant", "newer answer");
+  const messages = [olderUser, olderAssistant, newerUser, newerAssistant, current];
+  assert.deepEqual(captureClassifierHistory(messages, current, [
+    { user: olderUser, assistant: olderAssistant }, { user: newerUser, assistant: newerAssistant },
+  ]), {
+    user: "newer request", assistant: "newer answer",
+    exchanges: [
+      { user: "older request", assistant: "older answer" },
+      { user: "newer request", assistant: "newer answer" },
+    ],
+  });
+  assert.deepEqual(inspectClassifierHistory([olderUser, olderAssistant, message("user", "gap"), newerAssistant, current], current, [
+    { user: olderUser, assistant: olderAssistant }, { user: newerUser, assistant: newerAssistant },
+  ]), { reason: "user_mismatch" });
+});
+
+it("counts fenced source units across exchanges before redaction", () => {
+  const messages: ContextMessage[] = [];
+  const proofs: { user: ContextMessage; assistant: ContextMessage }[] = [];
+  for (let index = 0; index < 2; index++) {
+    const priorUser = message("user", "```\n" + "x".repeat(8_100) + "\n```");
+    const priorAssistant = message("assistant", `answer ${index}`);
+    messages.push(priorUser, priorAssistant);
+    proofs.push({ user: priorUser, assistant: priorAssistant });
+  }
+  messages.push(current);
+  assert.deepEqual(inspectClassifierHistory(messages, current, proofs), { reason: "text_unavailable_or_limit" });
+});
+
+it("accepts the ten-exchange ceiling and rejects larger requests under aggregate source bounds", () => {
+  const messages: ContextMessage[] = [];
+  const proofs: { user: ContextMessage; assistant: ContextMessage }[] = [];
+  for (let index = 0; index < 10; index++) {
+    const priorUser = message("user", `u${index}`);
+    const priorAssistant = message("assistant", `a${index}`);
+    messages.push(priorUser, priorAssistant);
+    proofs.push({ user: priorUser, assistant: priorAssistant });
+  }
+  messages.push(current);
+  assert.equal(captureClassifierHistory(messages, current, proofs)?.exchanges?.length, 10);
+  assert.deepEqual(inspectClassifierHistory(messages, current, [...proofs, proofs[0]!]), { reason: "user_missing" });
+
+  const longMessages: ContextMessage[] = [];
+  const longProofs: { user: ContextMessage; assistant: ContextMessage }[] = [];
+  for (let index = 0; index < 10; index++) {
+    const priorUser = message("user", "u".repeat(1_000));
+    const priorAssistant = message("assistant", "a".repeat(1_000));
+    longMessages.push(priorUser, priorAssistant);
+    longProofs.push({ user: priorUser, assistant: priorAssistant });
+  }
+  longMessages.push(current);
+  assert.deepEqual(inspectClassifierHistory(longMessages, current, longProofs), { reason: "text_unavailable_or_limit" });
+});
+
 it("excludes intermediate tool payloads and assistant reasoning", () => {
   const final = message("assistant", [{ type: "thinking", thinking: "private reasoning" }, { type: "text", text: "done" }]);
   const messages = [user, message("assistant", [{ type: "toolCall", arguments: { secret: "private args" } }]),

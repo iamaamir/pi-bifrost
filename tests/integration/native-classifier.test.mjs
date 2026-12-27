@@ -155,9 +155,14 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     assert.equal(typeSafeBaseline.status, 0, `${typeSafeBaseline.stdout}\n${typeSafeBaseline.stderr}`);
     assert.match(typeSafeBaseline.stdout, /ℹ pass 1\b/u);
     assert.equal(readFileSync(violations, "utf8"), "", "TypeSafe Auto baseline made blocked outbound attempt");
-    const contextual = await runChild({ BIFROST_CONTEXT_ENABLED: "1" }, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
+    const contextual = await runChild({ BIFROST_CONTEXT_ENABLED: "1", BIFROST_CONTEXT_MAX_EXCHANGES: "1" }, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
     assert.equal(contextual.status, 0, `${contextual.stdout}\n${contextual.stderr}`);
     assert.equal(readFileSync(violations, "utf8"), "", "TypeSafe contextual scenario made blocked outbound attempt");
+    for (const count of ["default", "1", "10"]) {
+      const history = await runChild({ BIFROST_CONTEXT_ENABLED: "1", BIFROST_CONTEXT_HISTORY_COUNT: count }, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
+      assert.equal(history.status, 0, `${history.stdout}\n${history.stderr}`);
+      assert.equal(readFileSync(violations, "utf8"), "", `history count ${count} scenario made blocked outbound attempt`);
+    }
     const branch = await runChild({ BIFROST_CONTEXT_ENABLED: "1", BIFROST_CONTEXT_BRANCH: "1" }, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
     assert.equal(branch.status, 0, `${branch.stdout}\n${branch.stderr}`);
     assert.match(branch.stdout, /D03 branch receipt/);
@@ -372,7 +377,7 @@ it("qualifies the complete native contextual user journey and discriminating fau
     symlinkSync(join(root, "node_modules"), join(source, "node_modules"));
     await fault(source, "typesafe-classifier.ts", "buildTypeSafeRequest(input, history)", "buildTypeSafeRequest(input)", /identical prompt with small context selects quick: physical dispatch exactly once/);
     await fault(source, "typesafe-classifier.ts", 'activeSignal?.addEventListener("abort", abort, { once: true });', "", /native cancellation must reach the classifier transport signal/);
-    await fault(source, "typesafe-classifier.ts", "status === undefined || status === 429 || status === 529", "status === undefined || status === 402 || status === 429 || status === 529", /contextual classifier failure uses default without replay: classifier call count/);
+    await fault(source, "typesafe-classifier.ts", "status === undefined || status === 429 || status === 529", "status === undefined || status === 402 || status === 429 || status === 529", /classifier failure keeps the proven contiguous suffix: classifier call count/);
     await fault(source, "classifier-semantics.ts", "config.classifier?.context?.enabled === true", "config.classifier !== undefined", /default-off second turn: exact classifier state/);
     await green(source);
     const correction = "tests/fixtures/native-typesafe-correction-child.mjs";
@@ -530,7 +535,7 @@ async function qualifyNativeHost(api) {
       cwd: root, env: {
         PATH: process.env.PATH, HOME: join(scratch, "home"),
         BIFROST_TEST_ALLOWED_ORIGIN: origin, BIFROST_TEST_NETWORK_VIOLATIONS: violations,
-        BIFROST_NATIVE_CLASSIFIER_SCRATCH: scratch, BIFROST_CONTEXT_ENABLED: "1",
+        BIFROST_NATIVE_CLASSIFIER_SCRATCH: scratch, BIFROST_CONTEXT_ENABLED: "1", BIFROST_CONTEXT_MAX_EXCHANGES: "1",
         BIFROST_NATIVE_SYSTEM_ONE: "1", BIFROST_CONTEXT_BRANCH: "1",
         BIFROST_NATIVE_TRANSPORT_API: api, BIFROST_NATIVE_RECEIVER_ORIGIN: origin,
         NODE_OPTIONS: `--require=${guard}`,

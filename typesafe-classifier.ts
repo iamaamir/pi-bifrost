@@ -70,7 +70,9 @@ export function buildTypeSafeRequest(input: TypeSafeInput, history?: ClassifierH
   const criteria: Record<string, string> = {};
   for (const tier of input.tiers) criteria[tier] = criterionText(input.criteria[tier] ?? tier);
   return {
-    state: history ? { prompt: input.prompt, previous_exchange: history } : input.prompt,
+    state: history ? { prompt: input.prompt, ...(history.exchanges && history.exchanges.length > 1
+      ? { previous_exchanges: history.exchanges.map(exchange => ({ ...exchange })) }
+      : { previous_exchange: { user: history.user, assistant: history.assistant } }) } : input.prompt,
     model: TYPESAFE_MODEL,
     questions: {
       tier: {

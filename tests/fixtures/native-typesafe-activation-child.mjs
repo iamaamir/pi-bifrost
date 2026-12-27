@@ -187,7 +187,7 @@ async function checkActivation(harness, config, paths, requests, dispatches, hel
   await session.setModel(harness.getModel("bifrost/auto"));
   await session.prompt("prepare activation witness");
   await session.prompt("confirm activation witness");
-  assert.equal(requests.at(-1).previous_exchange.assistant, canary);
+  assert.equal((requests.at(-1).previous_exchanges?.at(-1) ?? requests.at(-1).previous_exchange).assistant, canary);
   // Prepare the reviewed reconciliation proposal while idle; inject the
   // external edit only when the command's real transaction commits.
   const command = await prepareActivation(session, config, paths, race, notices);
@@ -196,7 +196,7 @@ async function checkActivation(harness, config, paths, requests, dispatches, hel
   const signal = await Promise.race([held.entered.promise, pending.then(() => { throw new Error("held contextual request did not enter transport"); })]);
   let output;
   try {
-    assert.equal(requests.at(-1).previous_exchange.assistant, canary);
+    assert.equal((requests.at(-1).previous_exchanges?.at(-1) ?? requests.at(-1).previous_exchange).assistant, canary);
     output = await outputFor(session, command, notices);
     assertActivationOutput(output, race);
     assert.equal(signal.aborted, true, scenario + ": rejected activation must abort stale transport");
@@ -214,7 +214,7 @@ async function checkActivation(harness, config, paths, requests, dispatches, hel
   fs.rmSync(paths.project, { force: true });
   fs.writeFileSync(paths.global, JSON.stringify(config));
   const repaired = await outputFor(session, "/bifrost reload", notices);
-  assert.match(repaired, /Classifier history: Eligible on Auto \(up to one settled exchange\)/);
+  assert.match(repaired, /Classifier history: Eligible on Auto \(up to 3 settled exchanges\)/);
   await session.prompt(repairPrompt);
   assert.equal(requests.at(-1), repairPrompt, scenario + ": repair must not reuse old witness");
   await session.prompt("continue after repaired activation");

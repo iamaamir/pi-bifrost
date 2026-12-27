@@ -104,7 +104,9 @@ function buildContext(request: ClassifierRequest, history?: ClassifierHistory): 
   const criteria: Record<string, string> = {};
   for (const tier of request.tiers) criteria[tier] = criterionText(request.criteria[tier] ?? tier);
   return {
-    state: history ? { prompt: request.prompt, previous_exchange: { ...history } } : { prompt: request.prompt },
+    state: history ? { prompt: request.prompt, ...(history.exchanges && history.exchanges.length > 1
+      ? { previous_exchanges: history.exchanges.map(exchange => ({ ...exchange })) }
+      : { previous_exchange: { user: history.user, assistant: history.assistant } }) } : { prompt: request.prompt },
     questions: {
       tier: {
         type: "choice",
