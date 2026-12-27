@@ -1556,7 +1556,7 @@ def qualify_context_ui(master: int, log_path: Path, workspace: Path, agent_dir: 
         raise AssertionError("opaque adapter UI journey did not stay prompt-only")
     qualify_d05_context_ui(master, log_path, config_path, port, size, prefix, cancel)
 
- 
+
 def select_context_recipient(master: int, log_path: Path, config_path: Path, model: str | None, cancel: threading.Event) -> None:
     config = json.loads(config_path.read_text())
     native = config["classifier"]["piNative"]
@@ -1741,7 +1741,7 @@ def capture(
         launch_options: dict[str, Any] = {"extension": extension} if automatic_allowance else {}
         if name in ("notice-collapsed", "notice-expanded"):
             launch_options["extension"] = ROOT / "tests/fixtures/ui-expandable-notice.mjs"
-        if name in ("classifier-select-provider", "classifier-clear-pin", "classifier-search", "classifier-search-empty") or name.startswith("classifier-test-context") or name.startswith("d04-context-"):
+        if name in ("classifier-select-provider", "classifier-clear-pin", "classifier-search", "classifier-search-empty") or name.startswith(("classifier-test-context", "d04-context-")):
             launch_options["classifier_fixture"] = True
         capture = spawn_pi(log_path, workspace, agent_dir, provider, model, enable_tools=enable_tools, size=size,
                            fake_port=fake_port, **launch_options)
@@ -2521,10 +2521,8 @@ def stop_shards(shards: list[subprocess.Popen]) -> None:
             process.terminate()
     deadline = time.monotonic() + SHARD_STOP_TIMEOUT
     for process in shards:
-        try:
+        with suppress(subprocess.TimeoutExpired):
             process.wait(timeout=max(0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            pass
     survivors = [process for process in shards if process.poll() is None]
     for process in survivors:
         print(f"[ui-smoke] shard {process.pid} exceeded cleanup grace", file=sys.stderr)
