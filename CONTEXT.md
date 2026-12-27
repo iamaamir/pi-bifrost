@@ -1,6 +1,6 @@
 # Pi-Bifrost context
 
-Pi-Bifrost is a configuration-first model router for Pi. Physical-model routing is the default: Bifrost selects and activates a configured physical model before generation. Selecting `bifrost/auto` is an explicit opt-in to Pi's virtual-model path, which selects or retains a physical model at dispatch time. Tool continuations and ordinary retries stay on the previous model. Selection and dispatch remain visible. Bifrost is not a proxy or general policy engine.
+Pi-Bifrost is a configuration-first model router for Pi. Physical-model routing is the default: Bifrost selects and activates a configured physical model before generation. Selecting `bifrost/auto` is an explicit opt-in to Pi's virtual-model path, which selects or retains a physical model at dispatch time. Tool continuations and retries normally stay on the previous model, with a narrow native failover exception for proven empty failures. Selection and dispatch remain visible. Bifrost is not a proxy or general policy engine.
 
 ## Terms
 
@@ -10,7 +10,7 @@ Pi-Bifrost is a configuration-first model router for Pi. Physical-model routing 
 
 **Classifier**: An optional semantic tier selector. Classifiers select tiers, not exact generation models. The configured model pool and strategy remain in control of physical model selection. A classifier can receive the current prompt when enabled. Conversation history is off by default; its opt-in has stricter configuration and Auto-only scope. See [classifier behavior and privacy](docs/guide/classifiers.md).
 
-**Strategy**: The configured method for choosing an eligible model from a tier. Strategies include list order, cost, context-window size, value, speed, and random selection. `categoryStrategies` is the existing config key for per-tier strategies.
+**Strategy**: The configured method for choosing an eligible model from a tier. Strategies include list order, cost, context-window size, value, and random selection. `fastest` uses list order. `categoryStrategies` is the existing config key for per-tier strategies.
 
 **Candidate**: A physical model that matches a tier's configured model patterns and remains eligible after routing filters.
 
@@ -24,10 +24,10 @@ Pi-Bifrost is a configuration-first model router for Pi. Physical-model routing 
 
 ## Routing facts
 
-For ordinary routing, explicit tier prefixes and direct-model rules take precedence over classification. Bifrost then uses a valid cache result, an enabled classifier, remaining regular-expression rules, and the configured default tier as applicable. Model availability and other configured eligibility filters apply before strategy selection.
+Explicit tier prefixes take precedence over classification. For regex rules, Bifrost checks the first matching rule before classification and uses it early only when it names a direct model. Otherwise, Bifrost uses a valid cache result, an enabled classifier, regex rules, and the configured default tier as applicable. Model availability and other configured eligibility filters apply before strategy selection.
 
-Fallback is configuration-dependent. Legacy configuration can fall back to the configured default tier. In schema version 2, `tierPolicies.<tier>.fallbackTiers` can define an ordered fallback list; an empty list is a strict boundary. See [explicit fallback boundaries](docs/guide/configuration.md#explicit-fallback-boundaries-schema-version-2).
+Fallback is configuration-dependent. Legacy configuration can fall back to the configured default tier. In schema versions 2 and 3, `tierPolicies.<tier>.fallbackTiers` can define an ordered fallback list; an empty list is a strict boundary. See [explicit fallback boundaries](docs/guide/configuration.md#explicit-fallback-boundaries-schema-version-2).
 
-Bifrost does not generally replay failed user work. Separate, opt-in Auto recovery contracts cover only narrow, proven-empty failures. See [Auto recovery](docs/guide/auto-routing.md#recover-from-one-empty-allowance-failure) and [ADR 0030](docs/adr/0030-native-auto-failover.md).
+Bifrost does not generally replay failed user work. Two narrow Auto recovery contracts cover proven-empty failures: terminal allowance recovery is opt-in, while native failover is enabled by default unless reliability or failover is disabled. See [Auto recovery](docs/guide/auto-routing.md#recover-from-one-empty-allowance-failure) and [ADR 0030](docs/adr/0030-native-auto-failover.md).
 
 For routing, privacy, and operational detail, prefer the [guide index](docs/guide/index.md). For project authority and engineering requirements, read [`AGENTS.md`](AGENTS.md).
