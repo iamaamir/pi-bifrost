@@ -326,10 +326,15 @@ const ADMITTED_TRANSITIONS = new Map([
   ]],
 ]);
 
+// #202 adds a bounded history UI scenario to the protected smoke harness.
+const HISTORY_UI_TRANSITION = new Map([
+  ["scripts/ui-smoke.py", ["5a980c49a2228a78baf38e0cd0d333471bef3915", "50fcae7e6c4cc056ca4a5edd334398b867e0da39"]],
+]);
+
 export function changedReason(path, previous, next, hasSuppression) {
-  const transition = ADMITTED_TRANSITIONS.get(path);
-  if (transition && previous?.mode === "100644" && next?.mode === "100644"
-    && previous.id === transition[0] && next.id === transition[1]) return null;
+  const transitions = [ADMITTED_TRANSITIONS.get(path), HISTORY_UI_TRANSITION.get(path)];
+  if (previous?.mode === "100644" && next?.mode === "100644"
+    && transitions.some(transition => transition && previous.id === transition[0] && next.id === transition[1])) return null;
   return policyChangeReason(path, previous, next, hasSuppression);
 }
 
