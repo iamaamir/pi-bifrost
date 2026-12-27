@@ -198,6 +198,10 @@ The separate Bifrost classification cache may store normalized prompt words and 
 
 ## Conversation context (opt-in)
 
+History is off by default. If you enable it, Bifrost can send prior exchange text to the selected classifier, including an external provider. Filtering is best effort. Sensitive ordinary text can remain.
+
+If you enabled history before this update, the default cap changes from one prior exchange to three. Before your first Auto turn after updating, set global `classifier.context.maxExchanges` to `1` to keep the old cap, or set `classifier.context.enabled` to `false` to disable history.
+
 Add these settings to `~/.pi/agent/bifrost.json` (merge with your existing global configuration):
 
 ```json
@@ -209,7 +213,7 @@ Add these settings to `~/.pi/agent/bifrost.json` (merge with your existing globa
 }
 ```
 
-History is off by default. Only the global configuration can enable history. The setting applies to the supported classifier implementation selected by the merged configuration. A workspace can select another supported implementation or turn off history. Only the global configuration can turn on history. Set `classifier.context.enabled` to `false` and run `/bifrost reload` to stop sending history. The first eligible turn after enable or reload can use the prompt alone until a new exchange settles. If activation fails, history stays off until you repair the configuration and reload. Use `/bifrost classifier status` to inspect the active scope.
+Only the global configuration can enable history. The setting applies to the supported classifier implementation selected by the merged configuration. A workspace can select another supported implementation or turn off history. Only the global configuration can turn on history. Set `classifier.context.enabled` to `false` and run `/bifrost reload` to stop sending history. The first eligible turn after enable or reload can use the prompt alone until a new exchange settles. If activation fails, history stays off until you repair the configuration and reload. Use `/bifrost classifier status` to inspect the active scope.
 
 For a new Auto user turn, Bifrost may send up to three previous settled user/assistant exchanges by default. Set global `classifier.context.maxExchanges` to an integer from 1 to 10 to change that cap. Workspace and project layers may disable history, but cannot enable it or increase the global cap. A single exchange keeps the existing `previous_exchange` request shape; multiple exchanges use `previous_exchanges` in oldest-to-newest order. The direct TypeSafe classifier uses `https://api.typesafe.ai/v1/systemone` (`jev-1.13.0`). With `classifier.backend` set to `pi-native`, history can also go to the built-in TypeSafe System One, Cloudflare Workers AI System One, OpenAI Decisions, and Pi Decision APIs. Pi selects the model and endpoint. OpenAI Decisions requires an API key, not ChatGPT sign-in. Other native APIs receive only the current prompt.
 

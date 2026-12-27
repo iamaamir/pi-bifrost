@@ -225,6 +225,20 @@ describe("classifier status panel", () => {
   });
 });
 
+it("shows the configured native history cap and the last-observed caveat", () => {
+  for (const count of [1, 3, 10]) {
+    const panel = classifierStatusPanel(facts({
+      contextEvidence: [{ source: "classifier_context", status: "available", reason: "native_api_last_observed",
+        facts: { configured: true, availability: "eligible", witness: "settled", maxExchanges: count } }],
+    }));
+    const text = summaryText(panel).join("\n");
+    assert.match(text, new RegExp(`up to ${count} settled exchanges; last observed adapter`));
+    for (const width of [120, 60]) {
+      assert.ok(summaryPanel(theme, panel).render(width).every(line => visibleWidth(line) <= width));
+    }
+  }
+});
+
 it("summarizes context without repeating machine states", () => {
   const panel = classifierStatusPanel(facts({
     contextEvidence: [
