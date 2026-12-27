@@ -550,7 +550,7 @@ for (const [path, before, after] of [
 test("#202 admits only the exact bounded-history UI transition", () => {
   const path = "scripts/ui-smoke.py";
   const previous = { mode: "100644", id: "5a980c49a2228a78baf38e0cd0d333471bef3915" };
-  const next = { mode: "100644", id: "a7f7464191ce7460b4320b445454aee76552ef6e" };
+  const next = { mode: "100644", id: "50fcae7e6c4cc056ca4a5edd334398b867e0da39" };
   const suppressed = () => true;
   assert.equal(changedReason(path, previous, next, suppressed), null);
   for (const [a, b] of [

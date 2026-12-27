@@ -328,7 +328,7 @@ const ADMITTED_TRANSITIONS = new Map([
 
 // #202 adds a bounded history UI scenario to the protected smoke harness.
 const HISTORY_UI_TRANSITION = new Map([
-  ["scripts/ui-smoke.py", ["5a980c49a2228a78baf38e0cd0d333471bef3915", "a7f7464191ce7460b4320b445454aee76552ef6e"]],
+  ["scripts/ui-smoke.py", ["5a980c49a2228a78baf38e0cd0d333471bef3915", "50fcae7e6c4cc056ca4a5edd334398b867e0da39"]],
 ]);
 
 export function changedReason(path, previous, next, hasSuppression) {
