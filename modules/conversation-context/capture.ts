@@ -54,44 +54,73 @@ export function inspectClassifierHistory(
   if (latest !== current || latest?.role !== "user") return { reason: "current_mismatch" };
   const expected = Array.isArray(settled) ? settled : [settled];
   if (expected.length < 1 || expected.length > 10) return { reason: "user_missing" };
-  const exchanges: ClassifierExchange[] = [];
-  let sourceUnits = 0;
-  let blocks = blockCount(latest.content);
-  if (blocks > MAX_BLOCKS) return { reason: "block_limit" };
-  let cursor = end - 1;
-  for (let exchangeIndex = expected.length - 1; exchangeIndex >= 0; exchangeIndex--) {
-    const proof = expected[exchangeIndex]!;
-    const finalAssistant = messages[cursor];
-    if (finalAssistant?.role !== "assistant" || finalAssistant !== proof.assistant) return { reason: "assistant_mismatch" };
-    blocks += blockCount(finalAssistant.content);
-    if (blocks > MAX_BLOCKS) return { reason: "block_limit" };
-    cursor--;
-    let user: ContextMessage | undefined;
-    for (; cursor >= Math.max(0, messages.length - MAX_MESSAGES); cursor--) {
-      const message = messages[cursor]!;
-      blocks += blockCount(message.content);
-      if (blocks > MAX_BLOCKS) return { reason: "block_limit" };
-      if (message.role === "user") {
-        if (message !== proof.user) return { reason: "user_mismatch" };
-        user = message;
-        cursor--;
-        break;
-      }
-      if (!isIntermediate(message.role)) return { reason: "projection_boundary" };
-    }
-    if (!user) return messages.length - MAX_MESSAGES > 0 ? { reason: "tail_limit" } : { reason: "user_missing" };
-    const text = buildExchange(user.content, finalAssistant.content, MAX_SOURCE_UNITS - sourceUnits);
-    if ("reason" in text) return text;
-    sourceUnits += text.sourceUnits;
-    exchanges.push(text.exchange);
-  }
-  exchanges.reverse();
+  const result = collectExchanges(messages, expected, blockCount(latest.content));
+  if ("reason" in result) return result;
+  const exchanges = result.exchanges.reverse();
   const latestExchange = exchanges.at(-1);
   if (!latestExchange) return { reason: "user_missing" };
-  const history: ClassifierHistory = exchanges.length === 1
-    ? latestExchange
-    : { ...latestExchange, exchanges };
+  const history: ClassifierHistory = exchanges.length === 1 ? latestExchange : { ...latestExchange, exchanges };
   return Buffer.byteLength(JSON.stringify(history), "utf8") <= MAX_HISTORY_BYTES ? { history } : { reason: "serialized_limit" };
+}
+
+function collectExchanges(
+  messages: readonly ContextMessage[],
+  expected: readonly SettledClassifierExchange[],
+  blocks: number,
+): { exchanges: ClassifierExchange[] } | { reason: HistoryOmission } {
+  if (blocks > MAX_BLOCKS) return { reason: "block_limit" };
+  const exchanges: ClassifierExchange[] = [];
+  let sourceUnits = 0;
+  let cursor = messages.length - 2;
+  for (const proof of [...expected].reverse()) {
+    const found = captureExchange(messages, cursor, proof, blocks, sourceUnits);
+    if ("reason" in found) return found;
+    cursor = found.cursor;
+    blocks = found.blocks;
+    sourceUnits = found.sourceUnits;
+    exchanges.push(found.exchange);
+  }
+  return { exchanges };
+}
+
+function captureExchange(
+  messages: readonly ContextMessage[],
+  cursor: number,
+  proof: SettledClassifierExchange,
+  blocks: number,
+  sourceUnits: number,
+): { exchange: ClassifierExchange; cursor: number; blocks: number; sourceUnits: number } | { reason: HistoryOmission } {
+  if (cursor < Math.max(0, messages.length - MAX_MESSAGES)) return { reason: "tail_limit" };
+  const assistant = messages[cursor];
+  if (assistant?.role !== "assistant" || assistant !== proof.assistant) return { reason: "assistant_mismatch" };
+  blocks += blockCount(assistant.content);
+  if (blocks > MAX_BLOCKS) return { reason: "block_limit" };
+  const found = findPriorUser(messages, cursor - 1, proof.user, blocks);
+  if ("reason" in found) return found;
+  const text = buildExchange(found.user.content, assistant.content, MAX_SOURCE_UNITS - sourceUnits);
+  if ("reason" in text) return text;
+  return { exchange: text.exchange, cursor: found.cursor, blocks: found.blocks, sourceUnits: sourceUnits + text.sourceUnits };
+}
+
+function findPriorUser(
+  messages: readonly ContextMessage[],
+  cursor: number,
+  expected: unknown,
+  blocks: number,
+): { user: ContextMessage; cursor: number; blocks: number } | { reason: HistoryOmission } {
+  const start = Math.max(0, messages.length - MAX_MESSAGES);
+  while (cursor >= start) {
+    const message = messages[cursor]!;
+    blocks += blockCount(message.content);
+    if (blocks > MAX_BLOCKS) return { reason: "block_limit" };
+    if (message.role === "user") {
+      if (message !== expected) return { reason: "user_mismatch" };
+      return { user: message, cursor: cursor - 1, blocks };
+    }
+    if (!isIntermediate(message.role)) return { reason: "projection_boundary" };
+    cursor--;
+  }
+  return { reason: messages.length - MAX_MESSAGES > 0 ? "tail_limit" : "user_missing" };
 }
 
 function blockCount(content: unknown): number {

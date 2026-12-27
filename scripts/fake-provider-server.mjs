@@ -264,6 +264,7 @@ function parseSystemOneRequest(body, path) {
     return undefined;
   }
   if (typeof payload?.model !== "string" || payload.model.length === 0) return undefined;
+  if (payload.model === "jev-1.13.0" && typeof payload.state === "string") payload.state = { prompt: payload.state };
   const state = payload.state;
   if (!state || typeof state !== "object" || Array.isArray(state)) return undefined;
   if (typeof state.prompt !== "string") return undefined;
@@ -282,11 +283,20 @@ function systemOneFixture(request, response) {
     const attempt = (attempts.get(model) ?? 0) + 1;
     attempts.set(model, attempt);
     const stat = { provider: "fixture-system", model, attempt, kind: "classifier",
-      historyIncluded: Object.hasOwn(payload.state, "previous_exchange"), completed: false };
+      historyIncluded: Object.hasOwn(payload.state, "previous_exchange") || Object.hasOwn(payload.state, "previous_exchanges"), completed: false };
+    if (payload.state.prompt === "ui history turn 4") {
+      stat.syntheticHistoryMatches = JSON.stringify(payload.state.previous_exchanges) === JSON.stringify([
+        { user: "ui history turn 2", assistant: "healthy" },
+        { user: "ui history turn 3", assistant: "healthy" },
+      ]);
+    }
     stats.push(stat);
     response.on("finish", () => { stat.completed = true; });
     response.on("close", () => { if (!response.writableFinished) stat.clientClosed = true; });
     if (payload.state.prompt === "d04 hold") return;
+    if (model === "jev-1.13.0") return json(response, 200, { model, answers: { tier: {
+      type: "choice", choice: "general", confidence: 1, probabilities: { general: 1 },
+    } } });
     return nativeFixtureResponse(request, response, payload.state.prompt);
   });
 }

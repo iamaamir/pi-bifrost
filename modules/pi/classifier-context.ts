@@ -235,19 +235,25 @@ export function createPiClassifierContext(deps: Dependencies) {
     };
   }
 
-  function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
-    invalidate(ctx.sessionManager, "next_settlement");
-    if (!enabled(ctx) || !completed(event, ctx)) return;
+  function completionWitness(ctx: ExtensionContext, event: AgentBeforeSettleEvent): Witness | undefined {
+    if (!enabled(ctx) || !completed(event, ctx)) return undefined;
     const proof = deps.lastProof(ctx.sessionManager);
     const assistant = event.context.llmMessages.at(-1);
     const leaf = ctx.sessionManager.getLeafId();
-    if (!proof || !leaf || assistant?.role !== "assistant" || assistant.stopReason !== "stop") return;
-    if (!authority(ctx, proof) || !proof.userMessage.deref() || !entryMatches(ctx, leaf, assistant)) return;
+    if (!proof || !leaf || assistant?.role !== "assistant" || assistant.stopReason !== "stop") return undefined;
+    if (!authority(ctx, proof) || !proof.userMessage.deref() || !entryMatches(ctx, leaf, assistant)) return undefined;
+    return { proof, assistant: new WeakRef(assistant), leaf, settled: false,
+      classifierGeneration: deps.classifierGeneration(ctx.sessionManager) };
+  }
+
+  function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
+    invalidate(ctx.sessionManager, "next_settlement");
+    const witness = completionWitness(ctx, event);
+    if (!witness) return;
     const sessionWitnesses = witnesses.get(ctx.sessionManager) ?? [];
-    sessionWitnesses.push({ proof, assistant: new WeakRef(assistant), leaf, settled: false,
-      classifierGeneration: deps.classifierGeneration(ctx.sessionManager) });
+    sessionWitnesses.push(witness);
     witnesses.set(ctx.sessionManager, sessionWitnesses.slice(-10));
-    deps.trace(ctx.sessionManager, proof.userMessage.deref(), "witness_created", "completion_observed");
+    deps.trace(ctx.sessionManager, witness.proof.userMessage.deref(), "witness_created", "completion_observed");
   }
 
   function settle(ctx: ExtensionContext, aborted: boolean): void {
@@ -303,16 +309,23 @@ export function createPiClassifierContext(deps: Dependencies) {
     };
     if (!boundary) return missing("boundary_unproved");
     const all = witnesses.get(ctx.sessionManager) ?? [];
-    const maximum = deps.getState().config.classifier?.context?.maxExchanges ?? 3;
-    const recent: Witness[] = [];
-    for (let index = all.length - 1; index >= 0 && recent.length < maximum; index--) {
-      const witness = all[index]!;
-      if (!eligibleWitness(ctx, witness) || !witness.proof.userMessage.deref() || !witness.assistant.deref()) break;
-      recent.push(witness);
-    }
-    recent.reverse();
+    const maximum = historyLimit(deps.getState());
+    const recent = recentEligibleWitnesses(ctx, all, maximum);
     if (!recent.length) return missing(all.length ? "witness_stale_or_unsettled" : "witness_missing");
     return routeContext(ctx, request, boundary, recent, decision);
+  }
+
+  function isLiveWitness(ctx: ExtensionContext, witness: Witness): boolean {
+    return eligibleWitness(ctx, witness) && Boolean(witness.proof.userMessage.deref()) && Boolean(witness.assistant.deref());
+  }
+
+  function recentEligibleWitnesses(ctx: ExtensionContext, all: readonly Witness[], maximum: number): Witness[] {
+    const recent: Witness[] = [];
+    for (const witness of all.slice(-maximum).reverse()) {
+      if (!isLiveWitness(ctx, witness)) break;
+      recent.push(witness);
+    }
+    return recent.reverse();
   }
 
   function routeContext(
@@ -409,6 +422,10 @@ export function createPiClassifierContext(deps: Dependencies) {
     return undefined;
   }
 
+  function historyLimit(state: ReturnType<Dependencies["getState"]>): number {
+    return state.config.classifier?.context?.maxExchanges ?? 3;
+  }
+
   function currentEvidence(ctx: ExtensionContext, state: ReturnType<Dependencies["getState"]>, last: DecisionObservation | undefined, generation: number): Evidence {
     const classifier = state.config.classifier;
     const configured = classifier?.context?.enabled === true;
@@ -422,7 +439,7 @@ export function createPiClassifierContext(deps: Dependencies) {
     return {
       source: "classifier_context", ...availability,
       facts: { configured, availability: availabilityLabel(availability.status, configured),
-        scope: inactive ?? "eligible_auto", witness: witnessState(ctx), maxExchanges: classifier?.context?.maxExchanges ?? 3,
+        scope: inactive ?? "eligible_auto", witness: witnessState(ctx), maxExchanges: historyLimit(state),
         ...(native && identifier(model) ? { configuredModel: model } : {}) },
     };
   }
