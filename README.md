@@ -392,13 +392,13 @@ Keep the last proven successful Auto model when it remains in the final eligible
 <details>
 <summary>Example configuration</summary>
 
-Sticky retention is already the Auto default. This explicit setting is for Auto, not physical routing.
+Sticky retention is already the Auto default. The `affinity` namespace applies to both Auto and physical routing. Bifrost blocks physical user turns before sending when retention mode is enabled. Use `observe` for physical routing, or to report the Auto anchor without changing selection.
 
 ```json
 {
   "schemaVersion": 2,
   "affinity": {
-    "mode": "sticky"
+    "mode": "observe"
   }
 }
 ```
