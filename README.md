@@ -4,11 +4,45 @@
 
 ![Pi-Bifrost social card](docs/social-card.png)
 
-## Route with intelligence. Stay in control.
-
 Pi-Bifrost selects a suitable model for each coding-agent turn from the models you allow. Define your routing policy once, then let Bifrost select models while you work.
 
 Bifrost uses Pi's native model selection by default. Select `bifrost/auto` for per-request dispatch with visible physical model selection.
+
+## Install and set up
+
+Connect and sign in to at least one model provider in Pi. Use Pi 1.9.0 or later.
+
+**1. Install from npm**
+
+```sh
+pi install npm:pi-bifrost
+```
+
+Or install directly from GitHub:
+
+```sh
+pi install git:github.com/iamaamir/pi-bifrost
+```
+
+**2. Set up your model pools**
+
+Open Pi and run:
+
+```text
+/bifrost init
+```
+
+Review and save the proposed configuration. Init can reuse a recent complete probe report or send small provider requests that can incur charges or reach rate limits. Use `/bifrost init -f` to force fresh probes. Init preserves handwritten model entries and other settings. Use `--write` to save without the confirmation, including in headless sessions.
+
+Fresh installs route by default. If no configuration or routing override exists, Bifrost can also create provisional pools and probe in the background. Successful generated pools are saved to `.pi/bifrost.json`; if no model passes, Bifrost leaves configuration unchanged.
+
+**3. Select Auto (optional)**
+
+Open `/model` and select `bifrost/auto` for per-request model selection. The footer shows Auto and the selected physical model. Without Auto, Bifrost selects Pi's active model before generation by default.
+
+**4. Start coding**
+
+Send a prompt as usual. Run `/bifrost inspect` to see the configured models and routing status without a classifier call. See [Getting started](docs/guide/getting-started.md) for setup details.
 
 ## What makes Bifrost useful
 
@@ -45,39 +79,6 @@ Keep unavailable models out of eligible pools with persistent reliability circui
 - Automatic first-use model pool setup with background probes that can incur provider usage.
 
 See [configuration](docs/guide/configuration.md), [classifier backends](docs/guide/classifiers.md) and [routing controls](docs/guide/routing-controls.md).
-
-## Install
-
-Connect and sign in to a model provider in Pi before you install Bifrost.
-
-```bash
-pi install npm:pi-bifrost
-```
-
-Fresh installs route by default. Before Pi sends your message, Bifrost chooses the active model in Pi.
-
-When no saved configuration, route file, runtime routing preference, or explicit routing override exists, Bifrost loads provisional model lists from Pi's catalog before your first message. It checks model access in the background, then saves successful generated pools to `.pi/bifrost.json`. An empty `{}` file counts as no configuration; any configuration setting stops automatic setup.
-
-Provisional pools come from the catalog. Background probes send small provider requests and can use credits or reach rate limits. If no model passes, Bifrost leaves configuration unchanged and warns you. The generated configuration includes pools and routing settings; prompt text and credentials stay out. See [Getting started](docs/guide/getting-started.md).
-
-Select `bifrost/auto` in Pi's `/model` picker to let Bifrost choose which model answers each message. The footer shows Auto and the selected model. Use `/bifrost inspect` or `/bifrost debug` to see model lists and status without a classifier call. Pi's model list shows availability, not proof that a model is healthy.
-
-```mermaid
-sequenceDiagram
-    participant You
-    participant Bifrost
-    participant Model
-    You->>Bifrost: First prompt resolves to general
-    Bifrost->>Model: Strategy selects model A
-    Model-->>Bifrost: Successful Auto turn
-    Note over Bifrost: Keep A for later general turns if A remains eligible
-    You->>Bifrost: Prompt starts with quick
-    Bifrost->>Model: Use quick tier strategy
-```
-
-Run `/bifrost init` to refresh Pi's model list or reconcile model pools. It reuses a recent complete saved probe report when it covers the current catalog; otherwise it probes. Pass `-f` to force a fresh check. Init preserves other configuration fields and handwritten model entries. It asks once before saving; `--write` skips that question. A session with no UI saves only when `--write` is present. See [Getting started](docs/guide/getting-started.md).
-
-By default, Auto can keep a successful model for later messages in the same tier while it remains allowed. A different tier uses its own model selection rule. See [Auto routing](docs/guide/auto-routing.md).
 
 ## Configure tiers
 
