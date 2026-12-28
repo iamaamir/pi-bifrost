@@ -66,7 +66,7 @@ Route by conversation context, not just the latest prompt. Supported Auto classi
 
 ![Affinity retains a successful model only while it remains in the final eligible pool.](docs/assets/readme/affinity.svg)
 
-Reduce model switching in Auto by retaining a successful model while it remains eligible in the final pool. Exclusions, billing preferences and explicit choices take precedence. Cache reuse and savings are not guaranteed. See [affinity](docs/guide/auto-routing.md#keep-an-eligible-model-within-a-tier).
+Keep the same successful model across Auto turns, even across tiers, while it remains eligible. This reduces unnecessary switching and can preserve provider cache locality. Unlike pinning, affinity yields to routing policy and explicit choices. Cache reuse and savings are not guaranteed. See [affinity](docs/guide/auto-routing.md#keep-an-eligible-model-within-a-tier).
 
 ### Dimout and economic policy
 
@@ -126,15 +126,6 @@ Example model pools in `.pi/bifrost.json` (merge into your existing configuratio
 
 See [all commands](docs/guide/commands.md) and [routing controls](docs/guide/routing-controls.md).
 
-## Privacy
-
-Classification is on by default and can send prompts to the classifier on cache misses. The local cache stores sensitive prompt terms and tiers, not assistant responses. The generation provider still receives prompts.
-
-- `/bifrost classifier off` disables classification for this session; set `classifier.enabled: false` in config for a durable default.
-- Set `cache.enabled: false` to stop cache use. Run `/bifrost cache clear` to remove saved entries.
-
-See [classifier privacy and legacy settings](docs/guide/classifiers.md) and [local cache](docs/guide/reliability-and-cache.md#local-classification-cache).
-
 ## Router SDK
 
 Embed the experimental, resolve-only Node.js router in your own host. Supply models and policy; receive an inspectable routing decision.
@@ -148,6 +139,18 @@ No Pi runtime, API keys or network access on the default path. [SDK reference](d
 ## Advanced
 
 [Bifrost Patterns](https://github.com/iamaamir/bifrost-pattern)
+
+<details>
+<summary>Privacy</summary>
+
+Classification is on by default and can send prompts to the classifier on cache misses. The local cache stores sensitive prompt terms and tiers, not assistant responses. The generation provider still receives prompts.
+
+- `/bifrost classifier off` disables classification for this session; set `classifier.enabled: false` in config for a durable default.
+- Set `cache.enabled: false` to stop cache use. Run `/bifrost cache clear` to remove saved entries.
+
+See [classifier privacy and legacy settings](docs/guide/classifiers.md) and [local cache](docs/guide/reliability-and-cache.md#local-classification-cache).
+
+</details>
 
 ## License
 
