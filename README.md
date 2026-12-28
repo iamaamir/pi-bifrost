@@ -78,7 +78,7 @@ Use a configured tier name. Bifrost removes the prefix and shows the selected ro
 
 Describe your routing policy to your Pi agent. The `configure-bifrost` skill uses `bifrost_config` to inspect, check, preview and apply your policy.
 
-![A request to the agent becomes an inspected, checked and previewed policy, then an authorized change.](docs/assets/readme/agent-configuration.svg)
+![A Pi session: the agent inspects models, checks and previews a proposed allowance policy.](docs/assets/readme/agent-configuration.svg)
 
 **Try this prompt**
 
