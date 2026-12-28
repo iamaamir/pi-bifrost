@@ -32,11 +32,11 @@ Review and save your model pools. Model probes can incur provider charges.
 
 Select `bifrost/auto` from `/model` for per-request dispatch. Otherwise, Bifrost selects Pi's active model before generation.
 
-See [Getting started](docs/guide/getting-started.md) for compatibility, automatic setup and configuration details.
+[Getting started](docs/guide/getting-started.md)
 
 ## Speak your policy into existence
 
-No need to write JSON or memorize configuration options. Describe your routing policy in plain English. Your agent uses Bifrost's built-in configuration tools to inspect, validate, preview and apply changes.
+Describe your routing policy in plain English. Your agent validates, previews and applies it.
 
 ![Illustrative Pi session: an agent inspects, validates and previews an economic routing policy.](docs/assets/readme/agent-configuration.svg)
 
@@ -52,7 +52,7 @@ No need to write JSON or memorize configuration options. Describe your routing p
 
 > Configure this project to use only my approved providers. Exclude providers with confirmed sign-in failures, enable safe failover, and pause providers when their allowances are exhausted. Set strict tier fallback boundaries, limit external classification to two seconds, and validate and preview the policy before applying it.
 
-The bundled `configure-bifrost` skill uses `bifrost_config` to inspect, check, preview and apply scoped changes. Explicit change requests authorize writes; inspection and recommendations do not. Live probes require separate consent and can incur charges. Allowance policies require valid observations, not universal live quota tracking.
+The `configure-bifrost` skill uses `bifrost_config`. Only explicit change requests authorize writes. Live probes require separate consent and may incur charges. Allowance policies require valid observations.
 
 See [configuration workflow](skills/configure-bifrost/SKILL.md#workflow).
 
@@ -62,29 +62,29 @@ See [configuration workflow](skills/configure-bifrost/SKILL.md#workflow).
 
 ![Illustrative context-aware routing: the same prompt can resolve to different tiers depending on prior exchanges.](docs/assets/readme/context-aware-routing.svg)
 
-In Auto, supported classifiers can use bounded prior exchanges to inform tier selection. Conversation history is off by default and only global configuration can enable it. Prior exchange text can reach an external classifier; filtering is best effort. See [conversation context](docs/guide/classifiers.md#conversation-context-opt-in).
+Route by conversation context, not just the latest prompt. Supported Auto classifiers can receive bounded prior exchanges with best-effort filtering. Global opt-in only. See [conversation context](docs/guide/classifiers.md#conversation-context-opt-in).
 
 ### Model affinity
 
 ![Affinity retains a successful model only while it remains in the final eligible pool.](docs/assets/readme/affinity.svg)
 
-Auto retains a proven successful model when it remains in the selected tier's final eligible pool. Affinity does not override exclusions, billing preferences or explicit choices. It can reduce unnecessary switching, but does not guarantee provider cache reuse or savings. See [affinity](docs/guide/auto-routing.md#keep-an-eligible-model-within-a-tier).
+Reduce model switching in Auto by retaining a successful model while it remains eligible in the final pool. Exclusions, billing preferences and explicit choices take precedence. Cache reuse and savings are not guaranteed. See [affinity](docs/guide/auto-routing.md#keep-an-eligible-model-within-a-tier).
 
 ### Dimout and economic policy
 
 ![Dimout observes allowance pressure and identifies eligible alternatives; configured policy can prefer an alternative.](docs/assets/readme/dimout.svg)
 
-Dimout observe mode leaves selection unchanged; configured policy can prefer listed alternatives on eligible automatic routes. Supported stock Pi 1.9.0 Codex foreground responses can supply allowance observations without an extra request, subject to host and transport requirements. Other bindings can use manual facts.
+Dimout identifies alternatives as allowances run low. Observe mode leaves routing unchanged; policy mode can prefer eligible listed alternatives. Supported stock Pi 1.9.0 Codex responses supply allowance observations without extra requests; other bindings use manual facts.
 
-Configure reserves and preferences for subscription, metered or free models using explicit economic facts. Bifrost does not provide an account-level spend cap or promise savings. See [economic policy and Dimout](docs/guide/configuration.md#dimout-allowance-preference-schema-version-2-or-3).
+Set provider/model reserves, tier-specific thresholds and billing preferences using explicit economic facts. No account-level spend cap or guaranteed savings. See [economic policy and Dimout](docs/guide/configuration.md#dimout-allowance-preference-schema-version-2-or-3).
 
 ### Bounded failure recovery
 
-Keep unavailable models out of eligible pools with persistent reliability circuits and provider pauses. Auto supports alternate-model failover within eligible Pi-owned retries and optional bounded allowance recovery. Recovery requires proven empty failures, unchanged authority and eligible alternatives; it never extends Pi's retry budget. Opt-in allowance recovery permits one alternate attempt after Pi finishes its retries. Usage or billing rejections pause the configured provider ID by default, even without recovery enabled. These pauses are not account quota checks. See [reliability and migration](docs/guide/reliability-and-cache.md) and [provider prompt caching](docs/guide/prompt-caching.md).
+Persistent circuits and provider pauses exclude unavailable models. Auto can fail over within Pi-owned retries; opt-in allowance recovery permits one alternate attempt after retries end. Both require proven empty failures, unchanged authority and eligible alternatives. Usage or billing rejections pause the configured provider ID by default, not the account. See [reliability and migration](docs/guide/reliability-and-cache.md) and [provider prompt caching](docs/guide/prompt-caching.md).
 
 ### Your models, your rules
 
-- Custom tiers, exact model bindings, explicit fallback boundaries and eight named selection strategies (including `fastest`, an alias for list order).
+- Custom tiers, exact model bindings, strict fallback boundaries and eight strategies.
 - Optional prompt, direct TypeSafe and Pi-native classifiers, with local classification caching and configurable fallback.
 - Offline previews, route inspection, session pinning and manual overrides.
 
@@ -122,7 +122,7 @@ See [all commands](docs/guide/commands.md) and [routing controls](docs/guide/rou
 
 ## Privacy
 
-Classification is enabled by default. On a cache miss, the classifier can receive your prompt. The local cache stores normalized prompt terms and selected tiers, not assistant responses; treat these terms as sensitive. The generation provider still receives your prompt.
+Classification is on by default and can send prompts to the classifier on cache misses. The local cache stores sensitive prompt terms and tiers, not assistant responses. The generation provider still receives prompts.
 
 - `/bifrost classifier off` disables classification for this session; set `classifier.enabled: false` in config for a durable default.
 - Set `cache.enabled: false` to stop cache use. Run `/bifrost cache clear` to remove saved entries.
@@ -131,13 +131,13 @@ See [classifier privacy and legacy settings](docs/guide/classifiers.md) and [loc
 
 ## Router SDK
 
-Use the experimental, resolve-only routing SDK in your own Node.js application. Supply a model inventory and policy; receive an inspectable routing decision for your host to execute.
+Embed the experimental, resolve-only Node.js router in your own host. Supply models and policy; receive an inspectable routing decision.
 
 ```js
 import { createRouter } from "pi-bifrost/router";
 ```
 
-The default routing path requires no Pi runtime, API keys or network access. See [docs/router-api.md](docs/router-api.md) and the shipped `examples/router-standalone.mjs` plus `examples/host-adapter.mjs`.
+No Pi runtime, API keys or network access on the default path. [SDK reference](docs/router-api.md) · [Standalone example](examples/router-standalone.mjs) · [Host adapter](examples/host-adapter.mjs)
 
 ## Advanced
 
