@@ -4,7 +4,7 @@
 
 ![Pi-Bifrost social card](docs/social-card.png)
 
-Automatically route each Pi coding-agent turn to a suitable model from your configured pools.
+Use the right model for each Pi coding-agent turn. Route by task, preserve subscription allowances, and recover from eligible model failures without giving up control of your policy.
 
 ## Install
 
@@ -54,6 +54,66 @@ Describe your routing policy in plain English. Your agent validates, previews an
 
 See [configuration workflow](skills/configure-bifrost/SKILL.md#workflow).
 
+## Classification
+
+**Route by the work, not by a fixed model.** Bifrost classifies a prompt into a tier using your criteria. Your model pools and routing policy then select an eligible model.
+
+![Illustrative task classification into quick, general and frontier tiers.](docs/assets/readme/classification.svg)
+
+Choose a prompt-based classifier, direct TypeSafe/Jev, or Pi-native classification. Use your own tier names and criteria. Direct classifiers support a confidence threshold; low-confidence judgments can fall back to configured alternatives. Classification is optional: local rules and a default tier can route without an extra model call.
+
+<details>
+<summary>Example classification configuration</summary>
+
+Example for configured quick, general and frontier tiers with a supported Pi-native classifier.
+
+```json
+{
+  "classifier": {
+    "backend": "pi-native",
+    "minConfidence": 0.8,
+    "fallback": "regex",
+    "totalTimeoutMs": 2000,
+    "criteria": {
+      "quick": "Bounded, reversible work",
+      "general": "Normal implementation",
+      "frontier": "Complex or high-consequence work"
+    }
+  }
+}
+```
+
+</details>
+
+### Cache and bounded fallback
+
+![Example external classification, exact local cache reuse and timeout fallback.](docs/assets/readme/classification-cache.svg)
+
+Choose prompt, TypeSafe or Pi-native classifiers. Reuse eligible local classification decisions; exact matching is the default. Set an external classification time budget and continue with local rules/default routing when it expires. Context-eligible Auto turns bypass the cache.
+
+See [configuration](docs/guide/configuration.md), [classifier backends](docs/guide/classifiers.md) and [routing controls](docs/guide/routing-controls.md).
+
+<details>
+<summary>Example configuration</summary>
+
+Example with context disabled; configure a suitable classifier model if required.
+
+```json
+{
+  "classifier": {
+    "backend": "prompt",
+    "totalTimeoutMs": 2000,
+    "fallbackToRegex": true
+  },
+  "cache": {
+    "enabled": true,
+    "threshold": 1
+  }
+}
+```
+
+</details>
+
 ## Features
 
 Examples are partial configurations. Adapt model IDs and merge with your effective configuration. Economics blocks replace whole inherited blocks.
@@ -67,7 +127,7 @@ Route by conversation context, not just the latest prompt. Supported Auto classi
 <details>
 <summary>Example configuration</summary>
 
-Global config only; supported classifier and Auto required.
+Global config only; supported classifier and Auto required. Merge with complete criteria for every configured tier.
 
 ```json
 {
@@ -92,7 +152,7 @@ Keep the same successful model across Auto turns, even across tiers, while it re
 <details>
 <summary>Example configuration</summary>
 
-Sticky retention is already the Auto default.
+Sticky retention is already the Auto default. This explicit setting is for Auto, not physical routing.
 
 ```json
 {
@@ -118,7 +178,7 @@ Suppose you use Codex for everyday coding and architecture reviews, with Claude 
 | Above 25% | Normal routing (Codex) | Normal routing (Codex) |
 | 25% or less · observe | Codex; show notice | Codex |
 | 25% or less · policy | Prefer Claude if eligible | Codex |
-| Fresh reading above 25% | Resume normal routing | Normal routing |
+| Fresh reading above 25% | Remove Dimout preference | Normal routing |
 
 Example selections assume Codex is the normal choice in both tiers.
 
@@ -251,7 +311,7 @@ Ordinary rate-limit throttles use separate timing.
 
 ![Illustrative Auto session: an empty settled failure leads to an eligible alternate within Pi-owned retries.](docs/assets/readme/failover.svg)
 
-Auto can switch to an eligible alternate within Pi-owned retries. Opt-in allowance recovery permits one alternate attempt after retries end. Both require proven empty failures and unchanged authority; neither permits arbitrary replay. See [recovery options](docs/guide/reliability-and-cache.md#auto-recovery-options).
+When a model fails before producing any assistant content or tool activity, Auto can select an eligible, untried alternate during a remaining Pi-owned retry. Pi controls retry timing and limits. Partial output or tool activity prevents Bifrost substitution. Opt-in terminal allowance recovery permits one alternate attempt under its separate safety conditions. See [recovery options](docs/guide/reliability-and-cache.md#auto-recovery-options).
 
 <details>
 <summary>Example configuration</summary>
@@ -330,35 +390,6 @@ Strategies operate on eligible pools.
   "categoryStrategies": {
     "quick": "cheapest",
     "frontier": "largest_context"
-  }
-}
-```
-
-</details>
-
-### Classification cache and bounded fallback
-
-![Example external classification, exact local cache reuse and timeout fallback.](docs/assets/readme/classification-cache.svg)
-
-Choose prompt, TypeSafe or Pi-native classifiers. Reuse eligible local classification decisions; exact matching is the default. Set an external classification time budget and continue with local rules/default routing when it expires. Context-eligible Auto turns bypass the cache.
-
-See [configuration](docs/guide/configuration.md), [classifier backends](docs/guide/classifiers.md) and [routing controls](docs/guide/routing-controls.md).
-
-<details>
-<summary>Example configuration</summary>
-
-Example with context disabled; configure a suitable classifier model if required.
-
-```json
-{
-  "classifier": {
-    "backend": "prompt",
-    "totalTimeoutMs": 2000,
-    "fallbackToRegex": true
-  },
-  "cache": {
-    "enabled": true,
-    "threshold": 1
   }
 }
 ```
