@@ -70,9 +70,9 @@ Keep the same successful model across Auto turns, even across tiers, while it re
 
 ### Dimout and economic policy
 
-![Dimout observes allowance pressure and identifies eligible alternatives; configured policy can prefer an alternative.](docs/assets/readme/dimout.svg)
+![Illustrative Dimout session: Codex allowance reaches 25% and eligible quick requests move to Claude while frontier routing remains unchanged.](docs/assets/readme/dimout.svg)
 
-Dimout identifies alternatives as allowances run low. Observe mode leaves routing unchanged; policy mode can prefer eligible listed alternatives. Supported stock Pi 1.9.0 Codex responses supply allowance observations without extra requests; other bindings use manual facts.
+Keep Codex available for complex work by preferring an eligible Claude model for routine tasks when Codex allowance reaches your configured threshold. Dimout applies only to configured eligible automatic routes. Observe mode leaves routing unchanged; policy mode can prefer eligible listed alternatives. Supported stock Pi 1.9.0 Codex responses supply allowance observations without extra requests; other bindings use manual facts.
 
 Set provider/model reserves, tier-specific thresholds and billing preferences using explicit economic facts. No account-level spend cap or guaranteed savings. See [economic policy and Dimout](docs/guide/configuration.md#dimout-allowance-preference-schema-version-2-or-3).
 
@@ -85,6 +85,8 @@ Repeated failures open a model circuit. Rate limits pause the provider; usage an
 Inspect active pauses and recovery trials with `/bifrost reliability`. Provider pauses are not account quota checks. See [reliability](docs/guide/reliability-and-cache.md).
 
 ### Automatic failover
+
+![Illustrative Auto session: an empty settled failure leads to an eligible alternate within Pi-owned retries.](docs/assets/readme/failover.svg)
 
 Auto can switch to an eligible alternate within Pi-owned retries. Opt-in allowance recovery permits one alternate attempt after retries end. Both require proven empty failures and unchanged authority; neither permits arbitrary replay. See [recovery options](docs/guide/reliability-and-cache.md#auto-recovery-options).
 
