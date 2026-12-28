@@ -6,7 +6,7 @@
 
 **Your workflow. Your models. Your routing policy.**
 
-Native model routing for Pi, using your existing providers and credentials.
+You set the policy. Bifrost selects models, manages routing, and handles eligible failures while you focus on your work.
 
 **[Install](#install)**
 
