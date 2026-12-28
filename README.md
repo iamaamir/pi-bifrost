@@ -8,9 +8,7 @@ Pi-Bifrost selects a suitable model for each coding-agent turn from the models y
 
 Bifrost uses Pi's native model selection by default. Select `bifrost/auto` for per-request dispatch with visible physical model selection.
 
-## Install and set up
-
-Connect and sign in to at least one model provider in Pi. Use Pi 1.9.0 or later.
+## Install
 
 **1. Install from npm**
 
@@ -24,25 +22,21 @@ Or install directly from GitHub:
 pi install git:github.com/iamaamir/pi-bifrost
 ```
 
-**2. Set up your model pools**
-
-Open Pi and run:
+**2. Initialize**
 
 ```text
 /bifrost init
 ```
 
-Review and save the proposed configuration. Init can reuse a recent complete probe report or send small provider requests that can incur charges or reach rate limits. Use `/bifrost init -f` to force fresh probes. Init preserves handwritten model entries and other settings. Use `--write` to save without the confirmation, including in headless sessions.
+Review and save your model pools. Model probes can incur provider charges.
 
-Fresh installs route by default. If no configuration or routing override exists, Bifrost can also create provisional pools and probe in the background. Successful generated pools are saved to `.pi/bifrost.json`; if no model passes, Bifrost leaves configuration unchanged.
+**3. Enable Auto (optional)**
 
-**3. Select Auto (optional)**
+Select `bifrost/auto` from the `/model` picker for per-request model selection.
 
-Open `/model` and select `bifrost/auto` for per-request model selection. The footer shows Auto and the selected physical model. Without Auto, Bifrost selects Pi's active model before generation by default.
+That's it. Send your next prompt as usual.
 
-**4. Start coding**
-
-Send a prompt as usual. Run `/bifrost inspect` to see the configured models and routing status without a classifier call. See [Getting started](docs/guide/getting-started.md) for setup details.
+See [Getting started](docs/guide/getting-started.md) for compatibility, automatic setup and configuration details.
 
 ## What makes Bifrost useful
 
