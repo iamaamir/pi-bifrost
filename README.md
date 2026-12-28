@@ -491,7 +491,7 @@ Economics blocks replace whole inherited blocks in configuration.
 
 ### Dimout · save your allowance for work that needs it
 
-**Set your allowance thresholds. Bifrost shifts routine work to alternative models or providers, saving capacity for critical tasks.**
+**Spend smarter. Preserve your allowances.** Set your thresholds and let Bifrost redirect routine work to more economical models or providers.
 
 Suppose you use Codex for everyday coding and architecture reviews, with Claude available in your quick tier. Set Dimout to prefer Claude for quick work when a fresh Codex reading reaches 25% remaining.
 
