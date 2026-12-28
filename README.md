@@ -76,9 +76,17 @@ Dimout identifies alternatives as allowances run low. Observe mode leaves routin
 
 Set provider/model reserves, tier-specific thresholds and billing preferences using explicit economic facts. No account-level spend cap or guaranteed savings. See [economic policy and Dimout](docs/guide/configuration.md#dimout-allowance-preference-schema-version-2-or-3).
 
-### Bounded failure recovery
+### Circuit breakers and provider protection
 
-Persistent circuits and provider pauses exclude unavailable models. Auto can fail over within Pi-owned retries; opt-in allowance recovery permits one alternate attempt after retries end. Both require proven empty failures, unchanged authority and eligible alternatives. Usage or billing rejections pause the configured provider ID by default, not the account. See [reliability and migration](docs/guide/reliability-and-cache.md) and [provider prompt caching](docs/guide/prompt-caching.md).
+![Model circuits isolate individual failures; provider pauses exclude all models under the affected provider ID.](docs/assets/readme/reliability.svg)
+
+Repeated failures open a model circuit. Rate limits pause the provider; usage and billing rejections do so by default. Reliability state survives restarts. After cooldown, a controlled model recovery trial can restore eligibility.
+
+Inspect active pauses and recovery trials with `/bifrost reliability`. Provider pauses are not account quota checks. See [reliability](docs/guide/reliability-and-cache.md).
+
+### Automatic failover
+
+Auto can switch to an eligible alternate within Pi-owned retries. Opt-in allowance recovery permits one alternate attempt after retries end. Both require proven empty failures and unchanged authority; neither permits arbitrary replay. See [recovery options](docs/guide/reliability-and-cache.md#auto-recovery-options).
 
 ### Your models, your rules
 
