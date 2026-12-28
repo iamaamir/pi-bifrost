@@ -166,6 +166,10 @@ it("routes real AgentSession through Pi-native classifier behind a proven deny-a
     const contextual = await runChild({ BIFROST_CONTEXT_ENABLED: "1", BIFROST_CONTEXT_MAX_EXCHANGES: "1" }, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
     assert.equal(contextual.status, 0, `${contextual.stdout}\n${contextual.stderr}`);
     assert.equal(readFileSync(violations, "utf8"), "", "TypeSafe contextual scenario made blocked outbound attempt");
+    const physical = await runChild({ BIFROST_CONTEXT_ENABLED: "1", BIFROST_CONTEXT_PHYSICAL: "1" }, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
+    assert.equal(physical.status, 0, `${physical.stdout}\n${physical.stderr}`);
+    assert.match(physical.stdout, /physical prompt-only receipt/);
+    assert.equal(readFileSync(violations, "utf8"), "", "physical scenario made blocked outbound attempt");
     await verifyHistoryCounts(runChild, violations);
     const branch = await runChild({ BIFROST_CONTEXT_ENABLED: "1", BIFROST_CONTEXT_BRANCH: "1" }, join(root, "tests/fixtures/native-typesafe-context-child.mjs"));
     assert.equal(branch.status, 0, `${branch.stdout}\n${branch.stderr}`);

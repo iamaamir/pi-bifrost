@@ -49,12 +49,24 @@ export function inspectClassifierHistory(
   current: unknown,
   settled: SettledClassifierExchange | readonly SettledClassifierExchange[],
 ): HistoryCapture {
-  const end = messages.length - 1;
-  const latest = messages[end];
+  const latest = messages.at(-1);
   if (latest !== current || latest?.role !== "user") return { reason: "current_mismatch" };
   const expected = Array.isArray(settled) ? settled : [settled];
   if (expected.length < 1 || expected.length > 10) return { reason: "user_missing" };
-  const result = collectExchanges(messages, expected, blockCount(latest.content));
+  return buildHistory(messages, expected, blockCount(latest.content));
+}
+
+/** Capture only independently settled prior exchanges from already-proved message refs. */
+export function inspectSettledClassifierHistory(
+  messages: readonly ContextMessage[],
+  settled: readonly SettledClassifierExchange[],
+): HistoryCapture {
+  if (settled.length < 1 || settled.length > 10) return { reason: "user_missing" };
+  return buildHistory(messages, settled, 0, true);
+}
+
+function buildHistory(messages: readonly ContextMessage[], expected: readonly SettledClassifierExchange[], blocks: number, priorOnly = false): HistoryCapture {
+  const result = collectExchanges(messages, expected, blocks, priorOnly);
   if ("reason" in result) return result;
   const exchanges = result.exchanges.reverse();
   const latestExchange = exchanges.at(-1);
@@ -67,11 +79,12 @@ function collectExchanges(
   messages: readonly ContextMessage[],
   expected: readonly SettledClassifierExchange[],
   blocks: number,
+  priorOnly = false,
 ): { exchanges: ClassifierExchange[] } | { reason: HistoryOmission } {
   if (blocks > MAX_BLOCKS) return { reason: "block_limit" };
   const exchanges: ClassifierExchange[] = [];
   let sourceUnits = 0;
-  let cursor = messages.length - 2;
+  let cursor = messages.length - (priorOnly ? 1 : 2);
   for (const proof of [...expected].reverse()) {
     const found = captureExchange(messages, cursor, proof, blocks, sourceUnits);
     if ("reason" in found) return found;

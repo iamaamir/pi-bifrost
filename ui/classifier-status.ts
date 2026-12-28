@@ -81,17 +81,17 @@ function activityBlocks(activity: ClassifierActivityFacts | undefined): SummaryB
 
 const historyReasons: Readonly<Record<string, string>> = {
   recipient_inactive: "select a supported classifier",
-  routing_inactive: "run /bifrost on, /bifrost unpin, then select Auto",
-  physical_model: "select Auto",
+  routing_inactive: "run /bifrost on and /bifrost unpin, then select Auto or use interactive physical TUI",
+  physical_model: "select Auto or use interactive physical TUI",
   child_agent: "not used by child agents",
   classifier_inactive: "enable classification",
   classifier_config_invalid: "fix classifier configuration and reload",
   typesafe_credential_missing: "sign in to TypeSafe or set its API key",
   native_recipient_floating: "select a native classifier model",
-  native_api_not_observed: "complete an Auto user turn",
+  native_api_not_observed: "complete an Auto user turn; interactive physical TUI also eligible",
   native_api_unsupported: "select a supported native classifier",
   native_adapter_unqualified: "select a qualified native adapter",
-  session_not_observed: "start an Auto user turn",
+  session_not_observed: "start an Auto user turn; interactive physical TUI also eligible",
 };
 
 function unavailableHistory(current: Evidence | undefined): string {
@@ -106,7 +106,8 @@ export function historySummary(current: Evidence | undefined): string {
   if (availability === "eligible") {
     const limit = current?.facts?.maxExchanges ?? 3;
     const observation = current?.reason === "native_api_last_observed" ? "; last observed adapter" : "";
-    return `Eligible on Auto (up to ${limit} settled exchanges${observation})`;
+    const scope = ["Auto", "physical routing"][Number(current?.facts?.scope === "eligible_physical")];
+    return `Eligible on ${scope} (up to ${limit} settled exchanges${observation})`;
   }
   return unavailableHistory(current);
 }

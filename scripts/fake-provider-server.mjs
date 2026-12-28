@@ -290,6 +290,16 @@ function systemOneFixture(request, response) {
         { user: "ui history turn 3", assistant: "healthy" },
       ]);
     }
+    if (payload.state.prompt === "physical context third") {
+      const exchanges = payload.state.previous_exchanges;
+      stat.syntheticHistoryCount = Array.isArray(exchanges) ? exchanges.length : Object.hasOwn(payload.state, "previous_exchange") ? 1 : 0;
+      stat.syntheticHistoryMatches = JSON.stringify(payload.state.previous_exchange) === JSON.stringify({
+        user: "physical context second", assistant: "healthy",
+      }) || JSON.stringify(exchanges) === JSON.stringify([
+        { user: "physical context first", assistant: "healthy" },
+        { user: "physical context second", assistant: "healthy" },
+      ]);
+    }
     stats.push(stat);
     response.on("finish", () => { stat.completed = true; });
     response.on("close", () => { if (!response.writableFinished) stat.clientClosed = true; });
