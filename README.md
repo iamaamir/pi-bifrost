@@ -52,8 +52,6 @@ Describe your routing policy in plain English. Your agent validates, previews an
 
 > Configure this project to use only my approved providers. Exclude providers with confirmed sign-in failures, enable safe failover, and pause providers when their allowances are exhausted. Set strict tier fallback boundaries, limit external classification to two seconds, and validate and preview the policy before applying it.
 
-The `configure-bifrost` skill uses `bifrost_config`. Only explicit change requests authorize writes. Live probes require separate consent and may incur charges. Allowance policies require valid observations.
-
 See [configuration workflow](skills/configure-bifrost/SKILL.md#workflow).
 
 ## Features
