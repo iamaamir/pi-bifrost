@@ -60,7 +60,9 @@ See [configuration workflow](skills/configure-bifrost/SKILL.md#workflow).
 
 ![Illustrative task classification into quick, general and frontier tiers.](docs/assets/readme/classification.svg)
 
-Choose a prompt-based classifier, direct TypeSafe/Jev, or Pi-native classification. Use your own tier names and criteria. Direct classifiers support a confidence threshold; low-confidence judgments can fall back to configured alternatives. Classification is optional: local rules and a default tier can route without an extra model call.
+Choose a prompt-based classifier, direct TypeSafe/Jev, or any Pi-supported classifier.
+
+Run `/bifrost classifier` to select your classifier backend and model. Use your own tier names and criteria. Direct classifiers support a confidence threshold; low-confidence judgments can fall back to configured alternatives. Classification is optional: local rules and a default tier can route without an extra model call.
 
 <details>
 <summary>Example classification configuration</summary>
@@ -143,7 +145,7 @@ Global config only; supported classifier and Auto required. Merge with complete 
 
 </details>
 
-### Model affinity
+### Model affinity · stay with a successful model
 
 ![Affinity retains a successful model only while it remains in the final eligible pool.](docs/assets/readme/affinity.svg)
 
