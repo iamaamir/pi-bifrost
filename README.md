@@ -34,6 +34,26 @@ Select `bifrost/auto` from `/model` for per-request dispatch. Otherwise, Bifrost
 
 See [Getting started](docs/guide/getting-started.md) for compatibility, automatic setup and configuration details.
 
+## Speak your policy into existence
+
+No need to write JSON or memorize configuration options. Describe your routing policy in plain English. Your agent uses Bifrost's built-in configuration tools to inspect, validate, preview and apply changes.
+
+**Intelligent model routing**
+
+> Configure Bifrost for my daily development workflow. Use economical models for routine changes, capable models for implementation, and strong reasoning models for architecture and security reviews. Define classification criteria, enable context-aware routing, retain successful models when eligible, and prevent unnecessary escalation.
+
+**Subscription and allowance management**
+
+> Configure Bifrost to prefer my subscription models over metered APIs. Reserve the last 20% of my provider allowances for complex tasks. Use Dimout to identify alternatives for routine work when my Codex allowance reaches 25%. Use confirmed allowance readings, start in observe mode, and show me the proposed routing behavior.
+
+**Reliable and controlled routing**
+
+> Configure this project to use only my approved providers. Exclude providers with confirmed sign-in failures, enable safe failover, and pause providers when their allowances are exhausted. Set strict tier fallback boundaries, limit external classification to two seconds, and validate and preview the policy before applying it.
+
+The bundled `configure-bifrost` skill uses `bifrost_config` to inspect, check, preview and apply scoped changes. Explicit change requests authorize writes; inspection and recommendations do not. Live probes require separate consent and can incur charges. Allowance policies require valid observations, not universal live quota tracking.
+
+See [configuration workflow](skills/configure-bifrost/SKILL.md#workflow).
+
 ## Features
 
 ### Context-aware routing
@@ -84,18 +104,6 @@ Example model pools in `.pi/bifrost.json` (merge into your existing configuratio
 ```
 
 [Configuration reference](docs/guide/configuration.md)
-
-### Describe the goal instead
-
-Bifrost ships a `configure-bifrost` skill and a `bifrost_config` tool, so you can describe the outcome you want instead of assembling the JSON yourself:
-
-```text
-Configure Bifrost for my coding workflow: cheap implementation with a strong
-orchestrator and an independent reviewer, and no silent escalation to an
-expensive model. Use the models I already have.
-```
-
-The agent inspects, checks, previews and applies scoped configuration changes through `bifrost_config`. Explicit change requests authorize writes; inspection and recommendations do not. Live probes require separate consent and can incur charges. See [configuration workflow](skills/configure-bifrost/SKILL.md#workflow).
 
 ## Inspect and control routes
 
