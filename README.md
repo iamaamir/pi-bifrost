@@ -16,6 +16,8 @@ Configure routing in plain English or JSON. Let Bifrost follow your policy, or s
 
 **[Install](#install)** · [Try a route](#send-your-first-routed-prompt) · [Configuration](docs/guide/configuration.md)
 
+---
+
 ## What you can do
 
 | Feature | What you control |
@@ -28,6 +30,8 @@ Configure routing in plain English or JSON. Let Bifrost follow your policy, or s
 | [Sticky routing](#sticky-routing-model-affinity--continuity-without-pinning) | Keep the selected model when it remains eligible. |
 | [Inline overrides](#inline-tier-override--choose-the-tier-in-your-prompt) | Select a tier with one word. |
 | [Native Pi integration](#install) | Use your existing providers and credentials without a separate proxy. |
+
+---
 
 ## Speak your policy into existence
 
@@ -53,6 +57,8 @@ Describe your routing policy to your Pi agent. Review and preview the proposed c
 </details>
 
 The `configure-bifrost` skill uses `bifrost_config` to inspect, check, preview and apply your policy. See the [configuration workflow](skills/configure-bifrost/SKILL.md#workflow). Each configurable feature below includes an agent prompt and JSON example. Ask for a preview to review changes without writing. An explicit change request authorizes that change; an inspection or recommendation does not. Live probes require separate approval.
+
+---
 
 ## Install
 
@@ -115,6 +121,8 @@ Use a configured tier name. Bifrost removes the prefix and shows the selected ro
 
 [Getting started](docs/guide/getting-started.md)
 
+---
+
 ## Classification
 
 **Route by the work, not by a fixed model.** A tier is a named group of allowed models. A model pool lists the models in that tier. The optional classifier judges which tier suits your prompt; your selection strategy chooses an eligible model from that pool.
@@ -167,6 +175,8 @@ Example for configured quick, general and frontier tiers with a supported Pi-nat
 ```
 
 </details>
+
+---
 
 ### Build your own tiers
 
@@ -222,6 +232,8 @@ Schema version 3 supports inline `description` metadata in dynamic maps. Descrip
 
 [Model pools and config schema](docs/guide/configuration.md#tier-model-pools)
 
+---
+
 ### Inline tier override · choose the tier in your prompt
 
 ![Quick commit the changes selects the quick tier and sends commit the changes to the selected model.](docs/assets/readme/inline-override.svg)
@@ -274,6 +286,8 @@ Add this tier to your existing model pools. If you use a direct classifier, add 
 
 [Inline tier selection](docs/guide/routing-controls.md#start-a-message-with-a-tier-name)
 
+---
+
 ### Deterministic routing rules
 
 ![Exact model rule takes precedence over classification; tier rules are evaluated later.](docs/assets/readme/routing-rules.svg)
@@ -311,6 +325,8 @@ A project `.pi/bifrost-routes.json` overrides a workspace `bifrost-routes.json` 
 </details>
 
 [Routing rules and precedence](docs/guide/configuration.md#tier-rules)
+
+---
 
 ### Cache and bounded fallback
 
@@ -352,11 +368,13 @@ Example with context disabled; configure a suitable classifier model if required
 
 </details>
 
+---
+
 ## Features
 
-### Intelligent routing
+## Intelligent routing
 
-#### Context-aware routing
+### Context-aware routing
 
 ![Context-aware routing: the same prompt can resolve to different tiers depending on prior exchanges.](docs/assets/readme/context-aware-routing.svg)
 
@@ -390,7 +408,7 @@ Global config only; supported classifier and Auto required. Merge with complete 
 
 </details>
 
-#### Sticky routing (model affinity) · continuity without pinning
+### Sticky routing (model affinity) · continuity without pinning
 
 ![Affinity retains a successful model only while it remains in the final eligible pool.](docs/assets/readme/affinity.svg)
 
@@ -421,7 +439,7 @@ Sticky retention is already the Auto default. The `affinity` namespace applies t
 
 </details>
 
-#### Per-tier selection strategies
+### Per-tier selection strategies
 
 ![Quick tier chooses lower combined token cost while frontier chooses a larger context window.](docs/assets/readme/selection-strategies.svg)
 
@@ -466,11 +484,13 @@ Strategies operate on eligible pools.
 
 </details>
 
-### Subscription and allowance management
+---
+
+## Subscription and allowance management
 
 Economics blocks replace whole inherited blocks in configuration.
 
-#### Dimout · save your allowance for work that needs it
+### Dimout · save your allowance for work that needs it
 
 **Do not wait for your Codex allowance to run out before changing models.**
 
@@ -544,7 +564,7 @@ Replace the example Claude ID with an eligible exact model in your quick pool. Q
 
 </details>
 
-#### Subscription-aware routing and reserves
+### Subscription-aware routing and reserves
 
 ![Subscription preference and tier-specific allowance reserve.](docs/assets/readme/economics.svg)
 
@@ -607,9 +627,11 @@ Supply fresh confirmed observations for the source and window. Observe does not 
 
 </details>
 
-### Reliability and provider protection
+---
 
-#### Circuit breakers and provider protection
+## Reliability and provider protection
+
+### Circuit breakers and provider protection
 
 ![Model circuits isolate individual failures; provider pauses exclude all models under the affected provider ID.](docs/assets/readme/reliability.svg)
 
@@ -646,7 +668,7 @@ Ordinary rate-limit throttles use separate timing.
 
 </details>
 
-#### Automatic failover
+### Automatic failover
 
 ![Auto session: an empty settled failure leads to an eligible alternate within Pi-owned retries.](docs/assets/readme/failover.svg)
 
@@ -678,7 +700,7 @@ Requires eligible Pi-owned retries. Set `retryOnAllowanceExhausted: true` only i
 
 </details>
 
-#### Provider boundaries and sign-in eligibility
+### Provider boundaries and sign-in eligibility
 
 ![Provider allowlist, confirmed sign-in exclusion and strict tier fallback boundary.](docs/assets/readme/routing-boundaries.svg)
 
@@ -730,6 +752,8 @@ Use your configured provider IDs and tiers.
 
 </details>
 
+---
+
 ## Configure your policy
 
 Bifrost combines three configuration layers, from broadest to most specific:
@@ -741,6 +765,8 @@ Bifrost combines three configuration layers, from broadest to most specific:
 | Project (`.pi/bifrost.json`) | Project-specific settings |
 
 Workspace and project files are relative to the current project root. More specific settings override inherited settings according to the merge rules. Provider allowlists can only narrow inherited restrictions; Economics blocks replace whole inherited blocks. An invalid source cannot be hidden by a higher layer. See the [configuration reference](docs/guide/configuration.md).
+
+---
 
 ### Discover models and reconcile pools
 
@@ -782,6 +808,8 @@ Lower probe concurrency to limit simultaneous provider requests. The timeout is 
 
 [Model discovery and reconciliation](docs/guide/workflows.md#reconcile-generated-model-membership)
 
+---
+
 ## Inspect and control routes
 
 Open `/bifrost` to see the current model and select an action without memorizing commands.
@@ -798,6 +826,8 @@ Open `/bifrost` to see the current model and select an action without memorizing
 
 For automation, use `/bifrost validate --json`, `/bifrost inspect --json`, or `/bifrost preview --offline --trace --json <prompt>`. Trace reports the decision, not activation or dispatch. See [all commands](docs/guide/commands.md) and [routing controls](docs/guide/routing-controls.md).
 
+---
+
 ## Router SDK
 
 Embed the experimental, resolve-only Node.js router in your own host. Supply models and policy; receive an inspectable routing decision.
@@ -808,11 +838,15 @@ import { createRouter } from "pi-bifrost/router";
 
 No Pi runtime, API keys or network access on the default path. [SDK reference](docs/router-api.md) · [Standalone example](examples/router-standalone.mjs) · [Host adapter](examples/host-adapter.mjs)
 
+---
+
 ## Advanced
 
 Compatibility: Pi 1.9.0. See [classifier backends](docs/guide/classifiers.md), [examples](examples/README.md) and [development](DEVELOPMENT.md).
 
 [Bifrost Pattern](https://github.com/iamaamir/bifrost-pattern) — companion local-first workflow runner for Bifrost and Pi-subagents. Pattern manages orchestration and worker lifecycle; Bifrost remains the model router.
+
+---
 
 ## License
 
