@@ -1,0 +1,93 @@
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { observePhysicalContextEscape } from "../../ui/physical-context-escape.ts";
+import type { TypeSafeContext } from "../../typesafe-classifier.ts";
+import type { createPiClassifierContext } from "./classifier-context.ts";
+
+type Owner = ReturnType<typeof createPiClassifierContext>;
+
+export function createPhysicalContextInput(
+  ctx: ExtensionContext,
+  owner: Owner,
+  interactive: boolean,
+  editorChanged: () => void,
+) {
+  const token = owner.startPhysicalInput(ctx.sessionManager, interactive);
+  let context: TypeSafeContext | undefined;
+  let stopEscape: (() => void) | undefined;
+  let unavailable = false;
+  let historySent = false;
+
+  function start(): void {
+    if (context || unavailable || !interactive || ctx.mode !== "tui") return;
+    const candidate = owner.forPhysical(ctx, token);
+    if (!candidate) return;
+    const unsubscribe = observePhysicalContextEscape(ctx,
+      () => owner.cancelPhysicalInput(ctx.sessionManager, token), editorChanged);
+    if (!unsubscribe) {
+      unavailable = true;
+      owner.releaseRoute(ctx.sessionManager, candidate);
+      return;
+    }
+    stopEscape = unsubscribe;
+    context = candidate;
+  }
+
+  function release(): void {
+    stopEscape?.();
+    stopEscape = undefined;
+    owner.releaseRoute(ctx.sessionManager, context);
+    context = undefined;
+  }
+
+  function classifierContext(): TypeSafeContext | undefined {
+    if (!context) return undefined;
+    return {
+      ...context,
+      observeNative: observation => {
+        context?.observeNative?.(observation);
+        if (observation.history === "included" && observation.delegatedSends > 0) historySent = true;
+      },
+      observeDirect: (sends, history, outcome) => {
+        context?.observeDirect?.(sends, history, outcome);
+        if (sends > 0 && history) historySent = true;
+      },
+    };
+  }
+
+  return {
+    token,
+    start,
+    release,
+    get context() { return context; },
+    get unavailable() { return unavailable; },
+    get historySent() { return historySent; },
+    contextIsStale: () => !!context && !context.isCurrent(),
+    classificationCancelled: (outcome: string | undefined) => !!context && (!context.isCurrent() || outcome === "aborted"),
+    inputSuperseded: (forcedTier: boolean) => !forcedTier && !unavailable && ctx.mode === "tui" && interactive
+      && owner.physicalEnabled(ctx) && !owner.physicalInputCurrent(ctx.sessionManager, token),
+    routeCurrent: (enabled: boolean, classifierCurrent: boolean) => (!context || context.isCurrent()) && (!enabled || classifierCurrent),
+    admissionCurrent: (dimoutCurrent: boolean, aborted: boolean) => dimoutCurrent && !aborted && (!context || context.isCurrent()),
+    contextDispatchReady: (deferred: boolean) => !!context && !deferred,
+    rejectIf<T>(condition: boolean, reject: () => T): T | undefined {
+      return condition ? reject() : undefined;
+    },
+    acceptCurrent: (accepted: boolean): boolean => {
+      if (!accepted || !context) return true;
+      if (!context.isCurrent()) return false;
+      owner.acceptPhysicalInput(ctx, token, context);
+      return true;
+    },
+    classifierContext,
+    modelChangeNotice(selected: string | undefined, current: string, directRule: boolean): string | undefined {
+      if (!context || !selected || selected === current) return undefined;
+      if (directRule && historySent) {
+        return `Bifrost selected ${selected}; generation did not start. Classifier may have received prior conversation context. Use Pi model picker (Ctrl+L by default) and resubmit.`;
+      }
+      if (directRule) {
+        release();
+        if (!historySent) return undefined;
+      }
+      return `Bifrost selected ${selected}; generation did not start.${historySent ? " Prior conversation context may have been sent to the classifier." : ""} Use Pi model picker (Ctrl+L by default) and resubmit.`;
+    },
+  };
+}

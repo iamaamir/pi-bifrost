@@ -276,7 +276,10 @@ it("qualifies disclosure notices, cache scope and rejected activation", async ()
     await checkRevokedRetry(session, configPath, config, requests, dispatches, output, held);
     await checkOtherScopes(session, configPath, config, requests, output);
 
-    // Physical routing still uses its existing cache; manual selection pins,
+    // With context disabled, physical routing retains its existing cache.
+    writeFileSync(configPath, JSON.stringify({ ...config, classifier: { ...config.classifier, context: { enabled: false } } }));
+    await session.prompt("/bifrost reload");
+    // Manual selection pins,
     // so unpin through the real command before submitting the cached prompt.
     await session.setModel(harness.getModel("faux/capable"));
     await session.prompt("/bifrost unpin");

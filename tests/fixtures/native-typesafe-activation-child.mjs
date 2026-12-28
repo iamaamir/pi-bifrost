@@ -228,6 +228,7 @@ it("qualifies native activation rejection or physical cache persistence", async 
   const paths = { global: join(agentDir, "bifrost.json"), ownership: join(agentDir, "bifrost-reconcile-ownership.json"), project: join(scratch, "workspace", ".pi", "bifrost.json") };
   const cachePath = join(scratch, "cache.jsonl");
   const config = configFixture(cachePath);
+  if (scenario === "physical") config.classifier.context.enabled = false;
   fs.writeFileSync(paths.global, JSON.stringify(config));
   const requests = [], dispatches = [], notices = [];
   const held = { entered: deferred(), release: deferred() };
