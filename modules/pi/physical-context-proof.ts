@@ -16,7 +16,7 @@ function textUnits(content: unknown): number | undefined {
   return units;
 }
 
-export function contentUnits(message: ContextMessage): number | undefined {
+function contentUnits(message: ContextMessage): number | undefined {
   const content = message.content;
   if (typeof content === "string") return content.length <= 16_000 ? content.length : undefined;
   return textUnits(content);
