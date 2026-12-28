@@ -6,7 +6,7 @@
 
 **Your workflow. Your models. Your routing policy.**
 
-You set the policy. Bifrost selects models, manages routing, and handles eligible failures while you focus on your work.
+You set the policy. Bifrost handles the routing.
 
 **[Install](#install)**
 
