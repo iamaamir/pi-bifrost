@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { it } from "node:test";
 import { createPhysicalContextInput } from "../../modules/pi/physical-context-input.ts";
 
-const script = fileURLToPath(new URL("../fixtures/physical-context-tui.py", import.meta.url));
+const script = fileURLToPath(new URL("../fixtures/physical-context-agent-tui.mjs", import.meta.url));
 it("accepts current physical authority synchronously before queued revocation", async () => {
   let current = true;
   let accepted = 0;
@@ -33,7 +33,7 @@ it("accepts current physical authority synchronously before queued revocation", 
 });
 for (const mode of ["observed", "consume", "transform", "empty", "draft", "exact-model"]) {
   it(`qualifies physical TUI preflight Escape: ${mode}`, { timeout: 60_000 }, async () => {
-    const { stdout } = await promisify(execFile)("python3", [script, mode], { timeout: 55_000 });
+    const { stdout } = await promisify(execFile)(process.execPath, [script, mode], { timeout: 55_000 });
     const expected = mode === "consume" || mode === "transform"
       ? new RegExp(`earlier listener ${mode} hides Escape`)
       : mode === "empty" ? /restores original prompt/
