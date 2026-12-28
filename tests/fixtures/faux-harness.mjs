@@ -338,6 +338,15 @@ export function writeIsolatedWorkspace({ scratch, bifrost }) {
   return { home, cwd, agentDir };
 }
 
+// The fixture host owns the new manager and knows its provenance.
+function freshSessionOptions(freshSession, SessionManager, cwd) {
+  if (!freshSession) return {};
+  return {
+    sessionManager: SessionManager.create(cwd),
+    sessionStartEvent: { type: "session_start", reason: "new" },
+  };
+}
+
 function resolveModel(runtime, key) {
   const separator = key.indexOf("/");
   assert.ok(separator > 0, `model key must be "provider/id": ${key}`);
@@ -362,7 +371,7 @@ function resolveModel(runtime, key) {
  * configureRuntime registers additional test providers before catalog refresh.
  * Returns per-provider faux handles plus the recorded dispatch invocations.
  */
-export async function startFauxHarness({ scratch, bifrost, providers, startModel, selectModel, wipeEnv = false, preserveEnv = [], uncredentialedProviders = [], extensionFactories = [], configureRuntime, noTools = "all" }) {
+export async function startFauxHarness({ scratch, bifrost, providers, startModel, selectModel, wipeEnv = false, preserveEnv = [], uncredentialedProviders = [], extensionFactories = [], configureRuntime, noTools = "all", freshSession = false }) {
   assertCredentialsAbsent("faux");
   const previous = { cwd: process.cwd(), env: { ...process.env } };
   if (wipeEnv) {
@@ -383,7 +392,7 @@ export async function startFauxHarness({ scratch, bifrost, providers, startModel
     process.chdir(previous.cwd);
   };
 
-  const [{ createAgentSession, ModelRuntime, DefaultResourceLoader }, { fauxProvider, fauxAssistantMessage, fauxText }] = await Promise.all([
+  const [{ createAgentSession, ModelRuntime, DefaultResourceLoader, SessionManager }, { fauxProvider, fauxAssistantMessage, fauxText }] = await Promise.all([
     import("@earendil-works/pi-coding-agent"),
     import("@earendil-works/pi-ai"),
   ]);
@@ -437,6 +446,7 @@ export async function startFauxHarness({ scratch, bifrost, providers, startModel
     assert.ok(model, "the session start model must exist on the runtime");
     ({ session } = await createAgentSession({
       cwd: paths.cwd, agentDir: paths.agentDir, modelRuntime: runtime, model, noTools, resourceLoader,
+      ...freshSessionOptions(freshSession, SessionManager, paths.cwd),
     }));
     await session.bindExtensions({ mode: "print" });
     if (selectModel !== undefined) {

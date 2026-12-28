@@ -83,7 +83,7 @@ it("isolates both diagnostic modes from a real Auto observation and cache", asyn
     } } });
   };
   try {
-    harness = await startFauxHarness({ scratch,
+    harness = await startFauxHarness({ scratch, freshSession: true,
       providers: [{ provider: "faux", models: [{ id: "fast" }, { id: "capable" }, { id: "classifier" }], response: "unused" }],
       startModel: "faux/fast" });
     process.env.TYPESAFE_API_KEY = "fixture-only";
