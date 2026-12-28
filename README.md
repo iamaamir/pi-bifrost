@@ -38,6 +38,8 @@ See [Getting started](docs/guide/getting-started.md) for compatibility, automati
 
 No need to write JSON or memorize configuration options. Describe your routing policy in plain English. Your agent uses Bifrost's built-in configuration tools to inspect, validate, preview and apply changes.
 
+![Illustrative Pi session: an agent inspects, validates and previews an economic routing policy.](docs/assets/readme/agent-configuration.svg)
+
 **Intelligent model routing**
 
 > Configure Bifrost for my daily development workflow. Use economical models for routine changes, capable models for implementation, and strong reasoning models for architecture and security reviews. Define classification criteria, enable context-aware routing, retain successful models when eligible, and prevent unnecessary escalation.
