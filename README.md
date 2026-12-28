@@ -14,17 +14,26 @@ You set the rules. Bifrost does the rest.
 
 ## Features at a glance
 
-| Capability | What you can do |
+| Feature | What it does for you |
 | --- | --- |
-| **Configure** | [Describe your policy in plain English](#speak-your-policy-into-existence), [create custom tiers](#build-your-own-tiers), and [set policy per project](#configure-your-policy). |
-| **Route** | [Classify tasks](#classification), [use conversation context in Auto](#context-aware-routing), [keep eligible models](#sticky-routing-model-affinity--continuity-without-pinning), and [choose selection strategies](#per-tier-selection-strategies). |
-| **Control** | [Override a tier with one word](#inline-tier-override--choose-the-tier-in-your-prompt), [define routing rules](#deterministic-routing-rules), [pin a model or turn routing off](#inspect-and-control-routes). |
-| **Protect allowances** | [Use Dimout](#dimout--save-your-allowance-for-work-that-needs-it) and [set subscription preferences and reserves](#subscription-aware-routing-and-reserves). |
-| **Recover** | [Use circuit breakers](#circuit-breakers-and-provider-protection), [recover eligible failed Auto requests](#automatic-failover), and [restrict providers](#provider-boundaries-and-sign-in-eligibility). |
-| **Reduce overhead** | [Reuse local classification results and set fallback limits](#cache-and-bounded-fallback). |
-| **Manage models** | [Discover available models and update generated pools](#discover-models-and-reconcile-pools). |
-| **Inspect** | [Preview routes, inspect decisions and track estimated session cost](#inspect-and-control-routes). |
-| **Extend** | [Embed the experimental router SDK](#router-sdk) in your own host. |
+| **[Agent-driven configuration](#speak-your-policy-into-existence)** | Describe your policy in plain English. Let your agent configure it. |
+| **[Smart routing](#classification)** | Match tasks to models using [conversation context](#context-aware-routing), [custom tiers](#build-your-own-tiers) and [selection strategies](#per-tier-selection-strategies). |
+| **[Dimout](#dimout--save-your-allowance-for-work-that-needs-it)** | Spend smarter. Preserve your allowances. |
+| **[Sticky routing (model affinity)](#sticky-routing-model-affinity--continuity-without-pinning)** | Keep a successful model across turns while it remains eligible. |
+| **[Automatic failover](#automatic-failover)** | Recover eligible failed requests in Auto. |
+| **[Subscription-aware routing](#subscription-aware-routing-and-reserves)** | Prioritize subscriptions and reserve capacity for important work. |
+
+**More control**
+
+| Feature | What it does for you |
+| --- | --- |
+| **Routing controls** | [Override with one word](#inline-tier-override--choose-the-tier-in-your-prompt), [set rules](#deterministic-routing-rules) or [pin a model](#inspect-and-control-routes). |
+| **Provider protection** | [Pause failing models and providers](#circuit-breakers-and-provider-protection), and [set provider boundaries](#provider-boundaries-and-sign-in-eligibility). |
+| **Classification cache** | [Avoid repeated classifier calls and limit fallback time](#cache-and-bounded-fallback). |
+| **Policy and model management** | [Personal, workspace and project policies](#configure-your-policy), [model discovery and pool updates](#discover-models-and-reconcile-pools). |
+| **Visibility** | [Preview routes, inspect decisions and track estimated costs](#inspect-and-control-routes). |
+
+Building your own integration? Explore the [experimental Router SDK](#router-sdk).
 
 ---
 
