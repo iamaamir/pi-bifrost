@@ -6,7 +6,7 @@
 
 **Your workflow. Your models. Your routing policy.**
 
-Choose which models handle your work, protect your subscription allowances, and control when to fall back. Bifrost routes directly in Pi with your existing providers and credentials. No separate proxy.
+Native model routing for Pi, using your existing providers and credentials.
 
 **[Install](#install)**
 
