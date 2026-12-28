@@ -30,7 +30,7 @@ You set the rules. Bifrost does the rest.
 
 ## Speak your policy into existence
 
-Tell your Pi agent how to route your work. Preview the policy before you apply it.
+Ask your agent and sit back. Review the proposed policy before you apply it.
 
 ![A Pi session: the agent inspects models, checks and previews a proposed allowance policy.](docs/assets/readme/agent-configuration.svg)
 
@@ -126,7 +126,7 @@ Use a configured tier name. Bifrost removes the prefix and shows the selected ro
 | Implement pagination | `general` | Codex |
 | Investigate a flaky test | `frontier` | Codex |
 
-**Route by the work, not by a fixed model.** Group your models into tiers. The optional classifier selects a tier; your strategy selects an eligible model from its pool.
+**Smart routing. The right tier for every task.** Group your models into tiers. The optional classifier selects a tier; your strategy selects an eligible model from its pool.
 
 Start with `quick`, `general` and `frontier`, or create your own tiers. Merge partial JSON examples with your configuration and use your actual model IDs.
 
@@ -239,7 +239,7 @@ Schema version 3 supports inline `description` metadata in dynamic maps. Descrip
 
 ![Quick commit the changes selects the quick tier and sends commit the changes to the selected model.](docs/assets/readme/inline-override.svg)
 
-Start your message with a tier name:
+Take control with a single word:
 
 ```text
 quick commit the changes
@@ -491,7 +491,7 @@ Economics blocks replace whole inherited blocks in configuration.
 
 ### Dimout · save your allowance for work that needs it
 
-**Save your allowance for work that needs it.**
+**Running low on allowance? Let Bifrost switch routine work to another model.**
 
 Suppose you use Codex for everyday coding and architecture reviews, with Claude available in your quick tier. Set Dimout to prefer Claude for quick work when a fresh Codex reading reaches 25% remaining.
 
@@ -755,7 +755,7 @@ Use your configured provider IDs and tiers.
 
 ## Configure your policy
 
-Set your policy at three levels, from broadest to most specific:
+Set personal defaults, share team policies and fine-tune routing per project:
 
 | Layer | Purpose |
 | --- | --- |
