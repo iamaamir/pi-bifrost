@@ -4,9 +4,7 @@
 
 ![Pi-Bifrost social card](docs/social-card.png)
 
-Pi-Bifrost selects a suitable model for each coding-agent turn from the models you allow. Define your routing policy once, then let Bifrost select models while you work.
-
-Bifrost uses Pi's native model selection by default. Select `bifrost/auto` for per-request dispatch with visible physical model selection.
+Automatically route each Pi coding-agent turn to a suitable model from your configured pools.
 
 ## Install
 
@@ -32,19 +30,17 @@ Review and save your model pools. Model probes can incur provider charges.
 
 **3. Enable Auto (optional)**
 
-Select `bifrost/auto` from the `/model` picker for per-request model selection.
-
-That's it. Send your next prompt as usual.
+Select `bifrost/auto` from `/model` for per-request dispatch. Otherwise, Bifrost selects Pi's active model before generation.
 
 See [Getting started](docs/guide/getting-started.md) for compatibility, automatic setup and configuration details.
 
-## What makes Bifrost useful
+## Features
 
 ### Context-aware routing
 
 ![Illustrative context-aware routing: the same prompt can resolve to different tiers depending on prior exchanges.](docs/assets/readme/context-aware-routing.svg)
 
-A short prompt can refer to complex work. In Auto, supported classifiers can use bounded prior exchanges to inform tier selection. Conversation history is off by default and only global configuration can enable it. Prior exchange text can reach an external classifier; filtering is best effort. See [conversation context](docs/guide/classifiers.md#conversation-context-opt-in).
+In Auto, supported classifiers can use bounded prior exchanges to inform tier selection. Conversation history is off by default and only global configuration can enable it. Prior exchange text can reach an external classifier; filtering is best effort. See [conversation context](docs/guide/classifiers.md#conversation-context-opt-in).
 
 ### Model affinity
 
@@ -56,27 +52,25 @@ Auto retains a proven successful model when it remains in the selected tier's fi
 
 ![Dimout observes allowance pressure and identifies eligible alternatives; configured policy can prefer an alternative.](docs/assets/readme/dimout.svg)
 
-See allowance pressure and eligible alternatives before changing your routing policy. Dimout observe mode leaves selection unchanged; configured policy can prefer listed alternatives on eligible automatic routes. Supported stock Pi 1.9.0 Codex foreground responses can supply allowance observations without an extra request, subject to host and transport requirements. Other bindings can use manual facts.
+Dimout observe mode leaves selection unchanged; configured policy can prefer listed alternatives on eligible automatic routes. Supported stock Pi 1.9.0 Codex foreground responses can supply allowance observations without an extra request, subject to host and transport requirements. Other bindings can use manual facts.
 
 Configure reserves and preferences for subscription, metered or free models using explicit economic facts. Bifrost does not provide an account-level spend cap or promise savings. See [economic policy and Dimout](docs/guide/configuration.md#dimout-allowance-preference-schema-version-2-or-3).
 
 ### Bounded failure recovery
 
-Keep unavailable models out of eligible pools with persistent reliability circuits and provider pauses. Auto supports alternate-model failover within eligible Pi-owned retries and optional bounded allowance recovery. Recovery requires proven empty failures, unchanged authority and eligible alternatives; it does not replay arbitrary work or extend Pi's retry budget. See [reliability](docs/guide/reliability-and-cache.md#auto-recovery-options).
+Keep unavailable models out of eligible pools with persistent reliability circuits and provider pauses. Auto supports alternate-model failover within eligible Pi-owned retries and optional bounded allowance recovery. Recovery requires proven empty failures, unchanged authority and eligible alternatives; it never extends Pi's retry budget. Opt-in allowance recovery permits one alternate attempt after Pi finishes its retries. Usage or billing rejections pause the configured provider ID by default, even without recovery enabled. These pauses are not account quota checks. See [reliability and migration](docs/guide/reliability-and-cache.md) and [provider prompt caching](docs/guide/prompt-caching.md).
 
 ### Your models, your rules
 
 - Custom tiers, exact model bindings, explicit fallback boundaries and eight named selection strategies (including `fastest`, an alias for list order).
 - Optional prompt, direct TypeSafe and Pi-native classifiers, with local classification caching and configurable fallback.
-- Natural-language configuration through the bundled skill and tool.
 - Offline previews, route inspection, session pinning and manual overrides.
-- Automatic first-use model pool setup with background probes that can incur provider usage.
 
 See [configuration](docs/guide/configuration.md), [classifier backends](docs/guide/classifiers.md) and [routing controls](docs/guide/routing-controls.md).
 
 ## Configure tiers
 
-Edit your existing configuration to keep its model lists and settings. If you have no configuration, init can save starter lists first.
+Example model pools in `.pi/bifrost.json` (merge into your existing configuration):
 
 ```json
 {
@@ -89,7 +83,7 @@ Edit your existing configuration to keep its model lists and settings. If you ha
 }
 ```
 
-Replace the example IDs with models available in Pi. The [configuration guide](docs/guide/configuration.md) explains strategies, rules, reserves, billing preferences, and fallback tiers.
+[Configuration reference](docs/guide/configuration.md)
 
 ### Describe the goal instead
 
@@ -101,13 +95,9 @@ orchestrator and an independent reviewer, and no silent escalation to an
 expensive model. Use the models I already have.
 ```
 
-The agent reads Pi's model list and your configuration layers. For a requested change, it builds and checks a focused proposal, previews routes when useful, and applies it. Your request authorizes that change without a separate Bifrost confirmation in TUI, RPC, or headless sessions. Requests to inspect, explain, or recommend do not authorize writes. The agent asks when intent, the target layer, or a consequential tradeoff is unclear. Bifrost writes one source atomically, reloads, and reports whether the saved configuration is active. Live probes require separate informed consent and can incur charges. See the [configuration workflow](skills/configure-bifrost/SKILL.md#workflow).
-
-You can also ask for the single tool directly. It has four operations: `inspect`, `check`, `preview`, and `apply`. See [the skill](skills/configure-bifrost/SKILL.md).
+The agent inspects, checks, previews and applies scoped configuration changes through `bifrost_config`. Explicit change requests authorize writes; inspection and recommendations do not. Live probes require separate consent and can incur charges. See [configuration workflow](skills/configure-bifrost/SKILL.md#workflow).
 
 ## Inspect and control routes
-
-Use these commands in Pi:
 
 | Command | Result |
 | --- | --- |
@@ -122,35 +112,26 @@ See [all commands](docs/guide/commands.md) and [routing controls](docs/guide/rou
 
 ## Privacy
 
-The classifier is on by default. The local cache saves earlier routing decisions. It stores simplified words from prompts and the chosen tier; treat these terms as sensitive. The cache keeps classification terms only; assistant responses stay out. If the cache has no matching decision, the classifier can receive the prompt.
+Classification is enabled by default. On a cache miss, the classifier can receive your prompt. The local cache stores normalized prompt terms and selected tiers, not assistant responses; treat these terms as sensitive. The generation provider still receives your prompt.
 
-`/bifrost classifier off` disables this call for the current Pi session. The setting lasts for the session; after restart, Bifrost uses `classifier.enabled`. If legacy `classifierEnabled` conflicts with config, configured `false` wins over legacy `true` and classification starts off; legacy `false` against configured `true` pauses classification until you choose `/bifrost classifier on` or `off` for that session. See [Classifier backends](docs/guide/classifiers.md). The selected generation provider still receives the prompt.
+- `/bifrost classifier off` disables classification for this session; set `classifier.enabled: false` in config for a durable default.
+- Set `cache.enabled: false` to stop cache use. Run `/bifrost cache clear` to remove saved entries.
 
-Add `"cache": { "enabled": false }` to your existing configuration, keep its model lists, and reload. This stops cache use; saved entries remain until `/bifrost cache clear`. If you have no configuration, run `/bifrost init` first. See [reliability and local cache](docs/guide/reliability-and-cache.md).
-
-## Reliability
-
-By default, a usage or billing rejection pauses all models with the same configured Pi provider ID in Auto and physical routing. Pauses use configured provider IDs and recorded request errors; account quota and charges stay with the provider. Set `reliability.allowanceCooldownScope` to `model` to limit the pause to one model.
-
-Auto can try another allowed model once after a usage or billing rejection when `reliability.retryOnAllowanceExhausted` is `true`. Pi must prove the failed turn was empty and safe to continue. The provider pause applies whether or not you enable the retry. See [Auto routing](docs/guide/auto-routing.md#recover-from-one-empty-allowance-failure) and [provider pauses](docs/guide/reliability-and-cache.md#provider-pauses-are-not-account-checks).
-
-Bifrost saves model failures locally and can stop using a model for a time. Switching models can reduce prompt-cache reuse; providers control cache use and billing. See the [reliability guide](docs/guide/reliability-and-cache.md), its [migration steps](docs/guide/reliability-and-cache.md#existing-users-migrate-reliability-state), and [provider prompt caching](docs/guide/prompt-caching.md).
-
-Use `/bifrost reliability` to see active provider pauses. See [all commands](docs/guide/commands.md) to reset one provider pause.
+See [classifier privacy and legacy settings](docs/guide/classifiers.md) and [local cache](docs/guide/reliability-and-cache.md#local-classification-cache).
 
 ## Router SDK
 
-Use Bifrost's routing engine without running Pi. Other applications can give Bifrost their model inventory and configuration, and get back an advisory, inspectable route decision they execute themselves.
+Use the experimental, resolve-only routing SDK in your own Node.js application. Supply a model inventory and policy; receive an inspectable routing decision for your host to execute.
 
 ```js
 import { createRouter } from "pi-bifrost/router";
 ```
 
-A standalone consumer installs the package without Pi, API keys, or network access on the default path. See [docs/router-api.md](docs/router-api.md) and the shipped `examples/router-standalone.mjs` plus `examples/host-adapter.mjs`.
+The default routing path requires no Pi runtime, API keys or network access. See [docs/router-api.md](docs/router-api.md) and the shipped `examples/router-standalone.mjs` plus `examples/host-adapter.mjs`.
 
 ## Advanced
 
-[Bifrost Patterns](https://github.com/iamaamir/bifrost-pattern) · [Experimental resolve-only router API for Node.js](docs/router-api.md).
+[Bifrost Patterns](https://github.com/iamaamir/bifrost-pattern)
 
 ## License
 
