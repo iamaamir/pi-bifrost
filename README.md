@@ -151,14 +151,15 @@ Example with context disabled; configure a suitable classifier model if required
 
 ### Inline tier override · choose the tier in your prompt
 
-![Example of ordinary routing and explicit tier prefix routing. The prefix is removed before generation.](docs/assets/readme/inline-override.svg)
+![Example: quick commit the changes selects the quick tier and sends commit the changes to the selected model.](docs/assets/readme/inline-override.svg)
 
 Type the tier name as the first word of your message. For example:
 
 ```text
-quick Fix the button label
-frontier Review the authentication design
-deep Find the race condition
+quick commit the changes
+general add unit tests for this function
+frontier investigate the flaky test
+deep debug the intermittent deadlock
 ```
 
 Bifrost skips classification for that turn, removes the prefix, and selects an eligible model from your chosen tier. Your strategies, hard exclusions and configured fallback boundaries still apply. Define custom tiers such as `deep` in `models` first. For a prefix, use a single lowercase alphabetic tier key; you can type the prefix in any letter case. Unknown prefixes are ordinary text. When routing is off or pinned, prefixes are ordinary text too. Preview does not interpret the prefix as an override.
