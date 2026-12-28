@@ -34,6 +34,8 @@ const wait = async (check, label, timeout = 15_000) => {
 const screen = async () => JSON.parse((await run(["--session", sessionId, "screenshot"])).stdout).rendered ?? "";
 const waitScreen = (pattern, label) => wait(async () => pattern.test(await screen()), label);
 const typeSubmit = async text => { await run(["--session", sessionId, "type", text]); await run(["--session", sessionId, "press", "Enter"]); };
+let executionError;
+const cleanupErrors = [];
 try {
   await Promise.all([mkdir(home), mkdir(agent), mkdir(work)]);
   const config = { schemaVersion: 2, enabled: true, default: "general", models: { general: ["faux/capable"], quick: ["faux/other"] }, affinity: { mode: "off" }, classifier: { enabled: true, backend: "typesafe", fallback: "regex", criteria: { general: "ordinary task", quick: "short task" }, context: { enabled: true } }, reliability: { enabled: true }, cache: { enabled: true, path: join(scratch, "cache") } };
@@ -100,11 +102,13 @@ try {
     }
   }
   assert.equal((await lines("violations")).join(""), "", "outbound network violation");
+} catch (error) {
+  executionError = error;
 } finally {
-  const cleanupErrors = [];
   if (sessionId) await run(["--session", sessionId, "kill", "--yes"]).catch(error => cleanupErrors.push(error));
   await run(["sessions", "cleanup", "--all", "--yes"]).catch(error => cleanupErrors.push(error));
   await run(["daemon", "stop", "--force", "--yes"]).catch(error => cleanupErrors.push(error));
-  if (cleanupErrors.length) throw new AggregateError(cleanupErrors, `agent-tui cleanup failed; retained ${scratch}`);
-  await rm(scratch, { recursive: true, force: true });
+  if (!cleanupErrors.length) await rm(scratch, { recursive: true, force: true });
 }
+if (cleanupErrors.length) throw new AggregateError(executionError ? [executionError, ...cleanupErrors] : cleanupErrors, `agent-tui cleanup failed; retained ${scratch}`);
+if (executionError) throw executionError;
