@@ -32,6 +32,15 @@ Review and save your model pools. Model probes can incur provider charges.
 
 Select `bifrost/auto` from `/model` for per-request dispatch. Otherwise, Bifrost selects Pi's active model before generation.
 
+**4. Verify your routing policy**
+
+```text
+/bifrost validate
+/bifrost preview --offline --trace Fix a typo
+```
+
+Check your configuration and inspect the routing decision without an external classifier call. Remove `--offline` to include the configured classifier (provider charges may apply).
+
 [Getting started](docs/guide/getting-started.md)
 
 ## Speak your policy into existence
@@ -145,11 +154,11 @@ Global config only; supported classifier and Auto required. Merge with complete 
 
 </details>
 
-### Model affinity · stay with a successful model
+### Sticky routing (model affinity)
 
 ![Affinity retains a successful model only while it remains in the final eligible pool.](docs/assets/readme/affinity.svg)
 
-Keep the same successful model across Auto turns, even across tiers, while it remains eligible. This reduces unnecessary switching and can preserve provider cache locality. Unlike pinning, affinity yields to routing policy and explicit choices. Cache reuse and savings are not guaranteed. See [affinity](docs/guide/auto-routing.md#keep-an-eligible-model-within-a-tier).
+Keep the same successful model across Auto turns, even across tiers, while it remains in the final eligible pool. Sticky routing can override the strategy winner, but cannot restore an excluded model. This reduces unnecessary switching and can preserve provider cache locality. Unlike pinning, affinity yields to routing policy and explicit choices. Cache reuse and savings are not guaranteed. See [affinity](docs/guide/auto-routing.md#keep-an-eligible-model-within-a-tier).
 
 <details>
 <summary>Example configuration</summary>
@@ -379,7 +388,20 @@ Use your configured provider IDs and tiers.
 
 ![Example quick tier chooses lower combined token cost while frontier chooses a larger context window.](docs/assets/readme/selection-strategies.svg)
 
-Choose from eight strategies per tier: first, fastest (first in a preordered pool), cheapest, cheapest input, cheapest output, largest context, best value and random. Define custom tiers, classification criteria and exact model rules.
+Set a default strategy and override it per tier. Strategies select from the eligible model pool, not the entire provider catalog.
+
+| Strategy | Selects |
+| --- | --- |
+| `first` | First eligible model in pool order |
+| `fastest` | First eligible model in a preordered pool; no live latency measurement |
+| `cheapest` | Lowest combined input and output token price |
+| `cheapest_input` | Lowest input token price |
+| `cheapest_output` | Lowest output token price |
+| `largest_context` | Largest context window |
+| `best_value` | Lowest combined token price per context token |
+| `random` | Random eligible model |
+
+Price strategies use model metadata, not actual request cost or subscription allowance. Sticky routing can retain an eligible model instead of the strategy winner.
 
 <details>
 <summary>Example configuration</summary>
@@ -398,7 +420,19 @@ Strategies operate on eligible pools.
 
 </details>
 
-## Configure tiers
+## Configure your policy
+
+Bifrost combines three configuration layers, from broadest to most specific:
+
+| Layer | Purpose |
+| --- | --- |
+| Global (Pi agent directory) | Personal defaults across projects |
+| Workspace (`bifrost.json`) | Shared workspace policy |
+| Project (`.pi/bifrost.json`) | Project-specific settings |
+
+More specific settings override inherited settings according to the merge rules. Provider allowlists intersect, so a project cannot widen an inherited restriction. Economics blocks replace whole inherited blocks. See the [configuration reference](docs/guide/configuration.md).
+
+### Configure tiers
 
 Example model pools in `.pi/bifrost.json` (merge into your existing configuration):
 
@@ -419,6 +453,8 @@ Example model pools in `.pi/bifrost.json` (merge into your existing configuratio
 
 | Command | Result |
 | --- | --- |
+| `/bifrost` | Open the interactive control dashboard. |
+| `/bifrost cost` | Inspect recorded session token usage and estimated cost. |
 | `/bifrost preview --offline <prompt>` | Show a route using local cache, rules, and the default tier only. |
 | `quick <message>` | Use the `quick` tier once. Bifrost removes its name before sending the prompt. |
 | `/bifrost pin` / `/bifrost unpin` | Hold the current model for this session or resume routing. |
