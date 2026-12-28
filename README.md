@@ -56,11 +56,32 @@ See [configuration workflow](skills/configure-bifrost/SKILL.md#workflow).
 
 ## Features
 
+Examples are partial configurations. Adapt model IDs and merge with your effective configuration. Economics blocks replace whole inherited blocks.
+
 ### Context-aware routing
 
 ![Illustrative context-aware routing: the same prompt can resolve to different tiers depending on prior exchanges.](docs/assets/readme/context-aware-routing.svg)
 
 Route by conversation context, not just the latest prompt. Supported Auto classifiers can receive bounded prior exchanges with best-effort filtering. Global opt-in only. See [conversation context](docs/guide/classifiers.md#conversation-context-opt-in).
+
+<details>
+<summary>Example configuration</summary>
+
+Global config only; supported classifier and Auto required.
+
+```json
+{
+  "classifier": {
+    "backend": "pi-native",
+    "context": {
+      "enabled": true,
+      "maxExchanges": 3
+    }
+  }
+}
+```
+
+</details>
 
 ### Model affinity
 
@@ -68,19 +89,126 @@ Route by conversation context, not just the latest prompt. Supported Auto classi
 
 Keep the same successful model across Auto turns, even across tiers, while it remains eligible. This reduces unnecessary switching and can preserve provider cache locality. Unlike pinning, affinity yields to routing policy and explicit choices. Cache reuse and savings are not guaranteed. See [affinity](docs/guide/auto-routing.md#keep-an-eligible-model-within-a-tier).
 
+<details>
+<summary>Example configuration</summary>
+
+Sticky retention is already the Auto default.
+
+```json
+{
+  "schemaVersion": 2,
+  "affinity": {
+    "mode": "sticky"
+  }
+}
+```
+
+</details>
+
 ### Dimout · preserve your allowance
 
 ![Illustrative Dimout session: Codex allowance reaches 25% and eligible quick requests move to Claude while frontier routing remains unchanged.](docs/assets/readme/dimout.svg)
 
-Keep Codex available for complex work by preferring an eligible Claude model for routine tasks when Codex allowance reaches your configured threshold. Dimout applies only to configured eligible automatic routes. Observe mode leaves routing unchanged; policy mode can prefer eligible listed alternatives. Supported stock Pi 1.9.0 Codex responses supply allowance observations without extra requests; other bindings use manual facts.
+**Use Claude for routine work before Codex runs out.** Configure a 25% remaining-allowance threshold for the quick tier. When a fresh Codex reading reaches it, Dimout can prefer an eligible Claude model. Frontier requests follow their normal policy.
+
+| Codex remaining | Routine tasks | Complex tasks |
+| --- | --- | --- |
+| 70% | Codex | Codex |
+| 25% · observe | Codex | Codex |
+| 25% · policy | Claude | Codex |
+
+Illustrative policy, not guaranteed selection. Missing or stale facts and unavailable alternatives leave selection unchanged. Qualified stock Pi 1.9.0 Codex SSE responses can supply readings without extra requests; other bindings need manual facts.
 
 See [Dimout](docs/guide/configuration.md#dimout-allowance-preference-schema-version-2-or-3).
+
+<details>
+<summary>Example configuration</summary>
+
+Replace the example Claude ID with an eligible exact model in your quick pool. Qualified foreground readings required; use observe mode to preview without changing selection.
+
+```json
+{
+  "schemaVersion": 2,
+  "economics": {
+    "mode": "policy",
+    "scopes": {
+      "codex": {
+        "kind": "provider",
+        "provider": "openai-codex"
+      }
+    },
+    "sources": [],
+    "admission": [],
+    "dimout": {
+      "tiers": {
+        "quick": {
+          "scopeRef": "codex",
+          "alternatives": [
+            "anthropic/claude-example"
+          ],
+          "remainingRatioAtOrBelow": 0.25
+        }
+      }
+    }
+  }
+}
+```
+
+</details>
 
 ### Subscription-aware routing and reserves
 
 ![Example subscription preference and tier-specific allowance reserve.](docs/assets/readme/economics.svg)
 
 Prefer subscription, free or metered models within eligible pools. Configure provider/model allowance windows and tier-specific reserves using explicit economic facts. Observe before enabling policy. No account-level spend cap or guaranteed savings. See [configuration](docs/guide/configuration.md).
+
+<details>
+<summary>Example configuration</summary>
+
+Supply fresh confirmed observations for the source and window. Observe does not enforce reserves.
+
+```json
+{
+  "schemaVersion": 2,
+  "economics": {
+    "mode": "observe",
+    "preference": {
+      "billingClass": "subscription"
+    },
+    "scopes": {
+      "codex": {
+        "kind": "provider",
+        "provider": "openai-codex"
+      }
+    },
+    "sources": [
+      {
+        "id": "manual",
+        "scopeRef": "codex",
+        "authority": "declared"
+      }
+    ],
+    "admission": [
+      {
+        "id": "reserve",
+        "scopeRef": "codex",
+        "windowId": "weekly",
+        "reserveRatio": 0.2,
+        "unknown": "ignore"
+      }
+    ],
+    "tierOverrides": {
+      "frontier": {
+        "reserve": {
+          "reserveRatio": 0
+        }
+      }
+    }
+  }
+}
+```
+
+</details>
 
 ### Circuit breakers and provider protection
 
@@ -90,11 +218,48 @@ Repeated failures open a model circuit. Rate limits pause the provider; usage an
 
 Inspect active pauses and recovery trials with `/bifrost reliability`. Provider pauses are not account quota checks. See [reliability](docs/guide/reliability-and-cache.md).
 
+<details>
+<summary>Example configuration</summary>
+
+Ordinary rate-limit throttles use separate timing.
+
+```json
+{
+  "reliability": {
+    "enabled": true,
+    "failureThreshold": 3,
+    "windowMinutes": 5,
+    "cooldownMinutes": 60,
+    "cooldownOnAllowanceExhausted": true,
+    "allowanceCooldownScope": "provider"
+  }
+}
+```
+
+</details>
+
 ### Automatic failover
 
 ![Illustrative Auto session: an empty settled failure leads to an eligible alternate within Pi-owned retries.](docs/assets/readme/failover.svg)
 
 Auto can switch to an eligible alternate within Pi-owned retries. Opt-in allowance recovery permits one alternate attempt after retries end. Both require proven empty failures and unchanged authority; neither permits arbitrary replay. See [recovery options](docs/guide/reliability-and-cache.md#auto-recovery-options).
+
+<details>
+<summary>Example configuration</summary>
+
+Requires eligible Pi-owned retries. Terminal allowance recovery is separately opt-in.
+
+```json
+{
+  "reliability": {
+    "enabled": true,
+    "failover": true,
+    "retryOnAllowanceExhausted": false
+  }
+}
+```
+
+</details>
 
 ### Provider boundaries and sign-in eligibility
 
@@ -102,11 +267,65 @@ Auto can switch to an eligible alternate within Pi-owned retries. Opt-in allowan
 
 Restrict providers globally or per tier. Project layers can narrow access. Optionally exclude confirmed sign-in failures and define exactly which fallback tiers are allowed. Unresolved sign-in checks do not exclude providers.
 
+<details>
+<summary>Example configuration</summary>
+
+Use your configured provider IDs and tiers.
+
+```json
+{
+  "schemaVersion": 2,
+  "routingScope": {
+    "providers": [
+      "openai-codex",
+      "anthropic"
+    ],
+    "tiers": {
+      "frontier": {
+        "providers": [
+          "openai-codex"
+        ]
+      }
+    }
+  },
+  "signInEligibility": "exclude",
+  "tierPolicies": {
+    "quick": {
+      "fallbackTiers": [
+        "general"
+      ]
+    },
+    "frontier": {
+      "fallbackTiers": []
+    }
+  }
+}
+```
+
+</details>
+
 ### Per-tier selection strategies
 
 ![Example quick tier chooses lower combined token cost while frontier chooses a larger context window.](docs/assets/readme/selection-strategies.svg)
 
 Choose from eight strategies per tier: first, fastest (first in a preordered pool), cheapest, cheapest input, cheapest output, largest context, best value and random. Define custom tiers, classification criteria and exact model rules.
+
+<details>
+<summary>Example configuration</summary>
+
+Strategies operate on eligible pools.
+
+```json
+{
+  "strategy": "first",
+  "categoryStrategies": {
+    "quick": "cheapest",
+    "frontier": "largest_context"
+  }
+}
+```
+
+</details>
 
 ### Classification cache and bounded fallback
 
@@ -115,6 +334,27 @@ Choose from eight strategies per tier: first, fastest (first in a preordered poo
 Choose prompt, TypeSafe or Pi-native classifiers. Reuse eligible local classification decisions; exact matching is the default. Set an external classification time budget and continue with local rules/default routing when it expires. Context-eligible Auto turns bypass the cache.
 
 See [configuration](docs/guide/configuration.md), [classifier backends](docs/guide/classifiers.md) and [routing controls](docs/guide/routing-controls.md).
+
+<details>
+<summary>Example configuration</summary>
+
+Example with context disabled; configure a suitable classifier model if required.
+
+```json
+{
+  "classifier": {
+    "backend": "prompt",
+    "totalTimeoutMs": 2000,
+    "fallbackToRegex": true
+  },
+  "cache": {
+    "enabled": true,
+    "threshold": 1
+  }
+}
+```
+
+</details>
 
 ## Configure tiers
 
