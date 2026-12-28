@@ -1,35 +1,28 @@
 # Pi-Bifrost
 
-[Install](#install) · [Getting started](docs/guide/getting-started.md) · [Configuration](docs/guide/configuration.md) · [Troubleshooting](docs/guide/troubleshooting.md)
-
 ![Pi-Bifrost social card](docs/social-card.png)
 
-**Your workflow. Your models. Your routing policy.** Define which models handle each type of work, how to protect your allowances, and when to fall back. Pi-Bifrost is a native Pi extension that follows your policy with your existing providers and credentials. Inspect routing decisions and override the next turn. No separate proxy.
+**Your workflow. Your models. Your routing policy.**
 
-| You ask | Example tier | Example route |
-| --- | --- | --- |
-| Commit the changes | `quick` | Claude |
-| Implement pagination | `general` | Codex |
-| Investigate a flaky test | `frontier` | Codex |
+Choose which models handle your work, protect your subscription allowances, and control when to fall back. Bifrost routes directly in Pi with your existing providers and credentials. No separate proxy.
 
-Configure routing in plain English or JSON. Let Bifrost follow your policy, or select a tier with one word.
-
-**[Install](#install)** · [Try a route](#send-your-first-routed-prompt) · [Configuration](docs/guide/configuration.md)
+**[Install](#install)** · [Configuration](docs/guide/configuration.md) · [Troubleshooting](docs/guide/troubleshooting.md)
 
 ---
 
-## What you can do
+## Features at a glance
 
-| Feature | What you control |
+| Capability | What you can do |
 | --- | --- |
-| [Natural language configuration](#speak-your-policy-into-existence) | Describe your routing policy in plain English. |
-| [Dimout](#dimout--save-your-allowance-for-work-that-needs-it) | Reserve subscription allowance for work that needs it. |
-| [Context-aware routing](#context-aware-routing) | Route Auto follow-ups using conversation context when enabled. |
-| [Automatic failover](#automatic-failover) | Continue eligible failed Auto requests with another model. |
-| [Custom tiers](#build-your-own-tiers) | Create model groups for your workflow. |
-| [Sticky routing](#sticky-routing-model-affinity--continuity-without-pinning) | Keep the selected model when it remains eligible. |
-| [Inline overrides](#inline-tier-override--choose-the-tier-in-your-prompt) | Select a tier with one word. |
-| [Native Pi integration](#install) | Use your existing providers and credentials without a separate proxy. |
+| **Configure** | [Describe your policy in plain English](#speak-your-policy-into-existence), [create custom tiers](#build-your-own-tiers), and [set policy per project](#configure-your-policy). |
+| **Route** | [Classify tasks](#classification), [use conversation context in Auto](#context-aware-routing), [keep eligible models](#sticky-routing-model-affinity--continuity-without-pinning), and [choose selection strategies](#per-tier-selection-strategies). |
+| **Control** | [Override a tier with one word](#inline-tier-override--choose-the-tier-in-your-prompt), [define routing rules](#deterministic-routing-rules), [pin a model or turn routing off](#inspect-and-control-routes). |
+| **Protect allowances** | [Use Dimout](#dimout--save-your-allowance-for-work-that-needs-it) and [set subscription preferences and reserves](#subscription-aware-routing-and-reserves). |
+| **Recover** | [Use circuit breakers](#circuit-breakers-and-provider-protection), [recover eligible failed Auto requests](#automatic-failover), and [restrict providers](#provider-boundaries-and-sign-in-eligibility). |
+| **Reduce overhead** | [Reuse local classification results and set fallback limits](#cache-and-bounded-fallback). |
+| **Manage models** | [Discover available models and update generated pools](#discover-models-and-reconcile-pools). |
+| **Inspect** | [Preview routes, inspect decisions and track estimated session cost](#inspect-and-control-routes). |
+| **Extend** | [Embed the experimental router SDK](#router-sdk) in your own host. |
 
 ---
 
@@ -124,6 +117,12 @@ Use a configured tier name. Bifrost removes the prefix and shows the selected ro
 ---
 
 ## Classification
+
+| You ask | Example tier | Example route |
+| --- | --- | --- |
+| Commit the changes | `quick` | Claude |
+| Implement pagination | `general` | Codex |
+| Investigate a flaky test | `frontier` | Codex |
 
 **Route by the work, not by a fixed model.** A tier is a named group of allowed models. A model pool lists the models in that tier. The optional classifier judges which tier suits your prompt; your selection strategy chooses an eligible model from that pool.
 
