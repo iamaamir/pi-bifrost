@@ -1,9 +1,42 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="800" height="333" viewBox="0 0 800 333" role="img" aria-labelledby="title description">
-<title id="title">User-defined tiers</title>
-<desc id="description">Example custom docs, review and longcontext tiers, each with its own pool and strategy. A normal message can select the review tier by prefix.</desc>
-<style>@media (prefers-reduced-motion: reduce){.motion{display:none}}</style>
-<rect x="1" y="1" width="798" height="331" rx="12" fill="#101821" stroke="#526171"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="266" viewBox="0 0 800 266" role="img" aria-labelledby="title desc"><title id="title">Custom tiers for your workflow</title><desc id="desc">Define docs, review and longcontext tiers. Each has a unique pool and strategy; review can be invoked as the first word of a message.</desc><style>@media (prefers-reduced-motion: reduce){.motion{display:none}}</style>
+<rect x="1" y="1" width="798" height="264" rx="13" fill="#f7f8fa" stroke="#c8d1db" stroke-width="1" />
 <g font-family="system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">
-<text x="24" y="32" font-size="21" fill="#e7edf5" font-weight="700">Create tiers around your workflow.</text><rect x="24" y="54" width="752" height="35" rx="8" fill="#202c3a" stroke="none"/><text x="38" y="76" font-size="12" fill="#a8b6c8" font-weight="700">TIER</text><text x="216" y="76" font-size="12" fill="#a8b6c8" font-weight="700">MODEL POOL</text><text x="572" y="76" font-size="12" fill="#a8b6c8" font-weight="700">STRATEGY</text><rect x="24" y="89" width="752" height="50" rx="0" fill="#141f2b" stroke="none"/><circle cx="39" cy="114" r="4" fill="#6ee7b7"/><text x="51" y="119" font-size="17" fill="#6ee7b7" font-weight="700" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">docs</text><text x="216" y="119" font-size="15" fill="#e7edf5">Fast model</text><text x="572" y="119" font-size="13" fill="#a8b6c8" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">cheapest</text><rect x="24" y="141" width="752" height="50" rx="0" fill="#192432" stroke="none"/><circle cx="39" cy="166" r="4" fill="#c4b5fd"/><text x="51" y="171" font-size="17" fill="#c4b5fd" font-weight="700" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">review</text><text x="216" y="171" font-size="15" fill="#e7edf5">Reasoning + backup</text><text x="572" y="171" font-size="13" fill="#a8b6c8" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">first</text><rect x="24" y="193" width="752" height="50" rx="0" fill="#141f2b" stroke="none"/><circle cx="39" cy="218" r="4" fill="#93c5fd"/><text x="51" y="223" font-size="17" fill="#93c5fd" font-weight="700" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">longcontext</text><text x="216" y="223" font-size="15" fill="#e7edf5">Large-context model</text><text x="572" y="223" font-size="13" fill="#a8b6c8" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">largest_context</text><rect x="24" y="259" width="752" height="54" rx="8" fill="#172331" stroke="#354455"/><text x="40" y="281" font-size="16" fill="#c4b5fd" font-weight="700" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">review Find authorization bugs</text><text x="40" y="299" font-size="12" fill="#a8b6c8">An inline prefix uses your own configured tier.</text>
-</g>
-</svg>
+<rect x="20" y="22" width="240" height="221" rx="10" fill="#ffffff" stroke="#c8d1db" stroke-width="1" />
+<rect x="32" y="34" width="216" height="38" rx="6" fill="#d9f1e6" stroke="none" stroke-width="1" />
+<text x="44" y="60" font-size="22" fill="#206e51" font-weight="650" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">docs</text>
+<text x="44" y="94" font-size="13" fill="#47586a" font-weight="650" text-anchor="start">MODEL POOL</text>
+<circle cx="49" cy="110" r="3.5" fill="#206e51" stroke="none" stroke-width="1"/>
+<text x="61" y="115" font-size="16" fill="#192635" font-weight="400" text-anchor="start">Fast model</text>
+<path d="M44 151L236 151" fill="none" stroke="#c8d1db" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+<text x="44" y="171" font-size="13" fill="#47586a" font-weight="650" text-anchor="start">STRATEGY</text>
+<text x="44" y="193" font-size="16" fill="#206e51" font-weight="650" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">cheapest</text>
+<rect x="32" y="205" width="216" height="26" rx="4" fill="#d9f1e6" stroke="none" stroke-width="1" />
+<text x="140" y="223" font-size="12" fill="#206e51" font-weight="650" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">docs update the README</text>
+<rect class="motion" x="17" y="19" width="246" height="227" rx="11" fill="none" stroke="#206e51" stroke-width="2.5" opacity="0"><animate attributeName="opacity" values="1;0;0;1" keyTimes="0.000000;0.333333;0.666667;1.000000" calcMode="discrete" dur="9s" repeatCount="indefinite"/></rect>
+<rect x="280" y="22" width="240" height="221" rx="10" fill="#ffffff" stroke="#c8d1db" stroke-width="1" />
+<rect x="292" y="34" width="216" height="38" rx="6" fill="#e8e0fa" stroke="none" stroke-width="1" />
+<text x="304" y="60" font-size="22" fill="#674caa" font-weight="650" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">review</text>
+<text x="304" y="94" font-size="13" fill="#47586a" font-weight="650" text-anchor="start">MODEL POOL</text>
+<circle cx="309" cy="110" r="3.5" fill="#674caa" stroke="none" stroke-width="1"/>
+<text x="321" y="115" font-size="16" fill="#192635" font-weight="400" text-anchor="start">Reasoning model</text>
+<circle cx="309" cy="134" r="3.5" fill="#674caa" stroke="none" stroke-width="1"/>
+<text x="321" y="139" font-size="16" fill="#192635" font-weight="400" text-anchor="start">Backup model</text>
+<path d="M304 151L496 151" fill="none" stroke="#c8d1db" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+<text x="304" y="171" font-size="13" fill="#47586a" font-weight="650" text-anchor="start">STRATEGY</text>
+<text x="304" y="193" font-size="16" fill="#674caa" font-weight="650" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">first</text>
+<rect x="292" y="205" width="216" height="26" rx="4" fill="#e8e0fa" stroke="none" stroke-width="1" />
+<text x="400" y="223" font-size="12" fill="#674caa" font-weight="650" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">review check this PR</text>
+<rect class="motion" x="277" y="19" width="246" height="227" rx="11" fill="none" stroke="#674caa" stroke-width="2.5" opacity="0"><animate attributeName="opacity" values="0;1;0;0" keyTimes="0.000000;0.333333;0.666667;1.000000" calcMode="discrete" dur="9s" repeatCount="indefinite"/></rect>
+<rect x="540" y="22" width="240" height="221" rx="10" fill="#ffffff" stroke="#c8d1db" stroke-width="1" />
+<rect x="552" y="34" width="216" height="38" rx="6" fill="#dae9fb" stroke="none" stroke-width="1" />
+<text x="564" y="60" font-size="22" fill="#235f98" font-weight="650" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">longcontext</text>
+<text x="564" y="94" font-size="13" fill="#47586a" font-weight="650" text-anchor="start">MODEL POOL</text>
+<circle cx="569" cy="110" r="3.5" fill="#235f98" stroke="none" stroke-width="1"/>
+<text x="581" y="115" font-size="16" fill="#192635" font-weight="400" text-anchor="start">Large-context model</text>
+<path d="M564 151L756 151" fill="none" stroke="#c8d1db" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+<text x="564" y="171" font-size="13" fill="#47586a" font-weight="650" text-anchor="start">STRATEGY</text>
+<text x="564" y="193" font-size="16" fill="#235f98" font-weight="650" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">largest_context</text>
+<rect x="552" y="205" width="216" height="26" rx="4" fill="#dae9fb" stroke="none" stroke-width="1" />
+<text x="660" y="223" font-size="12" fill="#235f98" font-weight="650" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">longcontext inspect repo</text>
+<rect class="motion" x="537" y="19" width="246" height="227" rx="11" fill="none" stroke="#235f98" stroke-width="2.5" opacity="0"><animate attributeName="opacity" values="0;0;1;0" keyTimes="0.000000;0.333333;0.666667;1.000000" calcMode="discrete" dur="9s" repeatCount="indefinite"/></rect>
+</g></svg>

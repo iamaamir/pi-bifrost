@@ -4,7 +4,7 @@
 
 ![Pi-Bifrost social card](docs/social-card.png)
 
-**Stop switching models by hand.** Pi-Bifrost is a native Pi extension that routes coding-agent turns using your existing providers and credentials. No separate proxy. Preserve subscription allowances, recover from eligible failures, and stay in control.
+**Your workflow. Your models. Your routing policy.** Define which models handle each type of work, how to protect your allowances, and when to fall back. Pi-Bifrost is a native Pi extension that follows your policy with your existing providers and credentials. Inspect routing decisions and override the next turn. No separate proxy.
 
 | You ask | Example tier | Example route |
 | --- | --- | --- |
@@ -12,17 +12,13 @@
 | Implement pagination | `general` | Codex |
 | Investigate a flaky test | `frontier` | Codex |
 
-These are illustrative routes, not fixed model assignments. You choose which models belong to each tier.
-
-Describe your policy in plain English, let Bifrost select models, or force a tier with one word.
+Configure routing in plain English or JSON. Let Bifrost follow your policy, or select a tier with one word.
 
 [Install](#install) · [Try a route](#send-your-first-routed-prompt) · [Explore features](#features)
 
 ## Install
 
-You need [Pi 1.9.0](https://pi.dev) and at least one authenticated provider model visible in Pi's model picker.
-
-**1. Install from npm**
+**1. Install in [Pi 1.9.0](https://pi.dev)**
 
 ```sh
 pi install npm:pi-bifrost
@@ -38,7 +34,7 @@ Restart Pi if the extension is not loaded in your current session.
 
 **2. Initialize**
 
-On a fresh install, Bifrost can prepare starter pools automatically. To review and save your model pools, run the command below. Init detects available models and a classifier backend. It can reuse recent probe results; automatic first-use checks and fresh init probes can incur provider charges.
+Bifrost can prepare starter pools on first use. Run init to detect models and a classifier. First-use checks and fresh init probes can incur charges; init can reuse recent matching results.
 
 ```text
 /bifrost init
@@ -46,14 +42,16 @@ On a fresh install, Bifrost can prepare starter pools automatically. To review a
 
 Check the proposed changes and confirm the save. Inspect your pools with `/bifrost inspect`. Classification is on by default; use `/bifrost classifier off` to avoid extra classifier calls this session.
 
-**3. Choose how Bifrost routes**
+**3. Select a routing mode**
 
-| Mode | What you see in Pi |
-| --- | --- |
-| Default | Bifrost selects Pi's active model before generation. |
-| Auto (opt-in) | Select `bifrost/auto` from `/model`. Pi keeps this virtual model selected and dispatches each request to the chosen physical model. The footer shows which model handles the request. |
+Both modes follow your routing policy. The difference is how Pi selects the model.
 
-Use Auto for context-aware classification, sticky routing and bounded automatic failover. [Auto routing](docs/guide/auto-routing.md)
+![Two turns in physical routing and Auto: physical mode changes Pi's active model; Auto keeps bifrost/auto selected and shows each dispatched physical model.](docs/assets/readme/routing-modes.svg)
+
+- **Physical (default):** Bifrost changes Pi's active model before each routed turn.
+- **Auto:** Select `bifrost/auto` in `/model`. Pi keeps Auto selected and shows the physical model that handles each request. Use Auto for context-aware classification, default sticky routing and bounded failover.
+
+[Auto routing](docs/guide/auto-routing.md)
 
 **4. Verify your routing policy**
 
@@ -72,24 +70,15 @@ With routing on and nothing pinned, send this as a normal Pi message, not a slas
 quick reply with OK
 ```
 
-Use a configured tier name. Bifrost removes that prefix, selects an eligible model, and shows the route in Pi. This sends a real request; provider usage may apply.
-
-<details>
-<summary>See a successful Auto turn in Pi</summary>
-
-![Actual Pi 1.9.0 Auto turn captured during CI using a deterministic fake provider](docs/assets/readme/first-route-ci.png)
-
-Actual Pi UI capture from the [CI smoke run](https://github.com/iamaamir/pi-bifrost/actions/runs/52324713385), using a different test prompt and a fake provider. Auto reported `Bifrost auto: quick → fake/healthy (inline)`. Your provider/model will differ. The startup warnings relate to the offline CI environment.
-
-</details>
+Use a configured tier name. Bifrost removes the prefix and shows the selected route in Pi. This sends a real request; provider usage may apply.
 
 [Getting started](docs/guide/getting-started.md)
 
 ## Speak your policy into existence
 
-Ask your Pi agent to configure Bifrost in plain English. Its configuration skill can inspect your models, validate and preview a proposal, then apply the approved change.
+Describe your routing policy to your Pi agent. The `configure-bifrost` skill uses `bifrost_config` to inspect, check, preview and apply your policy.
 
-![Illustrative Pi session: an agent inspects, validates and previews an economic routing policy.](docs/assets/readme/agent-configuration.svg)
+![A request to the agent becomes an inspected, checked and previewed policy, then an authorized change.](docs/assets/readme/agent-configuration.svg)
 
 **Try this prompt**
 
@@ -108,15 +97,15 @@ Ask your Pi agent to configure Bifrost in plain English. Its configuration skill
 
 </details>
 
-See [configuration workflow](skills/configure-bifrost/SKILL.md#workflow). Every configurable feature below has a copyable agent prompt and JSON example. Ask your agent to inspect your real models and effective config, validate and preview offline, and obtain approval before writing or changing policy mode.
+See the [configuration workflow](skills/configure-bifrost/SKILL.md#workflow). Each configurable feature below includes an agent prompt and JSON example. Ask for a preview to review changes without writing. An explicit change request authorizes that change; an inspection or recommendation does not. Live probes require separate approval.
 
 ## Classification
 
 **Route by the work, not by a fixed model.** A tier is a named group of allowed models. A model pool lists the models in that tier. The optional classifier judges which tier suits your prompt; your selection strategy chooses an eligible model from that pool.
 
-Starter tiers are `quick`, `general` and `frontier`. You can add your own. Illustrations show sample scenarios; real CI captures are labelled separately. JSON fragments are partial configurations: adapt the model IDs and merge them with your effective config.
+Starter tiers are `quick`, `general` and `frontier`. Add your own tiers to match your work. Merge partial JSON examples with your configuration and use your actual model IDs.
 
-![Illustrative task classification into quick, general and frontier tiers.](docs/assets/readme/classification.svg)
+![Task classification into quick, general and frontier tiers.](docs/assets/readme/classification.svg)
 
 Run `/bifrost classifier` to select a prompt-based classifier, direct TypeSafe/Jev, or any Pi-supported classifier via Pi's native classification API. Bifrost uses your tier criteria, not the classifier's choice of provider/model. Classification is optional and enabled by default; on cache misses a classifier may receive the prompt. Local rules and a default tier can route without an extra classifier call.
 
@@ -165,7 +154,7 @@ Example for configured quick, general and frontier tiers with a supported Pi-nat
 
 ### Build your own tiers
 
-![Illustrative custom model pools: review, longcontext and docs.](docs/assets/readme/custom-tiers.svg)
+![Custom model pools: review, longcontext and docs.](docs/assets/readme/custom-tiers.svg)
 
 You are not limited to `quick`, `general` and `frontier`. Define tiers for your work: code review, documentation, long context, local models, or any other purpose. Each tier has its own ordered pool, classification criteria, strategy and optional fallback boundary. For example, `review` can use your reasoning models while `docs` uses economical models. Exact model IDs avoid ambiguity; shorter patterns can match multiple registry models.
 
@@ -181,7 +170,7 @@ Inspect my global, workspace and project config. Propose custom review, docs and
 <details>
 <summary>Example configuration</summary>
 
-Add your own tiers to the effective config. This self-contained example uses regex/default routing without external classification or cached classification. Replace illustrative model IDs with actual registry IDs.
+Add your own tiers to the effective config. This self-contained example uses regex/default routing without external classification or cached classification. Use your model IDs.
 
 ```json
 {
@@ -219,7 +208,7 @@ Schema version 3 supports inline `description` metadata in dynamic maps. Descrip
 
 ### Inline tier override · choose the tier in your prompt
 
-![Example: quick commit the changes selects the quick tier and sends commit the changes to the selected model.](docs/assets/readme/inline-override.svg)
+![Quick commit the changes selects the quick tier and sends commit the changes to the selected model.](docs/assets/readme/inline-override.svg)
 
 Type the tier name as the first word of your message. For example:
 
@@ -230,7 +219,7 @@ frontier investigate the flaky test
 deep debug the intermittent deadlock
 ```
 
-Bifrost skips classification, removes the prefix, and selects an eligible model in the chosen tier. Strategies, hard exclusions and fallback boundaries still apply. Define custom tiers such as `deep` first.
+Bifrost skips classification and removes the prefix. It selects from the named tier first, subject to your strategy and eligibility rules. If no model is eligible, legacy routing can fall back to your default tier. Set `fallbackTiers: []` to stop at that tier. Define custom tiers such as `deep` first.
 
 <details>
 <summary>Prefix syntax and exceptions</summary>
@@ -271,7 +260,7 @@ Add this tier to your existing model pools. If you use a direct classifier, add 
 
 ### Deterministic routing rules
 
-![Example exact model rule takes precedence over classification; tier rules are evaluated later.](docs/assets/readme/routing-rules.svg)
+![Exact model rule takes precedence over classification; tier rules are evaluated later.](docs/assets/readme/routing-rules.svg)
 
 Use case-insensitive regular expressions to route known tasks. An exact `provider/id` rule runs before the cache and classifiers; a tier rule runs after them. First match wins within each rule stage. Disable external classification if you prefer local rules and the default tier only.
 
@@ -287,7 +276,7 @@ Configure a local rule for commit messages and a direct-model rule for security 
 <details>
 <summary>Example configuration</summary>
 
-This example uses local rules only and an illustrative exact model ID.
+This example uses local rules only. Use an exact model ID from your registry.
 
 ```json
 {
@@ -309,7 +298,7 @@ A project `.pi/bifrost-routes.json` overrides a workspace `bifrost-routes.json` 
 
 ### Cache and bounded fallback
 
-![Example external classification, exact local cache reuse and timeout fallback.](docs/assets/readme/classification-cache.svg)
+![External classification, exact local cache reuse and timeout fallback.](docs/assets/readme/classification-cache.svg)
 
 Reuse a previous classification instead of calling the classifier again. Bifrost caches tier decisions, not model responses. Set a time limit for external classification; if it expires, routing continues with local rules or the default tier.
 
@@ -353,9 +342,9 @@ Example with context disabled; configure a suitable classifier model if required
 
 #### Context-aware routing
 
-![Illustrative context-aware routing: the same prompt can resolve to different tiers depending on prior exchanges.](docs/assets/readme/context-aware-routing.svg)
+![Context-aware routing: the same prompt can resolve to different tiers depending on prior exchanges.](docs/assets/readme/context-aware-routing.svg)
 
-The same follow-up, "Fix it", can mean a small label change or a complex concurrency bug. With context-aware routing, a supported Auto classifier can use bounded prior exchanges, with best-effort filtering. Global opt-in only. See [conversation context](docs/guide/classifiers.md#conversation-context-opt-in).
+The same follow-up, "Fix it", can mean a label change or a concurrency bug. Enable context-aware routing globally to let a supported Auto classifier use bounded prior exchanges. History is off by default. An external classifier can receive prior conversation text. Filtering is best effort; sensitive text can remain. See [conversation context](docs/guide/classifiers.md#conversation-context-opt-in).
 
 <details>
 <summary>Prompt for your agent</summary>
@@ -418,7 +407,7 @@ Sticky retention is already the Auto default. This explicit setting is for Auto,
 
 #### Per-tier selection strategies
 
-![Example quick tier chooses lower combined token cost while frontier chooses a larger context window.](docs/assets/readme/selection-strategies.svg)
+![Quick tier chooses lower combined token cost while frontier chooses a larger context window.](docs/assets/readme/selection-strategies.svg)
 
 Set a default strategy and override it per tier. Strategies select from the eligible model pool, not the entire provider catalog.
 
@@ -471,18 +460,18 @@ Economics blocks replace whole inherited blocks in configuration.
 
 Suppose you use Codex for everyday coding and architecture reviews, with Claude available in your quick tier. Set Dimout to prefer Claude for quick work when a fresh Codex reading reaches 25% remaining.
 
-![Simulated Dimout session showing allowance pressure, routing decisions and unaffected frontier work](docs/assets/readme/dimout.svg)
+![Dimout session showing allowance pressure, routing decisions and unaffected frontier work](docs/assets/readme/dimout.svg)
 
 | Codex allowance remaining | Quick: fix a typo | Frontier: review architecture |
 | --- | --- | --- |
 | Above 25% | Normal routing (Codex) | Normal routing (Codex) |
 | 25% or less · observe | Codex; show notice | Codex |
 | 25% or less · policy | Prefer Claude if eligible | Codex |
-| Fresh reading above 25% | Normal pool restored | Normal routing |
+| Fresh recovery: pressure clears across qualifying windows | Normal routing restored | Normal routing |
 
 Example selections assume Codex is the normal choice in both tiers.
 
-**Observe first, then enable policy.** Observe shows the opportunity without changing selection. Policy prefers an eligible alternative only for configured automatic tiers. Explicit choices, retries and continuations stay unchanged. Missing, stale or conflicting readings, or no eligible alternative, leave normal selection in place.
+**Observe first, then enable policy.** Observe reports the alternative without changing selection. Policy prefers an eligible alternative for configured automatic tiers. Explicit choices, retries and continuations stay unchanged. Missing, stale or conflicting readings, or no eligible alternative, leave normal selection in place.
 
 <details>
 <summary>Where allowance readings come from and what the widget shows</summary>
@@ -490,10 +479,6 @@ Example selections assume Codex is the normal choice in both tiers.
 Qualified stock Pi 1.9.0 Codex SSE foreground responses can supply the default provider allowance without extra allowance requests. Other bindings require manual facts. Automatic acquisition is for pressure-only configuration, not hard reserve or billing consumers. Without `windowId`, pressure in any fresh qualifying window is sufficient.
 
 In observe mode, Pi can show remaining allowance, the affected window and eligible alternatives once per episode (up to 30 seconds). Set `dimoutWidget: false` to hide only the widget. Inspect fresh evidence with `/bifrost inspect`.
-
-![Actual Dimout observe widget from Pi CI using a synthetic allowance reading](docs/assets/readme/dimout-observe-ci.png)
-
-Actual Pi UI from the [CI smoke run](https://github.com/iamaamir/pi-bifrost/actions/runs/52324713385), using controlled provider responses. The quota shown is synthetic, not a live account reading.
 
 </details>
 
@@ -511,7 +496,7 @@ Protect my Codex provider allowance. Prefer an eligible Claude alternative for q
 <details>
 <summary>Example configuration</summary>
 
-Replace the example Claude ID with an eligible exact model in your quick pool. Qualified foreground readings required. This is a pressure-only example in observe mode; change to `policy` only to enable the preference.
+Replace the example Claude ID with an eligible exact model in your quick pool. Qualified foreground readings required. This pressure-only example uses observe mode. Change Economics to `policy` to enable the preference here. To observe Dimout while other economic policies stay active, set `economics.dimout.mode` to `"observe"` instead.
 
 ```json
 {
@@ -545,7 +530,7 @@ Replace the example Claude ID with an eligible exact model in your quick pool. Q
 
 #### Subscription-aware routing and reserves
 
-![Example subscription preference and tier-specific allowance reserve.](docs/assets/readme/economics.svg)
+![Subscription preference and tier-specific allowance reserve.](docs/assets/readme/economics.svg)
 
 Prefer subscription, free or metered models within eligible pools. Configure provider/model allowance windows and tier-specific reserves using explicit economic facts. Observe before enabling policy. No account-level spend cap or guaranteed savings. See [configuration](docs/guide/configuration.md).
 
@@ -647,7 +632,7 @@ Ordinary rate-limit throttles use separate timing.
 
 #### Automatic failover
 
-![Illustrative Auto session: an empty settled failure leads to an eligible alternate within Pi-owned retries.](docs/assets/readme/failover.svg)
+![Auto session: an empty settled failure leads to an eligible alternate within Pi-owned retries.](docs/assets/readme/failover.svg)
 
 When a model fails before producing any assistant content or tool activity, Auto can select an eligible, untried alternate during a remaining Pi-owned retry. Pi controls retry timing and limits. Partial output or tool activity prevents Bifrost substitution. Opt-in terminal allowance recovery permits one alternate attempt **after** Pi retries finish, only for explicit usage or billing rejection with proven empty failures and unchanged authority. It does not stack with native failover. See [recovery options](docs/guide/reliability-and-cache.md#auto-recovery-options).
 
@@ -679,7 +664,7 @@ Requires eligible Pi-owned retries. Set `retryOnAllowanceExhausted: true` only i
 
 #### Provider boundaries and sign-in eligibility
 
-![Example provider allowlist, confirmed sign-in exclusion and strict tier fallback boundary.](docs/assets/readme/routing-boundaries.svg)
+![Provider allowlist, confirmed sign-in exclusion and strict tier fallback boundary.](docs/assets/readme/routing-boundaries.svg)
 
 Restrict Bifrost-controlled routing globally or per tier (this does not restrict Pi's manual model picker). Project layers can narrow access. Optionally exclude confirmed sign-in failures and define exactly which fallback tiers are allowed. Unresolved sign-in checks do not exclude providers.
 
@@ -739,11 +724,11 @@ Bifrost combines three configuration layers, from broadest to most specific:
 | Workspace (`bifrost.json`) | Shared workspace policy |
 | Project (`.pi/bifrost.json`) | Project-specific settings |
 
-More specific settings override inherited settings according to the merge rules. Provider allowlists can only narrow inherited restrictions; Economics blocks replace whole inherited blocks. An invalid source cannot be hidden by a higher layer. See the [configuration reference](docs/guide/configuration.md).
+Workspace and project files are relative to the current project root. More specific settings override inherited settings according to the merge rules. Provider allowlists can only narrow inherited restrictions; Economics blocks replace whole inherited blocks. An invalid source cannot be hidden by a higher layer. See the [configuration reference](docs/guide/configuration.md).
 
 ### Discover models and reconcile pools
 
-![Illustrative fresh registry inventory and reviewed changes to generated tier membership.](docs/assets/readme/model-discovery.svg)
+![Fresh registry inventory and reviewed changes to generated tier membership.](docs/assets/readme/model-discovery.svg)
 
 Discover available providers with `/bifrost providers`, or check model availability with `/bifrost probe` (real requests; charges may apply). Reconcile generated pools when the model catalog changes. A successful probe shows availability, not capability.
 
@@ -785,15 +770,6 @@ Lower probe concurrency to limit simultaneous provider requests. The timeout is 
 
 Open `/bifrost` to see the current model and select an action without memorizing commands.
 
-<details>
-<summary>See the actual Pi dashboard</summary>
-
-![Actual Bifrost dashboard showing model state and quick actions in Pi](docs/assets/readme/dashboard-ci.png)
-
-Actual Pi UI from the [CI smoke run](https://github.com/iamaamir/pi-bifrost/actions/runs/52324713385), using a fake provider and classifier disabled. The offline setup warnings are specific to the test environment.
-
-</details>
-
 | Command | Result |
 | --- | --- |
 | `/bifrost` | Open the interactive control dashboard. |
@@ -820,10 +796,14 @@ No Pi runtime, API keys or network access on the default path. [SDK reference](d
 
 [Bifrost Pattern](https://github.com/iamaamir/bifrost-pattern) — companion local-first workflow runner for Bifrost and Pi-subagents. Pattern manages orchestration and worker lifecycle; Bifrost remains the model router.
 
+## License
+
+MIT. See [LICENSE](LICENSE).
+
 <details>
 <summary>Privacy</summary>
 
-Classification is on by default and can send prompts to the classifier on cache misses. The local cache stores sensitive prompt terms and tiers, not assistant responses. The generation provider still receives prompts.
+Classification is on by default and can send prompts to the classifier on cache misses. If you enable conversation context, prior exchange text can also go to an external classifier. Filtering is best effort; sensitive text can remain. The local cache stores sensitive prompt terms and tiers, not assistant responses. The generation provider still receives prompts.
 
 - `/bifrost classifier off` disables classification for this session; set `classifier.enabled: false` in config for a durable default.
 - Set `cache.enabled: false` to stop cache use. Run `/bifrost cache clear` to remove saved entries.
@@ -831,9 +811,5 @@ Classification is on by default and can send prompts to the classifier on cache 
 See [classifier privacy and legacy settings](docs/guide/classifiers.md) and [local cache](docs/guide/reliability-and-cache.md#local-classification-cache).
 
 </details>
-
-## License
-
-MIT. See [LICENSE](LICENSE).
 
 [![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
