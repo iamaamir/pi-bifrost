@@ -1,12 +1,14 @@
 # Pi-Bifrost
 
+[Getting started](docs/guide/getting-started.md) · [Configuration](docs/guide/configuration.md) · [Classifier backends](docs/guide/classifiers.md) · [Troubleshooting](docs/guide/troubleshooting.md) · [Examples](examples/README.md) · [Development](DEVELOPMENT.md)
+
 ![Pi-Bifrost social card](docs/social-card.png)
 
 **Your workflow. Your models. Your routing policy.**
 
 Choose which models handle your work, protect your subscription allowances, and control when to fall back. Bifrost routes directly in Pi with your existing providers and credentials. No separate proxy.
 
-**[Install](#install)** · [Configuration](docs/guide/configuration.md) · [Troubleshooting](docs/guide/troubleshooting.md)
+**[Install](#install)**
 
 ---
 
