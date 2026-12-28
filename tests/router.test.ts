@@ -826,6 +826,72 @@ describe("experimental resolve-only router", () => {
     assert.equal(classifierSignal?.aborted, true);
   });
 
+  it("accepts the configured classifier prompt cap in the offline snapshot and keeps unknown fields rejected", async () => {
+    const router = createRouter(snapshot({
+      config: {
+        models: { quick: ["fixture/quick-model"] },
+        default: "quick",
+        strategy: "first",
+        rules: [],
+        classifier: { enabled: false, maxPromptChars: 100 },
+      },
+    }));
+    const result = await router.resolve({ prompt: "offline bounded request" });
+    assert.equal(result.status, "completed");
+    assert.throws(
+      () => createRouter(snapshot({
+        config: {
+          models: { quick: ["fixture/quick-model"] },
+          default: "quick",
+          strategy: "first",
+          rules: [],
+          classifier: { enabled: false, notASnapshotField: 1 } as never,
+        },
+      })),
+      /Invalid router/,
+      "unknown classifier snapshot fields stay rejected",
+    );
+    for (const maxPromptChars of [0, 32_769, "100"]) {
+      assert.throws(
+        () => createRouter(snapshot({
+          config: {
+            models: { quick: ["fixture/quick-model"] },
+            default: "quick",
+            strategy: "first",
+            rules: [],
+            classifier: { enabled: false, maxPromptChars: maxPromptChars as never },
+          },
+        })),
+        /Invalid router/,
+        `invalid cap ${String(maxPromptChars)} stays rejected even with classification off`,
+      );
+    }
+  });
+
+  it("bounds the network classifier prompt by the configured cap", async () => {
+    const seen: string[] = [];
+    const router = createRouter(snapshot({
+      config: {
+        models: { quick: ["fixture/quick-model"] },
+        default: "quick",
+        strategy: "first",
+        rules: [],
+        classifier: { enabled: true, maxPromptChars: 5 },
+      },
+    }), {
+      networkClassifierGrant: true,
+      networkClassifier: {
+        classify: async (input) => {
+          seen.push(input.prompt);
+          return { tier: "quick", backend: "external.review" };
+        },
+      },
+    });
+    const result = await router.resolve({ prompt: "offline bounded request" });
+    assert.equal(result.status, "completed");
+    assert.deepEqual(seen, ["offli"], "the SDK classifier port receives only the configured cap prefix");
+  });
+
   it("stops waiting on abort or deadline and never returns a late classifier route", async () => {
     let release: ((value: { tier: string; backend: string }) => void) | undefined;
     let called = false;

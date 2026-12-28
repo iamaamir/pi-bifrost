@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
-import { classifierTotalTimeoutIssue, validateConfig, validateTierPolicyConfig } from "../../../config.ts";
+import { classifierMaxPromptCharsIssue, classifierTotalTimeoutIssue, validateConfig, validateTierPolicyConfig } from "../../../config.ts";
 import { loadConfigWithSourceOverride, type ConfigLoadDiagnostic } from "../../../config-load.ts";
 import {
   ConfigMigrationError,
@@ -169,7 +169,9 @@ export function prospectiveConfigValidation(
     ),
   );
   return {
-    installable: errors.length === 0 && classifierTotalTimeoutIssue(loaded.config) === undefined,
+    installable: errors.length === 0
+      && classifierTotalTimeoutIssue(loaded.config) === undefined
+      && classifierMaxPromptCharsIssue(loaded.config) === undefined,
     warnings: loaded.warnings,
   };
 }

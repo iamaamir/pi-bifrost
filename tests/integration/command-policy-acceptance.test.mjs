@@ -36,6 +36,18 @@ function fixture({ models = [], config = {}, initialConfig, ownership, apiKey = 
   });
 }
 
+function attemptCount(delta, key) {
+  return delta[key] ?? 0;
+}
+
+function truncationNotices(records, messagePattern) {
+  return records.filter((r) =>
+    r?.type === "extension_ui_request"
+    && r?.method === "notify"
+    && typeof r?.message === "string"
+    && messagePattern.test(r.message));
+}
+
 function writeFixtureReceipt(generatedByTier) {
   const ownershipSource = `pi-models-v1-${createHash("sha256").update(JSON.stringify(["fake", "general"])).digest("hex").slice(0, 40)}`;
   return JSON.stringify({ version: 1, sources: {
@@ -406,6 +418,214 @@ describe("pinned Pi command and routing acceptance", { concurrency: 1, timeout: 
       assert.equal(attempts.slow ?? 0, 1);
       assert.equal(attempts.healthy ?? 0, 1);
     } finally { env.cleanup(); }
+  });
+
+  it("truncates classifier input at maxPromptChars, warns once with counts, and still generates", async () => {
+    const env = fixture({
+      models: [{ id: "classifier" }, { id: "healthy" }],
+      config: {
+        enabled: true,
+        default: "general",
+        strategy: "first",
+        classifier: { enabled: true, backend: "prompt", model: "fake/classifier", maxPromptChars: 100 },
+        models: { general: ["fake/healthy"] },
+        debug: { enabled: true },
+      },
+    });
+    try {
+      const beforeStats = await readStats(server.port);
+      const longPrompt = "TRUNCATION_CASE " + "x".repeat(180); // 196 chars
+      const result = await runPi({ fixture: env, server, args: ["--no-session", "--model", "fake/healthy", "-p", longPrompt], timeoutMs: 20_000 });
+      const afterStats = await readStats(server.port);
+      assertOffline(result);
+      assert.equal(result.code, 0, result.stderr);
+      assert.match(
+        result.stderr,
+        /Bifrost truncated classifier input to 100 UTF-16 code units \(196 received\)\. Generation still receives the full prompt\. Set classifier\.maxPromptChars in .*\.pi[\\/]bifrost\.json to adjust, then run \/bifrost reload\./,
+      );
+      assert.deepEqual(statsEntriesDelta(beforeStats, afterStats).map((item) => [item.kind, item.model]), [
+        ["classifier", "classifier"],
+        ["generation", "healthy"],
+      ]);
+      const attempts = attemptsDelta(beforeStats, afterStats);
+      assert.equal(attempts.classifier ?? 0, 1);
+      assert.equal(attempts.healthy ?? 0, 1);
+      // The classifier must receive exactly the bounded prefix (inside the
+      // formatted classification prompt), never the full prompt.
+      const formatted = (text) =>
+        `Categories: general\n\nClassify the request into exactly one category. Respond with only the category name.\n\nRequest: ${text}\n\nCategory:`;
+      const digestOf = (text) => createHash("sha256").update(text).digest("hex");
+      const deltaEntries = statsEntriesDelta(beforeStats, afterStats);
+      const classifierDigests = deltaEntries
+        .filter((entry) => entry.kind === "classifier")
+        .map((entry) => entry.userMessageDigest);
+      assert.deepEqual(classifierDigests, [digestOf(formatted(longPrompt.slice(0, 100)))],
+        `classifier must receive only the 100-unit prefix; digests=${JSON.stringify(classifierDigests)}`);
+      assert.notEqual(classifierDigests[0], digestOf(formatted(longPrompt)));
+      // The cap bounds only classifier input; generation must still receive the full prompt.
+      const generationDigests = deltaEntries
+        .filter((entry) => entry.kind === "generation")
+        .map((entry) => entry.userMessageDigest);
+      assert.ok(
+        generationDigests.includes(digestOf(longPrompt)),
+        `generation must receive the full untruncated prompt; digests=${JSON.stringify(generationDigests)}`,
+      );
+    } finally { env.cleanup(); }
+  });
+
+  it("emits classifier truncation notice only once per session across turns", async () => {
+    const config = {
+      enabled: true,
+      default: "general",
+      strategy: "first",
+      classifier: { enabled: true, backend: "prompt", model: "fake/classifier", maxPromptChars: 100 },
+      models: { general: ["fake/healthy"] },
+      debug: { enabled: true },
+    };
+    const env = fixture({
+      models: [{ id: "classifier" }, { id: "healthy" }],
+      config,
+    });
+    const rpc = startRpc({ fixture: env, server, model: "bifrost/auto" });
+    // In RPC mode log() emits ui.notify (extension_ui_request), not stderr.
+    const noticesAt = (cap, received) => truncationNotices(rpc.records,
+      new RegExp(`Bifrost truncated classifier input to ${cap} UTF-16 code units \\(${received} received\\)\\. Generation still receives the full prompt\\.`));
+    try {
+      const before = await readStats(server.port);
+      const firstPrompt = "TRUNCATION_CASE_ONE " + "x".repeat(180); // 200 chars
+      const first = await rpc.userTurn(firstPrompt);
+      const afterFirst = await readStats(server.port);
+      assert.equal(first.response.data.disposition, "started");
+      const second = await rpc.userTurn("TRUNCATION_CASE_TWO " + "y".repeat(180)); // 200 chars, different prompt
+      const afterSecond = await readStats(server.port);
+      assert.equal(second.response.data.disposition, "started");
+
+      const firstDelta = attemptsDelta(before, afterFirst);
+      const secondDelta = attemptsDelta(afterFirst, afterSecond);
+      assert.equal(attemptCount(firstDelta, "classifier"), 1, "first turn should classify");
+      assert.equal(attemptCount(firstDelta, "healthy"), 1, "first turn should generate");
+      assert.equal(attemptCount(secondDelta, "classifier"), 1, "second turn should classify (different prompt, cache miss)");
+      assert.equal(attemptCount(secondDelta, "healthy"), 1, "second turn should generate");
+      assert.equal(noticesAt(100, 200).length, 1, "one truncation notice for the session at this cap");
+
+      // Repeating the first prompt is a cache hit: no classifier request is
+      // sent, so no new notice may claim a truncation.
+      const cached = await rpc.userTurn(firstPrompt);
+      const afterCached = await readStats(server.port);
+      assert.equal(cached.response.data.disposition, "started");
+      const cachedDelta = attemptsDelta(afterSecond, afterCached);
+      assert.equal(attemptCount(cachedDelta, "classifier"), 0, "cached turn must not call the classifier");
+      assert.equal(attemptCount(cachedDelta, "healthy"), 1, "cached turn should still generate");
+      assert.equal(noticesAt(100, 200).length, 1, "cache hit must not re-notify");
+
+      // Lowering the effective cap and reloading arms one notice at the new cap.
+      writeFileSync(join(env.project, "bifrost.json"), JSON.stringify({
+        ...config,
+        classifier: { ...config.classifier, maxPromptChars: 50 },
+      }));
+      const reloaded = await rpc.prompt("/bifrost reload");
+      assert.equal(reloaded.response.data.disposition, "handled");
+      const third = await rpc.userTurn("TRUNCATION_CASE_THREE " + "z".repeat(180)); // 202 chars
+      const afterThird = await readStats(server.port);
+      assert.equal(third.response.data.disposition, "started");
+      const thirdDelta = attemptsDelta(afterCached, afterThird);
+      assert.equal(attemptCount(thirdDelta, "classifier"), 1, "cap change must classify again under the new semantic key");
+      assert.equal(noticesAt(50, 202).length, 1, "one truncation notice at the new cap");
+
+      const fourth = await rpc.userTurn("TRUNCATION_CASE_FOUR " + "w".repeat(180)); // 201 chars
+      const afterFourth = await readStats(server.port);
+      assert.equal(fourth.response.data.disposition, "started");
+      assert.equal(attemptCount(attemptsDelta(afterThird, afterFourth), "classifier"), 1, "fourth turn should classify (different prompt)");
+      assert.equal(noticesAt(50, 201).length, 0, "no repeated notice at the same cap");
+      assert.equal(noticesAt(100, 200).length, 1);
+    } finally {
+      const stopped = await rpc.close();
+      assert.equal(stopped.code, 0);
+      assert.equal(stopped.violations, "");
+      env.cleanup();
+    }
+  });
+
+  it("notifies truncation again in a new Pi session", async () => {
+    const env = fixture({
+      models: [{ id: "classifier" }, { id: "healthy" }],
+      config: {
+        enabled: true,
+        default: "general",
+        strategy: "first",
+        classifier: { enabled: true, backend: "prompt", model: "fake/classifier", maxPromptChars: 100 },
+        models: { general: ["fake/healthy"] },
+        debug: { enabled: true },
+      },
+    });
+    const noticesIn = (records) => truncationNotices(records, /Bifrost truncated classifier input to 100 UTF-16 code units/);
+    try {
+      const firstPrompt = "TRUNCATION_SESSION_ONE " + "x".repeat(180);
+      const first = startRpc({ fixture: env, server, model: "bifrost/auto" });
+      try {
+        await first.userTurn(firstPrompt);
+        assert.equal(noticesIn(first.records).length, 1, "first session notifies once");
+      } finally {
+        assert.equal((await first.close()).code, 0);
+      }
+      const second = startRpc({ fixture: env, server, model: "bifrost/auto" });
+      try {
+        const before = await readStats(server.port);
+        await second.userTurn("TRUNCATION_SESSION_TWO " + "y".repeat(180));
+        const after = await readStats(server.port);
+        assert.equal(attemptCount(attemptsDelta(before, after), "classifier"), 1, "second session should classify its different prompt");
+        assert.equal(noticesIn(second.records).length, 1, "a new session must notify again (dedupe is not global)");
+      } finally {
+        assert.equal((await second.close()).code, 0);
+      }
+      // A first-in-session cache hit (same prompt as session one, cache
+      // persisted across processes) sends nothing and must stay silent:
+      // unlike a repeat turn, session dedupe cannot mask a false notice here.
+      const third = startRpc({ fixture: env, server, model: "bifrost/auto" });
+      try {
+        const before = await readStats(server.port);
+        await third.userTurn(firstPrompt);
+        const after = await readStats(server.port);
+        assert.equal(attemptCount(attemptsDelta(before, after), "classifier"), 0, "third session turn should be a cache hit");
+        assert.equal(noticesIn(third.records).length, 0, "a first-in-session cache hit must not claim truncation");
+      } finally {
+        assert.equal((await third.close()).code, 0);
+      }
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("never shows the truncation notice for internal diagnostic classifier calls", async () => {
+    const env = fixture({
+      models: [{ id: "classifier" }, { id: "healthy" }],
+      config: {
+        enabled: true,
+        default: "general",
+        strategy: "first",
+        // Far below the synthetic classifier-test prompt length: without
+        // diagnostic suppression the prompt fallback would toast here.
+        classifier: { enabled: true, backend: "prompt", model: "fake/classifier", maxPromptChars: 10 },
+        models: { general: ["fake/healthy"] },
+        debug: { enabled: true },
+      },
+    });
+    const rpc = startRpc({ fixture: env, server, model: "bifrost/auto" });
+    try {
+      const before = await readStats(server.port);
+      const tested = await rpc.prompt("/bifrost classifier test");
+      const after = await readStats(server.port);
+      assert.equal(tested.response.data.disposition, "handled");
+      assert.ok(attemptCount(attemptsDelta(before, after), "classifier") >= 1,
+        "the diagnostic must actually send to the classifier for this to prove suppression");
+      assert.equal(truncationNotices(rpc.records, /Bifrost truncated classifier input/).length, 0,
+        "diagnostic classifier calls must never emit the truncation notice");
+    } finally {
+      const stopped = await rpc.close();
+      assert.equal(stopped.code, 0);
+      assert.equal(stopped.violations, "");
+      env.cleanup();
+    }
   });
 
   it("uses reloaded v2 model-scope allowance policy for the next Auto turn", async () => {

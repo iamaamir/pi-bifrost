@@ -451,6 +451,18 @@ describe("classification-pipeline", () => {
       assert.equal(promptCalls, 2);
       assert.equal(prompt.kind, "classified");
     });
+
+    it("threads the diagnostic purpose into the prompt fallback and omits it for routing", async () => {
+      const seen: unknown[] = [];
+      const p = createPipeline(deps({
+        classifierModels: [makeClassifierModel("a", "one")],
+        classifyWithLLM: async (_model, _text, _tiers, _signal, diagnostic) => { seen.push(diagnostic); return "economical"; },
+        defaultTier: "frontier",
+      }) as PipelineDeps<{ id: string }, Ctx>);
+      await p.classify("hello", undefined, { purpose: "routing", directContext: ctx });
+      await p.classify("hello", undefined, { purpose: "diagnostic-prompt", requestId: "req-prompt", cacheEligible: false });
+      assert.deepEqual(seen, [undefined, { purpose: "diagnostic-prompt", requestId: "req-prompt" }]);
+    });
   });
 
   describe("classifier", () => {

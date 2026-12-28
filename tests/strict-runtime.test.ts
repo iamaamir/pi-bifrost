@@ -404,6 +404,98 @@ describe("strict runtime boundaries through registered Pi hooks", () => {
     }
   });
 
+  it("retains the last-good config when a reload carries an invalid classifier prompt cap", async () => {
+    const target = makeModel("fixture", "allowed");
+    const harness = makeHarness(strictConfig({ models: { restricted: ["fixture/allowed"] } }), [target], { mode: "tui" });
+    try {
+      writeFileSync(join(harness.cwd, ".pi", "bifrost.json"), JSON.stringify({
+        ...strictConfig({ models: { restricted: ["fixture/allowed"] } }),
+        classifier: { enabled: false, maxPromptChars: 32_769 },
+      }));
+      await harness.command("reload", harness.ctx);
+      assert.ok(
+        harness.notices.some((message) => message.includes("config reload rejected") && message.includes("maxPromptChars")),
+        harness.notices.join("\n"),
+      );
+      assert.deepEqual(await sendInput(harness), { action: "continue" });
+      assert.deepEqual(harness.selected, ["fixture/allowed"]);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("bounds pi-native classifier input and notices only after a judgment", async () => {
+    const classifierModel = { type: "classifier", provider: "typesafe", id: "fixture" } as ClassifierModel<ClassifierApi>;
+    const target = makeModel("fixture", "allowed");
+    const seenPrompts: string[] = [];
+    const harness = makeHarness(strictConfig({
+      models: { restricted: ["fixture/allowed"] },
+      classifier: {
+        enabled: true,
+        backend: "pi-native",
+        maxPromptChars: 10,
+        criteria: { restricted: "Bounded fixture classification criterion." },
+        minConfidence: 0.1,
+        piNative: { model: "typesafe/fixture", timeoutMs: 5000, maxAttempts: 1 },
+      },
+    }), [target], {
+      mode: "tui",
+      classifierModel,
+      classify: async (_model, context) => {
+        seenPrompts.push((context as unknown as { state: { prompt: string } }).state.prompt);
+        return {
+          api: "systemone",
+          provider: "typesafe",
+          model: "fixture",
+          answers: { tier: { type: "choice", choice: "restricted", confidence: 0.9, probabilities: { restricted: 1 } } },
+          stopReason: "stop",
+          timestamp: Date.now(),
+        } as unknown as ClassifierResult;
+      },
+    });
+    try {
+      const prompt = "classify this long fixture request please";
+      assert.deepEqual(await sendInput(harness, prompt), { action: "continue" });
+      assert.deepEqual(harness.selected, ["fixture/allowed"]);
+      assert.deepEqual(seenPrompts, [prompt.slice(0, 10)], "pi-native must receive only the bounded prefix");
+      assert.ok(
+        harness.notices.some((message) => /truncated classifier input to 10 UTF-16 code units/.test(message)),
+        harness.notices.join("\n"),
+      );
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("does not notice truncation when the pi-native classifier returns no judgment", async () => {
+    const classifierModel = { type: "classifier", provider: "typesafe", id: "fixture" } as ClassifierModel<ClassifierApi>;
+    const harness = makeHarness(strictConfig({
+      models: { restricted: ["fixture/allowed"] },
+      classifier: {
+        enabled: true,
+        backend: "pi-native",
+        maxPromptChars: 10,
+        criteria: { restricted: "Bounded fixture classification criterion." },
+        minConfidence: 0.1,
+        piNative: { model: "typesafe/fixture", timeoutMs: 5000, maxAttempts: 1 },
+      },
+    }), [makeModel("fixture", "allowed")], {
+      mode: "tui",
+      classifierModel,
+      classify: async () => { throw new Error("fixture classifier unavailable"); },
+    });
+    try {
+      await sendInput(harness, "classify this long fixture request please");
+      assert.equal(
+        harness.notices.some((message) => /truncated classifier input/.test(message)),
+        false,
+        `a failed classifier send path must not claim truncation:\n${harness.notices.join("\n")}`,
+      );
+    } finally {
+      harness.cleanup();
+    }
+  });
+
   it("lets explicit pin and off modes bypass strict routing", async () => {
     const harness = makeHarness(strictConfig());
     try {

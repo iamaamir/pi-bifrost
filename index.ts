@@ -559,6 +559,75 @@ function directClassifierAttempt(
   };
 }
 
+type BoundedClassifierPrompt = ReturnType<typeof boundedClassifierPrompt>;
+
+/** One notice per session and effective cap, counts only (no prompt text). */
+function notifyClassifierTruncation(ctx: ExtensionContext, bounded: BoundedClassifierPrompt): void {
+  if (!bounded.truncated) return;
+  try {
+    let states = classifierNoticeStates.get(ctx.sessionManager);
+    if (!states) {
+      states = new Map();
+      classifierNoticeStates.set(ctx.sessionManager, states);
+    }
+    const noticeKey = `prompt-truncation:${bounded.maxChars}`;
+    if (states.has(noticeKey)) return;
+    states.set(noticeKey, { binding: "prompt-truncation", stateKey: "shown" });
+    log(
+      ctx,
+      `Bifrost truncated classifier input to ${bounded.maxChars} UTF-16 code units (${bounded.originalChars} received). Generation still receives the full prompt. Set classifier.maxPromptChars in ${join(process.cwd(), CONFIG_DIR_NAME, "bifrost.json")} to adjust, then run /bifrost reload.`,
+      "warning",
+    );
+  } catch {
+    // Notice failures must never affect routing.
+  }
+}
+
+/** Observe direct-classifier sends without replacing the caller's context authority. */
+function observeClassifierSends(
+  context: TypeSafeContext,
+  onSends: (sends: number) => void,
+): TypeSafeContext {
+  return {
+    ...context,
+    observeDirect: (sends, history, outcome) => {
+      onSends(sends);
+      context.observeDirect?.(sends, history, outcome);
+    },
+    observeNative: (observation) => {
+      onSends(observation.delegatedSends);
+      context.observeNative?.(observation);
+    },
+  };
+}
+
+/**
+ * Diagnostics never toast. Real turns toast only after the direct transport
+ * confirms a send, so cache hits, disabled stages and no-send failures
+ * cannot claim a truncation that never reached a classifier. A returned
+ * judgment also proves a send when no context could report one (unguarded
+ * pi-native dispatch); failed sends on that path stay silent.
+ * Wrap-only: a missing caller context must stay missing, because pi-native
+ * treats an undefined context as the prompt-only signal.
+ */
+function classifierTruncationNotice(
+  ctx: ExtensionContext,
+  bounded: BoundedClassifierPrompt,
+  suppress: boolean,
+  context: TypeSafeContext | undefined,
+): { readonly context: TypeSafeContext | undefined; emitIfSent(judgment?: unknown): void } {
+  let sends = 0;
+  const active = bounded.truncated && !suppress;
+  return {
+    context: active && context !== undefined
+      ? observeClassifierSends(context, (value) => { sends = Math.max(sends, value); })
+      : context,
+    emitIfSent: (judgment?: unknown) => {
+      if (active && (sends > 0 || judgment !== undefined)) notifyClassifierTruncation(ctx, bounded);
+    },
+  };
+}
+
 function buildPipeline(
   ctx: ExtensionContext,
   config: BifrostConfig,
@@ -610,15 +679,18 @@ function buildPipeline(
     });
     classifyDirect = async (text, availableTiers, signal, context, diagnostic) => {
       let observation: TypeSafeObservation | undefined;
+      const bounded = boundedClassifierPrompt(text, classifierConfig.maxPromptChars);
+      const notice = classifierTruncationNotice(ctx, bounded, diagnostic !== undefined, context);
       const judgment = await classify(
         {
-          prompt: boundedClassifierPrompt(text), tiers: availableTiers, criteria: classifierConfig.criteria ?? DEFAULT_CLASSIFIER_CRITERIA,
+          prompt: bounded.prompt, tiers: availableTiers, criteria: classifierConfig.criteria ?? DEFAULT_CLASSIFIER_CRITERIA,
           ...(diagnostic ? { purpose: diagnostic.purpose, requestId: diagnostic.requestId } : {}),
         },
         signal,
         (value) => { observation = value; },
-        context,
+        notice.context,
       );
+      notice.emitIfSent(judgment);
       return directClassifierAttempt("typesafe", observation, judgment, reliabilityStore, config);
     };
   }
@@ -644,15 +716,18 @@ function buildPipeline(
     });
     classifyDirect = async (text, availableTiers, signal, context, diagnostic) => {
       let observation: TypeSafeObservation | undefined;
+      const bounded = boundedClassifierPrompt(text, config.classifier?.maxPromptChars);
+      const notice = classifierTruncationNotice(ctx, bounded, diagnostic !== undefined, context);
       const judgment = await classify(
         {
-          prompt: boundedClassifierPrompt(text), tiers: availableTiers, criteria: config.classifier?.criteria ?? DEFAULT_CLASSIFIER_CRITERIA,
+          prompt: bounded.prompt, tiers: availableTiers, criteria: config.classifier?.criteria ?? DEFAULT_CLASSIFIER_CRITERIA,
           ...(diagnostic ? { purpose: diagnostic.purpose, requestId: diagnostic.requestId } : {}),
         },
         signal,
         (value) => { observation = value; },
-        context,
+        notice.context,
       );
+      notice.emitIfSent(judgment);
       return directClassifierAttempt("pi-native", observation, judgment, reliabilityStore, config);
     };
   }
@@ -681,7 +756,7 @@ function buildPipeline(
       return undefined;
     },
     classifierModels,
-    classifyWithLLM: async (model: ClassifierModelRef<Model<Api>>, text, tiers, signal) => {
+    classifyWithLLM: async (model: ClassifierModelRef<Model<Api>>, text, tiers, signal, diagnostic?: { readonly purpose: "diagnostic-prompt" | "diagnostic-context"; readonly requestId: string }) => {
       if (model.kind === "registry") {
         const key = modelKey(model.model);
         if (isProviderClassifierUnavailable(model.model)) {
@@ -702,16 +777,24 @@ function buildPipeline(
           return undefined;
         }
       }
-      const tier = await invokeClassifier(ctx, model, tiers, boundedClassifierPrompt(text), {
+      const bounded = boundedClassifierPrompt(text, config.classifier?.maxPromptChars);
+      let dispatched = false;
+      const tier = await invokeClassifier(ctx, model, tiers, bounded.prompt, {
         systemPrompt: config.classifier?.systemPrompt,
         maxTokens: config.classifier?.maxTokens,
         temperature: config.classifier?.temperature,
         method: config.classifier?.method,
+        onDispatch: () => { dispatched = true; },
         onProviderHttpResponse: async (providerModel, _statusHint, _retryAfter, errorText) => {
           if (signal?.aborted || ctx.signal?.aborted) return;
           await recordProviderClassifierFailure(providerModel, undefined, undefined, errorText, true);
         },
       }, signal);
+      // Toast only when a transport actually dispatched the bounded prompt.
+      // Diagnostic calls never toast.
+      if (dispatched && diagnostic === undefined && !signal?.aborted && !ctx.signal?.aborted) {
+        notifyClassifierTruncation(ctx, bounded);
+      }
       if (!tier) return undefined;
       return {
         tier,

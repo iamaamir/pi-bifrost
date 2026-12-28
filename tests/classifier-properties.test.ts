@@ -569,6 +569,7 @@ interface SemanticFields {
   readonly criteria: Record<string, string>;
   readonly minConfidence: number | undefined;
   readonly fallback: "prompt" | "regex" | undefined;
+  readonly maxPromptChars: number | undefined;
 }
 
 const SEMANTIC_FIELDS: fc.Arbitrary<SemanticFields> = fc.record({
@@ -590,6 +591,7 @@ const SEMANTIC_FIELDS: fc.Arbitrary<SemanticFields> = fc.record({
     .map((entries) => Object.fromEntries(entries)),
   minConfidence: fc.option(fc.double({ min: 0, max: 1, noNaN: true }), { nil: undefined }),
   fallback: fc.option(fc.constantFrom<"prompt" | "regex">("prompt", "regex"), { nil: undefined }),
+  maxPromptChars: fc.option(fc.integer({ min: 1, max: 32_768 }), { nil: undefined }),
 });
 
 interface SemanticCase {
@@ -613,6 +615,7 @@ function classifierOf(fields: SemanticFields): ClassifierConfig {
     ...(Object.keys(fields.criteria).length > 0 ? { criteria: fields.criteria } : {}),
     ...(fields.minConfidence !== undefined ? { minConfidence: fields.minConfidence } : {}),
     ...(fields.fallback !== undefined ? { fallback: fields.fallback } : {}),
+    ...(fields.maxPromptChars !== undefined ? { maxPromptChars: fields.maxPromptChars } : {}),
   };
 }
 
@@ -702,6 +705,7 @@ describe("semantic cache identity properties", () => {
           ["criteria", withClassifier({ criteria: { ...fields.criteria, ["z"]: "w" } })],
           ["minConfidence", withClassifier({ minConfidence: (fields.minConfidence ?? 0) + 0.25 })],
           ["fallback", withClassifier({ fallback: rotate(["prompt", "regex"] as const, fields.fallback ?? "prompt") })],
+          ["maxPromptChars", withClassifier({ maxPromptChars: (fields.maxPromptChars ?? 16_000) + 1 })],
         ];
         for (const [label, mutated] of mutations) {
           assert.notEqual(base, keyOf(mutated), `semantic field ${label} must move the cache key`);

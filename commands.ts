@@ -69,6 +69,7 @@ import {
   MAX_CONFIG_SOURCE_BYTES,
   PROMPT_ONLY_FIELDS,
   classifierTotalTimeoutIssue,
+  classifierMaxPromptCharsIssue,
   validateConfig,
   validateEconomicConfig,
   validateTierPolicyConfig,
@@ -224,6 +225,8 @@ function installConfigIfTierPoliciesValid(
   );
   const totalTimeoutIssue = classifierTotalTimeoutIssue(config);
   if (totalTimeoutIssue) errors.push(totalTimeoutIssue);
+  const maxPromptCharsIssue = classifierMaxPromptCharsIssue(config);
+  if (maxPromptCharsIssue) errors.push(maxPromptCharsIssue);
   if (errors.length > 0) {
     debug("config", "reload_rejected", {
       category: "validation_failed",

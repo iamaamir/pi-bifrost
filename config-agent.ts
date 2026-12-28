@@ -30,6 +30,7 @@ import {
   MAX_CONFIG_SOURCE_BYTES,
   SUPPORTED_SCHEMA_VERSIONS,
   classifierTotalTimeoutIssue,
+  classifierMaxPromptCharsIssue,
   validateConfig,
   validateTierPolicyConfig,
   type BifrostConfig,
@@ -1127,6 +1128,8 @@ function issuesOf(
     }));
   const timeout = classifierTotalTimeoutIssue(config);
   if (timeout) issues.push({ severity: timeout.severity, ...(timeout.code ? { code: timeout.code } : {}), ...(timeout.path ? { path: timeout.path } : {}), message: timeout.message });
+  const maxPromptChars = classifierMaxPromptCharsIssue(config);
+  if (maxPromptChars) issues.push({ severity: maxPromptChars.severity, ...(maxPromptChars.code ? { code: maxPromptChars.code } : {}), ...(maxPromptChars.path ? { path: maxPromptChars.path } : {}), message: maxPromptChars.message });
   // Loader messages already name their layer ("project config …"), so they are
   // reported verbatim rather than re-prefixed. Warnings carry no code: the
   // de-duplication below keys on the code when present, and distinct structural

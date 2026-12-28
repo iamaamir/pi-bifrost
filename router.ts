@@ -1,5 +1,5 @@
 import { types as nodeTypes } from "node:util";
-import { validateConfig, type BifrostConfig } from "./config.ts";
+import { MAX_CLASSIFIER_PROMPT_CHARS, validateConfig, type BifrostConfig } from "./config.ts";
 import { buildRouteDecisionSummary, createPipelineFromCompiledRules, type ClassificationResult, type RouteDecisionSummary } from "./classification-pipeline.ts";
 import { compileRule, type CompiledRule, type RouteRule } from "./modules/rules/compiled.ts";
 import type { ClassificationJudgment, TierCriterion } from "./classifier-backends.ts";
@@ -266,7 +266,7 @@ const routerSnapshotSchema: DataSchema = {
     categoryStrategies: { map: scalar }, models: { map: modelTier },
     rules: { array: { pattern: scalar, model: scalar } },
     classifier: {
-      enabled: scalar, backend: scalar, totalTimeoutMs: scalar, model: classifierModel, endpoint: scalar,
+      enabled: scalar, backend: scalar, totalTimeoutMs: scalar, maxPromptChars: scalar, model: classifierModel, endpoint: scalar,
       method: scalar, systemPrompt: scalar, maxTokens: scalar, temperature: scalar, fallbackToRegex: scalar,
       criteria: { map: criterion }, typesafe: {
         model: scalar, endpoint: scalar, timeoutMs: scalar, maxAttempts: scalar, debug: scalar, metrics: { enabled: scalar },
@@ -594,8 +594,13 @@ function createClassifier(
           resolve(undefined);
         }, timeoutMs);
       });
+      const configuredCap = config.classifier?.maxPromptChars;
+      const promptLimit = typeof configuredCap === "number" && Number.isSafeInteger(configuredCap)
+        && configuredCap >= 1 && configuredCap <= MAX_CLASSIFIER_PROMPT_CHARS
+        ? configuredCap
+        : MAX_PROMPT_CHARS;
       const response = port.classify({
-        prompt: prompt.slice(0, MAX_PROMPT_CHARS),
+        prompt: prompt.slice(0, promptLimit),
         tiers,
         criteria: Object.freeze(Object.fromEntries(tiers.flatMap((tier) =>
           Object.hasOwn(criteriaByTier, tier) ? [[tier, criteriaByTier[tier]]] : []))),

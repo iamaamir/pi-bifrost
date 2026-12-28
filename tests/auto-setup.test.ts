@@ -93,6 +93,7 @@ describe("automatic first-run setup", () => {
         temperature: 0,
         fallbackToRegex: true,
         totalTimeoutMs: 15_000,
+        maxPromptChars: 1234,
         typesafe: { model: "jev-test", timeoutMs: 250, maxAttempts: 3, debug: false, metrics: { enabled: true } },
         systemPrompt: "PRIVATE_EXTENSION_PROMPT_CANARY_7f02",
         criteria: { quick: "PRIVATE_EXTENSION_CRITERION_CANARY_91ca" },
@@ -115,7 +116,7 @@ describe("automatic first-run setup", () => {
     assert.deepEqual(saved.models, { quick: ["fixture/verified"], general: [], frontier: [] });
     assert.deepEqual(saved.classifier, {
       enabled: true, backend: "prompt", model: "fixture/classifier", method: "auto", maxTokens: 20,
-      temperature: 0, fallbackToRegex: true, totalTimeoutMs: 15_000,
+      temperature: 0, fallbackToRegex: true, totalTimeoutMs: 15_000, maxPromptChars: 1234,
       typesafe: { model: "jev-test", timeoutMs: 250, maxAttempts: 3, debug: false, metrics: { enabled: true } },
     });
     assert.deepEqual(saved.cache, extensionSettings.cache);
