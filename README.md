@@ -19,7 +19,7 @@ You set the rules. Bifrost does the rest.
 | **[Agent-driven configuration](#speak-your-policy-into-existence)** | Describe your policy in plain English. Let your agent configure it. |
 | **[Smart routing](#classification)** | Match tasks to models using [conversation context](#context-aware-routing), [custom tiers](#build-your-own-tiers) and [selection strategies](#per-tier-selection-strategies). |
 | **[Dimout](#dimout--save-your-allowance-for-work-that-needs-it)** | Spend smarter. Preserve your allowances. |
-| **[Sticky routing (model affinity)](#sticky-routing-model-affinity--continuity-without-pinning)** | Keep a successful model across turns while it remains eligible. |
+| **[Sticky routing (model affinity)](#sticky-routing-model-affinity)** | Keep a successful model across turns while it remains eligible. |
 | **[Automatic failover](#automatic-failover)** | Recover eligible failed requests in Auto. |
 | **[Subscription-aware routing](#subscription-aware-routing-and-reserves)** | Prioritize subscriptions and reserve capacity for important work. |
 
@@ -416,7 +416,7 @@ Global config only; supported classifier and Auto required. Merge with complete 
 
 </details>
 
-### Sticky routing (model affinity) · continuity without pinning
+### Sticky routing (model affinity)
 
 ![Affinity retains a successful model only while it remains in the final eligible pool.](docs/assets/readme/affinity.svg)
 
