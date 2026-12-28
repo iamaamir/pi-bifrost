@@ -68,13 +68,19 @@ Route by conversation context, not just the latest prompt. Supported Auto classi
 
 Keep the same successful model across Auto turns, even across tiers, while it remains eligible. This reduces unnecessary switching and can preserve provider cache locality. Unlike pinning, affinity yields to routing policy and explicit choices. Cache reuse and savings are not guaranteed. See [affinity](docs/guide/auto-routing.md#keep-an-eligible-model-within-a-tier).
 
-### Dimout and economic policy
+### Dimout · preserve your allowance
 
 ![Illustrative Dimout session: Codex allowance reaches 25% and eligible quick requests move to Claude while frontier routing remains unchanged.](docs/assets/readme/dimout.svg)
 
 Keep Codex available for complex work by preferring an eligible Claude model for routine tasks when Codex allowance reaches your configured threshold. Dimout applies only to configured eligible automatic routes. Observe mode leaves routing unchanged; policy mode can prefer eligible listed alternatives. Supported stock Pi 1.9.0 Codex responses supply allowance observations without extra requests; other bindings use manual facts.
 
-Set provider/model reserves, tier-specific thresholds and billing preferences using explicit economic facts. No account-level spend cap or guaranteed savings. See [economic policy and Dimout](docs/guide/configuration.md#dimout-allowance-preference-schema-version-2-or-3).
+See [Dimout](docs/guide/configuration.md#dimout-allowance-preference-schema-version-2-or-3).
+
+### Subscription-aware routing and reserves
+
+![Example subscription preference and tier-specific allowance reserve.](docs/assets/readme/economics.svg)
+
+Prefer subscription, free or metered models within eligible pools. Configure provider/model allowance windows and tier-specific reserves using explicit economic facts. Observe before enabling policy. No account-level spend cap or guaranteed savings. See [configuration](docs/guide/configuration.md).
 
 ### Circuit breakers and provider protection
 
@@ -90,11 +96,23 @@ Inspect active pauses and recovery trials with `/bifrost reliability`. Provider 
 
 Auto can switch to an eligible alternate within Pi-owned retries. Opt-in allowance recovery permits one alternate attempt after retries end. Both require proven empty failures and unchanged authority; neither permits arbitrary replay. See [recovery options](docs/guide/reliability-and-cache.md#auto-recovery-options).
 
-### Your models, your rules
+### Provider boundaries and sign-in eligibility
 
-- Custom tiers, exact model bindings, strict fallback boundaries and eight strategies.
-- Optional prompt, direct TypeSafe and Pi-native classifiers, with local classification caching and configurable fallback.
-- Offline previews, route inspection, session pinning and manual overrides.
+![Example provider allowlist, confirmed sign-in exclusion and strict tier fallback boundary.](docs/assets/readme/routing-boundaries.svg)
+
+Restrict providers globally or per tier. Project layers can narrow access. Optionally exclude confirmed sign-in failures and define exactly which fallback tiers are allowed. Unresolved sign-in checks do not exclude providers.
+
+### Per-tier selection strategies
+
+![Example quick tier chooses lower combined token cost while frontier chooses a larger context window.](docs/assets/readme/selection-strategies.svg)
+
+Choose from eight strategies per tier: first, fastest (first in a preordered pool), cheapest, cheapest input, cheapest output, largest context, best value and random. Define custom tiers, classification criteria and exact model rules.
+
+### Classification cache and bounded fallback
+
+![Example external classification, exact local cache reuse and timeout fallback.](docs/assets/readme/classification-cache.svg)
+
+Choose prompt, TypeSafe or Pi-native classifiers. Reuse eligible local classification decisions; exact matching is the default. Set an external classification time budget and continue with local rules/default routing when it expires. Context-eligible Auto turns bypass the cache.
 
 See [configuration](docs/guide/configuration.md), [classifier backends](docs/guide/classifiers.md) and [routing controls](docs/guide/routing-controls.md).
 
