@@ -1,6 +1,6 @@
 # Pi-Bifrost
 
-[Getting started](docs/guide/getting-started.md) · [Configuration](docs/guide/configuration.md) · [Classifier backends](docs/guide/classifiers.md) · [Troubleshooting](docs/guide/troubleshooting.md) · [Examples](examples/README.md) · [Development](DEVELOPMENT.md)
+[Install](#install) · [Getting started](docs/guide/getting-started.md) · [Configuration](docs/guide/configuration.md) · [Troubleshooting](docs/guide/troubleshooting.md)
 
 ![Pi-Bifrost social card](docs/social-card.png)
 
@@ -14,69 +14,24 @@
 
 Configure routing in plain English or JSON. Let Bifrost follow your policy, or select a tier with one word.
 
-[Install](#install) · [Try a route](#send-your-first-routed-prompt) · [Explore features](#features)
+**[Install](#install)** · [Try a route](#send-your-first-routed-prompt) · [Configuration](docs/guide/configuration.md)
 
-## Install
+## What you can do
 
-**1. Install in [Pi 1.9.0](https://pi.dev)**
-
-```sh
-pi install npm:pi-bifrost
-```
-
-Or install directly from GitHub:
-
-```sh
-pi install git:github.com/iamaamir/pi-bifrost
-```
-
-Restart Pi if the extension is not loaded in your current session.
-
-**2. Initialize**
-
-Bifrost can prepare starter pools on first use. Run init to detect models and a classifier. First-use checks and fresh init probes can incur charges; init can reuse recent matching results.
-
-```text
-/bifrost init
-```
-
-Check the proposed changes and confirm the save. Inspect your pools with `/bifrost inspect`. Classification is on by default; use `/bifrost classifier off` to avoid extra classifier calls this session.
-
-**3. Select a routing mode**
-
-Both modes follow your routing policy. The difference is how Pi selects the model.
-
-![Two turns in physical routing and Auto: physical mode changes Pi's active model; Auto keeps bifrost/auto selected and shows each dispatched physical model.](docs/assets/readme/routing-modes.svg)
-
-- **Physical (default):** Bifrost changes Pi's active model before each routed turn.
-- **Auto:** Select `bifrost/auto` in `/model`. Pi keeps Auto selected and shows the physical model that handles each request. Use Auto for context-aware classification, default sticky routing and bounded failover.
-
-[Auto routing](docs/guide/auto-routing.md)
-
-**4. Verify your routing policy**
-
-```text
-/bifrost validate
-/bifrost preview --offline --trace Fix a typo
-```
-
-Check the selected tier, model and reason without generating or sending the prompt to the classifier. If no model is selected, inspect your pools. Remove `--offline` to include the configured classifier (it may receive the prompt and incur provider charges).
-
-### Send your first routed prompt
-
-With routing on and nothing pinned, send this as a normal Pi message, not a slash command:
-
-```text
-quick reply with OK
-```
-
-Use a configured tier name. Bifrost removes the prefix and shows the selected route in Pi. This sends a real request; provider usage may apply.
-
-[Getting started](docs/guide/getting-started.md)
+| Feature | What you control |
+| --- | --- |
+| [Natural language configuration](#speak-your-policy-into-existence) | Describe your routing policy in plain English. |
+| [Dimout](#dimout--save-your-allowance-for-work-that-needs-it) | Reserve subscription allowance for work that needs it. |
+| [Context-aware routing](#context-aware-routing) | Route Auto follow-ups using conversation context when enabled. |
+| [Automatic failover](#automatic-failover) | Continue eligible failed Auto requests with another model. |
+| [Custom tiers](#build-your-own-tiers) | Create model groups for your workflow. |
+| [Sticky routing](#sticky-routing-model-affinity--continuity-without-pinning) | Keep the selected model when it remains eligible. |
+| [Inline overrides](#inline-tier-override--choose-the-tier-in-your-prompt) | Select a tier with one word. |
+| [Native Pi integration](#install) | Use your existing providers and credentials without a separate proxy. |
 
 ## Speak your policy into existence
 
-Describe your routing policy to your Pi agent. The `configure-bifrost` skill uses `bifrost_config` to inspect, check, preview and apply your policy.
+Describe your routing policy to your Pi agent. Review and preview the proposed changes before you apply them.
 
 ![A Pi session: the agent inspects models, checks and previews a proposed allowance policy.](docs/assets/readme/agent-configuration.svg)
 
@@ -97,7 +52,68 @@ Describe your routing policy to your Pi agent. The `configure-bifrost` skill use
 
 </details>
 
-See the [configuration workflow](skills/configure-bifrost/SKILL.md#workflow). Each configurable feature below includes an agent prompt and JSON example. Ask for a preview to review changes without writing. An explicit change request authorizes that change; an inspection or recommendation does not. Live probes require separate approval.
+The `configure-bifrost` skill uses `bifrost_config` to inspect, check, preview and apply your policy. See the [configuration workflow](skills/configure-bifrost/SKILL.md#workflow). Each configurable feature below includes an agent prompt and JSON example. Ask for a preview to review changes without writing. An explicit change request authorizes that change; an inspection or recommendation does not. Live probes require separate approval.
+
+## Install
+
+**1. Install in [Pi](https://pi.dev)**
+
+```sh
+pi install npm:pi-bifrost
+```
+
+Or install directly from GitHub:
+
+```sh
+pi install git:github.com/iamaamir/pi-bifrost
+```
+
+Restart Pi if the extension is not loaded in your current session.
+
+**2. Initialize**
+
+Run init to find your models and a classifier. First-use checks and fresh init probes can incur charges; init can reuse recent matching results.
+
+```text
+/bifrost init
+```
+
+Check the proposed changes and confirm the save. Inspect your pools with `/bifrost inspect`. Classification is on by default; use `/bifrost classifier off` to avoid extra classifier calls this session.
+
+**3. Select a routing mode**
+
+Both modes follow your routing policy. The difference is how Pi selects the model.
+
+![Two turns in physical routing and Auto: physical mode changes Pi's active model; Auto keeps bifrost/auto selected and shows each dispatched physical model.](docs/assets/readme/routing-modes.svg)
+
+- **Physical (default):** Bifrost changes Pi's active model before each routed turn.
+- **Auto:** Select `bifrost/auto` in `/model`. Pi keeps Auto selected and shows the physical model that handles each request. Use Auto for context-aware classification, default sticky routing and bounded failover.
+
+[Auto routing](docs/guide/auto-routing.md)
+
+<details>
+<summary>Verify your routing policy before sending a prompt</summary>
+
+```text
+/bifrost validate
+/bifrost preview --offline --trace Fix a typo
+```
+
+Check the selected tier, model and reason without generating or sending the prompt to the classifier. If no model is selected, inspect your pools. Remove `--offline` to include the configured classifier (it may receive the prompt and incur provider charges).
+
+</details>
+
+### Send your first routed prompt
+
+With routing on and nothing pinned, send this as a normal Pi message, not a slash command:
+
+```text
+quick reply with OK
+```
+
+Use a configured tier name. Bifrost removes the prefix and shows the selected route in Pi. This sends a real request; provider usage may apply.
+
+[Getting started](docs/guide/getting-started.md)
 
 ## Classification
 
@@ -793,6 +809,8 @@ import { createRouter } from "pi-bifrost/router";
 No Pi runtime, API keys or network access on the default path. [SDK reference](docs/router-api.md) · [Standalone example](examples/router-standalone.mjs) · [Host adapter](examples/host-adapter.mjs)
 
 ## Advanced
+
+Compatibility: Pi 1.9.0. See [classifier backends](docs/guide/classifiers.md), [examples](examples/README.md) and [development](DEVELOPMENT.md).
 
 [Bifrost Pattern](https://github.com/iamaamir/bifrost-pattern) — companion local-first workflow runner for Bifrost and Pi-subagents. Pattern manages orchestration and worker lifecycle; Bifrost remains the model router.
 
