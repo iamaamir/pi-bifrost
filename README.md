@@ -105,21 +105,30 @@ Sticky retention is already the Auto default.
 
 </details>
 
-### Dimout · preserve your allowance
+### Dimout · save your allowance for work that needs it
 
-![Illustrative Dimout session: Codex allowance reaches 25% and eligible quick requests move to Claude while frontier routing remains unchanged.](docs/assets/readme/dimout.svg)
+**Do not wait for your Codex allowance to run out before changing models.**
 
-**Use Claude for routine work before Codex runs out.** Configure a 25% remaining-allowance threshold for the quick tier. When a fresh Codex reading reaches it, Dimout can prefer an eligible Claude model. Frontier requests follow their normal policy.
+Suppose you use Codex for everyday coding and architecture reviews, with Claude available in your quick tier. Set Dimout to prefer Claude when Codex has 25% of its allowance remaining.
 
-| Codex remaining | Routine tasks | Complex tasks |
+![Simulated Dimout session showing allowance pressure, routing decisions and unaffected frontier work](docs/assets/readme/dimout.svg)
+
+| Codex allowance remaining | Quick: fix a typo | Frontier: review architecture |
 | --- | --- | --- |
-| 70% | Codex | Codex |
-| 25% · observe | Codex | Codex |
-| 25% · policy | Claude | Codex |
+| Above 25% | Normal routing (Codex) | Normal routing (Codex) |
+| 25% or less · observe | Codex; show notice | Codex |
+| 25% or less · policy | Prefer Claude if eligible | Codex |
+| Fresh reading above 25% | Resume normal routing | Normal routing |
 
-Illustrative policy, not guaranteed selection. Missing or stale facts and unavailable alternatives leave selection unchanged. Qualified stock Pi 1.9.0 Codex SSE responses can supply readings without extra requests; other bindings need manual facts.
+Example selections assume Codex is the normal choice in both tiers.
 
-See [Dimout](docs/guide/configuration.md#dimout-allowance-preference-schema-version-2-or-3).
+**How it works:** Bifrost reads a fresh allowance observation, checks the classified tier and configured threshold, then prefers an eligible alternative in policy mode. Observe mode shows the opportunity without changing routing.
+
+- **No extra allowance requests:** qualified stock Pi 1.9.0 Codex SSE responses can supply observations from normal foreground work. Other bindings require manual facts.
+- **Your policy stays in control:** only configured automatic tiers are affected. Explicit model choices, retries and continuations are not redirected by Dimout.
+- **Safe defaults:** stale or missing readings, or no eligible alternative, leave normal selection in place.
+
+Dimout is not a hard quota or a guarantee of remaining capacity. See [Dimout configuration](docs/guide/configuration.md#dimout-allowance-preference-schema-version-2-or-3).
 
 <details>
 <summary>Example configuration</summary>
