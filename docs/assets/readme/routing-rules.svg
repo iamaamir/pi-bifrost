@@ -1,9 +1,35 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="800" height="320" viewBox="0 0 800 320" role="img" aria-labelledby="title description">
-<title id="title">Deterministic routing rules</title>
-<desc id="description">An exact model regex match occurs before classification. If no direct match, classification and tier regex/default stages remain available.</desc>
-<style>@media (prefers-reduced-motion: reduce){.motion{display:none}}</style>
-<rect x="1" y="1" width="798" height="318" rx="12" fill="#101821" stroke="#526171"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="260" viewBox="0 0 800 260" role="img" aria-labelledby="title desc"><title id="title">Direct model rule takes precedence</title><desc id="desc">A security audit prompt matches an exact model rule before cache or classifier; eligibility is still checked. If no exact rule matches, the cache, classifier, tier regex and default tier are evaluated.</desc><style>@media (prefers-reduced-motion: reduce){.motion{display:none}}</style>
+<rect x="1" y="1" width="798" height="258" rx="13" fill="#101720" stroke="#425367" stroke-width="1" />
 <g font-family="system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">
-<text x="24" y="31" font-size="21" fill="#e7edf5" font-weight="700">Known task? Give it a deterministic route.</text><rect x="24" y="52" width="752" height="44" rx="8" fill="#172331" stroke="#354455"/><text x="40" y="79" font-size="17" fill="#e7edf5" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">security audit of the login flow</text><path d="M400 96V117" fill="none" stroke="#93c5fd" stroke-width="2" /><rect x="24" y="117" width="752" height="62" rx="8" fill="#24213a" stroke="#a78bfa"/><text x="40" y="143" font-size="17" fill="#c4b5fd" font-weight="700">Exact model rule matches</text><text x="40" y="163" font-size="13" fill="#a8b6c8" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">security audit → provider/review-model</text><path d="M400 179V202" fill="none" stroke="#c4b5fd" stroke-width="2" /><rect x="24" y="202" width="352" height="70" rx="8" fill="#152c2a" stroke="#60a892"/><text x="40" y="229" font-size="17" fill="#6ee7b7" font-weight="700">Eligible exact model</text><text x="40" y="250" font-size="13" fill="#a8b6c8">No tier classification required</text><path d="M400 190H600V202" fill="none" stroke="#64748b" stroke-width="2" stroke-dasharray="5 5"/><rect x="424" y="202" width="352" height="70" rx="8" fill="#19232f" stroke="#475569"/><text x="440" y="229" font-size="15" fill="#a8b6c8">Cache / classifier / tier rules</text><text x="440" y="250" font-size="13" fill="#a8b6c8">Skipped for this direct match</text><circle class="motion" r="4.5" fill="#93c5fd" opacity="0"><animate attributeName="opacity" values="1;1" dur="1s" repeatCount="indefinite"/><animateMotion path="M400 96V117" dur="4s" begin="0s" repeatCount="indefinite"/></circle><circle class="motion" r="4.5" fill="#6ee7b7" opacity="0"><animate attributeName="opacity" values="1;1" dur="1s" repeatCount="indefinite"/><animateMotion path="M400 179V190H200V202" dur="4s" begin="0s" repeatCount="indefinite"/></circle><text x="24" y="298" font-size="13" fill="#a8b6c8">If no exact rule matches: cache → classifier → tier regex → default tier.</text>
-</g>
-</svg>
+<rect x="22" y="21" width="756" height="45" rx="7" fill="#182331" stroke="#425367" stroke-width="1" />
+<text x="40" y="50" font-size="21" fill="#f0f4f8" font-weight="650" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">security audit of the login flow</text>
+<path d="M112 67L112 90" fill="none" stroke="#c9b8ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M108.40 84.00L112 90L115.60 84.00" fill="none" stroke="#c9b8ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="22" y="94" width="184" height="59" rx="7" fill="#30264b" stroke="#c9b8ff" stroke-width="1" />
+<text x="114" y="117" font-size="17" fill="#c9b8ff" font-weight="650" text-anchor="middle">Exact model rule</text>
+<text x="114" y="138" font-size="14" fill="#f0f4f8" font-weight="400" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">security audit</text>
+<path d="M208 123L240 123" fill="none" stroke="#6ee7b7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M234.00 126.60L240 123L234.00 119.40" fill="none" stroke="#6ee7b7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="244" y="94" width="534" height="59" rx="7" fill="#163c31" stroke="#6ee7b7" stroke-width="1" />
+<text x="261" y="118" font-size="18" fill="#6ee7b7" font-weight="650" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">Matched: provider/review-model</text>
+<text x="261" y="139" font-size="14" fill="#f0f4f8" font-weight="400" text-anchor="start">Eligibility still applies; no tier classification</text>
+<circle class="motion" r="4.5" fill="#6ee7b7" opacity="0"><animate attributeName="opacity" values="1;0;1" keyTimes="0.000000;0.500000;1.000000" calcMode="discrete" dur="6s" repeatCount="indefinite"/><animateMotion path="M208 123H240" dur="3.0s" repeatCount="indefinite"/></circle>
+<rect class="motion" x="241" y="91" width="540" height="65" rx="8" fill="none" stroke="#6ee7b7" stroke-width="2.5" opacity="0"><animate attributeName="opacity" values="1;0;1" keyTimes="0.000000;0.500000;1.000000" calcMode="discrete" dur="6s" repeatCount="indefinite"/></rect>
+<path d="M114 153V175H23" fill="none" stroke="#aebed0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 4" />
+<text x="22" y="191" font-size="13" fill="#aebed0" font-weight="650" text-anchor="start">IF NO EXACT RULE MATCHES</text>
+<rect x="22" y="204" width="170" height="35" rx="5" fill="#182331" stroke="#425367" stroke-width="1" />
+<text x="107" y="226" font-size="16" fill="#f0f4f8" font-weight="650" text-anchor="middle">Cache</text>
+<path d="M194 221L214 221" fill="none" stroke="#aebed0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M208.00 224.60L214 221L208.00 217.40" fill="none" stroke="#aebed0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="216" y="204" width="170" height="35" rx="5" fill="#182331" stroke="#425367" stroke-width="1" />
+<text x="301" y="226" font-size="16" fill="#f0f4f8" font-weight="650" text-anchor="middle">Classifier</text>
+<path d="M388 221L408 221" fill="none" stroke="#aebed0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M402.00 224.60L408 221L402.00 217.40" fill="none" stroke="#aebed0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="410" y="204" width="170" height="35" rx="5" fill="#182331" stroke="#425367" stroke-width="1" />
+<text x="495" y="226" font-size="16" fill="#f0f4f8" font-weight="650" text-anchor="middle">Tier regex</text>
+<path d="M582 221L602 221" fill="none" stroke="#aebed0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M596.00 224.60L602 221L596.00 217.40" fill="none" stroke="#aebed0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="604" y="204" width="170" height="35" rx="5" fill="#182331" stroke="#425367" stroke-width="1" />
+<text x="689" y="226" font-size="16" fill="#f0f4f8" font-weight="650" text-anchor="middle">Default tier</text>
+<rect class="motion" x="19" y="201" width="758" height="41" rx="8" fill="none" stroke="#8dc0ff" stroke-width="2.5" opacity="0"><animate attributeName="opacity" values="0;1;0" keyTimes="0.000000;0.500000;1.000000" calcMode="discrete" dur="6s" repeatCount="indefinite"/></rect>
+</g></svg>

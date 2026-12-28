@@ -1,9 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="800" height="312" viewBox="0 0 800 312" role="img" aria-labelledby="title description">
-<title id="title">Discover models and reconcile pool membership</title>
-<desc id="description">Hypothetical fresh authorized catalog inventory and a generated pool membership proposal. Reconciliation requires reviewing the proposal digest before applying. Probe is a separate, potentially chargeable availability check.</desc>
-<style>@media (prefers-reduced-motion: reduce){.motion{display:none}}</style>
-<rect x="1" y="1" width="798" height="310" rx="12" fill="#101821" stroke="#526171"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="275" viewBox="0 0 800 275" role="img" aria-labelledby="title desc"><title id="title">Reconcile generated model pools</title><desc id="desc">Fresh auth-known catalog inventory finds model-a and model-c, no model-b. The proposed generated quick pool retains a, removes B, adds C. Review the exact digest before applying. Handwritten entries are preserved.</desc><style>@media (prefers-reduced-motion: reduce){.motion{display:none}}</style>
+<rect x="1" y="1" width="798" height="273" rx="13" fill="#101720" stroke="#425367" stroke-width="1" />
 <g font-family="system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">
-<text x="24" y="33" font-size="21" fill="#e7edf5" font-weight="700">From available models to a reviewed pool.</text><text x="24" y="55" font-size="12" fill="#a8b6c8">Illustrative registry inventory and reconciliation proposal</text><rect x="24" y="75" width="350" height="156" rx="8" fill="#0c1420" stroke="#42536a"/><text x="40" y="102" font-size="16" fill="#93c5fd" font-weight="700" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">Fresh catalog inventory</text><text x="40" y="132" font-size="14" fill="#e7edf5" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">provider/model-a</text><text x="354" y="132" font-size="13" fill="#6ee7b7" text-anchor="end">present</text><text x="40" y="162" font-size="14" fill="#e7edf5" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">provider/model-b</text><text x="354" y="162" font-size="13" fill="#fda4af" text-anchor="end">absent</text><text x="40" y="192" font-size="14" fill="#e7edf5" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">provider/model-c</text><text x="354" y="192" font-size="13" fill="#6ee7b7" text-anchor="end">present</text><text x="40" y="218" font-size="12" fill="#a8b6c8">Complete, fresh, auth-known.</text><path d="M374 153H422" fill="none" stroke="#93c5fd" stroke-width="2" /><circle class="motion" r="4.5" fill="#93c5fd" opacity="0"><animate attributeName="opacity" values="1;1" dur="1s" repeatCount="indefinite"/><animateMotion path="M374 153H422" dur="5s" begin="0s" repeatCount="indefinite"/></circle><rect x="422" y="75" width="354" height="156" rx="8" fill="#192432" stroke="#42536a"/><text x="438" y="102" font-size="16" fill="#e7edf5" font-weight="700">Reconcile proposal · quick</text><text x="438" y="132" font-size="14" fill="#a8b6c8" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">= model-a</text><text x="438" y="162" font-size="14" fill="#fda4af" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">− model-b</text><text x="438" y="192" font-size="14" fill="#6ee7b7" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">+ model-c</text><text x="438" y="218" font-size="12" fill="#a8b6c8">Generated membership only.</text><rect x="24" y="247" width="752" height="45" rx="8" fill="#172c2a" stroke="#4e927e"/><text x="40" y="275" font-size="14" fill="#6ee7b7" font-weight="700">Review the exact proposal digest before applying changes.</text>
-</g>
-</svg>
+<text x="22" y="27" font-size="13" fill="#aebed0" font-weight="650" text-anchor="start">FRESH CATALOG</text>
+<text x="442" y="27" font-size="13" fill="#aebed0" font-weight="650" text-anchor="start">QUICK POOL · PROPOSED DIFF</text>
+<rect x="22" y="43" width="336" height="148" rx="8" fill="#182331" stroke="#425367" stroke-width="1" />
+<rect x="442" y="43" width="336" height="148" rx="8" fill="#182331" stroke="#425367" stroke-width="1" />
+<text x="40" y="77" font-size="19" fill="#f0f4f8" font-weight="650" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">model-a</text>
+<text x="338" y="77" font-size="15" fill="#6ee7b7" font-weight="650" text-anchor="end">Present</text>
+<text x="462" y="77" font-size="20" fill="#aebed0" font-weight="650" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">  model-a</text>
+<path d="M40 95L338 95" fill="none" stroke="#425367" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M460 95L760 95" fill="none" stroke="#425367" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+<rect class="motion" x="438" y="52" width="344" height="40" rx="5" fill="none" stroke="#aebed0" stroke-width="2.5" opacity="0"><animate attributeName="opacity" values="1;0;0;1" keyTimes="0.000000;0.333333;0.666667;1.000000" calcMode="discrete" dur="9s" repeatCount="indefinite"/></rect>
+<text x="40" y="121" font-size="19" fill="#f0f4f8" font-weight="650" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">model-b</text>
+<text x="338" y="121" font-size="15" fill="#ff9b9f" font-weight="650" text-anchor="end">Absent</text>
+<text x="462" y="121" font-size="20" fill="#ff9b9f" font-weight="650" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">− model-b</text>
+<path d="M40 139L338 139" fill="none" stroke="#425367" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M460 139L760 139" fill="none" stroke="#425367" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+<rect class="motion" x="438" y="96" width="344" height="40" rx="5" fill="none" stroke="#ff9b9f" stroke-width="2.5" opacity="0"><animate attributeName="opacity" values="0;1;0;0" keyTimes="0.000000;0.333333;0.666667;1.000000" calcMode="discrete" dur="9s" repeatCount="indefinite"/></rect>
+<text x="40" y="165" font-size="19" fill="#f0f4f8" font-weight="650" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">model-c</text>
+<text x="338" y="165" font-size="15" fill="#6ee7b7" font-weight="650" text-anchor="end">Present</text>
+<text x="462" y="165" font-size="20" fill="#6ee7b7" font-weight="650" text-anchor="start" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">+ model-c</text>
+<rect class="motion" x="438" y="140" width="344" height="40" rx="5" fill="none" stroke="#6ee7b7" stroke-width="2.5" opacity="0"><animate attributeName="opacity" values="0;0;1;0" keyTimes="0.000000;0.333333;0.666667;1.000000" calcMode="discrete" dur="9s" repeatCount="indefinite"/></rect>
+<path d="M365 117L433 117" fill="none" stroke="#8dc0ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M427.00 120.60L433 117L427.00 113.40" fill="none" stroke="#8dc0ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="22" y="211" width="756" height="43" rx="8" fill="#163c31" stroke="#6ee7b7" stroke-width="1" />
+<text x="40" y="238" font-size="19" fill="#6ee7b7" font-weight="650" text-anchor="start">Review exact digest → apply</text>
+<text x="758" y="238" font-size="15" fill="#f0f4f8" font-weight="400" text-anchor="end">Handwritten entries stay</text>
+</g></svg>

@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="326" viewBox="0 0 800 326" role="img" aria-labelledby="title desc"><title id="title">Physical routing versus Auto</title><desc id="desc">Same two tasks, same selected physical models: in physical mode the active selection changes from Claude to Codex; in Auto the selected virtual model stays bifrost/auto while Pi dispatches Claude and Codex.</desc><style>@media (prefers-reduced-motion: reduce){.motion{display:none}}</style>
+<rect x="1" y="1" width="798" height="324" rx="13" fill="#101720" stroke="#425367" stroke-width="1" />
+<g font-family="system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">
+<text x="24" y="27" font-size="13" fill="#aebed0" font-weight="650" text-anchor="start">SAME ROUTING POLICY</text>
+<text x="352" y="53" font-size="18" fill="#f0f4f8" font-weight="650" text-anchor="middle">Commit changes</text>
+<text x="352" y="72" font-size="14" fill="#aebed0" font-weight="400" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">quick</text>
+<text x="646" y="53" font-size="18" fill="#f0f4f8" font-weight="650" text-anchor="middle">Investigate flaky test</text>
+<text x="646" y="72" font-size="14" fill="#aebed0" font-weight="400" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">frontier</text>
+<path d="M24 87L776 87" fill="none" stroke="#425367" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+<text x="24" y="114" font-size="22" fill="#f0f4f8" font-weight="650" text-anchor="start">Physical</text>
+<text x="24" y="136" font-size="13" fill="#aebed0" font-weight="650" text-anchor="start">DEFAULT</text>
+<text x="24" y="165" font-size="13" fill="#aebed0" font-weight="650" text-anchor="start">Pi selection = model</text>
+<rect x="232" y="105" width="240" height="62" rx="9" fill="#193451" stroke="#8dc0ff" stroke-width="1" />
+<text x="352" y="129" font-size="20" fill="#8dc0ff" font-weight="650" text-anchor="middle">Claude</text>
+<text x="352" y="151" font-size="14" fill="#f0f4f8" font-weight="400" text-anchor="middle">active + answers</text>
+<path d="M480 136L518 136" fill="none" stroke="#8dc0ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M512.00 139.60L518 136L512.00 132.40" fill="none" stroke="#8dc0ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="526" y="105" width="250" height="62" rx="9" fill="#30264b" stroke="#c9b8ff" stroke-width="1" />
+<text x="651" y="129" font-size="20" fill="#c9b8ff" font-weight="650" text-anchor="middle">Codex</text>
+<text x="651" y="151" font-size="14" fill="#f0f4f8" font-weight="400" text-anchor="middle">active + answers</text>
+<path d="M24 187L776 187" fill="none" stroke="#425367" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+<text x="24" y="215" font-size="22" fill="#f0f4f8" font-weight="650" text-anchor="start">Auto</text>
+<text x="24" y="236" font-size="13" fill="#6ee7b7" font-weight="650" text-anchor="start">SELECT IN /model</text>
+<text x="24" y="264" font-size="13" fill="#aebed0" font-weight="650" text-anchor="start">Selection stays fixed</text>
+<rect x="232" y="199" width="544" height="40" rx="8" fill="#163c31" stroke="#6ee7b7" stroke-width="1" />
+<text x="504" y="225" font-size="20" fill="#6ee7b7" font-weight="650" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">bifrost/auto</text>
+<path d="M352.0 240L352.0 258" fill="none" stroke="#8dc0ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M348.40 252.00L352.0 258L355.60 252.00" fill="none" stroke="#8dc0ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="232" y="264" width="240" height="42" rx="7" fill="#193451" stroke="#8dc0ff" stroke-width="1" />
+<text x="352.0" y="290" font-size="18" fill="#8dc0ff" font-weight="650" text-anchor="middle">Claude answers</text>
+<rect class="motion" x="229" y="102" width="246" height="68" rx="8" fill="none" stroke="#8dc0ff" stroke-width="2.5" opacity="0"><animate attributeName="opacity" values="1;0;1" keyTimes="0.000000;0.500000;1.000000" calcMode="discrete" dur="7s" repeatCount="indefinite"/></rect>
+<rect class="motion" x="229" y="261" width="246" height="48" rx="8" fill="none" stroke="#8dc0ff" stroke-width="2.5" opacity="0"><animate attributeName="opacity" values="1;0;1" keyTimes="0.000000;0.500000;1.000000" calcMode="discrete" dur="7s" repeatCount="indefinite"/></rect>
+<path d="M651.0 240L651.0 258" fill="none" stroke="#c9b8ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M647.40 252.00L651.0 258L654.60 252.00" fill="none" stroke="#c9b8ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="526" y="264" width="250" height="42" rx="7" fill="#30264b" stroke="#c9b8ff" stroke-width="1" />
+<text x="651.0" y="290" font-size="18" fill="#c9b8ff" font-weight="650" text-anchor="middle">Codex answers</text>
+<rect class="motion" x="523" y="102" width="256" height="68" rx="8" fill="none" stroke="#c9b8ff" stroke-width="2.5" opacity="0"><animate attributeName="opacity" values="0;1;0" keyTimes="0.000000;0.500000;1.000000" calcMode="discrete" dur="7s" repeatCount="indefinite"/></rect>
+<rect class="motion" x="523" y="261" width="256" height="48" rx="8" fill="none" stroke="#c9b8ff" stroke-width="2.5" opacity="0"><animate attributeName="opacity" values="0;1;0" keyTimes="0.000000;0.500000;1.000000" calcMode="discrete" dur="7s" repeatCount="indefinite"/></rect>
+</g></svg>
