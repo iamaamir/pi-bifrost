@@ -6,7 +6,7 @@
 
 **Your workflow. Your models. Your routing policy.**
 
-You set the policy. Bifrost handles the routing.
+You set the rules. Bifrost does the rest.
 
 **[Install](#install)**
 
@@ -30,7 +30,7 @@ You set the policy. Bifrost handles the routing.
 
 ## Speak your policy into existence
 
-Describe your routing policy to your Pi agent. Review and preview the proposed changes before you apply them.
+Tell your Pi agent how to route your work. Preview the policy before you apply it.
 
 ![A Pi session: the agent inspects models, checks and previews a proposed allowance policy.](docs/assets/readme/agent-configuration.svg)
 
@@ -51,7 +51,7 @@ Describe your routing policy to your Pi agent. Review and preview the proposed c
 
 </details>
 
-The `configure-bifrost` skill uses `bifrost_config` to inspect, check, preview and apply your policy. See the [configuration workflow](skills/configure-bifrost/SKILL.md#workflow). Each configurable feature below includes an agent prompt and JSON example. Ask for a preview to review changes without writing. An explicit change request authorizes that change; an inspection or recommendation does not. Live probes require separate approval.
+The `configure-bifrost` skill uses `bifrost_config` to inspect, check, preview and apply your policy. See the [configuration workflow](skills/configure-bifrost/SKILL.md#workflow). Each feature includes an agent prompt and JSON example. Preview changes without saving. Only an explicit change request authorizes a write. Live probes require separate approval.
 
 ---
 
@@ -83,7 +83,7 @@ Check the proposed changes and confirm the save. Inspect your pools with `/bifro
 
 **3. Select a routing mode**
 
-Both modes follow your routing policy. The difference is how Pi selects the model.
+Choose how Pi selects and displays models.
 
 ![Two turns in physical routing and Auto: physical mode changes Pi's active model; Auto keeps bifrost/auto selected and shows each dispatched physical model.](docs/assets/readme/routing-modes.svg)
 
@@ -106,7 +106,7 @@ Check the selected tier, model and reason without generating or sending the prom
 
 ### Send your first routed prompt
 
-With routing on and nothing pinned, send this as a normal Pi message, not a slash command:
+With routing on and no model pinned, send this message:
 
 ```text
 quick reply with OK
@@ -126,9 +126,9 @@ Use a configured tier name. Bifrost removes the prefix and shows the selected ro
 | Implement pagination | `general` | Codex |
 | Investigate a flaky test | `frontier` | Codex |
 
-**Route by the work, not by a fixed model.** A tier is a named group of allowed models. A model pool lists the models in that tier. The optional classifier judges which tier suits your prompt; your selection strategy chooses an eligible model from that pool.
+**Route by the work, not by a fixed model.** Group your models into tiers. The optional classifier selects a tier; your strategy selects an eligible model from its pool.
 
-Starter tiers are `quick`, `general` and `frontier`. Add your own tiers to match your work. Merge partial JSON examples with your configuration and use your actual model IDs.
+Start with `quick`, `general` and `frontier`, or create your own tiers. Merge partial JSON examples with your configuration and use your actual model IDs.
 
 ![Task classification into quick, general and frontier tiers.](docs/assets/readme/classification.svg)
 
@@ -183,7 +183,7 @@ Example for configured quick, general and frontier tiers with a supported Pi-nat
 
 ![Custom model pools: review, longcontext and docs.](docs/assets/readme/custom-tiers.svg)
 
-You are not limited to `quick`, `general` and `frontier`. Define tiers for your work: code review, documentation, long context, local models, or any other purpose. Each tier has its own ordered pool, classification criteria, strategy and optional fallback boundary. For example, `review` can use your reasoning models while `docs` uses economical models. Exact model IDs avoid ambiguity; shorter patterns can match multiple registry models.
+Create tiers for code review, documentation, long context or local models. Give each tier an ordered model pool, classification criteria, a selection strategy and optional fallback limits. Use reasoning models for `review` and economical models for `docs`. Exact model IDs avoid ambiguity; shorter patterns can match multiple registry models.
 
 <details>
 <summary>Prompt for your agent</summary>
@@ -239,7 +239,7 @@ Schema version 3 supports inline `description` metadata in dynamic maps. Descrip
 
 ![Quick commit the changes selects the quick tier and sends commit the changes to the selected model.](docs/assets/readme/inline-override.svg)
 
-Type the tier name as the first word of your message. For example:
+Start your message with a tier name:
 
 ```text
 quick commit the changes
@@ -333,7 +333,7 @@ A project `.pi/bifrost-routes.json` overrides a workspace `bifrost-routes.json` 
 
 ![External classification, exact local cache reuse and timeout fallback.](docs/assets/readme/classification-cache.svg)
 
-Reuse a previous classification instead of calling the classifier again. Bifrost caches tier decisions, not model responses. Set a time limit for external classification; if it expires, routing continues with local rules or the default tier.
+Reuse tier decisions without another classifier call. Bifrost does not cache model responses. Set a classifier timeout to fall back to local rules or the default tier.
 
 Exact ordered normalized prompt matching is the default. A threshold below `1` opts into fuzzy Jaccard matching. Context-eligible Auto turns and Pi-native Auto-pick bypass the cache.
 
@@ -370,8 +370,6 @@ Example with context disabled; configure a suitable classifier model if required
 </details>
 
 ---
-
-## Features
 
 ## Intelligent routing
 
@@ -444,7 +442,7 @@ Sticky retention is already the Auto default. The `affinity` namespace applies t
 
 ![Quick tier chooses lower combined token cost while frontier chooses a larger context window.](docs/assets/readme/selection-strategies.svg)
 
-Set a default strategy and override it per tier. Strategies select from the eligible model pool, not the entire provider catalog.
+Choose a default strategy or set one per tier. Strategies select only from eligible models in the pool.
 
 | Strategy | Selects |
 | --- | --- |
@@ -493,7 +491,7 @@ Economics blocks replace whole inherited blocks in configuration.
 
 ### Dimout · save your allowance for work that needs it
 
-**Do not wait for your Codex allowance to run out before changing models.**
+**Save your allowance for work that needs it.**
 
 Suppose you use Codex for everyday coding and architecture reviews, with Claude available in your quick tier. Set Dimout to prefer Claude for quick work when a fresh Codex reading reaches 25% remaining.
 
@@ -757,7 +755,7 @@ Use your configured provider IDs and tiers.
 
 ## Configure your policy
 
-Bifrost combines three configuration layers, from broadest to most specific:
+Set your policy at three levels, from broadest to most specific:
 
 | Layer | Purpose |
 | --- | --- |
@@ -813,7 +811,7 @@ Lower probe concurrency to limit simultaneous provider requests. The timeout is 
 
 ## Inspect and control routes
 
-Open `/bifrost` to see the current model and select an action without memorizing commands.
+Open `/bifrost` to inspect the current model and control routing.
 
 | Command | Result |
 | --- | --- |
@@ -831,7 +829,7 @@ For automation, use `/bifrost validate --json`, `/bifrost inspect --json`, or `/
 
 ## Router SDK
 
-Embed the experimental, resolve-only Node.js router in your own host. Supply models and policy; receive an inspectable routing decision.
+Use the experimental Node.js router in your own host. Supply models and policy to get an inspectable routing decision without dispatching requests.
 
 ```js
 import { createRouter } from "pi-bifrost/router";
