@@ -4493,7 +4493,7 @@ describe("route dispatch", () => {
     };
     await createCommandRouter(state)("classifier on", ctx as never);
     const output = calls.filter((call) => call.kind === "notify").map((call) => String(call.value)).join("\n");
-    assert.match(output, /error:Classifier remains disabled because its configuration is invalid: TypeSafe classifier model must be exactly "jev-1\.13\.0"\./);
+    assert.match(output, /error:Classifier remains disabled because its configuration is invalid: TypeSafe classifier model must be one of/);
     assert.deepEqual(state.getClassifierEnablementForSession(sessionManager), { enabled: true, source: "configuration" });
   });
 

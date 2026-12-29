@@ -7,7 +7,7 @@ import { findCandidates, modelKey, type RoutingStrategy } from "./routing.ts";
 import type { CacheOptions } from "./cache.ts";
 import type { DebugConfig } from "./debug.ts";
 import type { ReliabilityConfig } from "./reliability.ts";
-import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, type ClassifierBackend, type TierCriterion } from "./classifier-backends.ts";
+import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODELS, isTypeSafeModel, type ClassifierBackend, type TierCriterion } from "./classifier-backends.ts";
 import { emptyEconomicSnapshot, publishEconomicObservation, type EconomicSignal, type ReservePolicy } from "./economic-signals.ts";
 import { inspectEconomicComposition, type ComposedEconomicConfig } from "./economic-composition.ts";
 import { publishEconomicEvidence } from "./modules/economics/publication.ts";
@@ -18,7 +18,7 @@ import { mergeRoutingScope, routingScopeConflicts, type RoutingScope } from "./r
 import { ALL_STRATEGIES } from "./modules/strategies/selection.ts";
 import { isAffinityMode, type AffinityMode } from "./modules/affinity/mode.ts";
 
-export { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL } from "./classifier-backends.ts";
+export { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, TYPE_SAFE_MODELS, isTypeSafeModel } from "./classifier-backends.ts";
 export type { ClassifierBackend, TierCriterion } from "./classifier-backends.ts";
 export type { RoutingScope, RoutingScopeTier } from "./routing-scope.ts";
 // Compatibility boundary: the canonical economic policy type lives in modules/economics.
@@ -740,8 +740,8 @@ export function validateConfig(
       issues.push({ severity: "error", message: `Unknown classifier backend "${classifier.backend}".` });
     }
     if (classifier?.backend === CLASSIFIER_BACKEND_IDS.typesafe) {
-      if (classifier.typesafe?.model !== undefined && classifier.typesafe.model !== TYPE_SAFE_MODEL) {
-        issues.push({ severity: "error", message: `TypeSafe classifier model must be exactly "${TYPE_SAFE_MODEL}".` });
+      if (classifier.typesafe?.model !== undefined && !isTypeSafeModel(classifier.typesafe.model)) {
+        issues.push({ severity: "error", message: `TypeSafe classifier model must be one of ${TYPE_SAFE_MODELS.map((value) => `"${value}"`).join(", ")}. Aliases such as jev-latest are not supported on the direct backend; use the pi-native backend for alias support.` });
       }
       if (classifier.typesafe?.endpoint !== undefined && classifier.typesafe.endpoint !== TYPE_SAFE_ENDPOINT) {
         issues.push({ severity: "error", message: `TypeSafe classifier endpoint must be "${TYPE_SAFE_ENDPOINT}".` });

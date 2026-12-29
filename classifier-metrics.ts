@@ -1,5 +1,5 @@
 import { resolveStoragePath, readJsonFile, writeJsonFile } from "./storage.ts";
-import { CLASSIFIER_BACKEND_IDS, type ClassifierBackend } from "./classifier-backends.ts";
+import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_MODEL, type ClassifierBackend } from "./classifier-backends.ts";
 import type { BifrostConfig } from "./config.ts";
 
 export type TypeSafeOutcome =
@@ -80,7 +80,7 @@ export interface ClassifierMetricsStoreOptions {
 function emptyState(): ClassifierMetricsState {
   return {
     version: 1,
-    model: "jev-1.13.0",
+    model: TYPE_SAFE_MODEL,
     total: 0,
     outcomes: {},
     tiers: {},

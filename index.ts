@@ -603,6 +603,7 @@ function buildPipeline(
   if (plan.useDirect && effective.backend === CLASSIFIER_BACKEND_IDS.typesafe) {
     const classifierConfig = config.classifier!;
     const classify = createTypeSafeClassifier({
+      model: classifierConfig.typesafe?.model,
       timeoutMs: classifierConfig.typesafe?.timeoutMs,
       maxAttempts: classifierConfig.typesafe?.maxAttempts,
       debug: Boolean(config.debug?.enabled && classifierConfig.typesafe?.debug),
