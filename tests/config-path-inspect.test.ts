@@ -53,6 +53,9 @@ function unavailable(): { readonly available: false; readonly reason: string } {
   return { available: false, reason: "runtime configuration is unavailable in this test host" };
 }
 
+function inspectPathSafe(path: string, loaded: ReturnType<typeof loadConfigForReload>): ConfigPathInspection {
+  return inspectConfigPath({ path, loaded, runtime: unavailable() });
+}
 function inspect(
   path: string,
   load: () => ReturnType<typeof loadConfigForReload>,
@@ -436,4 +439,87 @@ describe("config path inspection", () => {
       assert.ok(result.notes.some((note) => /omitted|schema findings/iu.test(note)));
     });
   });
+
+describe("AX-623 regressions", () => {
+  it("AX-623-01 bounds rejected path echo in structured result", () => {
+    const huge = "debug." + "a".repeat(1024 * 1024);
+    const result = inspectConfigPath({ path: huge, loaded: { config: {} as never, diagnostics: [], warnings: [], sourceFields: [], publicDefaultFields: [], loadedLayers: [] }, runtime: unavailable() });
+    assert.equal(result.status, "usage");
+    const serialized = JSON.stringify(result) ?? "";
+    assert.ok(serialized.length < 10_000, `serialized result too large: ${serialized.length}`);
+    assert.equal(serialized.includes(huge.slice(0, 4096)), false);
+  });
+
+  it("AX-623-02 reports a relevant invalid entry beyond the first 12 schema findings", () => {
+    const models: Record<string, unknown> = {};
+    for (let i = 0; i < 13; i++) models[`tier${String(i).padStart(2, "0")}`] = 123;
+    withLayers({ project: { models } }, ({ load }) => {
+      const result = inspect("models.tier12", load);
+      assert.equal(result.state, "invalid");
+      assert.ok(result.issues.some((issue) => issue.path === "models.tier12"), JSON.stringify(result.issues));
+    });
+  });
+
+  it("AX-623-02 matches issues for dynamic keys containing dots and slashes", () => {
+    withLayers({ project: { models: { "a.b/c": 123 } } }, ({ load }) => {
+      const result = inspectConfigPath({ path: "/models/a.b~1c", loaded: load(), runtime: unavailable() });
+      assert.equal(result.state, "invalid");
+      assert.ok(result.issues.some((issue) => (issue.path ?? "").includes("a.b/c") || (issue.path ?? "").includes("a.b~1c")), JSON.stringify(result.issues));
+    });
+  });
+
+  it("AX-623-03 does not report unrelated workspace layer as an override", () => {
+    withLayers({
+      global: { debug: { enabled: true } },
+      workspace: { probe: { timeoutMs: 1000 } },
+      project: { debug: { enabled: false } },
+    }, ({ load }) => {
+      const result = inspect("debug.enabled", load);
+      assert.deepEqual(result.overridden.map((o) => o.layer), ["default", "global"]);
+    });
+  });
+
+  it("AX-623-03 reports mixed-origin overrides when a higher layer replaces one member", () => {
+    withLayers({
+      global: { schemaVersion: 3, models: { general: ["openai/gpt-4o"], fast: ["openai/gpt-4o-mini"] } },
+      workspace: { models: { general: ["anthropic/claude-sonnet-4-5"] } },
+    }, ({ load }) => {
+      const result = inspect("models", load);
+      assert.equal(result.state, "mixed");
+      assert.ok(result.overridden.length > 0, "expected overridden contributions");
+      assert.ok(result.overridden.some((o) => o.layer === "global"));
+    });
+  });
+
+  it("AX-623-04 bounds issue path/message fields in structured output", () => {
+    const longKey = "k".repeat(400);
+    const models: Record<string, unknown> = { [longKey]: 123 };
+    withLayers({ project: { models } }, ({ load }) => {
+      const result = inspectPathSafe("/models/" + longKey, load());
+      const serialized = JSON.stringify(result) ?? "";
+      // path/message should be bounded (not echo huge unbounded strings)
+      const issue = result.issues[0];
+      if (issue?.path) assert.ok(issue.path.length <= 260, `issue path too long: ${issue.path.length}`);
+      if (issue?.message) assert.ok(issue.message.length <= 260, `issue message too long: ${issue.message.length}`);
+      assert.ok(serialized.length < 20_000, `serialized too large: ${serialized.length}`);
+    });
+  });
+
+  it("AX-623-04 bounds wide/deep values and never leaks secret sentinels in output", () => {
+    const wide: Record<string, unknown> = {};
+    for (let i = 0; i < 5000; i++) wide[`k${i}`] = { token: "SECRET_SENTINEL", nested: { apiKey: "SECRET_SENTINEL", v: "x".repeat(50) } };
+    let deep: unknown = { token: "SECRET_SENTINEL" };
+    for (let i = 0; i < 5000; i++) deep = { wrap: deep, token: "SECRET_SENTINEL" };
+    const config = { debug: { wide, deep } } as unknown as BifrostConfig;
+    const result = inspectConfigPath({
+      path: "debug",
+      loaded: { config, diagnostics: [], warnings: [], sourceFields: [], publicDefaultFields: [], loadedLayers: [] },
+      runtime: { available: true, config },
+    });
+    const serialized = JSON.stringify(result) ?? "";
+    assert.equal(serialized.includes("SECRET_SENTINEL"), false);
+    assert.ok(serialized.length < 200_000, `serialized too large: ${serialized.length}`);
+  });
+});
+
 });

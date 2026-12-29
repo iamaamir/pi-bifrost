@@ -2374,6 +2374,21 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
     /** Live-probe warnings the check showed; apply cannot rebuild them offline. */
     probeIssues: readonly ConfigAgentIssueSummary[];
   }>();
+  async function inspectPathToolResult(params: Record<string, unknown>): Promise<{ content: { type: "text"; text: string }[]; details: ConfigAgentToolResult; isError: boolean }> {
+    const result = inspectConfigPath({
+      path: params.path,
+      loaded: () => loadConfigForReload(cwdOf(), deps.extensionDir),
+      runtime: () => deps.loadedConfig
+        ? { available: true, config: deps.loadedConfig() }
+        : { available: false, reason: "loaded runtime configuration is unavailable from this host" },
+    });
+    return {
+      content: [{ type: "text", text: deps.render(result) }],
+      details: result,
+      isError: result.status !== "ok",
+    };
+  }
+
   const tool: ToolDefinition<typeof ConfigAgentParameters, ConfigAgentToolResult, unknown> = {
     name: BIFROST_CONFIG_TOOL_NAME,
     label: "Bifrost config",
@@ -2391,13 +2406,24 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
     executionMode: "sequential",
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const operation = params.operation as ConfigAgentOperation;
-      let request = readRequest(params);
+      if (operation === "inspect-path") return inspectPathToolResult(params as Record<string, unknown>);
+      return executeOperation(operation, params as Record<string, unknown>, signal, ctx as unknown as ExtensionToolContext);
+    },
+  };
+
+  async function executeOperation(
+    operation: ConfigAgentOperation,
+    params: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+    ctx: ExtensionToolContext,
+  ): Promise<{ content: { type: "text"; text: string }[]; details: ConfigAgentToolResult; isError: boolean }> {
+      let request = readRequest(params as unknown as Parameters<typeof readRequest>[0]);
       const sessionManager = ctx.sessionManager;
       const sessionId = typeof sessionManager?.getSessionId === "function" ? sessionManager.getSessionId() : undefined;
       const saved = sessionId === undefined ? undefined : proposals.get(sessionManager);
       const handleOnly = Object.keys(params).every((key) => key === "operation" || key === "proposalHandle");
       const handleMatch = !!saved && saved.sessionId === sessionId
-        && operation === "apply" && !!params.proposalHandle && saved.handle === params.proposalHandle && handleOnly;
+        && operation === "apply" && !!(params as { proposalHandle?: unknown }).proposalHandle && saved.handle === (params as { proposalHandle?: unknown }).proposalHandle && handleOnly;
       if (handleMatch) request = saved!.request;
       // The caller may also apply the checked candidate by copying its digests
       // instead of the handle; that request names the same candidate, so the
@@ -2494,8 +2520,8 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
             cwd,
             extensionDir: deps.extensionDir,
             providerAuth,
-            ...(params.provider !== undefined ? { provider: params.provider } : {}),
-            ...(params.offset !== undefined ? { offset: params.offset } : {}),
+            ...(typeof params.provider === "string" ? { provider: params.provider } : {}),
+            ...(typeof params.offset === "number" ? { offset: params.offset } : {}),
             ...(classifierRuntime ? { classifierRuntime } : {}),
           });
           break;
@@ -2586,27 +2612,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
         details: result,
         isError: result.status !== "ok",
       };
-    },
-  };
-  return {
-    ...tool,
-    async execute(toolCallId, params, signal, onUpdate, ctx) {
-      if (params.operation !== "inspect-path") {
-        return tool.execute(toolCallId, params, signal, onUpdate, ctx);
-      }
-      const cwd = cwdOf();
-      const result = inspectConfigPath({
-        path: params.path,
-        loaded: () => loadConfigForReload(cwd, deps.extensionDir),
-        runtime: () => deps.loadedConfig
-          ? { available: true, config: deps.loadedConfig() }
-          : { available: false, reason: "loaded runtime configuration is unavailable from this host" },
-      });
-      return {
-        content: [{ type: "text", text: deps.render(result) }],
-        details: result,
-        isError: result.status !== "ok",
-      };
-    },
-  };
+  }
+
+  return tool;
 }

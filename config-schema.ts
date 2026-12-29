@@ -341,34 +341,57 @@ export interface ConfigSchemaIssueReport {
   readonly total: number;
 }
 
-function issuesReportOf(validate: ValidateFunction, document: unknown): ConfigSchemaIssueReport {
-  if (validate(document)) return { issues: [], total: 0 };
+function fallbackSchemaIssue(): ConfigSchemaIssueReport {
+  return {
+    issues: [{
+      severity: "error",
+      code: "config.schema_invalid",
+      message: "The configuration does not match the installed Bifrost schema.",
+    }],
+    total: 1,
+  };
+}
+
+function collectSchemaIssues(
+  validate: ValidateFunction,
+  include?: (issue: ConfigIssue) => boolean,
+): ConfigSchemaIssueReport {
   const issues: ConfigIssue[] = [];
   let total = 0;
   for (const error of validate.errors ?? []) {
     if (error.keyword === "if") continue;
+    const issue = issueFor(error);
+    if (include && !include(issue)) continue;
     total++;
-    if (issues.length < MAX_SCHEMA_ISSUES) issues.push(issueFor(error));
-  }
-  if (total === 0) {
-    return {
-      issues: [{
-        severity: "error",
-        code: "config.schema_invalid",
-        message: "The configuration does not match the installed Bifrost schema.",
-      }],
-      total: 1,
-    };
+    if (issues.length < MAX_SCHEMA_ISSUES) issues.push(issue);
   }
   return { issues, total };
 }
 
-function issuesOf(validate: ValidateFunction, document: unknown): ConfigIssue[] {
-  return [...issuesReportOf(validate, document).issues];
+function issuesReportOf(
+  validate: ValidateFunction,
+  document: unknown,
+  include?: (issue: ConfigIssue) => boolean,
+): ConfigSchemaIssueReport {
+  if (validate(document)) return { issues: [], total: 0 };
+  const report = collectSchemaIssues(validate, include);
+  if (report.total > 0) return report;
+  return include ? { issues: [], total: 0 } : fallbackSchemaIssue();
 }
 
-export function validateConfigSourceStructureReport(source: unknown): ConfigSchemaIssueReport {
-  return issuesReportOf(compiledConfigSchema().validateSourceLayer, source);
+function issuesOf(
+  validate: ValidateFunction,
+  document: unknown,
+  include?: (issue: ConfigIssue) => boolean,
+): ConfigIssue[] {
+  return [...issuesReportOf(validate, document, include).issues];
+}
+
+export function validateConfigSourceStructureReport(
+  source: unknown,
+  options?: { readonly include?: (issue: ConfigIssue) => boolean },
+): ConfigSchemaIssueReport {
+  return issuesReportOf(compiledConfigSchema().validateSourceLayer, source, options?.include);
 }
 
 /**
@@ -377,16 +400,22 @@ export function validateConfigSourceStructureReport(source: unknown): ConfigSche
  * tierPolicies layer that relies on a schemaVersion declared elsewhere) are
  * not enforced here; they are enforced on the merged configuration.
  */
-export function validateConfigSourceStructure(source: unknown): ConfigIssue[] {
-  return issuesOf(compiledConfigSchema().validateSourceLayer, source);
+export function validateConfigSourceStructure(
+  source: unknown,
+  options?: { readonly include?: (issue: ConfigIssue) => boolean },
+): ConfigIssue[] {
+  return issuesOf(compiledConfigSchema().validateSourceLayer, source, options?.include);
 }
 
 /**
  * Structural validation for a merged/effective configuration, where every
  * root conditional (including version requirements) applies.
  */
-export function validateEffectiveConfigStructure(config: unknown): ConfigIssue[] {
-  return issuesOf(compiledConfigSchema().validateEffective, config);
+export function validateEffectiveConfigStructure(
+  config: unknown,
+  options?: { readonly include?: (issue: ConfigIssue) => boolean },
+): ConfigIssue[] {
+  return issuesOf(compiledConfigSchema().validateEffective, config, options?.include);
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

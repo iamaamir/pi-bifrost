@@ -13,14 +13,17 @@ import {
   type ConfigIssue,
 } from "./config.ts";
 import { defaultConfig, type ConfigLoadedLayer, type ConfigLoadResult } from "./config-load.ts";
-import { resolveConfigSchemaPath, validateEffectiveConfigStructure } from "./config-schema.ts";
+import {
+  resolveConfigSchemaPath,
+  validateConfigSourceStructureReport,
+  validateEffectiveConfigStructure,
+} from "./config-schema.ts";
 
 export const MAX_CONFIG_PATH_CHARS = 512;
 export const MAX_CONFIG_PATH_SEGMENTS = 32;
 export const MAX_CONFIG_PATH_VALUE_CHARS = 1_200;
 export const MAX_CONFIG_PATH_ISSUES = 12;
 const MAX_CONFIG_PATH_NOTES = 8;
-const MAX_PROVENANCE_STEPS = 4_096;
 
 export type ConfigPathState =
   | "default"
@@ -217,49 +220,74 @@ function sensitivePath(segments: readonly string[]): boolean {
     && (segments[1] === "criteria" || segments[1] === "systemPrompt");
 }
 
+const MAX_REDACTION_NODES = 2_000;
+
 interface RedactionState {
   changed: boolean;
+  truncated: boolean;
+  nodes: number;
 }
 
-function redactValue(value: unknown, path: readonly string[], depth: number, state: RedactionState): unknown {
-  if (depth > 160) {
-    state.changed = true;
-    return "[redacted]";
+function redactArray(value: readonly unknown[], path: readonly string[], depth: number, state: RedactionState): unknown[] {
+  if (value.length > 256) state.truncated = true;
+  const limit = Math.min(value.length, 256);
+  const out: unknown[] = [];
+  for (let index = 0; index < limit; index++) {
+    out.push(redactValue(value[index], [...path, String(index)], depth + 1, state));
   }
-  if (Array.isArray(value)) {
-    return value.map((entry, index) => redactValue(entry, [...path, String(index)], depth + 1, state));
-  }
-  if (!isRecord(value)) return value;
+  if (value.length > limit) out.push("[truncated]");
+  return out;
+}
+
+function redactObject(value: Record<string, unknown>, path: readonly string[], depth: number, state: RedactionState): Record<string, unknown> {
+  const entries = Object.entries(value);
+  if (entries.length > 256) state.truncated = true;
+  const limit = Math.min(entries.length, 256);
   const result: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
+  for (let i = 0; i < limit; i++) {
+    const [key, entry] = entries[i]!;
     const childPath = [...path, key];
     const redacted = sensitiveKey(key) || sensitivePath(childPath);
-    let next: unknown;
-    if (redacted) {
-      state.changed = true;
-      next = "[redacted]";
-    } else {
-      next = redactValue(entry, childPath, depth + 1, state);
-    }
+    if (redacted) state.changed = true;
+    const next = redacted ? "[redacted]" : redactValue(entry, childPath, depth + 1, state);
     Object.defineProperty(result, key, { value: next, enumerable: true, writable: true, configurable: true });
+  }
+  if (entries.length > limit) {
+    Object.defineProperty(result, "[truncatedKeys]", { value: entries.length - limit, enumerable: true, writable: true, configurable: true });
+    state.truncated = true;
   }
   return result;
 }
 
+function redactValue(value: unknown, path: readonly string[], depth: number, state: RedactionState): unknown {
+  if (state.nodes >= MAX_REDACTION_NODES) {
+    state.truncated = true;
+    return "[truncated]";
+  }
+  state.nodes++;
+  if (depth > 32) {
+    state.truncated = true;
+    return "[truncated]";
+  }
+  if (Array.isArray(value)) return redactArray(value, path, depth, state);
+  if (!isRecord(value)) return value;
+  return redactObject(value, path, depth, state);
+}
+
 /** Copy a JSON-like value, replacing credential-like keys and prompt content. */
 export function redactConfigValue(value: unknown): unknown {
-  return redactValue(value, [], 0, { changed: false });
+  return redactValue(value, [], 0, { changed: false, truncated: false, nodes: 0 });
 }
 
 function valueView(present: boolean, value: unknown, path: readonly string[]): ValueViewResult {
   if (!present) return { view: { kind: "absent" }, truncated: false, redacted: false };
   if (sensitivePath(path)) return { view: { kind: "redacted" }, truncated: false, redacted: true };
-  const state: RedactionState = { changed: false };
+  const state: RedactionState = { changed: false, truncated: false, nodes: 0 };
   const redacted = redactValue(value, path, 0, state);
   const text = JSON.stringify(redacted) ?? "";
-  if (text.length > MAX_CONFIG_PATH_VALUE_CHARS) {
+  if (state.truncated || text.length > MAX_CONFIG_PATH_VALUE_CHARS) {
     return {
-      view: { kind: "truncated", preview: text.slice(0, MAX_CONFIG_PATH_VALUE_CHARS) },
+      view: { kind: "truncated", preview: boundedText(text, MAX_CONFIG_PATH_VALUE_CHARS) },
       truncated: true,
       redacted: state.changed,
     };
@@ -279,10 +307,6 @@ interface SourceDoc {
 interface Stage {
   readonly label: ConfigPathSource;
   readonly config: Record<string, unknown>;
-}
-
-interface TraversalBudget {
-  steps: number;
 }
 
 function inspectionDefaults(loaded: ConfigLoadResult): {
@@ -318,264 +342,82 @@ function buildStages(loaded: ConfigLoadResult): { readonly defaults: Record<stri
 }
 
 const SOURCE_ORDER: readonly ConfigPathSource[] = ["default", "global", "workspace", "project"];
-const SHALLOW_KEYS = new Set(["categoryStrategies", "models", "cache", "debug", "reliability", "probe"]);
-
 function orderedSources(sources: Iterable<ConfigPathSource>): ConfigPathSource[] {
   const present = new Set(sources);
   return SOURCE_ORDER.filter((source) => present.has(source));
 }
 
-interface SourcePresence {
-  readonly label: ConfigPathSource;
-  readonly lookup: LookupResult;
-}
-
-function sourceLookup(sources: readonly SourceDoc[], path: readonly string[]): SourcePresence[] {
-  return sources.map((source) => ({ label: source.label, lookup: lookupPath(source.value, path) }));
-}
-
-function latestSourceWithPath(sources: readonly SourceDoc[], path: readonly string[]): ConfigPathSource | undefined {
-  for (let index = sources.length - 1; index >= 0; index--) {
+function contributingSources(
+  stages: readonly Stage[],
+  sources: readonly SourceDoc[],
+  segments: readonly string[],
+): ConfigPathSource[] {
+  let previous: LookupResult = { found: false };
+  const out: ConfigPathSource[] = [];
+  for (let index = 0; index < stages.length; index++) {
+    const stage = stages[index]!;
     const source = sources[index];
-    if (source && lookupPath(source.value, path).found) return source.label;
+    const current = stageValue(stage, segments);
+    if (sourceContributes(source, segments, previous, current)) out.push(stage.label);
+    previous = current;
   }
-  return undefined;
+  return out;
 }
 
-function presenceContributors(
-  sources: readonly SourceDoc[],
-  path: readonly string[],
-  requireRecord = false,
-): Set<ConfigPathSource> {
-  const result = new Set<ConfigPathSource>();
-  for (const { label, lookup } of sourceLookup(sources, path)) {
-    if (!lookup.found) continue;
-    if (requireRecord && !isRecord(lookup.value)) continue;
-    result.add(label);
-  }
-  if (result.size > 1 && result.has("default")) result.delete("default");
-  return result;
+function isMergedArrayPath(segments: readonly string[]): boolean {
+  return (segments.length === 2 && segments[0] === "routingScope" && segments[1] === "providers")
+    || (segments.length === 4 && segments[0] === "routingScope" && segments[1] === "tiers" && segments[3] === "providers");
 }
 
-interface TierEntryState {
-  readonly kind: "absent" | "scalar" | "object";
-  readonly owner?: ConfigPathSource;
-  readonly keys: ReadonlyMap<string, ConfigPathSource>;
-  readonly explicitOwner?: ConfigPathSource;
-}
-
-function tierEntryOf(
-  source: SourceDoc,
-  containerPath: readonly string[],
-  tier: string,
-): { readonly present: false } | { readonly present: true; readonly value: unknown } {
-  const container = lookupPath(source.value, containerPath);
-  if (!container.found || !isRecord(container.value) || !Object.hasOwn(container.value, tier)) {
-    return { present: false };
-  }
-  return { present: true, value: container.value[tier] };
-}
-
-function applyTierEntry(state: TierEntryState, entry: unknown, label: ConfigPathSource): TierEntryState {
-  if (entry === null) return { kind: "absent", keys: new Map() };
-  if (!isRecord(entry)) return { kind: "scalar", owner: label, keys: new Map() };
-  const previous = state.kind === "object" ? state : undefined;
-  const keys = new Map(previous?.keys ?? []);
-  for (const key of Object.keys(entry)) keys.set(key, label);
-  return {
-    kind: "object",
-    keys,
-    explicitOwner: previous ? previous.explicitOwner : label,
-  };
-}
-
-function tierEntryState(sources: readonly SourceDoc[], containerPath: readonly string[], tier: string): TierEntryState {
-  let state: TierEntryState = { kind: "absent", keys: new Map() };
-  for (const source of sources) {
-    const entry = tierEntryOf(source, containerPath, tier);
-    if (entry.present) state = applyTierEntry(state, entry.value, source.label);
-  }
-  return state;
-}
-
-function criteriaTierState(sources: readonly SourceDoc[], tier: string): TierEntryState {
-  return tierEntryState(sources, ["classifier", "criteria"], tier);
-}
-
-function tierPolicyState(sources: readonly SourceDoc[], tier: string): TierEntryState {
-  return tierEntryState(sources, ["tierPolicies"], tier);
-}
-
-function tierEntryContributors(state: TierEntryState): Set<ConfigPathSource> {
-  if (state.kind === "scalar" && state.owner) return new Set([state.owner]);
-  if (state.kind !== "object") return new Set();
-  const owners = [...new Set(state.keys.values())];
-  if (owners.length > 0) return new Set(owners);
-  if (state.explicitOwner) return new Set([state.explicitOwner]);
-  return new Set();
-}
-
-function tierEntryFieldContributor(state: TierEntryState, field: string): Set<ConfigPathSource> {
-  const owner = state.kind === "object" ? state.keys.get(field) : undefined;
-  return owner ? new Set([owner]) : new Set();
-}
-
-function routingProvidersContributors(sources: readonly SourceDoc[], tier?: string): Set<ConfigPathSource> {
-  const path = tier === undefined
-    ? ["routingScope", "providers"]
-    : ["routingScope", "tiers", tier, "providers"];
-  const result = new Set<ConfigPathSource>();
-  for (const { label, lookup } of sourceLookup(sources, path)) {
-    if (lookup.found) result.add(label);
-  }
-  return result;
-}
-
-function scanObjectContributors(
-  path: readonly string[],
-  value: unknown,
-  sources: readonly SourceDoc[],
-  budget: TraversalBudget,
-): Set<ConfigPathSource> {
-  if (!isRecord(value)) {
-    const latest = latestSourceWithPath(sources, path);
-    return latest === undefined ? new Set<ConfigPathSource>() : new Set<ConfigPathSource>([latest]);
-  }
-  const keys = Object.keys(value);
-  if (keys.length === 0) return presenceContributors(sources, path, true);
-  const result = new Set<ConfigPathSource>();
-  for (const key of keys) {
-    if (budget.steps <= 0) {
-      for (const label of presenceContributors(sources, path, true)) result.add(label);
-      break;
-    }
-    budget.steps--;
-    for (const label of contributorsForPath([...path, key], value[key], sources, budget)) result.add(label);
-  }
-  return result;
-}
-
-function objectFieldContributor(
-  path: readonly string[],
-  sources: readonly SourceDoc[],
-): Set<ConfigPathSource> {
-  const label = latestSourceWithPath(sources, path);
-  return label === undefined ? new Set() : new Set([label]);
-}
-
-function criteriaContributors(
-  path: readonly string[],
-  value: unknown,
-  sources: readonly SourceDoc[],
-  budget: TraversalBudget,
-): Set<ConfigPathSource> {
-  if (path.length === 2) return scanObjectContributors(path, value, sources, budget);
-  const state = criteriaTierState(sources, path[2]!);
-  if (path.length === 3) return tierEntryContributors(state);
-  return tierEntryFieldContributor(state, path[3]!);
-}
-
-function backendContributors(
-  path: readonly string[],
-  value: unknown,
-  sources: readonly SourceDoc[],
-  budget: TraversalBudget,
-): Set<ConfigPathSource> {
-  if (path.length === 2) return scanObjectContributors(path, value, sources, budget);
-  if (path[2] !== "metrics") return objectFieldContributor(path.slice(0, 3), sources);
-  if (path.length === 3) return scanObjectContributors(path, value, sources, budget);
-  return objectFieldContributor(path.slice(0, 4), sources);
-}
-
-function classifierContributors(
-  path: readonly string[],
-  value: unknown,
-  sources: readonly SourceDoc[],
-  budget: TraversalBudget,
-): Set<ConfigPathSource> {
-  if (path.length === 1) return scanObjectContributors(path, value, sources, budget);
-  const key = path[1]!;
-  if (key === "criteria") return criteriaContributors(path, value, sources, budget);
-  if (key === "typesafe" || key === "piNative") return backendContributors(path, value, sources, budget);
-  return objectFieldContributor(path.slice(0, 2), sources);
-}
-
-function tierPoliciesContributors(
-  path: readonly string[],
-  value: unknown,
-  sources: readonly SourceDoc[],
-  budget: TraversalBudget,
-): Set<ConfigPathSource> {
-  if (path.length === 1) return scanObjectContributors(path, value, sources, budget);
-  const state = tierPolicyState(sources, path[1]!);
-  if (path.length === 2) return tierEntryContributors(state);
-  return tierEntryFieldContributor(state, path[2]!);
-}
-
-function routingScopeContributors(
-  path: readonly string[],
-  value: unknown,
-  sources: readonly SourceDoc[],
-  budget: TraversalBudget,
-): Set<ConfigPathSource> {
-  if (path.length === 1) return scanObjectContributors(path, value, sources, budget);
-  if (path[1] === "providers") return routingProvidersContributors(sources);
-  if (path[1] !== "tiers") return new Set();
-  if (path.length === 2) return scanObjectContributors(path, value, sources, budget);
-  const tier = path[2]!;
-  if (path.length === 3) {
-    if (isRecord(value) && Object.hasOwn(value, "providers")) return routingProvidersContributors(sources, tier);
-    return presenceContributors(sources, path, true);
-  }
-  if (path[3] === "providers") return routingProvidersContributors(sources, tier);
-  return new Set();
-}
-
-function contributorsForPath(
-  path: readonly string[],
-  value: unknown,
-  sources: readonly SourceDoc[],
-  budget: TraversalBudget,
-): Set<ConfigPathSource> {
-  if (budget.steps <= 0) return presenceContributors(sources, path, true);
-  budget.steps--;
-  const top = path[0];
-  if (top === undefined) return new Set();
-  if (top === "classifier") return classifierContributors(path, value, sources, budget);
-  if (top === "tierPolicies") return tierPoliciesContributors(path, value, sources, budget);
-  if (top === "routingScope") return routingScopeContributors(path, value, sources, budget);
-  if (SHALLOW_KEYS.has(top)) {
-    if (path.length === 1) return scanObjectContributors(path, value, sources, budget);
-    return objectFieldContributor(path.slice(0, 2), sources);
-  }
-  const owner = latestSourceWithPath(sources, path.slice(0, 1));
-  return owner === undefined ? new Set() : new Set([owner]);
-}
-
-function originOf(sources: ReadonlySet<ConfigPathSource>): ConfigPathOrigin {
-  const ordered = orderedSources(sources);
+function originOf(sources: ReadonlySet<ConfigPathSource>, value: unknown, segments: readonly string[]): ConfigPathOrigin {
+  let ordered = orderedSources(sources);
+  if (ordered.length > 1) ordered = ordered.filter((source) => source !== "default");
   if (ordered.length === 0) return { kind: "none" };
   if (ordered.length === 1) {
     const only = ordered[0]!;
     return only === "default" ? { kind: "default" } : { kind: "layer", layer: only };
   }
+  if (!isRecord(value) && !isMergedArrayPath(segments)) {
+    const last = ordered[ordered.length - 1]!;
+    return { kind: "layer", layer: last as Exclude<ConfigPathSource, "default"> };
+  }
   return { kind: "mixed", sources: ordered };
+}
+
+function pointerToken(segment: string): string {
+  return segment.replaceAll("~", "~0").replaceAll("/", "~1");
+}
+
+function dottedPointerPath(segments: readonly string[]): string {
+  return segments.map(pointerToken).join(".");
 }
 
 function issueMatchesPath(issue: ConfigIssue, path: readonly string[]): boolean {
   if (!issue.path) return false;
-  const target = path.join(".");
-  return issue.path === target
-    || issue.path.startsWith(`${target}.`)
-    || target.startsWith(`${issue.path}.`);
+  const candidates = new Set([path.join("."), dottedPointerPath(path)]);
+  for (const target of candidates) {
+    if (issue.path === target || issue.path.startsWith(`${target}.`) || target.startsWith(`${issue.path}.`)) return true;
+  }
+  return false;
+}
+
+const MAX_ISSUE_TEXT_CHARS = 256;
+
+function boundedText(value: string, max: number): string {
+  if (value.length <= max) return value;
+  return value.slice(0, max) + "…";
+}
+
+function boundedPathText(value: string): string {
+  return boundedText(value, 256);
 }
 
 function publicIssue(issue: ConfigIssue): ConfigIssue {
   return {
     severity: issue.severity,
-    ...(issue.code === undefined ? {} : { code: issue.code }),
-    ...(issue.path === undefined ? {} : { path: issue.path }),
-    message: issue.message,
+    ...(issue.code === undefined ? {} : { code: boundedText(issue.code, 128) }),
+    ...(issue.path === undefined ? {} : { path: boundedPathText(issue.path) }),
+    message: boundedText(issue.message, MAX_ISSUE_TEXT_CHARS),
   };
 }
 
@@ -591,15 +433,39 @@ function uniqueIssues(issues: readonly ConfigIssue[]): ConfigIssue[] {
   return result;
 }
 
+const TOP_CODE_PREFIX: Readonly<Record<string, string>> = {
+  models: "config.models_",
+  rules: "config.rules_",
+  classifier: "config.classifier_",
+  tierPolicies: "config.tier_policy_",
+  routingScope: "config.routing_scope_",
+  economics: "config.economics_",
+};
+
+function issueRelatesToPath(issue: ConfigIssue, path: readonly string[]): boolean {
+  if (issueMatchesPath(issue, path)) return true;
+  if (issue.path || !path[0]) return false;
+  const code = issue.code ?? "";
+  const prefix = TOP_CODE_PREFIX[path[0]] ?? `config.${path[0]}_`;
+  return code.startsWith(prefix);
+}
+
+function withMappedPath(issue: ConfigIssue, path: readonly string[]): ConfigIssue {
+  if (issue.path) return issue;
+  if (!issueRelatesToPath(issue, path)) return issue;
+  return { ...issue, path: path.join(".") };
+}
+
 function effectivePathIssues(loaded: ConfigLoadResult, path: readonly string[]): ConfigIssue[] {
+  const pathFilter = (issue: ConfigIssue): boolean => issueMatchesPath(issue, path);
   const effective = [
-    ...validateEffectiveConfigStructure(loaded.config),
-    ...validateConfig(loaded.config),
-    ...validateTierPolicyConfig(loaded.config),
+    ...validateEffectiveConfigStructure(loaded.config, { include: pathFilter }),
+    ...validateConfig(loaded.config).map((issue) => withMappedPath(issue, path)),
+    ...validateTierPolicyConfig(loaded.config).map((issue) => withMappedPath(issue, path)),
   ];
   const timeout = classifierTotalTimeoutIssue(loaded.config);
-  if (timeout) effective.push(timeout);
-  return effective.filter((issue) => issueMatchesPath(issue, path));
+  if (timeout) effective.push(withMappedPath(timeout, path));
+  return effective.filter((issue) => issueRelatesToPath(issue, path));
 }
 
 function sourcePathIssues(
@@ -611,10 +477,11 @@ function sourcePathIssues(
   let omitted = 0;
   for (const layer of loaded.loadedLayers) {
     if (!contributors.has(layer.layer)) continue;
-    const matched = layer.structuralIssues.filter((issue) => issueMatchesPath(issue, path));
-    issues.push(...matched);
-    const hidden = layer.structuralIssueTotal - layer.structuralIssues.length;
-    if (hidden > 0 && matched.length === layer.structuralIssues.length) omitted += hidden;
+    const report = validateConfigSourceStructureReport(layer.semantic, {
+      include: (issue) => issueMatchesPath(issue, path),
+    });
+    issues.push(...report.issues);
+    omitted += Math.max(0, report.total - report.issues.length);
   }
   return { issues, omitted };
 }
@@ -662,7 +529,9 @@ function unavailableRuntime(reason: string): ConfigPathRuntime {
 }
 
 function usageResult(input: InspectConfigPathInput, reason: string): ConfigPathInspection {
-  const path = typeof input.path === "string" ? input.path : "";
+  const raw = typeof input.path === "string" ? input.path : "";
+  const overlong = raw.length > MAX_CONFIG_PATH_CHARS;
+  const path = overlong ? `(rejected path, ${raw.length} chars)` : boundedPathText(raw);
   return {
     operation: "inspect-path",
     status: "usage",
@@ -675,7 +544,7 @@ function usageResult(input: InspectConfigPathInput, reason: string): ConfigPathI
     issues: [],
     omittedIssues: 0,
     notes: [],
-    reason,
+    reason: boundedText(reason, MAX_ISSUE_TEXT_CHARS),
   };
 }
 
@@ -701,19 +570,6 @@ function unsupportedPathResult(
   };
 }
 
-function collectContributors(
-  segments: readonly string[],
-  finalLookup: LookupResult,
-  sources: readonly SourceDoc[],
-  budget: TraversalBudget,
-): Set<ConfigPathSource> {
-  if (!finalLookup.found) return new Set();
-  const contributors = contributorsForPath(segments, finalLookup.value, sources, budget);
-  if (contributors.size > 0) return contributors;
-  const fallback = latestSourceWithPath(sources, segments);
-  return fallback === undefined ? new Set() : new Set([fallback]);
-}
-
 function pathState(found: boolean, invalid: boolean, origin: ConfigPathOrigin): ConfigPathState {
   if (invalid) return "invalid";
   if (!found) return "unset";
@@ -729,26 +585,61 @@ interface OverrideCollection {
   readonly redacted: boolean;
 }
 
+function jsonEqual(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function stageValue(stage: Stage, segments: readonly string[]): LookupResult {
+  return lookupPath(stage.config, segments);
+}
+
+function sourceContributes(
+  source: SourceDoc | undefined,
+  segments: readonly string[],
+  previous: LookupResult,
+  current: LookupResult,
+): boolean {
+  if (!source) return true;
+  if (lookupPath(source.value, segments).found) return true;
+  if (previous.found !== current.found) return true;
+  if (!previous.found && !current.found) return false;
+  return !jsonEqual(previous.value, current.value);
+}
+
 function collectOverrides(
   stages: readonly Stage[],
+  sources: readonly SourceDoc[],
   segments: readonly string[],
   origin: ConfigPathOrigin,
   state: ConfigPathState,
 ): OverrideCollection {
-  const stopAt = origin.kind === "layer" ? origin.layer : undefined;
-  if (stopAt === undefined && state !== "unset") return { overrides: [], truncated: false, redacted: false };
   const overrides: ConfigPathOverride[] = [];
   let truncated = false;
   let redacted = false;
-  for (const stage of stages) {
-    if (stopAt !== undefined && stage.label === stopAt) break;
-    const lookup = lookupPath(stage.config, segments);
-    if (!lookup.found) continue;
-    const view = valueView(true, lookup.value, segments);
-    overrides.push({ layer: stage.label, value: view.view });
+  let previous: LookupResult = { found: false };
+  const contributions: Array<{ layer: ConfigPathSource; lookup: LookupResult }> = [];
+  for (let index = 0; index < stages.length; index++) {
+    const stage = stages[index]!;
+    const source = sources[index];
+    const current = stageValue(stage, segments);
+    if (sourceContributes(source, segments, previous, current)) {
+      contributions.push({ layer: stage.label, lookup: current });
+    }
+    previous = current;
+  }
+
+  const finalIndex = contributions.length - 1;
+  for (let i = 0; i < finalIndex; i++) {
+    const contribution = contributions[i]!;
+    if (!contribution.lookup.found) continue;
+    const view = valueView(true, contribution.lookup.value, segments);
+    overrides.push({ layer: contribution.layer, value: view.view });
     truncated ||= view.truncated;
     redacted ||= view.redacted;
   }
+  void origin;
+  void state;
   return { overrides, truncated, redacted };
 }
 
@@ -793,16 +684,15 @@ export function inspectConfigPath(input: InspectConfigPathInput): ConfigPathInsp
   const loaded = typeof input.loaded === "function" ? input.loaded() : input.loaded;
   const runtimeInput = typeof input.runtime === "function" ? input.runtime() : input.runtime;
   const { stages, sources } = buildStages(loaded);
-  const budget: TraversalBudget = { steps: MAX_PROVENANCE_STEPS };
   const finalLookup = lookupPath(stages[stages.length - 1]!.config, parsed.segments);
-  const contributors = collectContributors(parsed.segments, finalLookup, sources, budget);
+  const contributors = new Set<ConfigPathSource>(contributingSources(stages, sources, parsed.segments));
   const relevant = relevantIssues(loaded, parsed.segments, contributors);
   const effectiveErrors = relevant.issues.some((issue) => issue.severity === "error");
-  const origin = finalLookup.found ? originOf(contributors) : { kind: "none" as const };
+  const origin = finalLookup.found ? originOf(contributors, finalLookup.value, parsed.segments) : { kind: "none" as const };
   const state = pathState(finalLookup.found, effectiveErrors, origin);
 
   const value = valueView(finalLookup.found, finalLookup.value, parsed.segments);
-  const overrides = collectOverrides(stages, parsed.segments, origin, state);
+  const overrides = collectOverrides(stages, sources, parsed.segments, origin, state);
   const visibleIssues = relevant.issues.slice(0, MAX_CONFIG_PATH_ISSUES);
   const omittedIssues = Math.max(relevant.issues.length - visibleIssues.length, relevant.sourceOmitted);
   const runtime = runtimeResult(runtimeInput, parsed.segments);
