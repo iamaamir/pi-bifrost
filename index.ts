@@ -4852,6 +4852,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       }
       debug("input", "bypass", { enabled: state.enabled, pinned: state.pinned });
       syncBifrostModeStatus(ctx, state);
+      // Carry acquired pinned claims through outer admission so rejected input releases them.
+      if (claimedProviderTrial?.acquired && pinnedModel) {
+        admissionProviderClaim = { key: modelKey(pinnedModel), receipt: claimedProviderTrial };
+      }
       // The accepted turn owns the claim until turn_end settles it.
       claimedProviderTrial = undefined;
       return { action: "continue" };
