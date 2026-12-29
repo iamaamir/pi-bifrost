@@ -940,50 +940,79 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
     }
   });
 
-  it("keeps the active same-model lease when a borrowed unclassified admission is cancelled", async () => {
+  it("keeps the active same-model lease when a borrowed classified admission is cancelled", async () => {
     const modelA = makeModel("provider-a", "model-a");
-    const h = fixture({ models: [modelA] });
+    const h = fixture({ models: [modelA], defaultTier: "", classifierEnabled: true, physicalContext: true });
     const originalRead = ProviderCooldownStore.prototype.read;
     const originalClaim = ProviderCooldownStore.prototype.claimTrial;
     const originalRelease = ProviderCooldownStore.prototype.releaseTrial;
-    let releaseCalls = 0;
-    ProviderCooldownStore.prototype.releaseTrial = async function (...args) {
-      releaseCalls++;
-      return originalRelease.apply(this, args);
-    };
+    const originalFetch = globalThis.fetch;
+    const previousApiKey = process.env.TYPESAFE_API_KEY;
+    const terminalListeners = new Set<(data: string) => void>();
+    let ownerClaim: object | undefined;
     let claimCalls = 0;
+    let releaseCalls = 0;
+    let reads = 0;
+    let escapeQueued = false;
+    let cancelBorrowed = false;
     ProviderCooldownStore.prototype.claimTrial = async function (...args) {
       claimCalls++;
-      return originalClaim.apply(this, args);
-    };
-    let reads = 0;
-    ProviderCooldownStore.prototype.read = function (...args) {
-      const result = originalRead.apply(this, args);
-      if (++reads === 3) queueMicrotask(() => queueMicrotask(() => controller?.abort()));
+      const result = await originalClaim.apply(this, args);
+      if (result.allowed && result.claim) ownerClaim = result.claim;
       return result;
     };
-    let controller: AbortController | undefined;
+    ProviderCooldownStore.prototype.releaseTrial = async function (...args) {
+      releaseCalls++;
+      assert.equal(args[0], ownerClaim, "rejection must not release borrowed pending claim");
+      return originalRelease.apply(this, args);
+    };
+    ProviderCooldownStore.prototype.read = function (...args) {
+      const result = originalRead.apply(this, args);
+      if (cancelBorrowed && result.trialActive && terminalListeners.size && !escapeQueued) {
+        escapeQueued = true;
+        queueMicrotask(() => terminalListeners.forEach((listener) => listener("\x1b")));
+      }
+      reads++;
+      return result;
+    };
+    process.env.TYPESAFE_API_KEY = "fixture-only";
+    globalThis.fetch = async () => Response.json({
+      model: "fixture-classifier",
+      answers: { tier: { type: "choice", choice: "quick", confidence: 0, probabilities: { quick: 0 } } },
+    });
+    Object.assign(h.primary.ctx, { mode: "tui", hasUI: true, isIdle: () => false, hasPendingMessages: () => false });
+    Object.assign(h.primary.ctx.ui, {
+      setWidget: () => {},
+      theme: { fg: (_color: string, text: string) => text },
+      onTerminalInput: (listener: (data: string) => void) => {
+        terminalListeners.add(listener);
+        return () => terminalListeners.delete(listener);
+      },
+    });
+    Object.assign(h.primary.sessionManager, { getLeafId: () => null, getEntry: () => undefined });
     try {
       await seedExpiredUsagePause(h.cwd, "provider-a");
-      await input(h, h.primary, "lease-owner-user", "quick active model request");
+      const ownerResult = await input(h, h.primary, "lease-owner-user", "quick active model request");
+      assert.ok(["continue", "transform"].includes((ownerResult as { action: string }).action));
       const ownerLease = scopeFromSidecar(h.cwd, "trial", "provider-a")?.lease;
-      assert.ok(ownerLease, "inline A must retain its acquired half-open provider lease");
+      assert.ok(ownerLease && ownerClaim, "inline A must retain its acquired half-open provider claim");
 
-      controller = new AbortController();
-      h.primary.ctx.signal = controller.signal;
-      const borrowed = input(h, h.primary, "borrowed-user", "no matching tier text");
-      const result = await borrowed;
-      assert.equal(controller.signal.aborted, true, "cancel B after inner admission, before outer dispatch acceptance");
-      assert.equal(reads, 3, "B must reach same-model provider admission using A's existing lease");
+      cancelBorrowed = true;
+      const result = await input(h, h.primary, "borrowed-user", "no matching tier text");
+      assert.equal(escapeQueued, true, "Escape must cancel B during classifier-backed admission");
+      assert.ok(reads >= 3, "B must reach provider admission while A's pending claim exists");
       assert.equal((result as { action: string }).action, "handled", "cancelled B must reject before dispatch");
-      assert.equal(claimCalls, 1, "B must reuse A's claim without acquiring a new provider trial");
+      assert.equal(claimCalls, 1, "B must return A's exact pending claim instead of acquiring another");
       assert.equal(releaseCalls, 0, "cancelled B must not release A's borrowed claim");
       assert.deepEqual(scopeFromSidecar(h.cwd, "trial", "provider-a")?.lease, ownerLease,
-        "rejecting B must not release or replace A's exact persisted lease");
+        "rejecting B must preserve A's exact persisted lease");
     } finally {
       ProviderCooldownStore.prototype.read = originalRead;
       ProviderCooldownStore.prototype.claimTrial = originalClaim;
       ProviderCooldownStore.prototype.releaseTrial = originalRelease;
+      globalThis.fetch = originalFetch;
+      if (previousApiKey === undefined) delete process.env.TYPESAFE_API_KEY;
+      else process.env.TYPESAFE_API_KEY = previousApiKey;
       h.cleanup();
     }
   });

@@ -4771,9 +4771,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     const admissionManualGeneration = v2Receipts.forSession(admissionSession).manualGeneration;
     const admissionSignal = ctx.signal;
     let admissionClassifier: { session: ClassifierSessionRuntime; generation: number } | undefined;
-    const beginPhysicalContext = () => physicalInput.start();
-    let contextualDispatchKey: string | undefined;
-    let contextualDispatchTrial: (() => void) | undefined;
+    let contextualDispatch: { key: string; releaseTrial?: () => void } | undefined;
     let admissionProviderClaim: { key: string; receipt: ProviderDispatchClaim } | undefined;
     let dimoutGeneration: number | undefined;
     let pressureModelKey: string | undefined;
@@ -4785,8 +4783,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     };
     const preparePhysicalDispatch = (key: string, releaseTrial: (() => void) | undefined) => {
       if (physicalInput.context && !deferredPressureDispatch) {
-        contextualDispatchKey = key;
-        contextualDispatchTrial = releaseTrial;
+        contextualDispatch = { key, releaseTrial };
       } else beginPhysicalDispatch(key, releaseTrial);
     };
     const physicalDimoutCurrent = () => dimoutGenerationCurrent(dimoutGeneration, admissionSignal);
@@ -4867,7 +4864,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       return { action: "continue" };
     }
     const initialOverride = parseInlineOverride(text, state.config.models);
-    if (!initialOverride.forcedTier && !isBifrostAuto(ctx.model)) beginPhysicalContext();
+    if (!initialOverride.forcedTier && !isBifrostAuto(ctx.model)) physicalInput.start();
     await joinAutoBootstrap(ctx);
     if (physicalInput.contextIsStale()) {
       return rejectPhysicalInput(originalText, "Bifrost routing became stale; the turn was not sent. Resubmit.");
@@ -4908,7 +4905,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     if (physicalInput.inputSuperseded(!!forcedTier)) {
       return rejectPhysicalInput(originalText, "Bifrost input was superseded; the turn was not sent. Resubmit.");
     }
-    if (!forcedTier) beginPhysicalContext();
+    if (!forcedTier) physicalInput.start();
     const endInput = debugMeasure("input", "total");
     debug("input", "prompt", { length: promptText.length });
 
@@ -5325,13 +5322,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       throw error;
     }
 
-    let admissionClaimReleaseAttempted = false;
     const releaseAdmissionClaim = async (): Promise<void> => {
       const owned = admissionProviderClaim;
       admissionProviderClaim = undefined;
-      if (admissionClaimReleaseAttempted || !owned?.receipt.acquired
+      if (!owned?.receipt.acquired
         || providerClaimsBySession.get(admissionSession)?.get(owned.key) !== owned.receipt.claim) return;
-      admissionClaimReleaseAttempted = true;
       try { await finishProviderDispatch(ctx, owned.key, undefined, false, owned.receipt.claim); }
       catch { providerCooldownWriteFailed = true; }
     };
@@ -5406,7 +5401,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         if (key === actualKey || !attemptReceipt?.acquired || attemptReceipt.claim !== claim
           || admissionProviderClaim?.key !== key) continue;
         stopProviderTrialHeartbeat(admissionSession, key);
-        admissionClaimReleaseAttempted = true;
+        admissionProviderClaim = undefined;
         try { await claim.ownerStore.releaseTrial(claim); }
         catch {
           providerCooldownWriteFailed = true;
@@ -5425,22 +5420,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       catch (error) {
         return rejectPhysicalInput(event.text, providerAdmissionNotice(activeModel.provider, error));
       }
+      if (finalClaim?.acquired) admissionProviderClaim = { key: actualKey, receipt: finalClaim };
       if (!admissionIsCurrent()) {
-        const currentClaims = providerClaimsBySession.get(admissionSession);
-        const currentReference = providerTrialSessionRefBySession.get(admissionSession);
-        if (finalClaim?.acquired && currentClaims?.get(actualKey) === finalClaim.claim) {
-          stopProviderTrialHeartbeat(admissionSession, actualKey);
-          try { await finalClaim.claim.ownerStore.releaseTrial(finalClaim.claim); }
-          catch { providerCooldownWriteFailed = true; }
-          if (currentClaims.get(actualKey) === finalClaim.claim) currentClaims.delete(actualKey);
-          if (!currentClaims.size && providerClaimsBySession.get(admissionSession) === currentClaims) {
-            providerClaimsBySession.delete(admissionSession);
-            if (providerTrialSessionRefBySession.get(admissionSession) === currentReference) {
-              if (currentReference) providerTrialSessionRefs.delete(currentReference);
-              providerTrialSessionRefBySession.delete(admissionSession);
-            }
-          }
-        }
+        await releaseAdmissionClaim();
         return rejectPhysicalInput(event.text, "Bifrost routing became stale before provider admission; the turn was not sent.");
       }
     }
@@ -5452,7 +5434,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       return rejectPhysicalInput(event.text, "Bifrost contextual routing became stale; the turn was not sent. Resubmit.");
     }
     if (acceptedAction && deferredPressureDispatch) trackerFor(ctx).begin(deferredPressureDispatch.key);
-    if (acceptedAction && contextualDispatchKey) trackerFor(ctx).begin(contextualDispatchKey);
+    if (acceptedAction && contextualDispatch) trackerFor(ctx).begin(contextualDispatch.key);
     if (isUserTurn && acceptedAction && !physicalInput.context) physicalInput.markUnattributedAccepted();
     pressureAccepted = acceptedAction === true;
     return result;
@@ -5462,7 +5444,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         if (!pressureAccepted) {
           await releaseAdmissionClaim();
           deferredPressureDispatch?.releaseTrial?.();
-          contextualDispatchTrial?.();
+          contextualDispatch?.releaseTrial?.();
         }
       }
     }
