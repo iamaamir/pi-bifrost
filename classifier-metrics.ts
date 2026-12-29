@@ -3,6 +3,7 @@ import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_MODEL, type ClassifierBackend } from 
 import type { BifrostConfig } from "./config.ts";
 
 export type TypeSafeOutcome =
+  | "invalid_model"
   | "success"
   | "missing_key"
   | "missing_catalog"

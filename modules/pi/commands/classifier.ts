@@ -309,9 +309,20 @@ function classifierErrorsFact(errors: readonly string[]): Pick<ClassifierStatusF
   return errors.length ? { errors } : {};
 }
 
-function classifierActivityFact(state: BifrostState, backend: ClassifierBackend): Pick<ClassifierStatusFacts, "activity"> | Record<string, never> {
+function configuredModelFor(state: BifrostState, backend: ClassifierBackend): string | undefined {
+  const classifier = state.config.classifier;
+  if (backend === CLASSIFIER_BACKEND_IDS.typesafe) return classifier?.typesafe?.model ?? TYPE_SAFE_MODEL;
+  if (backend === CLASSIFIER_BACKEND_IDS.piNative) return classifier?.piNative?.model;
+  return undefined;
+}
+
+export function classifierActivityFact(state: BifrostState, backend: ClassifierBackend): Pick<ClassifierStatusFacts, "activity"> | Record<string, never> {
   const metrics = state.classifierMetricsStore.snapshot();
   if (backend === CLASSIFIER_BACKEND_IDS.prompt) return {};
+  const configuredModel = configuredModelFor(state, backend);
+  // Persisted aggregates belong to a specific model. Do not present them under
+  // a different configured model after a switch, reload or restart.
+  if (configuredModel !== undefined && metrics.model !== undefined && metrics.model !== configuredModel) return {};
   const activity: ClassifierActivityFacts = {
     observations: metrics.total,
     outcomes: metrics.outcomes,

@@ -92,6 +92,30 @@ describe("TypeSafe classifier", () => {
     assert.equal(miss, undefined);
   });
 
+  it("defaults when omitted and rejects invalid explicit models without a provider request", async () => {
+    let calls = 0;
+    const omitted = createTypeSafeClassifier({
+      apiKey: "key",
+      fetchImpl: async () => { calls++; return new Response(JSON.stringify(payload()), { status: 200 }); },
+    });
+    const result = await omitted({ prompt: "hello", tiers: ["quick", "general", "frontier"], criteria });
+    assert.equal(result?.tier, "general");
+    assert.equal(calls, 1);
+
+    calls = 0;
+    const invalid = createTypeSafeClassifier({
+      apiKey: "key",
+      model: "jev-latest" as any,
+      fetchImpl: async () => { calls++; return new Response(JSON.stringify(payload()), { status: 200 }); },
+    });
+    const miss = await invalid({ prompt: "hello", tiers: ["quick", "general", "frontier"], criteria });
+    assert.equal(miss, undefined);
+    assert.equal(calls, 0);
+
+    // Decoder rejects invalid model identities.
+    assert.equal(decodeTypeSafeJudgment(payload(), ["quick", "general", "frontier"], 0, "jev-latest" as any), undefined);
+  });
+
   it("emits one content-free operational observation", async () => {
     const observations: unknown[] = [];
     const classifier = createTypeSafeClassifier({

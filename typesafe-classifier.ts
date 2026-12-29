@@ -113,9 +113,10 @@ export function decodeTypeSafeJudgment(
   payload: unknown,
   tiers: readonly string[],
   minConfidence = TYPESAFE_MIN_CONFIDENCE,
-  model: TypeSafeModel = TYPESAFE_MODEL,
+  model: TypeSafeModel | string = TYPESAFE_MODEL,
 ): TypeSafeJudgment | undefined {
-  const requestedModel = isTypeSafeModel(model) ? model : TYPESAFE_MODEL;
+  if (!isTypeSafeModel(model)) return undefined;
+  const requestedModel = model;
   const body = strictRecord(payload, ["model", "answers"], ["usage"]);
   if (!body || body.model !== requestedModel) return undefined;
   const answers = strictRecord(body.answers, ["tier"]);
@@ -277,8 +278,9 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
   const sleepImpl = options.sleepImpl ?? sleep;
   const timeoutMs = Math.min(MAX_TYPESAFE_TIMEOUT_MS, Math.max(100, Math.floor(options.timeoutMs ?? DEFAULT_TYPESAFE_TIMEOUT_MS)));
   const maxAttempts = Math.min(MAX_TYPESAFE_ATTEMPTS, Math.max(1, Math.floor(options.maxAttempts ?? DEFAULT_TYPESAFE_MAX_ATTEMPTS)));
-  const resolvedModel: TypeSafeModel = isTypeSafeModel(options.model) ? options.model : TYPE_SAFE_MODEL;
-  const circuitKey = () => `classifier/${CLASSIFIER_BACKEND_IDS.typesafe}/${resolvedModel}`;
+  const resolvedModel: TypeSafeModel | undefined =
+    options.model === undefined ? TYPE_SAFE_MODEL : isTypeSafeModel(options.model) ? options.model : undefined;
+  const circuitKey = () => `classifier/${CLASSIFIER_BACKEND_IDS.typesafe}/${resolvedModel ?? "invalid"}`;
   let warnedMissingKey = false;
 
   return async function classify(
@@ -354,6 +356,10 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       return judgment;
     };
     const strict = input.purpose === "diagnostic-context";
+    if (resolvedModel === undefined) {
+      trace("invalid_model");
+      return finish("invalid_model");
+    }
     if (!apiKey) {
       trace("credential_missing");
       if (!warnedMissingKey) { warnedMissingKey = true; console.error(`[bifrost] TypeSafe classifier disabled: configure ~/.pi/agent/auth.json or ${TYPE_SAFE_API_KEY_ENV}`); }
