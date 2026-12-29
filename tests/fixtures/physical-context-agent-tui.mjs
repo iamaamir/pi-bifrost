@@ -33,8 +33,8 @@ const wait = async (check, label, timeout = 15_000) => {
   while (Date.now() < end) { if (await check()) return; await delay(25); }
   throw new Error(`${label}: ${JSON.stringify(await lines("generation"))}`);
 };
-const screen = async () => JSON.parse((await run(["--session", sessionId, "screenshot"])).stdout).rendered ?? "";
-const waitScreen = (pattern, label) => wait(async () => pattern.test(await screen()), label);
+const screen = async () => (JSON.parse((await run(["--session", sessionId, "screenshot"])).stdout).rendered ?? "").replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "");
+const waitScreen = async (pattern, label) => wait(async () => pattern.test(await screen()), `${label}: ${(await screen()).slice(-1800)}`);
 const typeSubmit = async text => { await run(["--session", sessionId, "type", text]); await run(["--session", sessionId, "press", "Enter"]); };
 let executionError;
 const cleanupErrors = [];
@@ -42,6 +42,7 @@ try {
   await Promise.all([mkdir(home), mkdir(agent), mkdir(work)]);
   const config = { schemaVersion: 2, enabled: true, default: "general", models: { general: ["faux/capable"], quick: ["faux/other"] }, affinity: { mode: "off" }, classifier: { enabled: true, backend: "typesafe", fallback: "regex", criteria: { general: "ordinary task", quick: "short task" }, context: { enabled: true } }, reliability: { enabled: true }, cache: { enabled: true, path: join(scratch, "cache") } };
   if (scenario === "exact-model") config.rules = [{ pattern: "select exact model", model: "faux/other" }];
+  if (scenario === "strict-no-route") { config.models.quick = []; config.tierPolicies = { quick: { fallbackTiers: [] } }; }
   await writeFile(join(agent, "bifrost.json"), JSON.stringify(config));
   await run(["daemon", "start"]);
   const pi = join(root, "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
@@ -51,7 +52,23 @@ try {
   await wait(async () => (await lines("ready")).length > 0, "Pi not ready");
   for (const [prompt, count] of [["warmup physical context", 1], ["second physical exchange", 2], ["third physical exchange", 3]]) { await typeSubmit(prompt); await wait(async () => (await lines("generation")).length === count, `generation ${count} missing`); await delay(400); }
   assert.equal((await lines("cache")).length, 0, "context-eligible physical turns wrote prompt cache");
-  if (scenario === "exact-model") {
+  if (scenario === "admission-reject") {
+    await typeSubmit("reject physical admission");
+    await wait(async () => (await lines("waiting-admission")).length > 0, "provider admission was not held after classification");
+    assert.equal((await lines("classifier")).length, 4, "classifier did not receive contextual request");
+    assert.equal((await lines("generation")).length, 3, "held admission reached generation");
+    await writeFile(join(scratch, "release-admission"), "release");
+    await waitScreen(/prior conversation\s+context may have been sent to the classifier/i, "provider admission rejection omitted contextual disclosure");
+    assert.match(await screen(), /provider faux recovery admission was denied/i, "provider rejection reason missing");
+    assert.equal((await lines("generation")).length, 3, "rejected provider admission reached generation");
+    console.log("PASS: held provider-admission rejection discloses classifier context; generation did not start");
+  } else if (scenario === "strict-no-route") {
+    await typeSubmit("strict no route");
+    await waitScreen(/prior conversation\s+context may have been sent to the classifier/i, "strict no-route omitted contextual disclosure");
+    assert.equal((await lines("classifier")).length, 4, "strict route request did not reach classifier");
+    assert.equal((await lines("generation")).length, 3, "strict no-route request reached generation");
+    console.log("PASS: strict no-route discloses classifier context; generation did not start");
+  } else if (scenario === "exact-model") {
     const classifiers = (await lines("classifier")).length;
     await typeSubmit("select exact model"); await wait(async () => (await lines("generation")).length === 4, "exact-model rule did not generate");
     assert.equal((await lines("classifier")).length, classifiers); assert.deepEqual(await lines("switch"), ["faux/other"]);
@@ -79,7 +96,9 @@ try {
       assert.deepEqual(await lines("switch"), []); console.log(`PASS: earlier listener ${env.BIFROST_PHYSICAL_EARLY} hides Escape from Bifrost`);
     } else {
       await wait(async () => (await lines("escape")).length === 1, "Escape not observed");
-      await waitScreen(/turn was not sent/, "Escape cancellation notice missing");
+      await waitScreen(/prior conversation\s+context may have been sent to the classifier/i, "Escape cancellation omitted contextual disclosure");
+      assert.equal((await lines("classifier")).length, 4, "classifier did not receive contextual request");
+      assert.equal((await lines("generation")).length, 3, "cancelled user turn reached generation");
       await writeFile(join(scratch, "release"), "release"); await delay(400);
       assert.equal((await lines("generation")).length, 3); assert.deepEqual(await lines("switch"), []);
       if (scenario === "empty") {
@@ -95,8 +114,10 @@ try {
         if (scenario === "draft") { await press("Enter"); await wait(async () => (await lines("generation")).length === 4, "new editor draft was overwritten"); assert.equal((await lines("classifier")).at(-1), "newer draft"); console.log("PASS: Escape preserves newer editor draft"); }
         else {
           await press("Ctrl+U"); await typeSubmit("choose different model");
-          await waitScreen(/Use Pi model picker/, "different-model decision missing");
-          assert.match(await screen(), /Prior conversation context/, "different-model notice omitted history disclosure");
+          await waitScreen(/Open model\s+selector action/, "different-model decision missing");
+          assert.match(await screen(), /prior conversation\s+context may have been sent to the classifier/i, "different-model notice omitted history disclosure");
+          assert.match(await screen(), /pins Bifrost; run \/bifrost unpin to resume routing/, "different-model notice omitted pin recovery");
+          assert.match(await screen(), /app\.model\.select[\s\S]*Ctrl\+L by default/, "different-model notice omitted Pi action and default keymap");
           assert.equal((await lines("generation")).length, 3); assert.deepEqual(await lines("switch"), []);
           assert.equal((await lines("cache")).length, 0); console.log("PASS: real Pi TUI Escape handled held classifier and outer admission; no late generation or setModel");
         }

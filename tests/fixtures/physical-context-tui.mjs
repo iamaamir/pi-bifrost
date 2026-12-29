@@ -13,12 +13,14 @@ faux.setResponses(Array.from({ length: 8 }, () => () => {
   return fauxAssistantMessage(fauxText("fixture response"));
 }));
 let holdAdmission = false;
+let rejectAdmission = false;
 let admissionCount = 0;
 const claimTrial = ProviderCooldownStore.prototype.claimTrial;
 ProviderCooldownStore.prototype.claimTrial = async function (...args) {
-  if (holdAdmission && ++admissionCount === 2) {
+  if ((holdAdmission || rejectAdmission) && ++admissionCount === 2) {
     writeFileSync(marker("waiting-admission"), "waiting");
     for (let i = 0; i < 1000 && !existsSync(marker("release-admission")); i++) await delay(10);
+    if (rejectAdmission) return { allowed: false };
   }
   return claimTrial.apply(this, args);
 };
@@ -30,11 +32,12 @@ globalThis.fetch = async (input, init) => {
   appendFileSync(marker("classifier"), `${prompt}\n`);
   appendFileSync(marker("states"), JSON.stringify(state) + "\n");
   if (prompt === "hold physical admission") { holdAdmission = true; admissionCount = 0; }
+  if (prompt === "reject physical admission") { rejectAdmission = true; admissionCount = 0; }
   if (prompt === "hold physical classifier") {
     writeFileSync(marker("waiting"), "waiting");
     for (let i = 0; i < 1000 && !existsSync(marker("release")); i++) await delay(10);
   }
-  const choice = prompt === "choose different model" ? "quick" : "general";
+  const choice = prompt === "choose different model" || prompt === "strict no route" ? "quick" : "general";
   return Response.json({ model: "jev-1.13.0", answers: { tier: {
     type: "choice", choice, confidence: 1, probabilities: { general: choice === "general" ? 1 : 0, quick: choice === "quick" ? 1 : 0 },
   } } });
