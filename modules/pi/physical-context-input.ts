@@ -11,7 +11,8 @@ export function createPhysicalContextInput(
   interactive: boolean,
   editorChanged: () => void,
 ) {
-  const token = owner.startPhysicalInput(ctx.sessionManager, interactive);
+  const manager = ctx.sessionManager;
+  const token = owner.startPhysicalInput(manager, interactive);
   let context: TypeSafeContext | undefined;
   let stopEscape: (() => void) | undefined;
   let unavailable = false;
@@ -71,6 +72,7 @@ export function createPhysicalContextInput(
     inputSuperseded: (forcedTier: boolean) => !forcedTier && !unavailable && ctx.mode === "tui" && interactive
       && owner.physicalEnabled(ctx) && !owner.physicalInputCurrent(ctx.sessionManager, token),
     admissionCurrent: (dimoutCurrent: boolean, aborted: boolean) => dimoutCurrent && !aborted && (!context || context.isCurrent()),
+    markUnattributedAccepted: (): void => owner.markPhysicalInputAmbiguous(manager),
     acceptCurrent: (accepted: boolean): boolean => {
       if (!accepted || !context) return true;
       if (!context.isCurrent()) return false;
