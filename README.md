@@ -41,22 +41,32 @@ Explore the [experimental Router SDK](#router-sdk).
 
 ## Install
 
-Install in [Pi](https://pi.dev):
 
+   ```sh
+   pi install npm:pi-bifrost
+   ```
+
+   Or install directly from GitHub:
+
+   ```sh
+   pi install git:github.com/iamaamir/pi-bifrost
+   ```
+
+
+## Init Bifrost
 ```sh
-pi install npm:pi-bifrost
+/bifrost init
 ```
 
-Restart Pi if it doesn't load.
-
-On first use, with no configuration, route file, runtime preference or routing override, Bifrost probes Pi's catalog in the background, saving successful pools to `.pi/bifrost.json`; the first message can run during probes. Probes may use credits or hit rate limits; if all fail, it warns and saves nothing. `{}` does not block setup. `/bifrost init` asks before writing.
 
 ![Physical routing and Auto per-request dispatch.](docs/assets/readme/routing-modes.svg)
 
 - **Physical (default):** Changes Pi's active model before each routed turn.
-- **Auto:** `bifrost/auto` in `/model` dispatches per request with sticky routing and bounded failover. Context-aware classification needs separate opt-in.
+- **Auto (recommended):** Select `bifrost/auto` in `/model` dispatches per request with sticky routing and bounded failover.
+Context-aware classification needs separate opt-in.
 
-Classification is on by default and may send prompts to the classifier. See [privacy](#privacy-and-cost).
+See [Auto routing](docs/guide/auto-routing.md)
+
 
 <details>
 <summary>Verify your setup before sending a prompt</summary>
@@ -67,7 +77,10 @@ Classification is on by default and may send prompts to the classifier. See [pri
 /bifrost preview --offline --trace Fix a typo
 ```
 
-`validate` checks the loaded configuration and model references. `inspect` shows pools and status without routing, classifying or probing. `preview --offline` shows the selected tier, model and reason for one prompt without generating or sending it to the classifier. Remove `--offline` to include the configured classifier (it may receive the prompt and incur provider charges).
+`validate` checks the loaded configuration and model references.
+`inspect` Shows Calssfier information , full config and more. 
+`preview` shows the selected tier, model and reason for one prompt without generating or sending it to the classifier.
+Remove `--offline` to include the configured classifier (it may receive the prompt and incur provider charges).
 
 </details>
 
@@ -80,15 +93,13 @@ Explain what this project does
 quick reply with OK
 ```
 
-Bifrost removes the prefix and routes according to your selected tier and fallback policy. Both send real requests; usage may apply.
-
-[Auto routing](docs/guide/auto-routing.md)
+Bifrost removes the prefix and routes according to your selected tier and fallback policy. Both send real requests;
 
 ---
 
 ## Speak your policy into existence
 
-Ask your agent and sit back. Review the proposed policy before you apply it.
+Ask your agent and sit back.
 
 ![Agent previews policy.](docs/assets/readme/agent-configuration.svg)
 
@@ -107,23 +118,24 @@ Ask your agent and sit back. Review the proposed policy before you apply it.
 
 </details>
 
-Preview is offline and saves nothing; writes need an explicit request; live probes need separate approval. See [workflow](skills/configure-bifrost/SKILL.md#workflow).
+See [workflow](skills/configure-bifrost/SKILL.md#workflow).
 
 ---
 
 ## Intelligent routing
 
-Merge examples with your configuration; use your model IDs.
 
 ### Classification
 
 A commit message can route to `quick`; a flaky-test investigation to `frontier`.
 
-**Smart routing, guided by your policy.** The optional classifier selects a tier; your strategy picks an eligible model.
+**Smart routing, guided by your policy.** The classifier selects a tier; your strategy picks an eligible model.
 
 ![Task tiers: quick, general and frontier.](docs/assets/readme/classification.svg)
 
-Use `/bifrost classifier` to choose a backend; local rules and the default tier need no classifier call. See [classifiers](docs/guide/classifiers.md).
+Use `/bifrost classifier` to choose a backend;
+
+See [classifiers](docs/guide/classifiers.md).
 
 <details>
 <summary>Agent prompt and configuration example</summary>
@@ -160,7 +172,8 @@ Example for configured quick, general and frontier tiers with a supported Pi-nat
 
 ### Context-aware routing
 
-Context-aware routing is a separate global opt-in for supported Auto classifiers using bounded prior exchanges; history is off by default. External classifiers can receive prior text; filtering is best effort and sensitive text can remain. See [conversation context](docs/guide/classifiers.md#conversation-context-opt-in).
+Context-aware routing is a separate global opt-in for supported Auto classifiers ; history is off by default.
+See [conversation context](docs/guide/classifiers.md#conversation-context-opt-in).
 
 <details>
 <summary>Agent prompt and configuration example</summary>
@@ -173,7 +186,7 @@ Use bounded prior settled conversation exchanges for Auto follow-ups. Verify the
 
 **JSON configuration**
 
-Global config only; supported classifier and Auto required. Merge with complete criteria for every configured tier.
+Global config only; supported classifier and Auto required.
 
 ```json
 {
@@ -191,7 +204,8 @@ Global config only; supported classifier and Auto required. Merge with complete 
 
 ### Build your own tiers
 
-Create pools for review, docs, long context or local models; prefer exact IDs. See [model pools](docs/guide/configuration.md#tier-model-pools).
+Create pools for review, docs, long context or local models;
+See [model pools](docs/guide/configuration.md#tier-model-pools).
 
 <details>
 <summary>Agent prompt and configuration example</summary>
@@ -204,7 +218,8 @@ Inspect my global, workspace and project config. Propose custom review, docs and
 
 **JSON configuration**
 
-Add your own tiers to the effective config. This self-contained example uses regex/default routing without external classification or cached classification. Use your model IDs.
+Add your own tiers to the effective config.
+This self-contained example uses regex/default routing without external classification or cached classification.
 
 ```json
 {
@@ -234,13 +249,16 @@ Add your own tiers to the effective config. This self-contained example uses reg
 }
 ```
 
-Schema version 3 supports inline `description` metadata in dynamic maps. Descriptions do not affect routing.
+Schema version 3 supports inline `description` metadata in dynamic maps.
+Descriptions do not affect routing.
 
 </details>
 
 ### Per-tier selection strategies
 
-Choose by cost, context or pool order. Price strategies use metadata, not actual cost or allowance; sticky routing can keep an eligible model. See [strategies](docs/guide/configuration.md#selection-strategies).
+Choose by cost, context or pool order. Price strategies use metadata, not actual cost or allowance;
+sticky routing can keep an eligible model.
+See [strategies](docs/guide/configuration.md#selection-strategies).
 
 <details>
 <summary>Agent prompt and configuration example</summary>
@@ -280,7 +298,11 @@ Strategies operate on eligible pools.
 
 ### Sticky routing (model affinity)
 
-Auto keeps the last proven successful model while eligible in the chosen tier, even if your strategy prefers another. Policy and explicit choices override it; reuse and savings are not guaranteed. Physical routing defaults off. See [affinity](docs/guide/auto-routing.md#keep-an-eligible-model-within-a-tier) and [prompt caching](docs/guide/prompt-caching.md).
+Auto keeps the last proven successful model while eligible in the chosen tier, even if your strategy prefers another.
+Policy and explicit choices override it; reuse and savings are not guaranteed.
+Physical routing defaults off.
+See [affinity](docs/guide/auto-routing.md#keep-an-eligible-model-within-a-tier) and [prompt caching](docs/guide/prompt-caching.md).
+
 
 <details>
 <summary>Agent prompt and configuration example</summary>
@@ -299,7 +321,7 @@ Sticky retention is already the Auto default. The `affinity` namespace applies t
 {
   "schemaVersion": 2,
   "affinity": {
-    "mode": "observe"
+    "mode": "sticky"
   }
 }
 ```
@@ -308,7 +330,9 @@ Sticky retention is already the Auto default. The `affinity` namespace applies t
 
 ### Cache and bounded fallback
 
-Reuse tier decisions, not responses. Bound classifier calls; timeouts or failures fall back to local rules or the default tier. Exact hits need the same prompt order unless `cache.threshold` enables fuzzy matches; context-eligible Auto turns and Pi-native Auto-pick bypass it. See [cache settings](docs/guide/reliability-and-cache.md#local-classification-cache).
+Reuse tier decisions, not responses. Bound classifier calls; timeouts or failures fall back to local rules or the default tier.
+Exact hits need the same prompt order unless `cache.threshold` enables fuzzy matches; context-eligible Auto turns and Pi-native Auto-pick bypass it.
+See [cache settings](docs/guide/reliability-and-cache.md#local-classification-cache).
 
 <details>
 <summary>Agent prompt and configuration example</summary>
@@ -355,7 +379,8 @@ Example: at 25% or less remaining Codex allowance, prefer Claude for `quick` and
 
 **Observe first, then enable policy.** Observe reports alternatives without changing selection. Policy prefers an eligible listed alternative for automatic tiers; explicit choices, retries and continuations stay unchanged. Missing, stale or conflicting readings or no eligible alternative keep normal selection. Recovery restores normal routing when pressure clears across qualifying windows.
 
-Dimout is not a quota or capacity guarantee. It is separate from hard reserves (which exclude models) and billing preference. See [Dimout configuration](docs/guide/configuration.md#dimout-allowance-preference-schema-version-2-or-3).
+Dimout is not a quota or capacity guarantee. It is separate from hard reserves (which exclude models) and billing preference.
+See [Dimout configuration](docs/guide/configuration.md#dimout-allowance-preference-schema-version-2-or-3).
 
 <details>
 <summary>Agent prompt and configuration example</summary>
@@ -531,7 +556,8 @@ Ordinary rate-limit throttles use separate timing.
 
 ### Inline tier override
 
-Start with a tier key, like `quick`. Bifrost skips classification, removes the prefix and routes according to your selected tier and fallback policy; strategy and eligibility apply. `fallbackTiers: []` stops fallback. Unknown or disabled prefixes stay ordinary text.
+Start with a tier key, like `quick`. Bifrost skips classification, removes the prefix and routes according to your selected tier and fallback policy; strategy and eligibility apply. `fallbackTiers: []` stops fallback.
+Unknown or disabled prefixes stay ordinary text.
 
 <details>
 <summary>Agent prompt and configuration example</summary>
@@ -717,13 +743,6 @@ No Pi runtime, API keys or network access by default. [SDK reference](docs/route
 
 ---
 
-## Advanced
-
-Compatibility: Pi 1.9.0. See [classifier backends](docs/guide/classifiers.md), [examples](examples/README.md) and [development](DEVELOPMENT.md).
-
-[Bifrost Pattern](https://github.com/iamaamir/bifrost-pattern) — companion workflow runner for Bifrost and Pi-subagents; Bifrost remains the model router.
-
----
 
 ## License
 
