@@ -11,6 +11,7 @@ import {
   decodeTypeSafeJudgment,
 } from "../typesafe-classifier.ts";
 import { ReliabilityStore } from "../reliability-store.ts";
+import type { TypeSafeModel } from "../classifier-backends.ts";
 import { emptyReliabilityState } from "../reliability.ts";
 import type { TypeSafeObservation } from "../classifier-metrics.ts";
 
@@ -47,6 +48,48 @@ describe("TypeSafe classifier", () => {
     assert.equal(request?.url, TYPESAFE_SYSTEMONE_URL);
     assert.equal((request?.init.headers as Record<string, string> | undefined)?.authorization, "Bearer secret-key");
     assert.equal(JSON.parse(String(request?.init.body)).model, TYPESAFE_MODEL);
+  });
+
+  it("uses a configured pinned model in the request and response check", async () => {
+    const configuredModel: TypeSafeModel = "jev-1.16.0";
+    let request: { url: string; init: RequestInit } | undefined;
+    const classifier = createTypeSafeClassifier({
+      apiKey: "secret-key",
+      model: configuredModel,
+      fetchImpl: async (url, init) => {
+        request = { url: String(url), init: init! };
+        return new Response(JSON.stringify({
+          model: configuredModel,
+          answers: { tier: {
+            type: "choice",
+            choice: "general",
+            confidence: 0.9,
+            probabilities: { quick: 0.05, general: 0.9, frontier: 0.05 },
+          } },
+        }), { status: 200 });
+      },
+    });
+    const result = await classifier({ prompt: "hello", tiers: ["quick", "general", "frontier"], criteria });
+    assert.equal(result?.tier, "general");
+    assert.equal(JSON.parse(String(request?.init.body)).model, configuredModel);
+    assert.equal(result?.model, configuredModel);
+
+    // A response carrying a different pinned model is a classifier miss.
+    const mismatched = createTypeSafeClassifier({
+      apiKey: "secret-key",
+      model: configuredModel,
+      fetchImpl: async () => new Response(JSON.stringify({
+        model: TYPESAFE_MODEL,
+        answers: { tier: {
+          type: "choice",
+          choice: "general",
+          confidence: 0.9,
+          probabilities: { quick: 0.05, general: 0.9, frontier: 0.05 },
+        } },
+      }), { status: 200 }),
+    });
+    const miss = await mismatched({ prompt: "hello", tiers: ["quick", "general", "frontier"], criteria });
+    assert.equal(miss, undefined);
   });
 
   it("emits one content-free operational observation", async () => {

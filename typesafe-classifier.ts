@@ -42,7 +42,7 @@ export interface TypeSafeOptions {
   readonly reliability?: ReliabilityStore;
   readonly debug?: boolean;
   readonly minConfidence?: number;
-  readonly model?: string;
+  readonly model?: TypeSafeModel;
   readonly observe?: (observation: TypeSafeObservation) => void;
 }
 

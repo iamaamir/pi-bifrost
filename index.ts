@@ -26,7 +26,7 @@ import {
   type DirectClassifierObservation,
   type ClassificationResult,
 } from "./classification-host.ts";
-import type { ClassificationJudgment } from "./classifier-backends.ts";
+import type { ClassificationJudgment, TypeSafeModel } from "./classifier-backends.ts";
 import type { TypeSafeObservation } from "./classifier-metrics.ts";
 import {
   cachePath,
@@ -603,7 +603,7 @@ function buildPipeline(
   if (plan.useDirect && effective.backend === CLASSIFIER_BACKEND_IDS.typesafe) {
     const classifierConfig = config.classifier!;
     const classify = createTypeSafeClassifier({
-      model: classifierConfig.typesafe?.model,
+      model: classifierConfig.typesafe?.model as TypeSafeModel | undefined,
       timeoutMs: classifierConfig.typesafe?.timeoutMs,
       maxAttempts: classifierConfig.typesafe?.maxAttempts,
       debug: Boolean(config.debug?.enabled && classifierConfig.typesafe?.debug),
