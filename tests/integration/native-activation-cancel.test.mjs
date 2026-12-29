@@ -20,7 +20,7 @@ const LATE_ABORT_GUARD = `      if (ctx.signal?.aborted) {
         endClassify({ kind: classification.kind, outcome: "aborted" });
         endInput({ outcome: "aborted" });
         return routeBoundary
-          ? strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost routing was cancelled; the turn was not sent. Resubmit after repair.")
+          ? rejectPhysicalInput(originalText, "Bifrost routing was cancelled; the turn was not sent. Resubmit after repair.")
           : defaultAction;
       }`;
 
