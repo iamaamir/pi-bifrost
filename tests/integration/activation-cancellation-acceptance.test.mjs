@@ -266,7 +266,7 @@ describe("activation cancellation acceptance", { timeout: 120_000 }, () => {
         endClassify({ kind: classification.kind, outcome: "aborted" });
         endInput({ outcome: "aborted" });
         return routeBoundary
-          ? strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost routing was cancelled; the turn was not sent. Resubmit after repair.")
+          ? rejectPhysicalInput(originalText, "Bifrost routing was cancelled; the turn was not sent. Resubmit after repair.")
           : defaultAction;
       }`;
     assert.ok(original.includes(guard), "late-abort guard must exist in production source");
