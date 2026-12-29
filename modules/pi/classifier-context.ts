@@ -626,7 +626,8 @@ export function createPiClassifierContext(deps: Dependencies) {
   function evidenceInactiveReason(ctx: ExtensionContext, state: HistoryScope): string | undefined {
     const hostInactive = !isBifrostAuto(ctx.model) && (ctx.mode !== "tui" || !ctx.hasUI || typeof ctx.ui.onTerminalInput !== "function");
     return inactiveScope(state, ctx, deps.classifierEnabled(ctx)) ?? (hostInactive ? "physical_model" : undefined)
-      ?? effectiveInactiveReason(state);
+      ?? effectiveInactiveReason(state)
+      ?? (taintedPhysicalInputs.has(ctx.sessionManager) && !isBifrostAuto(ctx.model) ? "input_provenance_ambiguous" : undefined);
   }
 
   function evidenceAvailability(inactive: string | undefined, native: boolean, last: DecisionObservation | undefined,

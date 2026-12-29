@@ -14,7 +14,7 @@ writeFileSync(join(agentDir, "bifrost.json"), JSON.stringify({ schemaVersion: 2,
   reliability: { enabled: false }, cache: { enabled: false } }));
 const runtime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: null, refreshOnCreate: false });
 const faux = fauxProvider({ provider: "faux", models: [{ id: "one", reasoning: false }, { id: "two", reasoning: false }] });
-faux.setResponses(Array.from({ length: 4 }, () => () => fauxAssistantMessage(fauxText("fixture answer"))));
+faux.setResponses(Array.from({ length: 10 }, () => () => fauxAssistantMessage(fauxText("fixture answer"))));
 runtime.registerNativeProvider(faux.provider);
 await runtime.setRuntimeApiKey("faux", "fixture-only");
 await runtime.refresh({ allowNetwork: false });
@@ -34,9 +34,12 @@ const resources = new DefaultResourceLoader({ cwd, agentDir, extensionFactories:
 await resources.reload();
 const { session } = await createAgentSession({ cwd, agentDir, modelRuntime: runtime, model: faux.models[0], noTools: "all", resourceLoader: resources });
 const noop = () => {};
-const uiContext = { getEditorText: () => "", onTerminalInput: () => noop, theme: { fg: (_color, text) => text },
+const uiContext = { getEditorText: () => "", setEditorText: noop, onTerminalInput: () => noop, theme: { fg: (_color, text) => text },
   getTheme: noop, setWidget: noop, setStatus: noop, setWorkingMessage: noop, setWorkingVisible: noop, setWorkingIndicator: noop, notify: noop };
 const hostErrors = [];
+const diagnostics = [];
+const originalConsoleError = console.error;
+console.error = (...args) => { diagnostics.push(args.join(" ")); originalConsoleError(...args); };
 try {
   await session.bindExtensions({ mode: "tui", uiContext, onError: err => hostErrors.push(err.error) });
   const earlierExtension = session.sendUserMessage("provenance extension A held");
@@ -47,15 +50,29 @@ try {
   held.resolve();
   await earlierExtension;
   await session.prompt("provenance classifier receiver");
-  const result = { states, modelCalls: faux.state.callCount, violations: readFileSync(join(dir, "violations"), "utf8"), hostErrors };
+  assert.equal(typeof states.at(-1) === "string" ? states.at(-1) : states.at(-1)?.prompt, "provenance classifier receiver");
+  assert.equal(states.at(-1)?.previous_exchange, undefined, "tainted physical input must make classification prompt-only");
+  await session.prompt("/bifrost inspect --json");
+  await session.prompt("/bifrost classifier status");
+  await session.prompt("/bifrost reload");
+  await session.prompt("provenance after reload");
+  const reloadedState = states.at(-1);
+  assert.equal(typeof reloadedState === "string" ? reloadedState : reloadedState?.prompt, "provenance after reload");
+  assert.equal(reloadedState?.previous_exchange, undefined, "taint must persist across reload");
+  assert.equal(reloadedState?.previous_exchanges, undefined, "taint must not send plural history after reload");
+  const autoModel = runtime.getModel("bifrost", "auto");
+  assert.ok(autoModel, "real Pi extension must register Auto model");
+  await session.setModel(autoModel);
+  await session.prompt("/bifrost inspect --json");
+  const result = { states, modelCalls: faux.state.callCount, violations: readFileSync(join(dir, "violations"), "utf8"), hostErrors, diagnostics };
   console.log(JSON.stringify(result));
   assert.deepEqual(hostErrors, []);
   assert.equal(result.violations, "");
-  const finalState = states.at(-1);
-  assert.equal(typeof finalState === "string" ? finalState : finalState?.prompt, "provenance classifier receiver");
-  assert.equal(finalState?.previous_exchange, undefined, "unproved extension A must not reach classifier as history");
-  assert.equal(finalState?.previous_exchanges, undefined, "unproved extension A must not reach classifier in multi-exchange history");
+  const receiverState = states.find(state => state === "provenance classifier receiver" || state?.prompt === "provenance classifier receiver");
+  assert.equal(receiverState?.previous_exchange, undefined, "unproved extension A must not reach classifier as history");
+  assert.equal(receiverState?.previous_exchanges, undefined, "unproved extension A must not reach classifier in multi-exchange history");
 } finally {
+  console.error = originalConsoleError;
   held.resolve();
   session.dispose();
 }
