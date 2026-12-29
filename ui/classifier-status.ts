@@ -92,6 +92,7 @@ const historyReasons: Readonly<Record<string, string>> = {
   native_api_unsupported: "select a supported native classifier",
   native_adapter_unqualified: "select a qualified native adapter",
   session_not_observed: "start an Auto user turn; interactive physical TUI also eligible",
+  input_provenance_ambiguous: "prompt-only for this Pi session; restart Pi to restore physical history",
 };
 
 function unavailableHistory(current: Evidence | undefined): string {

@@ -24,11 +24,20 @@ it("preserves extension-origin taint across tree invalidation before C is consum
   try {
     const { stdout } = await promisify(execFile)(process.execPath, [fixture], { cwd: root, env, timeout: 25_000 });
     const result = JSON.parse(stdout.trim().split("\n").at(-1));
-    const finalState = result.states.at(-1);
-    assert.ok(finalState === "provenance classifier receiver" || finalState?.prompt === "provenance classifier receiver");
-    assert.equal(result.states.at(-1)?.previous_exchange, undefined, "unproved extension A reached receiver");
+    const finalState = result.states.find(state => state === "provenance classifier receiver" || state?.prompt === "provenance classifier receiver");
+    assert.ok(finalState, "physical receiver request must be recorded");
+    assert.equal(finalState?.previous_exchange, undefined, "unproved extension A reached receiver");
+    assert.equal(finalState?.previous_exchanges, undefined, "unproved extension A reached receiver in plural history form");
+    const afterReload = result.states.at(-1);
+    assert.equal(afterReload?.previous_exchange, undefined, "physical history remained enabled after reload");
+    assert.equal(afterReload?.previous_exchanges, undefined, "plural physical history remained enabled after reload");
     assert.deepEqual(result.hostErrors, []);
     assert.equal(result.violations, "");
+    const inspections = result.diagnostics.filter(line => line.startsWith("[bifrost-json] "))
+      .map(line => JSON.parse(line.slice("[bifrost-json] ".length)));
+    assert.ok(inspections.some(report => report.classifierContext?.[0]?.reason === "input_provenance_ambiguous"), "physical Pi diagnostics must expose taint reason");
+    assert.ok(inspections.some(report => report.classifierContext?.[0]?.status === "available"
+      && report.classifierContext?.[0]?.facts?.scope === "eligible_auto"), "same-manager Auto diagnostics must remain eligible after physical taint");
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
