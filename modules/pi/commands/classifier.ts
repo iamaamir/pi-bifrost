@@ -309,20 +309,19 @@ function classifierErrorsFact(errors: readonly string[]): Pick<ClassifierStatusF
   return errors.length ? { errors } : {};
 }
 
-function configuredModelFor(state: BifrostState, backend: ClassifierBackend): string | undefined {
-  const classifier = state.config.classifier;
-  if (backend === CLASSIFIER_BACKEND_IDS.typesafe) return classifier?.typesafe?.model ?? TYPE_SAFE_MODEL;
-  if (backend === CLASSIFIER_BACKEND_IDS.piNative) return classifier?.piNative?.model;
-  return undefined;
+function shouldSuppressActivity(backend: ClassifierBackend, configuredModel: string | undefined, metricsModel: string | undefined): boolean {
+  if (backend === CLASSIFIER_BACKEND_IDS.prompt) return true;
+  return configuredModel !== undefined && metricsModel !== undefined && configuredModel !== metricsModel;
 }
 
 export function classifierActivityFact(state: BifrostState, backend: ClassifierBackend): Pick<ClassifierStatusFacts, "activity"> | Record<string, never> {
   const metrics = state.classifierMetricsStore.snapshot();
-  if (backend === CLASSIFIER_BACKEND_IDS.prompt) return {};
-  const configuredModel = configuredModelFor(state, backend);
-  // Persisted aggregates belong to a specific model. Do not present them under
-  // a different configured model after a switch, reload or restart.
-  if (configuredModel !== undefined && metrics.model !== undefined && metrics.model !== configuredModel) return {};
+  const configuredModel = {
+    [CLASSIFIER_BACKEND_IDS.typesafe]: state.config.classifier?.typesafe?.model ?? TYPE_SAFE_MODEL,
+    [CLASSIFIER_BACKEND_IDS.piNative]: state.config.classifier?.piNative?.model,
+    [CLASSIFIER_BACKEND_IDS.prompt]: undefined,
+  }[backend];
+  if (shouldSuppressActivity(backend, configuredModel, metrics.model)) return {};
   const activity: ClassifierActivityFacts = {
     observations: metrics.total,
     outcomes: metrics.outcomes,
