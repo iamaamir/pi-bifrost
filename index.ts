@@ -4782,7 +4782,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       else trackerFor(ctx).begin(key);
     };
     const preparePhysicalDispatch = (key: string, releaseTrial: (() => void) | undefined) => {
-      if (physicalInput.contextDispatchReady(!!deferredPressureDispatch)) {
+      if (physicalInput.context && !deferredPressureDispatch) {
         contextualDispatchKey = key;
         contextualDispatchTrial = releaseTrial;
       } else beginPhysicalDispatch(key, releaseTrial);
@@ -5023,15 +5023,17 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         debug("input", "unclassified");
         syncBifrostModeStatus(ctx, state);
         endInput();
-        if (ctx.model && !isVirtualModel(ctx.model) && providerCooldownsEnabled()) {
-          try { claimedProviderTrial = await claimProviderDispatch(ctx, ctx.model); }
+        const fallbackModel = ctx.model;
+        if (fallbackModel && !isVirtualModel(fallbackModel) && providerCooldownsEnabled()) {
+          try { claimedProviderTrial = await claimProviderDispatch(ctx, fallbackModel); }
           catch (error) {
             return rejectPhysicalInput(originalText,
-              providerAdmissionNotice(ctx.model.provider, error));
+              providerAdmissionNotice(fallbackModel.provider, error));
           }
           if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
             return rejectPhysicalInput(originalText, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
           }
+          if (claimedProviderTrial) admissionProviderClaim = { key: modelKey(fallbackModel), claim: claimedProviderTrial };
           claimedProviderTrial = undefined;
         }
         return defaultAction;
@@ -5118,14 +5120,16 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             return rejectPhysicalInput(originalText,
               "Bifrost strict route is unavailable; the turn was not sent. Resubmit after repair.");
           }
-          if (ctx.model && !isVirtualModel(ctx.model) && providerCooldownsEnabled()) {
-            try { claimedProviderTrial = await claimProviderDispatch(ctx, ctx.model); }
+          const fallbackModel = ctx.model;
+          if (fallbackModel && !isVirtualModel(fallbackModel) && providerCooldownsEnabled()) {
+            try { claimedProviderTrial = await claimProviderDispatch(ctx, fallbackModel); }
             catch (error) {
-              return rejectPhysicalInput(originalText, providerAdmissionNotice(ctx.model.provider, error));
+              return rejectPhysicalInput(originalText, providerAdmissionNotice(fallbackModel.provider, error));
             }
             if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
               return rejectPhysicalInput(originalText, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
             }
+            if (claimedProviderTrial) admissionProviderClaim = { key: modelKey(fallbackModel), claim: claimedProviderTrial };
             claimedProviderTrial = undefined;
           }
           return defaultAction;
@@ -5169,15 +5173,17 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         log(ctx, `Bifrost: tier "${tier}" matched but no ${eligibility} model available${why}${reserveDetail}`, "warning");
         syncBifrostModeStatus(ctx, state);
         endInput();
-        if (!routeBoundary && ctx.model && !isVirtualModel(ctx.model) && providerCooldownsEnabled()) {
-          try { claimedProviderTrial = await claimProviderDispatch(ctx, ctx.model); }
+        const fallbackModel = ctx.model;
+        if (!routeBoundary && fallbackModel && !isVirtualModel(fallbackModel) && providerCooldownsEnabled()) {
+          try { claimedProviderTrial = await claimProviderDispatch(ctx, fallbackModel); }
           catch (error) {
             return rejectPhysicalInput(originalText,
-              providerAdmissionNotice(ctx.model.provider, error));
+              providerAdmissionNotice(fallbackModel.provider, error));
           }
           if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
             return rejectPhysicalInput(originalText, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
           }
+          if (claimedProviderTrial) admissionProviderClaim = { key: modelKey(fallbackModel), claim: claimedProviderTrial };
           claimedProviderTrial = undefined;
         }
         if (!routeBoundary) return defaultAction;
@@ -5317,6 +5323,16 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       throw error;
     }
 
+    let admissionClaimReleaseAttempted = false;
+    const releaseAdmissionClaim = async (): Promise<void> => {
+      const owned = admissionProviderClaim;
+      admissionProviderClaim = undefined;
+      if (admissionClaimReleaseAttempted || !owned
+        || providerClaimsBySession.get(admissionSession)?.get(owned.key) !== owned.claim) return;
+      admissionClaimReleaseAttempted = true;
+      try { await finishProviderDispatch(ctx, owned.key, undefined, false, owned.claim); }
+      catch { providerCooldownWriteFailed = true; }
+    };
     try {
     if (result?.action === "handled") dimoutInputs.delete(ctx.sessionManager);
     const isUserTurn = event.source !== "extension" && event.text.trim() !== "" && !event.text.trim().startsWith("/");
@@ -5327,12 +5343,6 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     selfSetModelChangeBySession.delete(admissionSession);
     if (isUserTurn && acceptedAction && state.enabled && providerCooldownsEnabled()
       && activeModel && !isVirtualModel(activeModel)) {
-      const releaseAdmissionClaim = async (): Promise<void> => {
-        const owned = admissionProviderClaim;
-        if (!owned || providerClaimsBySession.get(admissionSession)?.get(owned.key) !== owned.claim) return;
-        try { await finishProviderDispatch(ctx, owned.key, undefined, false, owned.claim); }
-        catch { providerCooldownWriteFailed = true; }
-      };
       const admissionIsCurrent = (): boolean => {
         const currentBranch = admissionSession.getBranch();
         const branchPrefixIsOriginal = admissionBranchEntryIds.every((id, index) => currentBranch[index]?.id === id);
@@ -5392,6 +5402,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       for (const [key, claim] of Array.from(claims ?? [])) {
         if (key === actualKey) continue;
         stopProviderTrialHeartbeat(admissionSession, key);
+        if (admissionProviderClaim?.claim === claim) admissionClaimReleaseAttempted = true;
         try { await claim.ownerStore.releaseTrial(claim); }
         catch {
           providerCooldownWriteFailed = true;
@@ -5429,15 +5440,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         return rejectPhysicalInput(event.text, "Bifrost routing became stale before provider admission; the turn was not sent.");
       }
     }
-    const staleDimoutResult = physicalInput.rejectIf(acceptedAction && !physicalDimoutCurrent(), () =>
-      rejectPhysicalInput(event.text, "Bifrost: Dimout routing became stale; the turn was not sent."));
-    if (staleDimoutResult) return staleDimoutResult;
+    if (acceptedAction && !physicalDimoutCurrent()) {
+      return rejectPhysicalInput(event.text, "Bifrost: Dimout routing became stale; the turn was not sent.");
+    }
     if (!physicalInput.acceptCurrent(!!acceptedAction)) {
-      const owned = admissionProviderClaim;
-      if (owned && providerClaimsBySession.get(admissionSession)?.get(owned.key) === owned.claim) {
-        try { await finishProviderDispatch(ctx, owned.key, undefined, false, owned.claim); }
-        catch { providerCooldownWriteFailed = true; }
-      }
+      await releaseAdmissionClaim();
       return rejectPhysicalInput(event.text, "Bifrost contextual routing became stale; the turn was not sent. Resubmit.");
     }
     if (acceptedAction && deferredPressureDispatch) trackerFor(ctx).begin(deferredPressureDispatch.key);
@@ -5445,10 +5452,13 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     pressureAccepted = acceptedAction === true;
     return result;
     } finally {
-      physicalInput.release();
-      if (!pressureAccepted) {
-        deferredPressureDispatch?.releaseTrial?.();
-        contextualDispatchTrial?.();
+      try { physicalInput.release(); }
+      finally {
+        if (!pressureAccepted) {
+          await releaseAdmissionClaim();
+          deferredPressureDispatch?.releaseTrial?.();
+          contextualDispatchTrial?.();
+        }
       }
     }
   });
