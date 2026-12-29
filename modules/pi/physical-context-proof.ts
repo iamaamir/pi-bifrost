@@ -3,8 +3,9 @@ import type { ContextMessage } from "../conversation-context/capture.ts";
 
 type Entry = { readonly type: string; readonly id: string; readonly parentId: string | null; readonly message?: object };
 type ProjectedEntry = { readonly sourceEntry: Entry; readonly messages: readonly object[] };
-export type PhysicalMessage = { readonly id: string; readonly parentId: string | null; readonly role: string; readonly message: WeakRef<object>; readonly digest?: string };
-const PHYSICAL_ROLES = new Set(["user", "assistant", "toolResult"]);
+type PhysicalMessageProof = { readonly id: string; readonly parentId: string | null; readonly role: "user" | "assistant"; readonly message: WeakRef<object>; readonly digest: string }
+  | { readonly id: string; readonly parentId: string | null; readonly role: "toolResult"; readonly message: WeakRef<object> };
+export type PhysicalMessage = PhysicalMessageProof;
 
 function textUnits(content: unknown): number | undefined {
   if (!Array.isArray(content) || content.length > 32) return undefined;
@@ -22,7 +23,7 @@ function contentUnits(message: ContextMessage): number | undefined {
   return textUnits(content);
 }
 
-export function contentDigest(message: ContextMessage): string | undefined {
+function contentDigest(message: ContextMessage): string | undefined {
   if (contentUnits(message) === undefined) return undefined;
   const hash = createHash("sha256");
   const add = (value: string) => hash.update(String(value.length)).update(":").update(value);
@@ -62,8 +63,13 @@ function projectPhysicalMessage(
   const entry = projected.sourceEntry;
   if (!validEntry(projected, expectedId, contextMessage, llmMessage, getEntry)) return undefined;
   const message = entry.message as ContextMessage;
-  if (!PHYSICAL_ROLES.has(message.role) || !physicalContent(message, budget)) return undefined;
-  return { id: entry.id, parentId: entry.parentId, role: message.role, message: new WeakRef(message) };
+  if (!physicalContent(message, budget)) return undefined;
+  const base = { id: entry.id, parentId: entry.parentId, message: new WeakRef(message) };
+  if (message.role === "toolResult") return { ...base, role: "toolResult" };
+  if (message.role !== "user" && message.role !== "assistant") return undefined;
+  const digest = contentDigest(message);
+  if (!digest) return undefined;
+  return { ...base, role: message.role, digest };
 }
 
 export function verifyPhysicalMessages(
@@ -77,9 +83,10 @@ export function verifyPhysicalMessages(
     const entry = getEntry(proof.id);
     if (!message || entry?.type !== "message" || entry.parentId !== proof.parentId || entry.message !== message
       || message.role !== proof.role || !physicalContent(message, budget)) return undefined;
+    if (proof.role !== "toolResult" && contentDigest(message) !== proof.digest) return undefined;
     messages.push(message);
   }
-  return proofs.every((proof, index) => !proof.digest || contentDigest(messages[index]!) === proof.digest) ? messages : undefined;
+  return messages;
 }
 
 export type PhysicalWitnessView = {

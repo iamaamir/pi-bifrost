@@ -420,7 +420,7 @@ async function verifyUnknownRecipient(session, requests) {
   assert.equal(current.facts.availability, "unknown");
   assert.equal(current.reason, "native_api_not_observed");
   const status = await captureCommand(session, "/bifrost classifier status");
-  assert.match(status, /History\s+Configured on; unknown: complete an Auto or interactive TUI user turn/);
+  assert.match(status, /History\s+Configured on; unknown: complete an Auto user turn; interactive physical TUI also eligible/);
   assert.equal(requests.length, before);
 }
 

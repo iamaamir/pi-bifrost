@@ -24,6 +24,8 @@ const env = { ...process.env, HOME: home, TERM: "xterm-256color", PI_CODING_AGEN
   AGENT_TUI_WS_STATE: join(scratch, "ws.json"), AGENT_TUI_UI_STATE: join(scratch, "ui.json"), AGENT_TUI_WS_DISABLED: "true" };
 delete env.PI_SUBAGENT_CHILD;
 delete env.PI_PACKAGE_DIR;
+delete env.BIFROST_TEST_ALLOWED_ORIGIN;
+delete env.BIFROST_TEST_ALLOW_LOOPBACK;
 const run = async (args, options = {}) => exec(agentTui, ["--json", ...args], { env, timeout: 10_000, ...options });
 const lines = async name => { try { return (await readFile(join(scratch, name), "utf8")).trim().split("\n"); } catch { return []; } };
 const wait = async (check, label, timeout = 15_000) => {

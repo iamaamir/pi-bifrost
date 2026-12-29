@@ -1,7 +1,6 @@
 import { inspectDimoutFields } from "./modules/dimout/diagnostics.ts";
 import { createDiagnosticsTool } from "./modules/pi/tools/diagnostics-tool.ts";
 import { createPhysicalContextInput } from "./modules/pi/physical-context-input.ts";
-import { forcedTierBoundaries, hasRouteBoundary, hasStrictBoundary, reportForcedTier, routingPaused } from "./modules/pi/route-admission-decision.ts";
 import { registerBifrostNotices } from "./ui/notice.ts";
 import { createDimoutObservations } from "./runtime-dimout-observation.ts";
 import { createActiveAllowanceAcquisition, type ActiveAllowanceBinding, type ActiveAllowanceResult } from "./modules/allowance-acquisition/pi/acquisition.ts";
@@ -4754,6 +4753,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     const editorTextAtInput = readEditorText(ctx);
     let physicalEditorChanged = false;
     const physicalInput = createPhysicalContextInput(ctx, conversationContext, event.source === "interactive", () => { physicalEditorChanged = true; });
+    const rejectPhysicalInput = (text: string, message: string) =>
+      strictInputHandled(ctx, state, text, editorTextAtInput, message, physicalEditorChanged);
     recordDimoutInput(ctx, event);
     installPendingBootstrapConfig(ctx.sessionManager);
     const admissionSession = ctx.sessionManager;
@@ -4787,7 +4788,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     };
     const physicalDimoutCurrent = () => dimoutGenerationCurrent(dimoutGeneration, admissionSignal);
     const physicalRouteCurrent = (enabled: boolean, session: ClassifierSessionRuntime, generation: number) =>
-      physicalDimoutCurrent() && physicalInput.routeCurrent(enabled, classifierSessionIsCurrent(ctx.sessionManager, session, generation));
+      physicalDimoutCurrent() && (!enabled || classifierSessionIsCurrent(ctx.sessionManager, session, generation))
+        && (!physicalInput.context || physicalInput.context.isCurrent());
     const physicalAdmissionCurrent = () => physicalInput.admissionCurrent(physicalDimoutCurrent(), !!admissionSignal?.aborted);
     const recordPressureModel = (resolved: ConfiguredTierResolution<Model<Api>>["resolution"]) => {
       if (resolved.primary.dimout?.status !== "preferred") dimoutGeneration = undefined;
@@ -4797,8 +4799,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     try {
     result = await (async (): Promise<InputEventResult> => {
     const originalText = event.text;
-    let routeBoundary = hasRouteBoundary(() => routingPolicyInvalid(state), () => hasExplicitTierPolicies(state.config), () => hasHardEconomicAdmission(state.economicPolicy), () => hasHardProviderScope(state.config), () => reliabilityV2Enabled());
-    let strictBoundary = hasStrictBoundary(routeBoundary, providerCooldownsEnabled);
+    let routeBoundary = routingPolicyInvalid(state) || hasExplicitTierPolicies(state.config)
+      || hasHardEconomicAdmission(state.economicPolicy) || hasHardProviderScope(state.config) || reliabilityV2Enabled();
+    let strictBoundary = routeBoundary || providerCooldownsEnabled();
     let begunStrictModel: string | undefined;
     let claimedTrial: (() => void) | undefined;
     let claimedProviderTrial: ProviderTrialClaim | undefined;
@@ -4829,9 +4832,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       return { action: "continue" };
     }
     if (state.enabled && reliabilityV2Enabled() && !isBifrostAuto(ctx.model)) {
-      return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost reliability stateVersion 2 supports Auto turns only; select bifrost/auto or use reliability stateVersion 1. The turn was not sent.");
+      return rejectPhysicalInput(originalText, "Bifrost reliability stateVersion 2 supports Auto turns only; select bifrost/auto or use reliability stateVersion 1. The turn was not sent.");
     }
-    if (routingPaused(state.enabled, state.pinned)) {
+    if (!state.enabled || state.pinned) {
       routeBoundary = false;
       strictBoundary = false;
     }
@@ -4843,7 +4846,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       if (state.enabled && state.pinned && pinnedModel && !isVirtualModel(pinnedModel) && providerCooldownsEnabled()) {
         try { claimedProviderTrial = await claimProviderDispatch(ctx, pinnedModel); }
         catch (error) {
-          return strictInputHandled(ctx, state, originalText, editorTextAtInput,
+          return rejectPhysicalInput(originalText,
             providerAdmissionNotice(pinnedModel.provider, error));
         }
       }
@@ -4864,26 +4867,24 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     if (!initialOverride.forcedTier && !isBifrostAuto(ctx.model)) beginPhysicalContext();
     await joinAutoBootstrap(ctx);
     if (physicalInput.contextIsStale()) {
-      return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost routing became stale; the turn was not sent. Resubmit.");
+      return rejectPhysicalInput(originalText, "Bifrost routing became stale; the turn was not sent. Resubmit.");
     }
     if (affinityRetentionEnabled(state.config.affinity?.mode) && !isBifrostAuto(ctx.model)) {
-      return strictInputHandled(ctx, state, originalText, editorTextAtInput, `Bifrost ${state.config.affinity?.mode} is supported for Auto user turns only; select bifrost/auto, or use affinity mode observe for physical routing. The turn was not sent.`);
+      return rejectPhysicalInput(originalText, `Bifrost ${state.config.affinity?.mode} is supported for Auto user turns only; select bifrost/auto, or use affinity mode observe for physical routing. The turn was not sent.`);
     }
     if (routingPolicyInvalid(state)) {
-      return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost routing is blocked by an invalid routing or economic policy config; fix the config and run /bifrost reload.");
+      return rejectPhysicalInput(originalText, "Bifrost routing is blocked by an invalid routing or economic policy config; fix the config and run /bifrost reload.");
     }
 
     // Inline tier override: "frontier debug this" forces that tier for one prompt.
     // Pi reserves / for commands, ! for bash. Just type the tier name as first word.
     const { forcedTier, promptText } = parseInlineOverride(text, state.config.models);
-    [routeBoundary, strictBoundary] = forcedTierBoundaries(
-      forcedTier,
-      routeBoundary,
-      strictBoundary,
-      () => hasRouteBoundary(() => hasExplicitTierPolicy(state.config, forcedTier!), () => hasHardEconomicAdmission(state.economicPolicy), () => hasHardProviderScope(state.config)),
-      providerCooldownsEnabled,
-    );
-    reportForcedTier(forcedTier, (tier) => debug("input", "inline_override", { tier }));
+    if (forcedTier) {
+      routeBoundary = hasExplicitTierPolicy(state.config, forcedTier)
+        || hasHardEconomicAdmission(state.economicPolicy) || hasHardProviderScope(state.config);
+      strictBoundary = routeBoundary || providerCooldownsEnabled();
+      debug("input", "inline_override", { tier: forcedTier });
+    }
 
     // Inline override should strip the tier keyword from what LLM sees.
     const defaultAction = forcedTier
@@ -4893,8 +4894,8 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     // Virtual auto: Pi dispatches the physical model in route(); skip the
     // legacy input-time switch. Hand the stripped prompt + forced tier across.
     if (isBifrostAuto(ctx.model)) {
-      routeBoundary = hasRouteBoundary(() => routeBoundary, () => !!forcedTier && hasExplicitTierPolicy(state.config, forcedTier));
-      strictBoundary = hasStrictBoundary(routeBoundary, providerCooldownsEnabled);
+      routeBoundary = routeBoundary || (!!forcedTier && hasExplicitTierPolicy(state.config, forcedTier));
+      strictBoundary = routeBoundary || providerCooldownsEnabled();
       overrideFor(ctx).prepare(forcedTier, promptText, event.streamingBehavior);
       debug("input", "virtual_auto", { forcedTier, streamingBehavior: event.streamingBehavior });
       syncBifrostModeStatus(ctx, state);
@@ -4902,7 +4903,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
     }
 
     if (physicalInput.inputSuperseded(!!forcedTier)) {
-      return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost input was superseded; the turn was not sent. Resubmit.");
+      return rejectPhysicalInput(originalText, "Bifrost input was superseded; the turn was not sent. Resubmit.");
     }
     if (!forcedTier) beginPhysicalContext();
     const endInput = debugMeasure("input", "total");
@@ -4928,7 +4929,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             refreshOutcome = "aborted";
             endInput({ outcome: "aborted" });
             return routeBoundary
-              ? strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost routing was cancelled; the turn was not sent. Resubmit after repair.")
+              ? rejectPhysicalInput(originalText, "Bifrost routing was cancelled; the turn was not sent. Resubmit after repair.")
               : defaultAction;
           }
           refreshOutcome = "success";
@@ -4946,7 +4947,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
 
       if (!state.enabled || state.pinned) return { action: "continue" };
       if (routingPolicyInvalid(state)) {
-        return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost routing is blocked by an invalid routing or economic policy config; fix the config and run /bifrost reload.");
+        return rejectPhysicalInput(originalText, "Bifrost routing is blocked by an invalid routing or economic policy config; fix the config and run /bifrost reload.");
       }
 
       setBifrostStatus(ctx, forcedTier ? `using ${forcedTier}...` : "classifying prompt...", "accent");
@@ -4966,12 +4967,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         ? { kind: "classified" as const, tier: forcedTier, source: "inline" as const }
         : await classifyForSession(ctx, promptText, ctx.signal, directContext ? { cacheEligible: false, directContext } : undefined);
       if (physicalInput.classificationCancelled(classification.classificationOutcome)) {
-        return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost contextual routing was cancelled; the turn was not sent. Resubmit.", physicalEditorChanged);
+        return rejectPhysicalInput(originalText, "Bifrost contextual routing was cancelled; the turn was not sent. Resubmit.");
       }
       if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
         endClassify({ kind: "unclassified", outcome: "aborted" });
         endInput({ outcome: "classifier_state_changed" });
-        return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
+        return rejectPhysicalInput(originalText, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
       }
       if (!ctx.signal?.aborted) reportClassifierAttempt(ctx, classification);
       const verifiedBootstrapConfig = bootstrapVerifiedSelectionConfig(ctx);
@@ -4982,20 +4983,20 @@ export default function bifrostExtension(pi: ExtensionAPI) {
 
       if (!state.enabled || state.pinned) return { action: "continue" };
       if (routingPolicyInvalid(state)) {
-        return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost routing is blocked by an invalid routing or economic policy config; fix the config and run /bifrost reload.");
+        return rejectPhysicalInput(originalText, "Bifrost routing is blocked by an invalid routing or economic policy config; fix the config and run /bifrost reload.");
       }
       if (!forcedTier && state.config !== classificationConfig) {
-        routeBoundary = hasRouteBoundary(() => routeBoundary, () => hasExplicitTierPolicies(state.config), () => hasHardProviderScope(state.config));
-        strictBoundary = hasStrictBoundary(routeBoundary, providerCooldownsEnabled);
+        routeBoundary = routeBoundary || hasExplicitTierPolicies(state.config) || hasHardProviderScope(state.config);
+        strictBoundary = routeBoundary || providerCooldownsEnabled();
         return routeBoundary
-          ? strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost configuration changed during routing; the turn was not sent. Resubmit after repair.")
+          ? rejectPhysicalInput(originalText, "Bifrost configuration changed during routing; the turn was not sent. Resubmit after repair.")
           : { action: "continue" };
       }
       if (ctx.signal?.aborted) {
         endClassify({ kind: classification.kind, outcome: "aborted" });
         endInput({ outcome: "aborted" });
         return routeBoundary
-          ? strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost routing was cancelled; the turn was not sent. Resubmit after repair.")
+          ? rejectPhysicalInput(originalText, "Bifrost routing was cancelled; the turn was not sent. Resubmit after repair.")
           : defaultAction;
       }
 
@@ -5010,7 +5011,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
 
       if (classification.kind === "unclassified") {
         if (hasHardEconomicAdmission(state.economicPolicy) || hasHardProviderScope(state.config)) {
-          return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost routing policy could not resolve a tier; the turn was not sent. Configure a default tier or classify the request, then resubmit.");
+          return rejectPhysicalInput(originalText, "Bifrost routing policy could not resolve a tier; the turn was not sent. Configure a default tier or classify the request, then resubmit.");
         }
         routeBoundary = false;
         strictBoundary = providerCooldownsEnabled();
@@ -5021,11 +5022,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         if (ctx.model && !isVirtualModel(ctx.model) && providerCooldownsEnabled()) {
           try { claimedProviderTrial = await claimProviderDispatch(ctx, ctx.model); }
           catch (error) {
-            return strictInputHandled(ctx, state, originalText, editorTextAtInput,
+            return rejectPhysicalInput(originalText,
               providerAdmissionNotice(ctx.model.provider, error));
           }
           if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
-            return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
+            return rejectPhysicalInput(originalText, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
           }
           claimedProviderTrial = undefined;
         }
@@ -5034,11 +5035,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
 
       if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
         endInput({ outcome: "classifier_state_changed" });
-        return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
+        return rejectPhysicalInput(originalText, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
       }
       const tier = classification.tier;
-      routeBoundary = hasRouteBoundary(() => hasExplicitTierPolicy(state.config, tier), () => hasHardEconomicAdmission(state.economicPolicy), () => hasHardProviderScope(state.config), () => !!verifiedBootstrapConfig);
-      strictBoundary = hasStrictBoundary(routeBoundary, providerCooldownsEnabled);
+      routeBoundary = hasExplicitTierPolicy(state.config, tier) || hasHardEconomicAdmission(state.economicPolicy)
+        || hasHardProviderScope(state.config) || !!verifiedBootstrapConfig;
+      strictBoundary = routeBoundary || providerCooldownsEnabled();
       const routeStart = performance.now();
       const physicalAffinityMode = resolvePiAffinityMode(state.config.affinity?.mode, "physical");
       const physicalAffinity: AffinityRoutingContext = {
@@ -5073,8 +5075,13 @@ export default function bifrostExtension(pi: ExtensionAPI) {
 
       const directModelRule = classification.kind === "classified" && classification.source === "regex"
         && classification.tier.includes("/") && !(classification.tier in (state.config.models ?? {}));
-      const modelChangeNotice = physicalInput.modelChangeNotice(model ? modelKey(model) : undefined, modelKey(ctx.model), directModelRule);
-      if (modelChangeNotice) return strictInputHandled(ctx, state, originalText, editorTextAtInput, modelChangeNotice, physicalEditorChanged);
+      const selectedModelKey = model ? modelKey(model) : undefined;
+      const currentModelKey = modelKey(ctx.model);
+      if (directModelRule && selectedModelKey && selectedModelKey !== currentModelKey && !physicalInput.historySent) {
+        physicalInput.release();
+      }
+      const modelChangeNotice = physicalInput.modelChangeNotice(selectedModelKey, currentModelKey, directModelRule);
+      if (modelChangeNotice) return rejectPhysicalInput(originalText, modelChangeNotice);
 
       // Claim the single half-open trial before using the selected model.
       if (model) {
@@ -5082,10 +5089,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         catch (error) {
           const message = providerAdmissionNotice(model.provider, error);
           endInput({ model: modelKey(model), outcome: "provider_cooldown_blocked" });
-          return strictInputHandled(ctx, state, originalText, editorTextAtInput, message);
+          return rejectPhysicalInput(originalText, message);
         }
         if (!physicalRouteCurrent(classifierWasEnabled, classifierSession, classifierGeneration)) {
-          return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Routing settings changed; the turn was not sent. Resubmit after repair.", physicalEditorChanged);
+          return rejectPhysicalInput(originalText, "Routing settings changed; the turn was not sent. Resubmit after repair.");
         }
         const selectedKey = modelKey(model);
         const trial = state.reliabilityStore.tryClaimTrial(selectedKey);
@@ -5098,23 +5105,22 @@ export default function bifrostExtension(pi: ExtensionAPI) {
             try { await finishProviderDispatch(ctx, selectedKey, undefined, false, claimedProviderTrial); }
             catch {
               claimedProviderTrial = undefined;
-              return strictInputHandled(ctx, state, originalText, editorTextAtInput,
+              return rejectPhysicalInput(originalText,
                 "Bifrost could not release the unused provider recovery trial; the turn was not sent.");
             }
             claimedProviderTrial = undefined;
           }
           if (routeBoundary) {
-            return strictInputHandled(ctx, state, originalText, editorTextAtInput,
+            return rejectPhysicalInput(originalText,
               "Bifrost strict route is unavailable; the turn was not sent. Resubmit after repair.");
           }
           if (ctx.model && !isVirtualModel(ctx.model) && providerCooldownsEnabled()) {
             try { claimedProviderTrial = await claimProviderDispatch(ctx, ctx.model); }
             catch (error) {
-              return strictInputHandled(ctx, state, originalText, editorTextAtInput,
-                providerAdmissionNotice(ctx.model.provider, error));
+              return rejectPhysicalInput(originalText, providerAdmissionNotice(ctx.model.provider, error));
             }
             if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
-              return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
+              return rejectPhysicalInput(originalText, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
             }
             claimedProviderTrial = undefined;
           }
@@ -5123,7 +5129,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         if (trial.claimed) claimedTrial = physicalTrialRelease(selectedKey);
       }
 
-      if (!model) {
+      async function handleUnavailablePhysicalRoute(): Promise<InputEventResult> {
         state.forceRegistryRefresh = true;
         debug("input", "no_model", { tier, fallbackReason: resolved.fallbackReason, skipped: resolved.skipped, cacheHit: source === "cache" });
         if (providerCooldownsEnabled() && ctx.model) {
@@ -5132,11 +5138,11 @@ export default function bifrostExtension(pi: ExtensionAPI) {
               state.config.reliability?.cooldownOnAllowanceExhausted !== false
               && state.config.reliability?.allowanceCooldownScope !== "model");
             if (paused.openUntil !== undefined || paused.trialActive) {
-              return strictInputHandled(ctx, state, originalText, editorTextAtInput,
+              return rejectPhysicalInput(originalText,
                 `Bifrost: provider ${ctx.model.provider} ${providerBlockState(paused)}; no configured route can handle this turn. Run /bifrost inspect.`);
             }
           } catch {
-            return strictInputHandled(ctx, state, originalText, editorTextAtInput,
+            return rejectPhysicalInput(originalText,
               "Bifrost provider cooldown state is unavailable; the turn was not sent.");
           }
         }
@@ -5148,7 +5154,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         if (activeModelAllowanceCooldown) {
           const message = "Bifrost: the active physical model is on an active model-only allowance cooldown and no configured alternative resolved; the turn was not sent. Wait for cooldown or select another tier/model.";
           debug("input", "allowance_cooldown_no_route", { model: modelKey(ctx.model), scope: "model-only" });
-          return strictInputHandled(ctx, state, originalText, editorTextAtInput, message);
+          return rejectPhysicalInput(originalText, message);
         }
         const why = resolved.fallbackReason ? ` (${resolved.fallbackReason})` : "";
         const reserveExcluded = reserveExclusionSummary(resolved);
@@ -5162,18 +5168,19 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         if (!routeBoundary && ctx.model && !isVirtualModel(ctx.model) && providerCooldownsEnabled()) {
           try { claimedProviderTrial = await claimProviderDispatch(ctx, ctx.model); }
           catch (error) {
-            return strictInputHandled(ctx, state, originalText, editorTextAtInput,
+            return rejectPhysicalInput(originalText,
               providerAdmissionNotice(ctx.model.provider, error));
           }
           if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
-            return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
+            return rejectPhysicalInput(originalText, "Classifier settings changed during routing; the turn was not sent. Resubmit after repair.");
           }
           claimedProviderTrial = undefined;
         }
         return routeBoundary
-          ? strictInputHandled(ctx, state, originalText, editorTextAtInput, `Bifrost strict route for tier "${tier}" has no ${eligibility} model; the turn was not sent. Resubmit after repair.`)
+          ? rejectPhysicalInput(originalText, `Bifrost strict route for tier "${tier}" has no ${eligibility} model; the turn was not sent. Resubmit after repair.`)
           : defaultAction;
       }
+      if (!model) return await handleUnavailablePhysicalRoute();
 
       if (
         classification.kind === "classified" &&
@@ -5210,7 +5217,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       setBifrostWorkingMessage(ctx, `Bifrost routing to ${modelKey(model)}...`);
       if (!state.enabled || state.pinned) return { action: "continue" };
       if (routingPolicyInvalid(state)) {
-        return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost routing is blocked by an invalid routing or economic policy config; fix the config and run /bifrost reload.");
+        return rejectPhysicalInput(originalText, "Bifrost routing is blocked by an invalid routing or economic policy config; fix the config and run /bifrost reload.");
       }
       selfSelect.claim(ctx.sessionManager, modelKey(model));
       const endSwitch = debugMeasure("input", "setModel");
@@ -5226,7 +5233,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         selfSelect.release(ctx.sessionManager);
       }
       if (!physicalRouteCurrent(classifierWasEnabled, classifierSession, classifierGeneration)) {
-        return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Routing settings changed; the turn was not sent. Resubmit after repair.");
+        return rejectPhysicalInput(originalText, "Routing settings changed; the turn was not sent. Resubmit after repair.");
       }
       try { endSwitch({ model: modelKey(model), ok }); } catch { /* optional timing output */ }
       try { uiDone(ctx); } catch { /* optional UI output must not suppress an activated turn */ }
@@ -5244,7 +5251,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         try { log(ctx, `Bifrost: no API key for ${modelKey(model)}`, "error"); } catch { /* best effort */ }
         try { endInput({ model: modelKey(model), ok: false }); } catch { /* optional timing output */ }
         return routeBoundary
-          ? strictInputHandled(ctx, state, originalText, editorTextAtInput, `Bifrost strict route could not activate ${modelKey(model)}; the turn was not sent. Resubmit after repair.`)
+          ? rejectPhysicalInput(originalText, `Bifrost strict route could not activate ${modelKey(model)}; the turn was not sent. Resubmit after repair.`)
           : defaultAction;
       }
 
@@ -5295,7 +5302,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       if (!strictBoundary) throw error;
       try { if (begunStrictModel) trackerFor(ctx).release(begunStrictModel); } catch { /* best effort */ }
       try { claimedTrial?.(); } catch { /* best effort */ }
-      return strictInputHandled(ctx, state, originalText, editorTextAtInput, "Bifrost strict routing failed; the turn was not sent. Resubmit after repair.");
+      return rejectPhysicalInput(originalText, "Bifrost strict routing failed; the turn was not sent. Resubmit after repair.");
     }
     })();
     } catch (error) {
@@ -5362,7 +5369,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       }
       if (reliabilityV2Enabled()) {
         return strictInputHandled(ctx, state, event.text, editorTextAtInput,
-          "Bifrost reliability stateVersion 2 supports Auto turns only; the physical turn was not sent.");
+          "Bifrost reliability stateVersion 2 supports Auto turns only; the physical turn was not sent.", physicalEditorChanged);
       }
 
       const actualKey = modelKey(activeModel);
@@ -5384,7 +5391,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         catch {
           providerCooldownWriteFailed = true;
           return strictInputHandled(ctx, state, event.text, editorTextAtInput,
-            "Bifrost could not release an unused provider recovery trial; the turn was not sent.");
+            "Bifrost could not release an unused provider recovery trial; the turn was not sent.", physicalEditorChanged);
         }
         if (claims?.get(key) === claim) claims.delete(key);
         if (!admissionIsCurrent()) {
@@ -5399,7 +5406,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       try { finalClaim = await claimProviderDispatch(ctx, activeModel); }
       catch (error) {
         return strictInputHandled(ctx, state, event.text, editorTextAtInput,
-          providerAdmissionNotice(activeModel.provider, error));
+          providerAdmissionNotice(activeModel.provider, error), physicalEditorChanged);
       }
       if (!admissionIsCurrent()) {
         const currentClaims = providerClaimsBySession.get(admissionSession);
