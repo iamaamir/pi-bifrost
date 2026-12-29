@@ -71,10 +71,6 @@ export function createPhysicalContextInput(
     inputSuperseded: (forcedTier: boolean) => !forcedTier && !unavailable && ctx.mode === "tui" && interactive
       && owner.physicalEnabled(ctx) && !owner.physicalInputCurrent(ctx.sessionManager, token),
     admissionCurrent: (dimoutCurrent: boolean, aborted: boolean) => dimoutCurrent && !aborted && (!context || context.isCurrent()),
-    contextDispatchReady: (deferred: boolean) => !!context && !deferred,
-    rejectIf<T>(condition: boolean, reject: () => T): T | undefined {
-      return condition ? reject() : undefined;
-    },
     acceptCurrent: (accepted: boolean): boolean => {
       if (!accepted || !context) return true;
       if (!context.isCurrent()) return false;

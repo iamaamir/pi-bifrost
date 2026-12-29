@@ -40,7 +40,7 @@ function fixture(content: unknown, toolContent?: unknown, competingExtensionInpu
   owner.settle(ctx, false);
   const nextToken = owner.startPhysicalInput(ctx.sessionManager, true);
   const next = owner.forPhysical(ctx, nextToken)!;
-  return { next, assistant, user, owner, ctx, state, epochs };
+  return { next, assistant, user, owner, ctx, state, epochs, event };
 }
 
 it("omits reasoning blocks without reading their payload", () => {
@@ -61,6 +61,16 @@ it("rejects in-place content mutation after a physical settlement", () => {
 it("captures unchanged ordinary physical messages", () => {
   const { next } = fixture([{ type: "text", text: "answer" }]);
   assert.deepEqual(next.capture(), { user: "question", assistant: "answer" });
+});
+
+it("omits older proven history after extension input taints same-leaf context", () => {
+  const { next, owner, ctx, event } = fixture([{ type: "text", text: "answer" }]);
+  assert.deepEqual(next.capture(), { user: "question", assistant: "answer" });
+  owner.startPhysicalInput(ctx.sessionManager, false);
+  owner.remember(ctx, event);
+  const token = owner.startPhysicalInput(ctx.sessionManager, true);
+  const afterExtension = owner.forPhysical(ctx, token)!;
+  assert.equal(afterExtension.capture(), undefined);
 });
 
 it("requires text proof digests while allowing tool proofs without digests", () => {

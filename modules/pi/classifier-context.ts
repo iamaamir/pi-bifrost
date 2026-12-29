@@ -174,6 +174,7 @@ export function createPiClassifierContext(deps: Dependencies) {
   const witnesses = new WeakMap<object, Witness[]>();
   const physicalWitnesses = new WeakMap<object, PhysicalWitness[]>();
   const physicalInputs = new WeakMap<object, { token: symbol; interactive: boolean; pendingLeaf?: string | null; controller?: AbortController; ambiguous: boolean }>();
+  const taintedPhysicalInputs = new WeakSet<object>();
   const decisions = new WeakMap<object, DecisionObservation>();
   const activeRoutes = new WeakMap<object, AbortController>();
 
@@ -310,10 +311,7 @@ export function createPiClassifierContext(deps: Dependencies) {
     const input = physicalInputs.get(ctx.sessionManager);
     const pendingLeaf = input?.pendingLeaf;
     const ambiguous = input?.ambiguous ?? true;
-    if (input) {
-      delete input.pendingLeaf;
-      input.ambiguous = false;
-    }
+    if (input) delete input.pendingLeaf;
     if (pendingLeaf === undefined || ambiguous || !physicalEnabled(ctx) || !completed(event, ctx)) return;
     const witness = physicalSettlement(ctx, event, pendingLeaf);
     if (!witness) return;
@@ -362,7 +360,9 @@ export function createPiClassifierContext(deps: Dependencies) {
     const previous = physicalInputs.get(manager);
     previous?.controller?.abort(new Error("Classifier input superseded"));
     const token = Symbol("physical-input");
-    physicalInputs.set(manager, { token, interactive, ambiguous: !interactive || previous?.pendingLeaf !== undefined || previous?.ambiguous === true });
+    const ambiguous = taintedPhysicalInputs.has(manager) || !interactive || previous?.pendingLeaf !== undefined || previous?.ambiguous === true;
+    if (ambiguous) taintedPhysicalInputs.add(manager);
+    physicalInputs.set(manager, { token, interactive, ambiguous });
     return token;
   }
 
@@ -417,6 +417,11 @@ export function createPiClassifierContext(deps: Dependencies) {
     };
     const capture = () => {
       if (!isCurrent() || !ctx.isIdle() || ctx.hasPendingMessages()) return undefined;
+      if (taintedPhysicalInputs.has(manager)) {
+        decision.history = "omitted";
+        decision.reason = "input_provenance_ambiguous";
+        return undefined;
+      }
       const selected = selectSettledPhysicalWitnesses(physicalWitnesses.get(manager) ?? [], historyLimit(deps.getState()), leaf,
         witness => physicalWitnessCurrent(ctx, witness));
       if (!selected.length) return undefined;
