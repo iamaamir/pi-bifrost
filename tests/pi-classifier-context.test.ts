@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { AgentBeforeSettleEvent, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createPiClassifierContext } from "../modules/pi/classifier-context.ts";
+import { createPhysicalContextInput } from "../modules/pi/physical-context-input.ts";
 import { collectPhysicalMessages, verifyPhysicalMessages, type PhysicalMessage } from "../modules/pi/physical-context-proof.ts";
 
 function fixture(content: unknown, toolContent?: unknown, competingExtensionInput = false) {
@@ -90,6 +91,15 @@ it("requires text proof digests while allowing tool proofs without digests", () 
   assert.deepEqual(verifyPhysicalMessages(proofs, getEntry), [user, tool]);
   const missingDigest = { ...proofs[0], digest: undefined } as unknown as PhysicalMessage;
   assert.equal(verifyPhysicalMessages([missingDigest, proofs[1]!], getEntry), undefined);
+});
+
+it("taints manager when stale input is accepted after a newer input starts", () => {
+  const { owner, ctx } = fixture([{ type: "text", text: "answer" }]);
+  const inputA = createPhysicalContextInput(ctx, owner, true, () => {});
+  const inputB = createPhysicalContextInput(ctx, owner, true, () => {});
+  inputA.markUnattributedAccepted();
+  const route = owner.forPhysical(ctx, inputB.token)!;
+  assert.equal(route.capture(), undefined);
 });
 
 it("omits history when extension-origin input overlaps later TUI input", () => {

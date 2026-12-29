@@ -371,6 +371,12 @@ export function createPiClassifierContext(deps: Dependencies) {
     if (input?.token === token) input.controller?.abort(new Error("Physical classifier preflight cancelled"));
   }
 
+  function markPhysicalInputAmbiguous(manager: Manager): void {
+    taintedPhysicalInputs.add(manager);
+    const input = physicalInputs.get(manager);
+    if (input) input.ambiguous = true;
+  }
+
   function acceptPhysicalInput(ctx: ExtensionContext, token: symbol, context: TypeSafeContext): void {
     const input = physicalInputs.get(ctx.sessionManager);
     if (input?.token === token && input.interactive && !input.ambiguous && context.isCurrent()) input.pendingLeaf = ctx.sessionManager.getLeafId();
@@ -648,6 +654,6 @@ export function createPiClassifierContext(deps: Dependencies) {
     };
   }
 
-  return { invalidate, remember, settle, forRoute, startPhysicalInput, cancelPhysicalInput, acceptPhysicalInput, forPhysical, physicalEnabled,
+  return { invalidate, remember, settle, forRoute, startPhysicalInput, cancelPhysicalInput, markPhysicalInputAmbiguous, acceptPhysicalInput, forPhysical, physicalEnabled,
     physicalInputCurrent: (manager: Manager, token: symbol) => physicalInputs.get(manager)?.token === token, releaseRoute, eligibleForDecision, evidence, resultObserver, diagnosticAuthority };
 }
