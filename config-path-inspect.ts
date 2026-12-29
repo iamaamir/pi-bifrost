@@ -3,6 +3,7 @@
 // writes files, resolves provider auth, probes models, reloads, or calls a
 // classifier.
 
+import { isDeepStrictEqual } from "node:util";
 import {
   DEFAULT_RUNTIME_SETTINGS,
   classifierTotalTimeoutIssue,
@@ -412,12 +413,18 @@ function boundedPathText(value: string): string {
   return boundedText(value, 256);
 }
 
+function redactDiagnosticText(value: string): string {
+  return value
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gu, "Bearer [redacted]")
+    .replace(/((?:api[_-]?key|token|secret|password|credential|authorization)\s*[:=]\s*)([^\s,;"']+)/giu, "$1[redacted]");
+}
+
 function publicIssue(issue: ConfigIssue): ConfigIssue {
   return {
     severity: issue.severity,
     ...(issue.code === undefined ? {} : { code: boundedText(issue.code, 128) }),
     ...(issue.path === undefined ? {} : { path: boundedPathText(issue.path) }),
-    message: boundedText(issue.message, MAX_ISSUE_TEXT_CHARS),
+    message: boundedText(redactDiagnosticText(issue.message), MAX_ISSUE_TEXT_CHARS),
   };
 }
 
@@ -586,8 +593,7 @@ interface OverrideCollection {
 }
 
 function jsonEqual(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  return JSON.stringify(left) === JSON.stringify(right);
+  return isDeepStrictEqual(left, right);
 }
 
 function stageValue(stage: Stage, segments: readonly string[]): LookupResult {
@@ -611,8 +617,6 @@ function collectOverrides(
   stages: readonly Stage[],
   sources: readonly SourceDoc[],
   segments: readonly string[],
-  origin: ConfigPathOrigin,
-  state: ConfigPathState,
 ): OverrideCollection {
   const overrides: ConfigPathOverride[] = [];
   let truncated = false;
@@ -638,8 +642,6 @@ function collectOverrides(
     truncated ||= view.truncated;
     redacted ||= view.redacted;
   }
-  void origin;
-  void state;
   return { overrides, truncated, redacted };
 }
 
@@ -692,7 +694,7 @@ export function inspectConfigPath(input: InspectConfigPathInput): ConfigPathInsp
   const state = pathState(finalLookup.found, effectiveErrors, origin);
 
   const value = valueView(finalLookup.found, finalLookup.value, parsed.segments);
-  const overrides = collectOverrides(stages, sources, parsed.segments, origin, state);
+  const overrides = collectOverrides(stages, sources, parsed.segments);
   const visibleIssues = relevant.issues.slice(0, MAX_CONFIG_PATH_ISSUES);
   const omittedIssues = Math.max(relevant.issues.length - visibleIssues.length, relevant.sourceOmitted);
   const runtime = runtimeResult(runtimeInput, parsed.segments);
