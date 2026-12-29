@@ -3,6 +3,7 @@ import { it } from "node:test";
 import type { AgentBeforeSettleEvent, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createPiClassifierContext } from "../modules/pi/classifier-context.ts";
 import { createPhysicalContextInput } from "../modules/pi/physical-context-input.ts";
+import { createTypeSafeClassifier } from "../typesafe-classifier.ts";
 import { collectPhysicalMessages, verifyPhysicalMessages, type PhysicalMessage } from "../modules/pi/physical-context-proof.ts";
 
 function fixture(content: unknown, toolContent?: unknown, competingExtensionInput = false) {
@@ -93,13 +94,85 @@ it("requires text proof digests while allowing tool proofs without digests", () 
   assert.equal(verifyPhysicalMessages([missingDigest, proofs[1]!], getEntry), undefined);
 });
 
-it("taints manager when stale input is accepted after a newer input starts", () => {
+it("revokes captured physical history when overlapping forced-tier input is accepted", () => {
   const { owner, ctx } = fixture([{ type: "text", text: "answer" }]);
-  const inputA = createPhysicalContextInput(ctx, owner, true, () => {});
-  const inputB = createPhysicalContextInput(ctx, owner, true, () => {});
-  inputA.markUnattributedAccepted();
-  const route = owner.forPhysical(ctx, inputB.token)!;
-  assert.equal(route.capture(), undefined);
+  Object.assign(ctx, { mode: "tui", hasUI: true, ui: { onTerminalInput: () => () => {} } });
+  const forcedTierA = createPhysicalContextInput(ctx, owner, true, () => {});
+  const contextualB = createPhysicalContextInput(ctx, owner, true, () => {});
+  contextualB.start();
+  const receiverContext = contextualB.classifierContext();
+  assert.ok(receiverContext);
+  assert.deepEqual(receiverContext?.capture(), { user: "question", assistant: "answer" });
+
+  forcedTierA.markUnattributedAccepted();
+
+  assert.equal(receiverContext?.isCurrent(), false);
+  assert.equal(receiverContext?.signal?.aborted, true);
+  assert.equal(contextualB.admissionCurrent(true, false), false);
+  assert.equal(receiverContext?.capture(), undefined);
+  assert.match(contextualB.contextualRejection("Bifrost contextual routing became stale; the turn was not sent. Resubmit."),
+    /prior conversation context may have been sent to the classifier/);
+  contextualB.release();
+});
+
+it("keeps prompt-only physical routing current after provenance becomes ambiguous", () => {
+  const { owner, ctx } = fixture([{ type: "text", text: "answer" }]);
+  Object.assign(ctx, { mode: "tui", hasUI: true, ui: { onTerminalInput: () => () => {} } });
+  const forcedTierA = createPhysicalContextInput(ctx, owner, true, () => {});
+  const promptOnlyB = createPhysicalContextInput(ctx, owner, true, () => {});
+  promptOnlyB.start();
+  const context = promptOnlyB.classifierContext();
+  assert.ok(context);
+  forcedTierA.markUnattributedAccepted();
+  assert.equal(context.capture(), undefined);
+  assert.equal(context.isCurrent(), true);
+  promptOnlyB.release();
+});
+
+it("rejects overlapping physical history at TypeSafe send boundary after first disclosure", async () => {
+  const { owner, ctx } = fixture([{ type: "text", text: "answer" }]);
+  Object.assign(ctx, { mode: "tui", hasUI: true, ui: { onTerminalInput: () => () => {} } });
+  const forcedTierA = createPhysicalContextInput(ctx, owner, true, () => {});
+  const contextualB = createPhysicalContextInput(ctx, owner, true, () => {});
+  contextualB.start();
+  const receiverContext = contextualB.classifierContext();
+  assert.ok(receiverContext);
+
+  let fetches = 0;
+  let sentBody = "";
+  let enterRetry!: () => void;
+  const retryEntered = new Promise<void>(resolve => { enterRetry = resolve; });
+  let releaseRetry!: () => void;
+  const retryRelease = new Promise<void>(resolve => { releaseRetry = resolve; });
+  const outcomes: string[] = [];
+  const classify = createTypeSafeClassifier({
+    apiKey: "test-key",
+    maxAttempts: 2,
+    fetchImpl: async (_url, init) => {
+      fetches++;
+      sentBody = String(init?.body);
+      return new Response("busy", { status: 429 });
+    },
+    sleepImpl: async () => { enterRetry(); await retryRelease; },
+  });
+  const pending = classify({
+    prompt: "current prompt", tiers: ["quick", "general"],
+    criteria: { quick: "short", general: "normal" }, purpose: "diagnostic-context",
+  }, undefined, observation => outcomes.push(observation.outcome), receiverContext);
+
+  await retryEntered;
+  assert.match(sentBody, /previous_exchange/);
+  assert.match(sentBody, /question/);
+  assert.equal(fetches, 1);
+  forcedTierA.markUnattributedAccepted();
+  releaseRetry();
+
+  assert.equal(await pending, undefined);
+  assert.deepEqual(outcomes, ["aborted"]);
+  assert.equal(fetches, 1, "revoked classifier must not make retry send");
+  assert.equal(receiverContext.isCurrent(), false);
+  assert.equal(receiverContext.capture(), undefined);
+  contextualB.release();
 });
 
 it("omits history when extension-origin input overlaps later TUI input", () => {

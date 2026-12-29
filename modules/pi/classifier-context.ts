@@ -416,7 +416,8 @@ export function createPiClassifierContext(deps: Dependencies) {
     const verifiedMessages = (proofs: readonly PhysicalMessage[]) => verifyPhysicalMessages(proofs, id => manager.getEntry(id));
     const current = () => physicalInputIdentity(ctx, manager, token, model, leaf, sessionId, config, deps, physicalEnabled)
       && physicalRouteEpochs(manager, deps, epochs, configGeneration, generation)
-      && !ctx.signal?.aborted && !controller.signal.aborted && (!captured || !!verifiedMessages(captured));
+      && !ctx.signal?.aborted && !controller.signal.aborted
+      && (!captured || (!taintedPhysicalInputs.has(manager) && !!verifiedMessages(captured)));
     const isCurrent = () => {
       if (!current() && !controller.signal.aborted) controller.abort(new Error("Classifier context authority changed"));
       return !controller.signal.aborted;

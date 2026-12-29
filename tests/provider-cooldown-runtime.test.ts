@@ -733,6 +733,34 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
     } finally { h.cleanup(); }
   });
 
+  it("releases a pinned provider claim exactly once when admission is cancelled after acquisition", async () => {
+    const modelA = makeModel("provider-a", "model-a");
+    const h = fixture({ models: [modelA], defaultTier: "quick" });
+    const originalRelease = ProviderCooldownStore.prototype.releaseTrial;
+    let releaseCalls = 0;
+    let signalReads = 0;
+    try {
+      await seedExpiredUsagePause(h.cwd, "provider-a");
+      await h.handlers.get("model_select")!({ model: modelA, source: "set" }, h.primary.ctx);
+      Object.defineProperty(h.primary.ctx, "signal", {
+        configurable: true,
+        get: () => ({ get aborted() { return ++signalReads > 1; } }),
+      });
+      ProviderCooldownStore.prototype.releaseTrial = async function (...args) {
+        releaseCalls += 1;
+        return originalRelease.apply(this, args);
+      };
+      const result = await input(h, h.primary, "pinned-rejected-user", "pinned request cancelled at admission");
+      assert.equal((result as { action: string }).action, "handled");
+      assert.equal(releaseCalls, 1, "rejected pinned admission must release its acquired claim once");
+      assert.equal(scopeFromSidecar(h.cwd, "trial", "provider-a")?.lease, undefined,
+        "rejected pinned admission must not leave a pending provider lease");
+    } finally {
+      ProviderCooldownStore.prototype.releaseTrial = originalRelease;
+      h.cleanup();
+    }
+  });
+
   it("reload cleanup does not consume a trial acquired by a new session while cleanup is suspended", async () => {
     const modelA = makeModel("provider-a", "model-a");
     const modelB = makeModel("provider-b", "model-b");
