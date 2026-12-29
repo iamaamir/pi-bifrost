@@ -24,10 +24,11 @@ import {
   validateRoutingScopeConfig,
   validateTierPolicyConfigInternal,
   type BifrostConfig,
+  type ConfigIssue,
 } from "./config.ts";
 import {
   stripConfigMetadata,
-  validateConfigSourceStructure,
+  validateConfigSourceStructureReport,
   validateEffectiveConfigStructure,
 } from "./config-schema.ts";
 
@@ -88,6 +89,15 @@ export interface ConfigLoadDiagnostic {
   readonly message: string;
 }
 
+export interface ConfigLoadedLayer {
+  readonly layer: "global" | "workspace" | "project";
+  /** Metadata-stripped source that actually took part in mergeConfig. */
+  readonly semantic: Readonly<Record<string, unknown>>;
+  readonly structuralIssues: readonly ConfigIssue[];
+  /** Total schema findings before the bounded diagnostic list was capped. */
+  readonly structuralIssueTotal: number;
+}
+
 export interface ConfigLoadResult {
   readonly config: BifrostConfig;
   /** Problems that leave a layer unusable: routing, reload, and apply stay fail-closed. */
@@ -102,6 +112,8 @@ export interface ConfigLoadResult {
   readonly warnings: readonly ConfigLoadDiagnostic[];
   readonly sourceFields: readonly { readonly layer: ConfigLoadDiagnostic["layer"]; readonly fields: readonly string[] }[];
   readonly publicDefaultFields: readonly string[];
+  /** Loaded source layers in merge order, retained for passive path provenance. */
+  readonly loadedLayers: readonly ConfigLoadedLayer[];
 }
 
 function sourcePolicyDiagnostics(value: Record<string, unknown>): string[] {
@@ -258,6 +270,7 @@ function loadConfigLayers(
   };
   const sourceFields: Array<{ layer: ConfigLoadDiagnostic["layer"]; fields: readonly string[] }> = [];
   const publicDefaultFields: string[] = [];
+  const loadedLayers: ConfigLoadedLayer[] = [];
   const reportedStructural = new Set<string>();
   const reservedKeys: Array<{ layer: ConfigLoadDiagnostic["layer"]; declaredVersion: unknown; paths: readonly string[] }> = [];
   let merged = defaultConfig();
@@ -319,7 +332,8 @@ function loadConfigLayers(
     // closed, while an invalid classifier budget degrades to local routing.
     // An unsupported schemaVersion is different: it decides what every other
     // key means, so the layer cannot be interpreted at all and is rejected.
-    const structuralIssues = validateConfigSourceStructure(parsed);
+    const structuralReport = validateConfigSourceStructureReport(parsed);
+    const structuralIssues = structuralReport.issues;
     const masksVersion = structuralIssues.some((issue) => !issue.path || issue.path.split(".")[0] === "schemaVersion");
     if (masksVersion) {
       addDiagnostic(layer, `${layer} config schemaVersion is unsupported; supported versions are 1, 2, and 3.`);
@@ -357,6 +371,12 @@ function loadConfigLayers(
       continue;
     }
     sourceFields.push(Object.freeze({ layer, fields: Object.freeze(Object.keys(source)) }));
+    loadedLayers.push(Object.freeze({
+      layer,
+      semantic: Object.freeze(semantic),
+      structuralIssues: Object.freeze([...structuralIssues]),
+      structuralIssueTotal: structuralReport.total,
+    }));
     merged = mergeConfig(merged, semantic as BifrostConfig);
   }
   // schemaVersion 3 reserves `description` inside dynamically keyed maps. A
@@ -393,6 +413,7 @@ function loadConfigLayers(
     warnings,
     sourceFields: Object.freeze(sourceFields),
     publicDefaultFields: Object.freeze(publicDefaultFields),
+    loadedLayers: Object.freeze(loadedLayers),
   };
 }
 
@@ -419,6 +440,7 @@ export function loadConfigWithSourceOverride(
       warnings: [],
       sourceFields: Object.freeze([]),
       publicDefaultFields: [],
+      loadedLayers: Object.freeze([]),
     };
   }
   const selectedLayer: ConfigLoadDiagnostic["layer"] = source === "project" ? "project"
@@ -426,7 +448,7 @@ export function loadConfigWithSourceOverride(
   return loadConfigLayers(cwd, extensionDir, { layer: selectedLayer, bytes: replacementBytes });
 }
 
-function defaultConfig(): BifrostConfig {
+export function defaultConfig(): BifrostConfig {
   return {
     enabled: DEFAULT_RUNTIME_SETTINGS.enabled,
     default: DEFAULT_RUNTIME_SETTINGS.default,

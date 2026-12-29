@@ -20,6 +20,8 @@ import {
   type ConfigAgentPreviewResult,
   type ConfigAgentProbeResult,
   type ConfigAgentToolResult,
+  type ConfigPathInspection,
+  type ConfigPathValueView,
 } from "./config-agent.ts";
 
 import { PROBE_RESOURCE_DISCLOSURE } from "./probe-workload.ts";
@@ -351,6 +353,62 @@ function dimoutPreviewLines(dimout: ConfigAgentPreviewResult["cases"][number]["d
   return [`    Dimout: ${effect}${forced ? "; forced-tier inventory bypass" : ""}`];
 }
 
+const MAX_PATH_REPORT_VALUE_CHARS = 240;
+
+function pathValueText(view: ConfigPathValueView): string {
+  switch (view.kind) {
+    case "absent": return "(absent)";
+    case "redacted": return "[redacted]";
+    case "truncated": return `${singleLine(view.preview.slice(0, MAX_PATH_REPORT_VALUE_CHARS))}... (truncated)`;
+    case "value": {
+      const text = JSON.stringify(view.value) ?? "undefined";
+      return text.length <= MAX_PATH_REPORT_VALUE_CHARS ? text : `${text.slice(0, MAX_PATH_REPORT_VALUE_CHARS - 3)}...`;
+    }
+  }
+}
+
+function pathOriginText(origin: ConfigPathInspection["origin"]): string {
+  switch (origin.kind) {
+    case "none": return "none";
+    case "default": return "default";
+    case "layer": return `layer ${origin.layer}`;
+    case "mixed": return `mixed (${origin.sources.join(", ")})`;
+  }
+}
+
+function pathRuntimeText(runtime: ConfigPathInspection["runtime"]): string {
+  return runtime.availability === "available"
+    ? `available -- ${pathValueText(runtime.value)}`
+    : `unavailable -- ${singleLine(runtime.reason)}`;
+}
+
+function renderInspectPath(result: ConfigPathInspection): string {
+  const lines = [
+    "--- bifrost configuration path ---",
+    `path: ${singleLine(result.path)}`,
+    ...(result.canonicalPath ? [`pointer: ${singleLine(result.canonicalPath)}`] : []),
+    `status: ${result.status}`,
+    `state: ${result.state}`,
+    `origin: ${pathOriginText(result.origin)}`,
+    `value: ${pathValueText(result.value)}`,
+    `runtime: ${pathRuntimeText(result.runtime)}`,
+    ...(result.reason ? [`reason: ${singleLine(result.reason)}`] : []),
+  ];
+  if (result.overridden.length > 0) {
+    lines.push("overridden lower values:");
+    for (const entry of result.overridden) lines.push(`  ${entry.layer}: ${pathValueText(entry.value)}`);
+  }
+  if (result.issues.length > 0) {
+    lines.push("issues:");
+    for (const issue of result.issues) {
+      lines.push(`  ${issue.severity}${issue.code ? ` [${issue.code}]` : ""}${issue.path ? ` ${singleLine(issue.path)}` : ""}: ${singleLine(issue.message)}`);
+    }
+  }
+  for (const note of result.notes) lines.push(`note: ${singleLine(note)}`);
+  lines.push("-------------------------------");
+  return bounded(lines).join("\n");
+}
+
 function renderApply(result: ConfigAgentApplyResult): string {
   const lines = [
     "--- bifrost configuration apply ---",
@@ -383,6 +441,7 @@ function renderApply(result: ConfigAgentApplyResult): string {
 export function reportText(result: ConfigAgentToolResult): string {
   switch (result.operation) {
     case "inspect": return renderInspect(result);
+    case "inspect-path": return renderInspectPath(result);
     case "check": return renderCheck(result);
     case "preview": return renderPreview(result);
     case "apply": return renderApply(result);

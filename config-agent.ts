@@ -26,6 +26,8 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { ExtensionContext, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { configLayerPaths, exceedsConfigNestingDepth, loadConfigForReload, loadConfigWithSourceOverride, loadRulePolicy, loadRules, type ConfigLoadDiagnostic } from "./config-load.ts";
+import { inspectConfigPath, redactConfigValue, type ConfigPathInspection } from "./config-path-inspect.ts";
+export type { ConfigPathInspection, ConfigPathValueView } from "./config-path-inspect.ts";
 import {
   MAX_CONFIG_SOURCE_BYTES,
   SUPPORTED_SCHEMA_VERSIONS,
@@ -56,7 +58,7 @@ const MAX_PROMPT_CHARS = 2_000;
 /** A user-writable Bifrost config source. `extension` is bundled and read-only. */
 export type ConfigAgentSource = "project" | "workspace" | "user";
 
-export type ConfigAgentOperation = "inspect" | "check" | "preview" | "apply";
+export type ConfigAgentOperation = "inspect" | "inspect-path" | "check" | "preview" | "apply";
 
 export type ConfigAgentLayerName = "extension" | "global" | "workspace" | "project";
 
@@ -381,6 +383,7 @@ export interface ConfigAgentApplyResult {
 
 export type ConfigAgentToolResult =
   | ConfigAgentInspectResult
+  | ConfigPathInspection
   | ConfigAgentCheckResult
   | ConfigAgentPreviewResult
   | ConfigAgentApplyResult;
@@ -2188,7 +2191,7 @@ export function inspectConfigAgent(input: ConfigAgentInspectInput): ConfigAgentI
     ...(input.dimoutObservation ? { dimoutObservation: input.dimoutObservation } : {}),
     ...(input.loadedEconomics ? { loadedEconomics: input.loadedEconomics } : {}),
     layers,
-    effectiveConfig: loaded.config as unknown as Record<string, unknown>,
+    effectiveConfig: redactConfigValue(loaded.config) as Record<string, unknown>,
     issues: issuesOf(loaded.config, loaded.diagnostics, loaded.warnings, input.classifierRuntime?.(loaded.config)),
     diagnostics: loaded.diagnostics,
     routing: routingSummary(loaded.config, cwd, input.classifierRuntime?.(loaded.config)),
@@ -2214,6 +2217,8 @@ export interface ConfigAgentToolDeps {
   readonly reload: (ctx: ExtensionToolContext) => boolean;
   readonly dimoutObservation?: (ctx: ExtensionToolContext) => DimoutObservationReport;
   readonly loadedEconomics?: () => ConfigAgentRoutingSummary["economics"];
+  /** Active loaded configuration for passive path inspection; absent means runtime unavailable. */
+  readonly loadedConfig?: () => BifrostConfig;
   readonly cwd?: () => string;
   readonly now?: () => number;
   readonly write?: (path: string, text: string) => void;
@@ -2257,12 +2262,14 @@ const CONFIG_PATCH_SCHEMA = Type.Record(Type.String(), Type.Unknown(), {
 const ConfigAgentParameters = Type.Object({
   operation: Type.Union([
     Type.Literal("inspect"),
+    Type.Literal("inspect-path"),
     Type.Literal("check"),
     Type.Literal("preview"),
     Type.Literal("apply"),
   ], {
-    description: "inspect: read models, layers, and effective policy. check: validate a candidate without writing. preview: evaluate representative routing cases offline. apply: write the checked candidate to one source when explicitly requested by the user.",
+    description: "inspect: read models, layers, and effective policy. inspect-path: passively inspect one configuration path's effective value, origin, overrides, issues, and loaded runtime value without provider auth or reload. check: validate a candidate without writing. preview: evaluate representative routing cases offline. apply: write the checked candidate to one source when explicitly requested by the user.",
   }),
+  path: Type.Optional(Type.String({ description: "Configuration path for inspect-path: dotted path (debug.enabled, models.general.0) or RFC 6901 JSON Pointer (/models/tier.with.dot). Supported paths only; secrets and classifier prompt content are redacted. Never writes or resolves provider auth." })),
   source: Type.Optional(Type.Union([
     Type.Literal("project"),
     Type.Literal("workspace"),
@@ -2367,12 +2374,13 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
     /** Live-probe warnings the check showed; apply cannot rebuild them offline. */
     probeIssues: readonly ConfigAgentIssueSummary[];
   }>();
-  return {
+  const tool: ToolDefinition<typeof ConfigAgentParameters, ConfigAgentToolResult, unknown> = {
     name: BIFROST_CONFIG_TOOL_NAME,
     label: "Bifrost config",
     description: [
       "Inspect and safely change Bifrost's routing configuration.",
       "Use inspect to read the real model inventory, config layers, and effective policy;",
+      "inspect-path to passively read one supported configuration path's effective value, source, overrides, issues, and loaded runtime value;",
       "check to validate a proposed candidate without writing;",
       "preview to see offline routing outcomes for a candidate;",
       "apply to write a checked candidate to one config source when the user explicitly requests a change; inspect, explain, and recommend requests do not authorize writes.",
@@ -2545,7 +2553,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
         default:
           result = emptyCheckResult(
             "usage",
-            `unknown operation ${String(operation)}; use inspect, check, preview, or apply`,
+            `unknown operation ${String(operation)}; use inspect, inspect-path, check, preview, or apply`,
             "project",
             "",
           );
@@ -2575,6 +2583,27 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
       }
       return {
         content: [{ type: "text", text: deps.render(result) + handleNote }],
+        details: result,
+        isError: result.status !== "ok",
+      };
+    },
+  };
+  return {
+    ...tool,
+    async execute(toolCallId, params, signal, onUpdate, ctx) {
+      if (params.operation !== "inspect-path") {
+        return tool.execute(toolCallId, params, signal, onUpdate, ctx);
+      }
+      const cwd = cwdOf();
+      const result = inspectConfigPath({
+        path: params.path,
+        loaded: () => loadConfigForReload(cwd, deps.extensionDir),
+        runtime: () => deps.loadedConfig
+          ? { available: true, config: deps.loadedConfig() }
+          : { available: false, reason: "loaded runtime configuration is unavailable from this host" },
+      });
+      return {
+        content: [{ type: "text", text: deps.render(result) }],
         details: result,
         isError: result.status !== "ok",
       };

@@ -4162,6 +4162,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       loadedEconomics: () => state.economicPolicyValid === false
         ? { configured: true, spendCap: false, mode: "invalid" }
         : summarizeEconomicConfig(state.config),
+      loadedConfig: () => state.config,
       // Opt-in live check for the configuration tool. `probe.ts` owns the
       // transport; this adapter only maps catalog keys to models and back, so
       // core policy never sends a provider request on its own.
