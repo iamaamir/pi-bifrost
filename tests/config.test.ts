@@ -356,9 +356,9 @@ describe("validateConfig", () => {
         criteria: { frontier: "complex", economical: "normal" },
       },
     });
-    assert.ok(issues.some((issue) => issue.message.includes("must be one of")));
+    assert.ok(issues.some((issue) => issue.message.includes("TypeSafe classifier model")));
     // Aliases are rejected on the direct backend.
-    assert.ok(validateConfig({ ...baseConfig, classifier: { backend: "typesafe", typesafe: { model: "jev-latest" } } }).some((issue) => issue.message.includes("must be one of")));
+    assert.ok(validateConfig({ ...baseConfig, classifier: { backend: "typesafe", typesafe: { model: "jev-latest" } } }).some((issue) => issue.message.includes("TypeSafe classifier model")));
     // A supported pinned model is accepted.
     assert.equal(validateConfig({ ...baseConfig, classifier: { backend: "typesafe", typesafe: { model: "jev-1.16.0" } } }).filter((issue) => issue.message.includes("TypeSafe classifier model")).length, 0);
     assert.ok(issues.some((issue) => issue.message.includes("endpoint")));
