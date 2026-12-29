@@ -389,7 +389,7 @@ describe("config path inspection", () => {
 
   it("reports loaded runtime values separately or says runtime is unavailable", () => {
     withLayers({
-      project: { default: "saved" },
+      project: { default: "saved", models: { saved: ["p/m"] } },
     }, ({ load }) => {
       const runtimeConfig = { default: "running" } as BifrostConfig;
       const available = inspect("default", load, { available: true, config: runtimeConfig });
@@ -522,4 +522,37 @@ describe("AX-623 regressions", () => {
   });
 });
 
+  it("does not leak sensitive values through diagnostics on sensitive paths", () => {
+    withLayers({
+      project: {
+        schemaVersion: 2,
+        models: { token: ["p/good"] },
+        tierPolicies: { token: { fallbackTiers: ["SENSITIVE_SENTINEL"] } },
+      },
+    }, ({ load }) => {
+      const inspected = inspect("tierPolicies.token.fallbackTiers", load);
+      const text = JSON.stringify(inspected);
+      assert.doesNotMatch(text, /SENSITIVE_SENTINEL/u);
+    });
+  });
+
+  it("keeps effective validity when a historical source error is overridden by a valid layer", () => {
+    withLayers({
+      global: { models: { general: 123, fast: ["p/fast"] } },
+      project: { models: { general: ["p/new"] } },
+    }, ({ load }) => {
+      const inspected = inspect("models", load);
+      assert.notEqual(inspected.state, "invalid");
+    });
+  });
+
+  it("keeps default origin when defaults still supply surviving members", () => {
+    withLayers({
+      project: { cache: { enabled: false } },
+    }, ({ load }) => {
+      const inspected = inspect("cache", load);
+      assert.equal(inspected.state, "mixed");
+      assert.deepEqual(inspected.origin, { kind: "mixed", sources: ["default", "project"] });
+    });
+  });
 });

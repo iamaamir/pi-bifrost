@@ -240,24 +240,52 @@ function redactArray(value: readonly unknown[], path: readonly string[], depth: 
   return out;
 }
 
+function redactObjectEntry(
+  result: Record<string, unknown>,
+  rawKey: string,
+  value: unknown,
+  path: readonly string[],
+  depth: number,
+  state: RedactionState,
+): void {
+  const key = boundedPreviewKey(rawKey, state);
+  const childPath = [...path, rawKey];
+  const redacted = sensitiveKey(rawKey) || sensitivePath(childPath);
+  if (redacted) state.changed = true;
+  const next = redacted ? "[redacted]" : redactValue(value, childPath, depth + 1, state);
+  Object.defineProperty(result, key, { value: next, enumerable: true, writable: true, configurable: true });
+}
+
 function redactObject(value: Record<string, unknown>, path: readonly string[], depth: number, state: RedactionState): Record<string, unknown> {
-  const entries = Object.entries(value);
-  if (entries.length > 256) state.truncated = true;
-  const limit = Math.min(entries.length, 256);
+  const keys = Object.keys(value);
+  if (keys.length > 256) state.truncated = true;
+  const budget = Math.min(keys.length, 256);
   const result: Record<string, unknown> = {};
-  for (let i = 0; i < limit; i++) {
-    const [key, entry] = entries[i]!;
-    const childPath = [...path, key];
-    const redacted = sensitiveKey(key) || sensitivePath(childPath);
-    if (redacted) state.changed = true;
-    const next = redacted ? "[redacted]" : redactValue(entry, childPath, depth + 1, state);
-    Object.defineProperty(result, key, { value: next, enumerable: true, writable: true, configurable: true });
+  let i = 0;
+  for (; i < budget && state.nodes < MAX_REDACTION_NODES; i++) {
+    const rawKey = keys[i]!;
+    redactObjectEntry(result, rawKey, value[rawKey], path, depth, state);
   }
-  if (entries.length > limit) {
-    Object.defineProperty(result, "[truncatedKeys]", { value: entries.length - limit, enumerable: true, writable: true, configurable: true });
+  if (i < keys.length) {
+    Object.defineProperty(result, "[truncatedKeys]", { value: keys.length - i, enumerable: true, writable: true, configurable: true });
     state.truncated = true;
   }
   return result;
+}
+
+const MAX_PREVIEW_STRING_CHARS = MAX_CONFIG_PATH_VALUE_CHARS;
+
+function boundedPreviewString(value: string, state: RedactionState): string {
+  if (value.length <= MAX_PREVIEW_STRING_CHARS) return value;
+  state.truncated = true;
+  const hidden = value.length - MAX_PREVIEW_STRING_CHARS;
+  return `${value.slice(0, MAX_PREVIEW_STRING_CHARS)}…[${hidden} chars truncated]`;
+}
+
+function boundedPreviewKey(value: string, state: RedactionState): string {
+  if (value.length <= 256) return value;
+  state.truncated = true;
+  return `${value.slice(0, 256)}…`;
 }
 
 function redactValue(value: unknown, path: readonly string[], depth: number, state: RedactionState): unknown {
@@ -270,14 +298,26 @@ function redactValue(value: unknown, path: readonly string[], depth: number, sta
     state.truncated = true;
     return "[truncated]";
   }
+  if (typeof value === "string") return boundedPreviewString(value, state);
   if (Array.isArray(value)) return redactArray(value, path, depth, state);
   if (!isRecord(value)) return value;
   return redactObject(value, path, depth, state);
 }
 
+export interface RedactedConfigValue {
+  readonly value: unknown;
+  readonly truncated: boolean;
+}
+
+/** Copy a JSON-like value, replacing credential-like keys and prompt content. */
+export function redactConfigValueDetailed(value: unknown): RedactedConfigValue {
+  const state: RedactionState = { changed: false, truncated: false, nodes: 0 };
+  return { value: redactValue(value, [], 0, state), truncated: state.truncated };
+}
+
 /** Copy a JSON-like value, replacing credential-like keys and prompt content. */
 export function redactConfigValue(value: unknown): unknown {
-  return redactValue(value, [], 0, { changed: false, truncated: false, nodes: 0 });
+  return redactConfigValueDetailed(value).value;
 }
 
 function valueView(present: boolean, value: unknown, path: readonly string[]): ValueViewResult {
@@ -348,18 +388,23 @@ function orderedSources(sources: Iterable<ConfigPathSource>): ConfigPathSource[]
   return SOURCE_ORDER.filter((source) => present.has(source));
 }
 
-function contributingSources(
+interface Contribution {
+  readonly layer: ConfigPathSource;
+  readonly lookup: LookupResult;
+}
+
+function collectContributions(
   stages: readonly Stage[],
   sources: readonly SourceDoc[],
   segments: readonly string[],
-): ConfigPathSource[] {
+): Contribution[] {
   let previous: LookupResult = { found: false };
-  const out: ConfigPathSource[] = [];
+  const out: Contribution[] = [];
   for (let index = 0; index < stages.length; index++) {
     const stage = stages[index]!;
     const source = sources[index];
     const current = stageValue(stage, segments);
-    if (sourceContributes(source, segments, previous, current)) out.push(stage.label);
+    if (sourceContributes(source, segments, previous, current)) out.push({ layer: stage.label, lookup: current });
     previous = current;
   }
   return out;
@@ -370,9 +415,36 @@ function isMergedArrayPath(segments: readonly string[]): boolean {
     || (segments.length === 4 && segments[0] === "routingScope" && segments[1] === "tiers" && segments[3] === "providers");
 }
 
-function originOf(sources: ReadonlySet<ConfigPathSource>, value: unknown, segments: readonly string[]): ConfigPathOrigin {
-  let ordered = orderedSources(sources);
-  if (ordered.length > 1) ordered = ordered.filter((source) => source !== "default");
+function recordSurvivesInFinal(source: Record<string, unknown>, final: Record<string, unknown>): boolean {
+  return Object.entries(source).some(([key, value]) => Object.hasOwn(final, key) && jsonEqual(final[key], value));
+}
+
+function arraySurvivesInFinal(source: readonly unknown[], final: readonly unknown[]): boolean {
+  return source.some((item) => final.some((finalItem) => jsonEqual(finalItem, item)));
+}
+
+function sourceSurvivesInFinal(sourceLookup: LookupResult, finalLookup: LookupResult, segments: readonly string[]): boolean {
+  if (!sourceLookup.found || !finalLookup.found) return false;
+  if (jsonEqual(sourceLookup.value, finalLookup.value)) return true;
+  const source = sourceLookup.value;
+  const final = finalLookup.value;
+  if (isRecord(source) && isRecord(final) && !isMergedArrayPath(segments)) return recordSurvivesInFinal(source, final);
+  if (isMergedArrayPath(segments) && Array.isArray(source) && Array.isArray(final)) return arraySurvivesInFinal(source, final);
+  return false;
+}
+
+function survivingSources(
+  contributions: readonly { layer: ConfigPathSource; lookup: LookupResult }[],
+  finalLookup: LookupResult,
+  segments: readonly string[],
+): ConfigPathSource[] {
+  return contributions
+    .filter((contribution) => sourceSurvivesInFinal(contribution.lookup, finalLookup, segments))
+    .map((contribution) => contribution.layer);
+}
+
+function originOf(sources: readonly ConfigPathSource[], value: unknown, segments: readonly string[]): ConfigPathOrigin {
+  const ordered = orderedSources(sources);
   if (ordered.length === 0) return { kind: "none" };
   if (ordered.length === 1) {
     const only = ordered[0]!;
@@ -380,26 +452,56 @@ function originOf(sources: ReadonlySet<ConfigPathSource>, value: unknown, segmen
   }
   if (!isRecord(value) && !isMergedArrayPath(segments)) {
     const last = ordered[ordered.length - 1]!;
-    return { kind: "layer", layer: last as Exclude<ConfigPathSource, "default"> };
+    return last === "default" ? { kind: "default" } : { kind: "layer", layer: last as Exclude<ConfigPathSource, "default"> };
   }
   return { kind: "mixed", sources: ordered };
 }
 
-function pointerToken(segment: string): string {
-  return segment.replaceAll("~", "~0").replaceAll("/", "~1");
+function issuePointerSegments(path: string): string[] | null {
+  if (!path.startsWith("/")) return null;
+  const out: string[] = [];
+  for (const raw of path.slice(1).split("/")) {
+    if (raw.length === 0 && path === "/") return [""];
+    const decoded = decodePointerSegment(raw);
+    if (!decoded.ok) return null;
+    out.push(decoded.value);
+  }
+  return out;
 }
 
-function dottedPointerPath(segments: readonly string[]): string {
-  return segments.map(pointerToken).join(".");
+function segmentsRelate(issue: readonly string[], target: readonly string[]): boolean {
+  const limit = Math.min(issue.length, target.length);
+  for (let i = 0; i < limit; i++) {
+    const a = issue[i]!;
+    const b = target[i]!;
+    if (a === "*" || b === "*") continue;
+    if (a !== b) return false;
+  }
+  return true;
+}
+
+function schemaStyleDotted(segments: readonly string[]): string {
+  return segments.map((segment) => segment.replaceAll("~", "~0").replaceAll("/", "~1")).join(".");
+}
+
+function dottedSegmentsMatch(issuePath: string, path: readonly string[]): boolean {
+  const issueSegs = issuePath.split(".");
+  if (!segmentsRelate(issueSegs, path)) return false;
+  if (path.some((s) => s.includes(".") || s.includes("/"))) return issueSegs.length === path.length;
+  return true;
 }
 
 function issueMatchesPath(issue: ConfigIssue, path: readonly string[]): boolean {
-  if (!issue.path) return false;
-  const candidates = new Set([path.join("."), dottedPointerPath(path)]);
-  for (const target of candidates) {
-    if (issue.path === target || issue.path.startsWith(`${target}.`) || target.startsWith(`${issue.path}.`)) return true;
-  }
-  return false;
+  const issuePath = issue.path;
+  if (!issuePath) return false;
+  const pointer = issuePointerSegments(issuePath);
+  if (pointer) return segmentsRelate(pointer, path);
+
+  const schemaStyle = schemaStyleDotted(path);
+  const schemaMatch = issuePath === schemaStyle || issuePath.startsWith(`${schemaStyle}.`) || schemaStyle.startsWith(`${issuePath}.`);
+  if (schemaMatch) return path.some((s) => s.includes(".") || s.includes("/")) ? issuePath === schemaStyle : true;
+
+  return dottedSegmentsMatch(issuePath, path);
 }
 
 const MAX_ISSUE_TEXT_CHARS = 256;
@@ -419,23 +521,40 @@ function redactDiagnosticText(value: string): string {
     .replace(/((?:api[_-]?key|token|secret|password|credential|authorization)\s*[:=]\s*)([^\s,;"']+)/giu, "$1[redacted]");
 }
 
-function publicIssue(issue: ConfigIssue): ConfigIssue {
+function issuePathSegments(path: string | undefined): string[] {
+  if (!path) return [];
+  if (path.startsWith("/")) {
+    const segs = issuePointerSegments(path);
+    return segs ?? [];
+  }
+  return path.split(".");
+}
+
+function sensitiveIssue(issue: ConfigIssue): boolean {
+  return sensitivePath(issuePathSegments(issue.path));
+}
+
+function publicIssue(issue: ConfigIssue, redactAll: boolean): ConfigIssue {
+  const hideMessage = redactAll || sensitiveIssue(issue);
+  const message = hideMessage
+    ? "[redacted diagnostic: sensitive path]"
+    : boundedText(redactDiagnosticText(issue.message), MAX_ISSUE_TEXT_CHARS);
   return {
     severity: issue.severity,
     ...(issue.code === undefined ? {} : { code: boundedText(issue.code, 128) }),
     ...(issue.path === undefined ? {} : { path: boundedPathText(issue.path) }),
-    message: boundedText(redactDiagnosticText(issue.message), MAX_ISSUE_TEXT_CHARS),
+    message,
   };
 }
 
-function uniqueIssues(issues: readonly ConfigIssue[]): ConfigIssue[] {
+function uniqueIssues(issues: readonly ConfigIssue[], redactAll: boolean): ConfigIssue[] {
   const seen = new Set<string>();
   const result: ConfigIssue[] = [];
   for (const issue of issues) {
     const key = `${issue.severity}:${issue.code ?? ""}:${issue.path ?? ""}:${issue.message}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    result.push(publicIssue(issue));
+    result.push(publicIssue(issue, redactAll));
   }
   return result;
 }
@@ -497,10 +616,17 @@ function relevantIssues(
   loaded: ConfigLoadResult,
   path: readonly string[],
   contributors: ReadonlySet<ConfigPathSource>,
-): { readonly issues: ConfigIssue[]; readonly sourceOmitted: number } {
+): { readonly issues: ConfigIssue[]; readonly sourceOmitted: number; readonly effectiveErrors: boolean } {
   const effective = effectivePathIssues(loaded, path);
   const source = sourcePathIssues(loaded, path, contributors);
-  return { issues: uniqueIssues([...effective, ...source.issues]), sourceOmitted: source.omitted };
+  const redactAll = sensitivePath(path);
+  const effectiveIssues = uniqueIssues(effective, redactAll);
+  const effectiveErrors = effectiveIssues.some((issue) => issue.severity === "error");
+  return {
+    issues: uniqueIssues([...effectiveIssues, ...source.issues], redactAll),
+    sourceOmitted: source.omitted,
+    effectiveErrors,
+  };
 }
 
 interface ValueViewResult {
@@ -613,31 +739,45 @@ function sourceContributes(
   return !jsonEqual(previous.value, current.value);
 }
 
+function overriddenPart(contribution: unknown, finalValue: unknown): { readonly value: unknown; readonly fullyOverridden: boolean } {
+  if (!isRecord(contribution) || !isRecord(finalValue)) return { value: contribution, fullyOverridden: true };
+  const out: Record<string, unknown> = {};
+  let any = false;
+  let all = true;
+  for (const [key, value] of Object.entries(contribution)) {
+    if (!Object.hasOwn(finalValue, key) || !jsonEqual((finalValue as Record<string, unknown>)[key], value)) {
+      out[key] = value;
+      any = true;
+    } else {
+      all = false;
+    }
+  }
+  if (!any) return { value: contribution, fullyOverridden: false };
+  return { value: out, fullyOverridden: all };
+}
+
+function reportedOverrideValue(contribution: Contribution, finalLookup: LookupResult, segments: readonly string[]): unknown | undefined {
+  if (!contribution.lookup.found) return undefined;
+  const current = contribution.lookup.value;
+  if (!finalLookup.found || !isRecord(current) || !isRecord(finalLookup.value) || isMergedArrayPath(segments)) return current;
+  const part = overriddenPart(current, finalLookup.value);
+  if (!part.fullyOverridden && isRecord(part.value) && Object.keys(part.value as Record<string, unknown>).length === 0) return undefined;
+  return part.fullyOverridden ? current : part.value;
+}
+
 function collectOverrides(
-  stages: readonly Stage[],
-  sources: readonly SourceDoc[],
+  contributions: readonly Contribution[],
   segments: readonly string[],
+  finalLookup: LookupResult,
 ): OverrideCollection {
   const overrides: ConfigPathOverride[] = [];
   let truncated = false;
   let redacted = false;
-  let previous: LookupResult = { found: false };
-  const contributions: Array<{ layer: ConfigPathSource; lookup: LookupResult }> = [];
-  for (let index = 0; index < stages.length; index++) {
-    const stage = stages[index]!;
-    const source = sources[index];
-    const current = stageValue(stage, segments);
-    if (sourceContributes(source, segments, previous, current)) {
-      contributions.push({ layer: stage.label, lookup: current });
-    }
-    previous = current;
-  }
-
-  const finalIndex = contributions.length - 1;
-  for (let i = 0; i < finalIndex; i++) {
+  for (let i = 0; i < contributions.length - 1; i++) {
     const contribution = contributions[i]!;
-    if (!contribution.lookup.found) continue;
-    const view = valueView(true, contribution.lookup.value, segments);
+    const reported = reportedOverrideValue(contribution, finalLookup, segments);
+    if (reported === undefined) continue;
+    const view = valueView(true, reported, segments);
     overrides.push({ layer: contribution.layer, value: view.view });
     truncated ||= view.truncated;
     redacted ||= view.redacted;
@@ -676,38 +816,22 @@ function inspectionNotes(input: InspectionNoteInput): string[] {
   return notes;
 }
 
-/** Inspect one schema-supported path from loaded source layers and runtime state. */
-export function inspectConfigPath(input: InspectConfigPathInput): ConfigPathInspection {
-  const parsed = parseConfigPath(input.path);
-  if (!parsed.ok) return usageResult(input, parsed.reason);
-  const schema = resolveConfigSchemaPath(parsed.segments);
-  if (!schema.supported) return unsupportedPathResult(parsed.segments, parsed.canonicalPath, schema.reason);
-
+function resolvedInspection(input: InspectConfigPathInput, parsed: { readonly segments: readonly string[]; readonly canonicalPath: string }): ConfigPathInspection {
   const loaded = typeof input.loaded === "function" ? input.loaded() : input.loaded;
   const runtimeInput = typeof input.runtime === "function" ? input.runtime() : input.runtime;
   const { stages, sources } = buildStages(loaded);
   const finalLookup = lookupPath(stages[stages.length - 1]!.config, parsed.segments);
-  const contributors = new Set<ConfigPathSource>(contributingSources(stages, sources, parsed.segments));
+  const contributions = collectContributions(stages, sources, parsed.segments);
+  const surviving = finalLookup.found ? survivingSources(contributions, finalLookup, parsed.segments) : [];
+  const contributors = new Set<ConfigPathSource>(contributions.map((c) => c.layer));
   const relevant = relevantIssues(loaded, parsed.segments, contributors);
-  const effectiveErrors = relevant.issues.some((issue) => issue.severity === "error");
-  const origin = finalLookup.found ? originOf(contributors, finalLookup.value, parsed.segments) : { kind: "none" as const };
-  const state = pathState(finalLookup.found, effectiveErrors, origin);
-
+  const origin = finalLookup.found ? originOf(surviving, finalLookup.value, parsed.segments) : { kind: "none" as const };
+  const state = pathState(finalLookup.found, relevant.effectiveErrors, origin);
   const value = valueView(finalLookup.found, finalLookup.value, parsed.segments);
-  const overrides = collectOverrides(stages, sources, parsed.segments);
+  const overrides = collectOverrides(contributions, parsed.segments, finalLookup);
   const visibleIssues = relevant.issues.slice(0, MAX_CONFIG_PATH_ISSUES);
-  const omittedIssues = Math.max(relevant.issues.length - visibleIssues.length, relevant.sourceOmitted);
+  const omittedIssues = relevant.sourceOmitted + Math.max(0, relevant.issues.length - visibleIssues.length);
   const runtime = runtimeResult(runtimeInput, parsed.segments);
-  const notes = inspectionNotes({
-    value,
-    overrides,
-    state,
-    loaded,
-    omittedIssues,
-    sourceOmitted: relevant.sourceOmitted,
-    runtime,
-  });
-
   return {
     operation: "inspect-path",
     status: "ok",
@@ -720,6 +844,15 @@ export function inspectConfigPath(input: InspectConfigPathInput): ConfigPathInsp
     overridden: overrides.overrides,
     issues: visibleIssues,
     omittedIssues,
-    notes: notes.slice(0, MAX_CONFIG_PATH_NOTES),
+    notes: inspectionNotes({ value, overrides, state, loaded, omittedIssues, sourceOmitted: relevant.sourceOmitted, runtime }).slice(0, MAX_CONFIG_PATH_NOTES),
   };
+}
+
+/** Inspect one schema-supported path from loaded source layers and runtime state. */
+export function inspectConfigPath(input: InspectConfigPathInput): ConfigPathInspection {
+  const parsed = parseConfigPath(input.path);
+  if (!parsed.ok) return usageResult(input, parsed.reason);
+  const schema = resolveConfigSchemaPath(parsed.segments);
+  if (!schema.supported) return unsupportedPathResult(parsed.segments, parsed.canonicalPath, schema.reason);
+  return resolvedInspection(input, parsed);
 }

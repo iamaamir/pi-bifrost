@@ -464,6 +464,8 @@ describe("passive configuration path inspection", () => {
     try {
       harness.writeFile("agent/bifrost.json", { debug: { enabled: true } });
       harness.writeFile(".pi/bifrost.json", { debug: { enabled: false }, default: "saved" });
+      const beforeGlobal = harness.readFile("agent/bifrost.json");
+      const beforeProject = harness.readFile(".pi/bifrost.json");
 
       const result = await harness.run({ operation: "inspect-path", path: "debug.enabled" });
       const details = detailsOf<ConfigPathInspection>(result);
@@ -478,6 +480,8 @@ describe("passive configuration path inspection", () => {
       assert.equal(harness.providerAuthCalls(), 0, "path inspection must not resolve provider auth");
       assert.equal(harness.reloadCalls(), 0, "path inspection must not reload configuration");
       assert.equal(harness.confirmations().length, 0);
+      assert.equal(harness.readFile("agent/bifrost.json"), beforeGlobal, "inspect-path must not write global config");
+      assert.equal(harness.readFile(".pi/bifrost.json"), beforeProject, "inspect-path must not write project config");
     } finally {
       harness.cleanup();
     }

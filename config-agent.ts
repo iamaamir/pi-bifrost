@@ -26,7 +26,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { ExtensionContext, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { configLayerPaths, exceedsConfigNestingDepth, loadConfigForReload, loadConfigWithSourceOverride, loadRulePolicy, loadRules, type ConfigLoadDiagnostic } from "./config-load.ts";
-import { inspectConfigPath, redactConfigValue, type ConfigPathInspection } from "./config-path-inspect.ts";
+import { inspectConfigPath, redactConfigValueDetailed, type ConfigPathInspection } from "./config-path-inspect.ts";
 export type { ConfigPathInspection, ConfigPathValueView } from "./config-path-inspect.ts";
 import {
   MAX_CONFIG_SOURCE_BYTES,
@@ -2185,13 +2185,17 @@ export function inspectConfigAgent(input: ConfigAgentInspectInput): ConfigAgentI
   if (offset > 0) {
     notes.push(`Inventory continues from offset ${offset} of the sorted display list; models before it were listed by the previous page.`);
   }
+  const redactedEffective = redactConfigValueDetailed(loaded.config);
+  if (redactedEffective.truncated) {
+    notes.push("effectiveConfig was bounded; some entries were omitted or truncated in this structured copy.");
+  }
   return {
     operation: "inspect",
     status: "ok",
     ...(input.dimoutObservation ? { dimoutObservation: input.dimoutObservation } : {}),
     ...(input.loadedEconomics ? { loadedEconomics: input.loadedEconomics } : {}),
     layers,
-    effectiveConfig: redactConfigValue(loaded.config) as Record<string, unknown>,
+    effectiveConfig: redactedEffective.value as Record<string, unknown>,
     issues: issuesOf(loaded.config, loaded.diagnostics, loaded.warnings, input.classifierRuntime?.(loaded.config)),
     diagnostics: loaded.diagnostics,
     routing: routingSummary(loaded.config, cwd, input.classifierRuntime?.(loaded.config)),
