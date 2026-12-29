@@ -15,7 +15,7 @@ export function createPhysicalContextInput(
   let context: TypeSafeContext | undefined;
   let stopEscape: (() => void) | undefined;
   let unavailable = false;
-  let historySent = false;
+  let historyMayHaveBeenSent = false;
 
   function start(): void {
     if (context || unavailable || !interactive || ctx.mode !== "tui") return;
@@ -45,16 +45,16 @@ export function createPhysicalContextInput(
       ...context,
       capture: () => {
         const captured = context?.capture();
-        if (captured) historySent = true;
+        if (captured) historyMayHaveBeenSent = true;
         return captured;
       },
       observeNative: observation => {
         context?.observeNative?.(observation);
-        if (observation.history === "included" && observation.delegatedSends > 0) historySent = true;
+        if (observation.history === "included" && observation.delegatedSends > 0) historyMayHaveBeenSent = true;
       },
       observeDirect: (sends, history, outcome) => {
         context?.observeDirect?.(sends, history, outcome);
-        if (sends > 0 && history) historySent = true;
+        if (sends > 0 && history) historyMayHaveBeenSent = true;
       },
     };
   }
@@ -65,7 +65,7 @@ export function createPhysicalContextInput(
     release,
     get context() { return context; },
     get unavailable() { return unavailable; },
-    get historySent() { return historySent; },
+    get historyMayHaveBeenSent() { return historyMayHaveBeenSent; },
     contextIsStale: () => !!context && !context.isCurrent(),
     classificationCancelled: (outcome: string | undefined) => !!context && (!context.isCurrent() || outcome === "aborted"),
     inputSuperseded: (forcedTier: boolean) => !forcedTier && !unavailable && ctx.mode === "tui" && interactive
@@ -84,11 +84,11 @@ export function createPhysicalContextInput(
     classifierContext,
     modelChangeNotice(selected: string | undefined, current: string, directRule: boolean): string | undefined {
       if (!context || !selected || selected === current) return undefined;
-      if (directRule && !historySent) return undefined;
-      return `Bifrost selected ${selected}; generation did not start.${historySent ? " Prior conversation context may have been sent to the classifier." : ""} Selecting a model pins Bifrost; run /bifrost unpin to resume routing. Use Pi's Open model selector action (app.model.select; Ctrl+L by default, or your custom keymap) and resubmit.`;
+      if (directRule && !historyMayHaveBeenSent) return undefined;
+      return `Bifrost selected ${selected}; generation did not start.${historyMayHaveBeenSent ? " Prior conversation context may have been sent to the classifier." : ""} Selecting a model pins Bifrost; run /bifrost unpin to resume routing. Use Pi's Open model selector action (app.model.select; Ctrl+L by default, or your custom keymap) and resubmit.`;
     },
     contextualRejection(message: string): string {
-      return historySent
+      return historyMayHaveBeenSent
         ? `${message} Generation did not start; prior conversation context may have been sent to the classifier.`
         : message;
     },
