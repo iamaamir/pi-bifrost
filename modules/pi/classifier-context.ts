@@ -10,7 +10,7 @@ import type { Evidence, Fact } from "../diagnostics/contracts.ts";
 import type { ClassificationResult } from "../../classification-pipeline.ts";
 import { identifier } from "../diagnostics/report.ts";
 import { inspectClassifierHistory, inspectSettledClassifierHistory, type ContextMessage } from "../conversation-context/capture.ts";
-import { collectPhysicalMessages, contentDigest, selectSettledPhysicalWitnesses, verifyPhysicalMessages, type PhysicalMessage } from "./physical-context-proof.ts";
+import { collectPhysicalMessages, selectSettledPhysicalWitnesses, verifyPhysicalMessages, type PhysicalMessage } from "./physical-context-proof.ts";
 
 type Manager = ExtensionContext["sessionManager"];
 type Epochs = { readonly branchEpoch: number; readonly manualGeneration: number };
@@ -21,12 +21,16 @@ type PhysicalWitness = { readonly authority: Authority; readonly classifierGener
 
 type Witness = { readonly proof: PriorProof; readonly assistant: WeakRef<object>; readonly leaf: string; readonly classifierGeneration: number; settled: boolean };
 
-function publishPhysicalHistory(selected: readonly { readonly messages: readonly PhysicalMessage[] }[], proofs: readonly PhysicalMessage[],
-  messages: ContextMessage[], decision: DecisionObservation, retain: (proofs: readonly PhysicalMessage[]) => void) {
-  const exchanges = selected.map(witness => ({ user: witness.messages[0]!.message.deref()!,
-    assistant: witness.messages.at(-1)!.message.deref()! }));
+function publishPhysicalHistory(selected: readonly { readonly messages: readonly PhysicalMessage[] }[],
+  messages: ContextMessage[], decision: DecisionObservation) {
+  const exchanges: { user: object; assistant: object }[] = [];
+  for (const witness of selected) {
+    const user = witness.messages[0]?.message.deref();
+    const assistant = witness.messages.at(-1)?.message.deref();
+    if (!user || !assistant) return undefined;
+    exchanges.push({ user, assistant });
+  }
   const result = inspectSettledClassifierHistory(messages, exchanges);
-  if ("history" in result) retain(proofs);
   decision.history = "history" in result ? "captured" : "omitted";
   decision.reason = "history" in result ? "bounded_exchanges" : result.reason;
   return "history" in result ? result.history : undefined;
@@ -317,12 +321,6 @@ export function createPiClassifierContext(deps: Dependencies) {
     physicalWitnesses.set(ctx.sessionManager, [...all, witness].slice(-10));
   }
 
-  function digestPhysicalMessages(messages: PhysicalMessage[]): PhysicalMessage[] | undefined {
-    const digested = messages.map(proof => ({ ...proof,
-      digest: proof.role === "toolResult" ? undefined : contentDigest(proof.message.deref() as ContextMessage) }));
-    return digested.some(proof => proof.role !== "toolResult" && !proof.digest) ? undefined : digested;
-  }
-
   function physicalSettlementMessages(ctx: ExtensionContext, event: AgentBeforeSettleEvent, pendingLeaf: string | null) {
     const { contextEntries, contextMessages, llmMessages } = event.context;
     const leaf = ctx.sessionManager.getLeafId();
@@ -331,8 +329,7 @@ export function createPiClassifierContext(deps: Dependencies) {
     if (!leaf || !sessionId || last?.role !== "assistant" || last.stopReason !== "stop") return undefined;
     const messages = collectPhysicalMessages(contextEntries, contextMessages, llmMessages, leaf, id => ctx.sessionManager.getEntry(id));
     if (!messages || messages[0]?.role !== "user" || messages[0].parentId !== pendingLeaf || messages.at(-1)?.message.deref() !== last) return undefined;
-    const digested = digestPhysicalMessages(messages);
-    return digested ? { leaf, sessionId, digested } : undefined;
+    return { leaf, sessionId, messages };
   }
 
   function physicalSettlement(ctx: ExtensionContext, event: AgentBeforeSettleEvent, pendingLeaf: string | null): PhysicalWitness | undefined {
@@ -340,7 +337,7 @@ export function createPiClassifierContext(deps: Dependencies) {
     if (!result) return undefined;
     return { authority: { ...deps.getEpochs(ctx.sessionManager), sessionId: result.sessionId,
       configGeneration: deps.getState().configGeneration ?? 0 }, classifierGeneration: deps.classifierGeneration(ctx.sessionManager),
-      leaf: result.leaf, messages: result.digested, inputProvenance: "interactive", settled: false };
+      leaf: result.leaf, messages: result.messages, inputProvenance: "interactive", settled: false };
   }
 
   function physicalWitnessCurrent(ctx: ExtensionContext, witness: PhysicalWitness): boolean {
@@ -426,7 +423,9 @@ export function createPiClassifierContext(deps: Dependencies) {
       const proofs = selected.flatMap(witness => witness.messages);
       const messages = verifiedMessages(proofs);
       if (!messages) return undefined;
-      return publishPhysicalHistory(selected, proofs, messages, decision, value => { captured = value; });
+      const history = publishPhysicalHistory(selected, messages, decision);
+      if (history) captured = proofs;
+      return history;
     };
     return { signal: controller.signal, isCurrent, capture,
       observeNative: observation => recordNativeObservation(decision, observation),

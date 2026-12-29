@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { AgentBeforeSettleEvent, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createPiClassifierContext } from "../modules/pi/classifier-context.ts";
+import { collectPhysicalMessages, verifyPhysicalMessages, type PhysicalMessage } from "../modules/pi/physical-context-proof.ts";
 
 function fixture(content: unknown, toolContent?: unknown, competingExtensionInput = false) {
   const user = { role: "user", content: "question" };
@@ -60,6 +61,25 @@ it("rejects in-place content mutation after a physical settlement", () => {
 it("captures unchanged ordinary physical messages", () => {
   const { next } = fixture([{ type: "text", text: "answer" }]);
   assert.deepEqual(next.capture(), { user: "question", assistant: "answer" });
+});
+
+it("requires text proof digests while allowing tool proofs without digests", () => {
+  const user = { role: "user", content: "question" };
+  const tool = { role: "toolResult", content: [{ type: "text", text: "result" }] };
+  const entries = [
+    { type: "message", id: "u", parentId: "root", message: user },
+    { type: "message", id: "t", parentId: "u", message: tool },
+  ];
+  const projected = entries.map(sourceEntry => ({ sourceEntry, messages: [sourceEntry.message] }));
+  const getEntry = (id: string) => entries.find(entry => entry.id === id);
+  const proofs = collectPhysicalMessages(projected, [user, tool], [user, tool], "t", getEntry);
+  assert.ok(proofs);
+  assert.equal(proofs[0]?.role, "user");
+  assert.equal(proofs[1]?.role, "toolResult");
+  assert.equal("digest" in proofs[1]!, false);
+  assert.deepEqual(verifyPhysicalMessages(proofs, getEntry), [user, tool]);
+  const missingDigest = { ...proofs[0], digest: undefined } as unknown as PhysicalMessage;
+  assert.equal(verifyPhysicalMessages([missingDigest, proofs[1]!], getEntry), undefined);
 });
 
 it("omits history when extension-origin input overlaps later TUI input", () => {

@@ -65,7 +65,6 @@ export function createPhysicalContextInput(
     classificationCancelled: (outcome: string | undefined) => !!context && (!context.isCurrent() || outcome === "aborted"),
     inputSuperseded: (forcedTier: boolean) => !forcedTier && !unavailable && ctx.mode === "tui" && interactive
       && owner.physicalEnabled(ctx) && !owner.physicalInputCurrent(ctx.sessionManager, token),
-    routeCurrent: (enabled: boolean, classifierCurrent: boolean) => (!context || context.isCurrent()) && (!enabled || classifierCurrent),
     admissionCurrent: (dimoutCurrent: boolean, aborted: boolean) => dimoutCurrent && !aborted && (!context || context.isCurrent()),
     contextDispatchReady: (deferred: boolean) => !!context && !deferred,
     rejectIf<T>(condition: boolean, reject: () => T): T | undefined {
@@ -83,10 +82,7 @@ export function createPhysicalContextInput(
       if (directRule && historySent) {
         return `Bifrost selected ${selected}; generation did not start. Classifier may have received prior conversation context. Use Pi model picker (Ctrl+L by default) and resubmit.`;
       }
-      if (directRule) {
-        release();
-        if (!historySent) return undefined;
-      }
+      if (directRule) return undefined;
       return `Bifrost selected ${selected}; generation did not start.${historySent ? " Prior conversation context may have been sent to the classifier." : ""} Use Pi model picker (Ctrl+L by default) and resubmit.`;
     },
   };
