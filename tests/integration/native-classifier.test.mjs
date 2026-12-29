@@ -383,7 +383,7 @@ it("qualifies the complete native contextual user journey and discriminating fau
     const source = join(scratch, "fault-source");
     cpSync(root, source, { recursive: true, filter: path => !path.includes("/.git") && !path.includes("/node_modules") && !path.includes("/coverage") });
     symlinkSync(join(root, "node_modules"), join(source, "node_modules"));
-    await fault(source, "typesafe-classifier.ts", "buildTypeSafeRequest(input, history, resolvedModel)", "buildTypeSafeRequest(input)", /identical prompt with small context selects quick: physical dispatch exactly once/);
+    await fault(source, "typesafe-classifier.ts", "buildTypeSafeRequest(input, history, resolvedModel)", "buildTypeSafeRequest(input, undefined, resolvedModel)", /identical prompt with small context selects quick: physical dispatch exactly once/);
     await fault(source, "typesafe-classifier.ts", 'activeSignal?.addEventListener("abort", abort, { once: true });', "", /native cancellation must reach the classifier transport signal/);
     await fault(source, "typesafe-classifier.ts", "status === undefined || status === 429 || status === 529", "status === undefined || status === 402 || status === 429 || status === 529", /classifier failure keeps the proven contiguous suffix: classifier call count/);
     await fault(source, "classifier-semantics.ts", "config.classifier?.context?.enabled === true", "config.classifier !== undefined", /default-off second turn: exact classifier state/);
