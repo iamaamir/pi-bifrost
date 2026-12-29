@@ -31,15 +31,19 @@ it("accepts current physical authority synchronously before queued revocation", 
   await Promise.resolve();
   assert.equal(current, false);
 });
-for (const mode of ["observed", "consume", "transform", "empty", "draft", "exact-model"]) {
+const scenarios = {
+  observed: /real Pi TUI Escape handled held classifier and outer admission/,
+  consume: /earlier listener consume hides Escape/,
+  transform: /earlier listener transform hides Escape/,
+  empty: /restores original prompt/,
+  draft: /preserves newer editor draft/,
+  "exact-model": /exact-model rule switched and generated without classifier context/,
+  "strict-no-route": /strict no-route discloses classifier context; generation did not start/,
+  "admission-reject": /held provider-admission rejection discloses classifier context; generation did not start/,
+};
+for (const [mode, expected] of Object.entries(scenarios)) {
   it(`qualifies physical TUI preflight Escape: ${mode}`, { timeout: 60_000 }, async () => {
     const { stdout } = await promisify(execFile)(process.execPath, [script, mode], { timeout: 55_000 });
-    const expected = mode === "consume" || mode === "transform"
-      ? new RegExp(`earlier listener ${mode} hides Escape`)
-      : mode === "empty" ? /restores original prompt/
-        : mode === "draft" ? /preserves newer editor draft/
-          : mode === "exact-model" ? /exact-model rule switched and generated without classifier context/
-            : /real Pi TUI Escape handled held classifier and outer admission/;
     assert.match(stdout, expected);
   });
 }
