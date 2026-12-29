@@ -4968,7 +4968,10 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         ? { kind: "classified" as const, tier: forcedTier, source: "inline" as const }
         : await classifyForSession(ctx, promptText, ctx.signal, directContext ? { cacheEligible: false, directContext } : undefined);
       if (physicalInput.classificationCancelled(classification.classificationOutcome)) {
-        return rejectPhysicalInput(originalText, "Bifrost contextual routing was cancelled. Resubmit.");
+        const message = physicalInput.historyMayHaveBeenSent
+          ? "Bifrost contextual routing was cancelled. Resubmit."
+          : "Bifrost contextual routing was cancelled; the turn was not sent. Resubmit.";
+        return rejectPhysicalInput(originalText, message);
       }
       if (classifierWasEnabled && !classifierSessionIsCurrent(ctx.sessionManager, classifierSession, classifierGeneration)) {
         endClassify({ kind: "unclassified", outcome: "aborted" });
@@ -5078,7 +5081,7 @@ export default function bifrostExtension(pi: ExtensionAPI) {
         && classification.tier.includes("/") && !(classification.tier in (state.config.models ?? {}));
       const selectedModelKey = model ? modelKey(model) : undefined;
       const currentModelKey = modelKey(ctx.model);
-      if (directModelRule && selectedModelKey && selectedModelKey !== currentModelKey && !physicalInput.historySent) {
+      if (directModelRule && selectedModelKey && selectedModelKey !== currentModelKey && !physicalInput.historyMayHaveBeenSent) {
         physicalInput.release();
       }
       const modelChangeNotice = physicalInput.modelChangeNotice(selectedModelKey, currentModelKey, directModelRule);
@@ -5177,9 +5180,12 @@ export default function bifrostExtension(pi: ExtensionAPI) {
           }
           claimedProviderTrial = undefined;
         }
-        return routeBoundary
-          ? rejectPhysicalInput(originalText, `Bifrost strict route for tier "${tier}" has no ${eligibility} model. Resubmit after repair.`)
-          : defaultAction;
+        if (!routeBoundary) return defaultAction;
+        const reason = `Bifrost strict route for tier "${tier}" has no ${eligibility} model`;
+        const guidance = physicalInput.historyMayHaveBeenSent
+          ? ". Resubmit after repair."
+          : "; the turn was not sent. Resubmit after repair.";
+        return rejectPhysicalInput(originalText, reason + guidance);
       }
       if (!model) return await handleUnavailablePhysicalRoute();
 
