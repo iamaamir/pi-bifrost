@@ -21,6 +21,8 @@ it("preserves extension-origin taint across tree invalidation before C is consum
     NODE_OPTIONS: `--require=${join(root, "scripts/test-outbound-guard.cjs")} --experimental-strip-types` };
   delete env.PI_SUBAGENT_CHILD;
   delete env.PI_PACKAGE_DIR;
+  delete env.BIFROST_TEST_ALLOWED_ORIGIN;
+  delete env.BIFROST_TEST_ALLOW_LOOPBACK;
   try {
     const { stdout } = await promisify(execFile)(process.execPath, [fixture], { cwd: root, env, timeout: 25_000 });
     const result = JSON.parse(stdout.trim().split("\n").at(-1));
