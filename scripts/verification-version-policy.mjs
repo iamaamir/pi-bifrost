@@ -1,4 +1,5 @@
 const PARSER_NODES = 1_000_000;
+const MAX_MANIFEST_BYTES = 8 * 1024 * 1024;
 
 function fail(message) {
   throw new Error(message);
@@ -108,8 +109,10 @@ function parseValue(state, path, depth) {
   parsePrimitive(state);
 }
 
-function parseVersionJson(bytes, kind) {
-  const state = { text: decode(bytes), index: 0, nodes: 0, versions: [], kind };
+export function parseVersionJson(input, kind) {
+  const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
+  if (bytes.byteLength > MAX_MANIFEST_BYTES) fail("version manifest exceeds size bound");
+  const state = { text: typeof input === "string" ? input : decode(bytes), index: 0, nodes: 0, versions: [], kind };
   parseValue(state, [], 0);
   whitespace(state);
   if (state.index !== state.text.length || state.versions.length !== (kind === "package" ? 1 : 2)) {

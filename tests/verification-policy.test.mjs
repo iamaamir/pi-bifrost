@@ -162,6 +162,7 @@ test("manifest/lock version predicate rejects partial, mismatched, descending an
 
 for (const path of [".oxlintrc.json", "nested/.oxlintrc.jsonc", "sub/oxlint.config.ts",
   "sub/tsconfig.alt.json", "sub/.npmrc", "package-lock.json", "scripts/verification-worker.mjs",
+  "scripts/release-manifests.mjs", "scripts/release-prepare.mjs",
   "scripts/verification-verdict.mjs", "scripts/verification-version-policy.mjs", "scripts/acceptance/core.mjs",
   "scripts/module-tests.mjs", "scripts/test-outbound-guard.cjs", "scripts/outbound-guard-lookup.cjs",
   "scripts/scan-gitleaks-pr-history.sh", "scripts/run-ui-tests.py",
