@@ -78,7 +78,7 @@ See [Auto routing](docs/guide/auto-routing.md)
 ```
 
 `validate` checks the loaded configuration and model references.
-`inspect` Shows Calssfier information , full config and more. 
+`inspect` Shows Calssfier information , full config and more.
 `preview` shows the selected tier, model and reason for one prompt without generating or sending it to the classifier.
 Remove `--offline` to include the configured classifier (it may receive the prompt and incur provider charges).
 
