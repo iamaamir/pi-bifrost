@@ -52,9 +52,11 @@ function probabilitiesOf(input: ClassifierTestReportInput, backend: string): str
   const vector = accepted ?? rejected;
   if (!vector) return "unknown";
   const tiers = input.tiers ?? Object.keys(vector);
-  if (tiers.some((tier) => typeof vector[tier] !== "number")) return "unknown";
-  const parts = tiers.map((tier) => `${tier}=${formatProbability(vector[tier])}`);
-  return parts.length ? parts.join(" ") : "unknown";
+  const parts = tiers.flatMap((tier) => {
+    const probability = vector[tier];
+    return typeof probability === "number" ? [`${tier}=${formatProbability(probability)}`] : [];
+  });
+  return parts.length === tiers.length && parts.length > 0 ? parts.join(" ") : "unknown";
 }
 
 function backendOf(input: ClassifierTestReportInput): string {
