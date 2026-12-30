@@ -4,7 +4,7 @@ All notable changes to pi-bifrost are documented here.
 
 ## [Unreleased]
 
-## [0.6.0] - Unreleased
+## [0.6.0] - 2026-12-30
 
 ### Added
 - `best_value` selection strategy prefers the lowest combined cost per context token.
