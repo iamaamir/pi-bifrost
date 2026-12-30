@@ -4,6 +4,8 @@ All notable changes to pi-bifrost are documented here.
 
 ## [Unreleased]
 
+## [0.6.0] - Unreleased
+
 ### Added
 - `best_value` selection strategy prefers the lowest combined cost per context token.
 - `/bifrost preview` and `/bifrost preview --trace` now report the exact confidence a direct classifier attempt returned, including `0`, instead of only the coarse confidence band, so a rejected value can be compared with `classifier.minConfidence`. In the structured output the value travels in `classifierAttempt` with the model that actually answered, it is never presented as an accepted judgment, and it is omitted when the backend reported no value; the text views print the attempt only when it adds detail the accepted classification does not already state. `/bifrost classifier test` shows the same exact value on its `confidence:` line, ahead of the band and `n/a` fallbacks.
@@ -32,6 +34,7 @@ All notable changes to pi-bifrost are documented here.
 - `classifier.totalTimeoutMs` sets one bounded deadline across classification attempts; existing per-backend limits continue to apply.
 
 ### Changed
+- Existing classifier history opt-in also applies to eligible interactive physical-model turns. Prior exchange text can reach the selected classifier even if a later extension transforms or consumes the current input. Set global `classifier.context.enabled` to `false` before updating to prevent this. When the recommended model differs from the active model, Bifrost asks you to select it and resubmit. RPC and noninteractive physical inputs remain prompt-only. See [conversation context](docs/guide/classifiers.md#conversation-context-opt-in).
 - Auto classifier history remains off by default. For existing opt-ins, the default cap increases from one prior exchange to three. Before the first Auto turn after updating, set global `classifier.context.maxExchanges` to `1` to keep the old cap, or set `classifier.context.enabled` to `false` to disable history. Prior text can reach the selected classifier provider, and best-effort filtering can leave sensitive text.
 - Affinity's preferred mode name is now `sticky`, and Pi Auto reports `sticky` as its default mode. `retain-within-tier` remains accepted as a legacy alias and keeps its authored spelling in configuration and diagnostics. Behavior, retention pool and physical routing defaults are unchanged.
 - The wildcard-addressable `config-approval` package subpath no longer exports `ConfigApproval` or `approveConfig`; the removed approval UI is not used by config apply. The shared `wrapApprovalLines` export remains.
