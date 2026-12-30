@@ -14,7 +14,7 @@ import {
   saveReliability,
 } from "../reliability.ts";
 import { makeCtx, makeModel } from "./helpers.ts";
-import { RuntimeReliabilityTracker, allowancePauseNotice, ProviderAdmissionBlocked, providerAdmissionNotice } from "../runtime-reliability.ts";
+import { RuntimeReliabilityTracker, allowancePauseNotice, ProviderAdmissionBlocked, providerAdmissionNotice, providerAdmissionParts } from "../runtime-reliability.ts";
 
 describe("runtime reliability simulation", () => {
   it("opens circuit on runtime failure, routes around it, then closes after successful probe", () => {
@@ -156,7 +156,11 @@ describe("allowance pause notice", () => {
 
 describe("provider admission notice", () => {
   it("reports a confirmed pause without leaking arbitrary errors", () => {
-    assert.match(providerAdmissionNotice("fixture", new ProviderAdmissionBlocked("Bifrost: provider fixture is paused; no request was sent.")), /is paused; no request was sent/);
+    const blocked = new ProviderAdmissionBlocked("Bifrost: provider fixture is paused; no request was sent.");
+    assert.match(providerAdmissionNotice("fixture", blocked), /is paused; no request was sent/);
+    assert.deepEqual(providerAdmissionParts("fixture", blocked), {
+      outcome: "Bifrost: provider fixture is paused.", action: "Run /bifrost inspect.",
+    });
     const unknown = providerAdmissionNotice("fixture", new Error("private provider response"));
     assert.match(unknown, /admission could not be confirmed/);
     assert.doesNotMatch(unknown, /private provider response|is paused|active recovery trial/);

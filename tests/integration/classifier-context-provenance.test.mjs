@@ -26,6 +26,10 @@ async function runScenario(scenario) {
   delete env.BIFROST_TEST_ALLOW_LOOPBACK;
   try {
     const { stdout } = await promisify(execFile)(process.execPath, [fixture], { cwd: root, env, timeout: 25_000 });
+    if (scenario === "busy-retry") {
+      assert.match(stdout, /PASS: busy same-leaf host revoked physical classifier retry/);
+      return;
+    }
     const result = JSON.parse(stdout.trim().split("\n").at(-1));
     const receiverState = result.states.find(state => state === "provenance classifier receiver" || state?.prompt === "provenance classifier receiver");
     assert.ok(receiverState, `${scenario}: current classifier request must reach receiver`);
@@ -52,4 +56,12 @@ it("preserves extension-origin taint across tree invalidation before C is consum
 
 it("omits prior history after bypassed interactive A overlaps consumed C", { timeout: 30_000 }, async () => {
   await runScenario("inline-overlap");
+});
+
+it("omits prior history after an unregistered slash prompt overlaps consumed C", { timeout: 30_000 }, async () => {
+  await runScenario("slash-overlap");
+});
+
+it("revokes a history-bearing retry when Pi starts other work without changing its leaf", { timeout: 30_000 }, async () => {
+  await runScenario("busy-retry");
 });

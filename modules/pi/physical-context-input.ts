@@ -83,12 +83,11 @@ export function createPhysicalContextInput(
     modelChangeNotice(selected: string | undefined, current: string, directRule: boolean): string | undefined {
       if (!context || !selected || selected === current) return undefined;
       if (directRule && !historyMayHaveBeenSent) return undefined;
-      return `Bifrost selected ${selected}; generation did not start.${historyMayHaveBeenSent ? " Prior conversation context may have been sent to the classifier." : ""} Selecting a model pins Bifrost; run /bifrost unpin to resume routing. Use Pi's Open model selector action (app.model.select; Ctrl+L by default, or your custom keymap) and resubmit.`;
+      return `Bifrost recommends ${selected}; generation did not start.${historyMayHaveBeenSent ? " Prior conversation context may have been sent to the classifier." : ""} Use Pi's Open model selector action (app.model.select; Ctrl+L by default, or your custom keymap) to select it, then resubmit. Selecting a model pins Bifrost; run /bifrost unpin to resume routing.`;
     },
-    contextualRejection(message: string): string {
-      return historyMayHaveBeenSent
-        ? `${message} Generation did not start; prior conversation context may have been sent to the classifier.`
-        : message;
+    contextualRejection(outcome: string, action?: string): string {
+      if (!historyMayHaveBeenSent) return action ? `${outcome} ${action}` : outcome;
+      return `${outcome} Generation did not start. Prior conversation context may have been sent to the classifier.${action ? ` ${action}` : ""}`;
     },
   };
 }

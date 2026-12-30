@@ -413,17 +413,18 @@ export function createPiClassifierContext(deps: Dependencies) {
     if (!input || input.token !== token) return undefined;
     input.controller = controller;
     let captured: readonly PhysicalMessage[] | undefined;
+    const historyBoundaryIdle = () => ctx.isIdle() && !ctx.hasPendingMessages();
     const verifiedMessages = (proofs: readonly PhysicalMessage[]) => verifyPhysicalMessages(proofs, id => manager.getEntry(id));
     const current = () => physicalInputIdentity(ctx, manager, token, model, leaf, sessionId, config, deps, physicalEnabled)
       && physicalRouteEpochs(manager, deps, epochs, configGeneration, generation)
       && !ctx.signal?.aborted && !controller.signal.aborted
-      && (!captured || (!taintedPhysicalInputs.has(manager) && !!verifiedMessages(captured)));
+      && (!captured || (historyBoundaryIdle() && !taintedPhysicalInputs.has(manager) && !!verifiedMessages(captured)));
     const isCurrent = () => {
       if (!current() && !controller.signal.aborted) controller.abort(new Error("Classifier context authority changed"));
       return !controller.signal.aborted;
     };
     const capture = () => {
-      if (!isCurrent() || !ctx.isIdle() || ctx.hasPendingMessages()) return undefined;
+      if (!isCurrent() || !historyBoundaryIdle()) return undefined;
       if (taintedPhysicalInputs.has(manager)) {
         decision.history = "omitted";
         decision.reason = "input_provenance_ambiguous";

@@ -77,6 +77,7 @@ export interface AutoDispatchReceipt {
   proofUntil: number;
   leases: ReliabilityV2LeaseReference[];
   providerTrialClaim?: import("./provider-cooldowns.ts").ProviderTrialClaim;
+  providerTrialClaimAcquired?: boolean;
   outcome: V2ReceiptOutcome;
   failureObservation?: FailureObservation;
   allowanceEvidence?: FailureObservation;

@@ -186,6 +186,15 @@ export function allowancePauseNotice(model: string, providerScoped: boolean, ope
 /** Only admission facts created by Bifrost may appear in a user notice. */
 export class ProviderAdmissionBlocked extends Error {}
 
+export function providerAdmissionParts(provider: string, error: unknown): { outcome: string; action: string } {
+  return {
+    outcome: error instanceof ProviderAdmissionBlocked
+      ? error.message.replace(/; (?:no request was sent|the request was not sent)\.?$/i, ".")
+      : `Bifrost: provider ${provider} admission could not be confirmed; the turn was not sent.`,
+    action: "Run /bifrost inspect.",
+  };
+}
+
 export function providerAdmissionNotice(provider: string, error: unknown): string {
   const reason = error instanceof ProviderAdmissionBlocked
     ? error.message

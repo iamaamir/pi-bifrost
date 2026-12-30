@@ -103,6 +103,16 @@ it("revokes captured physical history when overlapping forced-tier input is acce
   const receiverContext = contextualB.classifierContext();
   assert.ok(receiverContext);
   assert.deepEqual(receiverContext?.capture(), { user: "question", assistant: "answer" });
+  assert.match(contextualB.modelChangeNotice("provider/recommended", "provider/current", false)!,
+    /^Bifrost recommends provider\/recommended; generation did not start\. Prior conversation context may have been sent to the classifier\..*select it, then resubmit\./);
+  const cancelled = contextualB.contextualRejection("Bifrost contextual routing was cancelled.", "Resubmit.");
+  assert.ok(cancelled.indexOf("Generation did not start") < cancelled.indexOf("Prior conversation context may have been sent"));
+  assert.ok(cancelled.indexOf("Prior conversation context may have been sent") < cancelled.indexOf("Resubmit"));
+  assert.match(cancelled, /cancelled\. Generation did not start\./);
+  const noRoute = contextualB.contextualRejection('Bifrost strict route for tier "resubmit" has no healthy model.', "Resubmit after repair.");
+  assert.match(noRoute, /tier "resubmit" has no healthy model\. Generation did not start\./);
+  assert.ok(noRoute.indexOf("Generation did not start") < noRoute.indexOf("Prior conversation context may have been sent"));
+  assert.ok(noRoute.indexOf("Prior conversation context may have been sent") < noRoute.indexOf("Resubmit after repair"));
 
   forcedTierA.markUnattributedAccepted();
 
@@ -110,8 +120,9 @@ it("revokes captured physical history when overlapping forced-tier input is acce
   assert.equal(receiverContext?.signal?.aborted, true);
   assert.equal(contextualB.admissionCurrent(true, false), false);
   assert.equal(receiverContext?.capture(), undefined);
-  assert.match(contextualB.contextualRejection("Bifrost contextual routing became stale; the turn was not sent. Resubmit."),
-    /prior conversation context may have been sent to the classifier/);
+  const stale = contextualB.contextualRejection("Bifrost contextual routing became stale.", "Resubmit.");
+  assert.match(stale, /prior conversation context may have been sent to the classifier/i);
+  assert.ok(stale.indexOf("Generation did not start") < stale.indexOf("Prior conversation context may have been sent"));
   contextualB.release();
 });
 
