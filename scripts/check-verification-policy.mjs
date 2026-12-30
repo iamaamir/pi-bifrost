@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { trustedVersionUpdate } from "./verification-version-policy.mjs";
 
 const SHA = /^[a-f0-9]{40}$/u;
 const TREE_BYTES = 8 * 1024 * 1024;
@@ -31,6 +32,7 @@ const ROOTS = [
 const SCRIPT_AUTHORITIES = [
   // Gate orchestration, discovery and execution.
   "acceptance-deterministic.mjs", "acceptance.mjs", "acceptance/core.mjs",
+  "verification-version-policy.mjs",
   "acceptance/journeys.mjs", "acceptance/profiles/contract.mjs",
   "acceptance/profiles/live.mjs", "acceptance/test-event-reporter.mjs",
   "build-router.mjs", "check-contracts.mjs", "check-issue-refs.mjs",
@@ -279,24 +281,25 @@ function policyDigest(entries) {
   return createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
 }
 
-function sourceReader(git, deadline, now) {
-  let total = 0;
-  return (entry, path) => {
-    const rawSize = gitText(git, ["cat-file", "-s", entry.id]);
-    if (!/^\d+$/u.test(rawSize)) fail("invalid blob size");
-    const size = Number(rawSize);
-    if (!Number.isSafeInteger(size) || size > BLOB_BYTES || total + size > COMPARISON_BYTES) {
-      fail("governed blob read bound exceeded");
-    }
-    total += size;
-    const bytes = git(["cat-file", "blob", entry.id], BLOB_BYTES);
-    if (bytes.length !== size) fail("incomplete source blob");
-    return hasDirective(decode(bytes), path, deadline, now);
-  };
+function sourceReader(git, deadline, now, state) {
+  return (entry, path) => hasDirective(decode(boundedBlob(git, entry, state)), path, deadline, now);
 }
 
 function nonregular(entry) {
   return entry !== undefined && !regular(entry);
+}
+
+function boundedBlob(git, entry, state) {
+  const rawSize = gitText(git, ["cat-file", "-s", entry.id]);
+  if (!/^\d+$/u.test(rawSize)) fail("invalid blob size");
+  const size = Number(rawSize);
+  if (!Number.isSafeInteger(size) || size > BLOB_BYTES || state.total + size > COMPARISON_BYTES) {
+    fail("governed blob read bound exceeded");
+  }
+  state.total += size;
+  const bytes = git(["cat-file", "blob", entry.id], BLOB_BYTES);
+  if (bytes.length !== size) fail("incomplete source blob");
+  return bytes;
 }
 
 function suppressionChanged(path, previous, next, hasSuppression) {
@@ -355,12 +358,17 @@ function compare(git, target, candidate, deadline, now) {
     return { target, candidate, status: "invalid",
       error: `required baseline input absent: ${missing}; rebase required` };
   }
-  const hasSuppression = sourceReader(git, deadline, now);
+  const blobState = { total: 0 };
+  const hasSuppression = sourceReader(git, deadline, now, blobState);
+  const versionFiles = ["package.json", "package-lock.json"];
+  const versionUpdate = versionFiles.some((path) => !equalEntry(before.get(path), after.get(path)))
+    && trustedVersionUpdate(before, after, (entry) => boundedBlob(git, entry, blobState));
   const findings = [];
   for (const path of [...new Set([...before.keys(), ...after.keys()])].sort()) {
     const previous = before.get(path);
     const next = after.get(path);
     if (equalEntry(previous, next)) continue;
+    if (versionUpdate && versionFiles.includes(path)) continue;
     const reason = changedReason(path, previous, next, hasSuppression);
     if (reason) findings.push({ path, reason });
   }
