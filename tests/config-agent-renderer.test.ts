@@ -74,6 +74,19 @@ test("config agent result summary is concise and operation-specific", () => {
   });
   assert.ok(cancelledApply);
   assert.match(cancelledApply.join("\n"), /Apply cancelled · nothing was written/u);
+
+  const inspectedPath = configAgentResultSummary({
+    operation: "inspect-path", status: "ok", path: "debug.enabled", canonicalPath: "/debug/enabled",
+    state: "explicit", origin: { kind: "layer", layer: "project" }, value: { kind: "value", value: false },
+    runtime: { availability: "unavailable", reason: "host has no loaded config" }, overridden: [],
+    issues: [], omittedIssues: 0, notes: [],
+  });
+  assert.ok(inspectedPath);
+  assert.match(inspectedPath.join("\n"), /Configuration path inspected/u);
+  assert.match(inspectedPath.join("\n"), /debug\.enabled/u);
+  assert.match(inspectedPath.join("\n"), /Explicit|explicit/u);
+  assert.match(inspectedPath.join("\n"), /Layer project/u);
+  assert.match(inspectedPath.join("\n"), /Runtime\s+Unavailable/u);
 });
 
 test("collapsed summaries escape embedded line breaks in warnings, paths, and tier names", () => {
@@ -92,6 +105,11 @@ test("collapsed summaries escape embedded line breaks in warnings, paths, and ti
     {
       operation: "preview", status: "ok", source: "project", notes: [], issues: [],
       tiers: [{ tier, requestedTier: tier, selectedTier: tier, selected: "provider/model" }],
+    },
+    {
+      operation: "inspect-path", status: "ok", path: tier, state: "unset", origin: { kind: "none" },
+      value: { kind: "absent" }, runtime: { availability: "unavailable", reason: tier }, overridden: [],
+      issues: [], omittedIssues: 0, notes: [],
     },
   ];
 
@@ -162,6 +180,11 @@ test("unknown details fall back to tool text and isError styles the failure head
 test("expanded view preserves full tool report for every operation", () => {
   const details = [
     { operation: "inspect", status: "ok", notes: [], layers: [], issues: [], routing: { enabled: true } },
+    {
+      operation: "inspect-path", status: "ok", notes: [], path: "debug.enabled", state: "unset", origin: { kind: "none" },
+      value: { kind: "absent" }, runtime: { availability: "unavailable", reason: "no host runtime" }, overridden: [],
+      issues: [], omittedIssues: 0,
+    },
     { operation: "check", status: "ok", notes: [], source: "project", writeEligible: true, nestedChanges: [], issues: [] },
     { operation: "preview", status: "ok", notes: [], source: "project", tiers: [], issues: [] },
     { operation: "apply", status: "ok", notes: [], applied: true, reloaded: true, verified: true, nestedChanges: [], issues: [] },

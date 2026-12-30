@@ -39,6 +39,18 @@ Use `bifrost_diagnostics` before configuration inspection when the user asks why
    its models from the inventory entirely: do not put a tier on it unless the
    user has said they will sign in again first, and say what you avoided.
    `not_configured` providers cannot route at all.
+
+   When the user asks about one specific effective setting, use
+   `{"operation":"inspect-path","path":"..."}` before a broader inspect. Use a
+   dotted path such as `debug.enabled` or a JSON Pointer such as
+   `/models/tier.with.dot` for keys containing dots. It reports the saved
+   effective value, layers and overridden lower values, validation issues, and
+   loaded runtime value or why runtime is unavailable. It performs no write,
+   reload, provider auth refresh, probe, or catalog lookup. Only schema-supported
+   paths are accepted; malformed or unsupported paths are errors, not guesses.
+   Credential-like keys and classifier prompt content are redacted, and values
+   and issue lists are bounded. Never infer a redacted value or claim runtime
+   state when the report says runtime is unavailable.
 3. **Preserve existing policy while composing.** See
    [references/configuration-reference.md](references/configuration-reference.md)
    for the fields, strategies, and worked examples. Start from the user's

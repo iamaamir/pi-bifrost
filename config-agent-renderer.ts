@@ -31,6 +31,13 @@ function isInspectResult(result: ResultRecord): boolean {
     && isRecord(result.routing) && typeof result.routing.enabled === "boolean";
 }
 
+function isInspectPathResult(result: ResultRecord): boolean {
+  return typeof result.path === "string" && typeof result.state === "string"
+    && isRecord(result.origin) && isRecord(result.value) && isRecord(result.runtime)
+    && Array.isArray(result.overridden) && isIssueList(result.issues)
+    && typeof result.omittedIssues === "number";
+}
+
 function isCheckResult(result: ResultRecord): boolean {
   return typeof result.source === "string" && typeof result.writeEligible === "boolean"
     && isChangeList(result.nestedChanges) && isIssueList(result.issues);
@@ -52,6 +59,7 @@ function isConfigAgentResult(value: unknown): value is ConfigAgentToolResult {
   if (!isRecord(value) || !hasCommonResultFields(value)) return false;
   switch (value.operation) {
     case "inspect": return isInspectResult(value);
+    case "inspect-path": return isInspectPathResult(value);
     case "check": return isCheckResult(value);
     case "preview": return isPreviewResult(value);
     case "apply": return isApplyResult(value);
@@ -95,6 +103,7 @@ function warningLines(result: ConfigAgentToolResult): string[] {
 }
 
 type ConfigInspectResult = Extract<ConfigAgentToolResult, { operation: "inspect" }>;
+type ConfigInspectPathResult = Extract<ConfigAgentToolResult, { operation: "inspect-path" }>;
 type ConfigCheckResult = Extract<ConfigAgentToolResult, { operation: "check" }>;
 type ConfigPreviewResult = Extract<ConfigAgentToolResult, { operation: "preview" }>;
 type ConfigApplyResult = Extract<ConfigAgentToolResult, { operation: "apply" }>;
@@ -106,6 +115,35 @@ function inspectSummary(result: ConfigInspectResult): string[] {
     lines.push(`  Default tier  ${singleLine(result.routing.defaultTier ?? "Not set")}`);
     if (result.routing.strategy) lines.push(`  Strategy      ${result.routing.strategy}`);
     lines.push(`  Layers        ${result.layers.length} configuration sources`);
+  }
+  return lines;
+}
+
+function inspectPathOriginText(origin: ConfigInspectPathResult["origin"]): string {
+  switch (origin.kind) {
+    case "none": return "None";
+    case "default": return "Default";
+    case "layer": return `Layer ${origin.layer}`;
+    case "mixed": return `Mixed (${origin.sources.join(", ")})`;
+  }
+}
+
+function inspectPathSummary(result: ConfigInspectPathResult): string[] {
+  const title = result.status === "ok"
+    ? "✓ Configuration path inspected"
+    : result.state === "unknown_path"
+      ? "✗ Unknown configuration path"
+      : "✗ Path inspection failed";
+  const lines = [
+    title,
+    `  Path          ${singleLine(result.path || "(empty)")}`,
+    `  State         ${result.state}`,
+  ];
+  if (result.status === "ok") {
+    lines.push(`  Origin        ${inspectPathOriginText(result.origin)}`);
+    lines.push(`  Runtime       ${result.runtime.availability === "available" ? "Available" : "Unavailable"}`);
+  } else if (result.reason) {
+    lines.push(`  Reason        ${singleLine(result.reason)}`);
   }
   return lines;
 }
@@ -169,6 +207,7 @@ function applySummary(result: ConfigApplyResult): string[] {
 function operationSummary(result: ConfigAgentToolResult): string[] {
   switch (result.operation) {
     case "inspect": return inspectSummary(result);
+    case "inspect-path": return inspectPathSummary(result);
     case "check": return checkSummary(result);
     case "preview": return previewSummary(result);
     case "apply": return applySummary(result);

@@ -36,6 +36,14 @@ below in hand.
 - Revalidate guarded inputs and recompose the effective configuration before writing. Check cancellation immediately before the synchronous atomic replacement, the commit point. After that point report saved state honestly, including validation or reload failure. Atomic replacement is not compare-and-swap; an external edit between the final check and rename may be overwritten.
 - Live probes require separate informed consent, including resource and privacy consequences. Authentication inspection may refresh OAuth tokens.
 
+## Passive path inspection
+
+- **`inspect-path` is read-only and passive.** It reads loaded configuration layers and, when the host supplies one, the loaded runtime configuration snapshot. It performs no write, reload, provider sign-in refresh, model probe, catalog lookup, or classifier call. Path parsing and schema support checks run before source layers are read, so malformed or unsupported paths have no configuration read side effects.
+- **It reports only supported schema paths.** Dotted paths and RFC 6901 JSON Pointers identify one effective path. Unknown schema paths are rejected as `unknown_path`; malformed input is a usage error. A supported path reports `unset` only when no effective value remains after defaults and layer composition (an absent saved value can still resolve to `default`). No value is synthesized.
+- **Provenance follows the loader and merge rules.** Reports distinguish runtime defaults, explicit layer values, mixed origins, and overridden lower values, including classifier criteria merges, routing-scope intersection, and loader-generated default rules. Defaults come from runtime seed defaults, not schema annotations, and classic shallow-merged objects name the layer that supplied each effective field.
+- **Runtime state is not inferred.** The optional `loadedConfig` dependency supplies the host's active loaded configuration. When it is absent, runtime availability is reported as unavailable with a reason; inspected saved state is never presented as loaded state.
+- **Secrets and prompt content are redacted by default.** Credential-like keys and classifier `systemPrompt` and `criteria` paths report `[redacted]`. The same redaction applies to the `inspect` operation's `effectiveConfig`, to overridden values, and to runtime values. Path length and segment count, value previews, overridden entries, issues, notes, and report text are bounded with visible omission metadata where applicable.
+
 ## Reported paths
 
 - **The path value uses only JSON Pointer escapes** (`~0` for `~`, `~1` for `/`).

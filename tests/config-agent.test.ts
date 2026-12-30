@@ -22,6 +22,7 @@ import {
   type ConfigAgentProbeResult,
   type ConfigAgentInspectResult,
   type ConfigAgentPreviewResult,
+  type ConfigPathInspection,
 } from "../config-agent.ts";
 import { reportText } from "../config-agent-report.ts";
 import { PROBE_MAX_TOKENS, PROBE_RESOURCE_DISCLOSURE } from "../probe-workload.ts";
@@ -44,6 +45,7 @@ interface HarnessOptions {
   /** Runs inside the confirm callback while the approval dialog is open. */
   readonly confirmHook?: () => void;
   readonly loadedEconomics?: Parameters<typeof createBifrostConfigTool>[0]["loadedEconomics"];
+  readonly loadedConfig?: Parameters<typeof createBifrostConfigTool>[0]["loadedConfig"];
   readonly runtimeAware?: boolean;
   readonly loadedClassifierEnabled?: boolean;
   /** Pi's synchronous status: is a credential stored for this provider? */
@@ -85,16 +87,28 @@ function freshHarness(options: HarnessOptions = {}) {
   const classifierSessionOverride = options.classifierSessionOverride;
   let classifyCalls = 0;
   let reloadCalls = 0;
+  let registryCalls = 0;
+  let providerAuthCalls = 0;
   let sessionId = "test-session";
   const confirmations: { title: string; summary: string; details: string }[] = [];
   const probeConfirmations: { title: string; message: string }[] = [];
 
   const registry = {
-    getAvailable: () => available,
-    getAll: () => [...available, ...knownOnly],
+    getAvailable: () => {
+      registryCalls += 1;
+      return available;
+    },
+    getAll: () => {
+      registryCalls += 1;
+      return [...available, ...knownOnly];
+    },
     find: (provider: string, id: string) => available.find((model) => model.provider === provider && model.id === id),
-    getProviderAuthStatus: (provider: string) => options.providerAuthStatus?.(provider) ?? { configured: true, source: "stored" },
+    getProviderAuthStatus: (provider: string) => {
+      providerAuthCalls += 1;
+      return options.providerAuthStatus?.(provider) ?? { configured: true, source: "stored" };
+    },
     getProviderAuth: async (provider: string) => {
+      providerAuthCalls += 1;
       // Default to a resolved credential: Pi's registry returns nothing only
       // when no usable credential exists, which is its own case below.
       const result = options.providerAuthResult ? options.providerAuthResult(provider) : { auth: { apiKey: "resolved" } };
@@ -140,6 +154,7 @@ function freshHarness(options: HarnessOptions = {}) {
     extensionDir,
     render: reportText,
     loadedEconomics: options.loadedEconomics,
+    loadedConfig: options.loadedConfig,
     now: options.now,
     reload: () => {
       reloadCalls += 1;
@@ -210,6 +225,8 @@ function freshHarness(options: HarnessOptions = {}) {
     probeConfirmations: () => [...probeConfirmations],
     classifyCalls: () => classifyCalls,
     reloadCalls: () => reloadCalls,
+    registryCalls: () => registryCalls,
+    providerAuthCalls: () => providerAuthCalls,
     projectConfigPath: () => join(cwd, ".pi", "bifrost.json"),
     run: (params: Record<string, unknown>) =>
       tool.execute("call-1", params as unknown as ToolParams, options.signal, undefined, ctx),
@@ -434,6 +451,98 @@ describe("agent-facing configuration inspection", () => {
       const details = detailsOf<ConfigAgentInspectResult>(await harness.run({ operation: "inspect" }));
       assert.equal(details.routing.routeFileOverridesRules, true);
       assert.match(details.routing.rules.routeFile ?? "", /bifrost-routes\.json$/);
+    } finally {
+      harness.cleanup();
+    }
+  });
+});
+
+describe("passive configuration path inspection", () => {
+  it("inspects one path with layered provenance and runtime state without auth, catalog, reload, or writes", async () => {
+    const runtimeConfig = { default: "running", debug: { enabled: true } } as BifrostConfig;
+    const harness = freshHarness({ loadedConfig: () => runtimeConfig });
+    try {
+      harness.writeFile("agent/bifrost.json", { debug: { enabled: true } });
+      harness.writeFile(".pi/bifrost.json", { debug: { enabled: false }, default: "saved" });
+      const beforeGlobal = harness.readFile("agent/bifrost.json");
+      const beforeProject = harness.readFile(".pi/bifrost.json");
+
+      const result = await harness.run({ operation: "inspect-path", path: "debug.enabled" });
+      const details = detailsOf<ConfigPathInspection>(result);
+      assert.equal(result.isError, false);
+      assert.equal(details.operation, "inspect-path");
+      assert.equal(details.state, "explicit");
+      assert.deepEqual(details.value, { kind: "value", value: false });
+      assert.match(contentOf(result), /state: explicit/);
+      assert.match(contentOf(result), /value: false/);
+      assert.match(contentOf(result), /runtime: available -- true/);
+      assert.equal(harness.registryCalls(), 0, "path inspection must not build the model catalog");
+      assert.equal(harness.providerAuthCalls(), 0, "path inspection must not resolve provider auth");
+      assert.equal(harness.reloadCalls(), 0, "path inspection must not reload configuration");
+      assert.equal(harness.confirmations().length, 0);
+      assert.equal(harness.readFile("agent/bifrost.json"), beforeGlobal, "inspect-path must not write global config");
+      assert.equal(harness.readFile(".pi/bifrost.json"), beforeProject, "inspect-path must not write project config");
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("reports unavailable runtime when the host supplies no loaded config", async () => {
+    const harness = freshHarness();
+    try {
+      const result = await harness.run({ operation: "inspect-path", path: "debug.enabled" });
+      assert.equal(result.isError, false);
+      const details = detailsOf<ConfigPathInspection>(result);
+      assert.equal(details.state, "default");
+      assert.equal(details.runtime.availability, "unavailable");
+      assert.match(details.runtime.availability === "unavailable" ? details.runtime.reason : "", /unavailable/u);
+      assert.match(contentOf(result), /runtime: unavailable/);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("returns usage for malformed and unsupported paths without side effects", async () => {
+    const harness = freshHarness();
+    try {
+      for (const path of ["", "debug..enabled", "/models/~2bad", "debug.bogus"]) {
+        const result = await harness.run({ operation: "inspect-path", path });
+        assert.equal(result.isError, true, path);
+        const details = detailsOf<ConfigPathInspection>(result);
+        assert.ok(details.state === "usage" || details.state === "unknown_path", path);
+        assert.ok(details.reason && details.reason.length > 0, path);
+        assert.match(contentOf(result), /status: usage|state: unknown_path/);
+      }
+      assert.equal(harness.registryCalls(), 0);
+      assert.equal(harness.providerAuthCalls(), 0);
+      assert.equal(harness.reloadCalls(), 0);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("redacts classifier prompt content from path inspection and the inspect summary", async () => {
+    const harness = freshHarness();
+    try {
+      harness.writeFile(".pi/bifrost.json", {
+        classifier: {
+          enabled: true,
+          systemPrompt: "SECRET SYSTEM PROMPT",
+          criteria: { general: "SECRET CRITERIA" },
+        },
+      });
+
+      const pathResult = await harness.run({ operation: "inspect-path", path: "classifier" });
+      assert.doesNotMatch(contentOf(pathResult), /SECRET/u);
+      assert.match(contentOf(pathResult), /\[redacted\]/u);
+
+      const inspected = await harness.run({ operation: "inspect" });
+      const effective = (inspected.details as ConfigAgentInspectResult).effectiveConfig;
+      assert.doesNotMatch(JSON.stringify(effective), /SECRET/u);
+      const classifier = effective.classifier as Record<string, unknown>;
+      assert.equal(classifier.systemPrompt, "[redacted]");
+      assert.equal(classifier.criteria, "[redacted]");
+      assert.match(contentOf(pathResult), /Redaction|redacted|Sensitive/iu);
     } finally {
       harness.cleanup();
     }
@@ -3800,7 +3909,7 @@ describe("tool surface", () => {
       const properties = (harness.tool.parameters as { properties?: Record<string, unknown> }).properties ?? {};
       assert.deepEqual(Object.keys(properties).sort(), [
         "candidate", "catalogDigest", "classifierRuntimeDigest", "effectiveDigest", "offset", "operation", "patch",
-        "probe", "prompts", "proposalDigest", "proposalHandle", "provider", "remove", "source", "sourceDigest",
+        "path", "probe", "prompts", "proposalDigest", "proposalHandle", "provider", "remove", "source", "sourceDigest",
       ]);
     } finally {
       harness.cleanup();

@@ -26,6 +26,8 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { ExtensionContext, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { configLayerPaths, exceedsConfigNestingDepth, loadConfigForReload, loadConfigWithSourceOverride, loadRulePolicy, loadRules, type ConfigLoadDiagnostic } from "./config-load.ts";
+import { inspectConfigPath, redactConfigValueDetailed, type ConfigPathInspection } from "./config-path-inspect.ts";
+export type { ConfigPathInspection, ConfigPathValueView } from "./config-path-inspect.ts";
 import {
   MAX_CONFIG_SOURCE_BYTES,
   SUPPORTED_SCHEMA_VERSIONS,
@@ -56,7 +58,7 @@ const MAX_PROMPT_CHARS = 2_000;
 /** A user-writable Bifrost config source. `extension` is bundled and read-only. */
 export type ConfigAgentSource = "project" | "workspace" | "user";
 
-export type ConfigAgentOperation = "inspect" | "check" | "preview" | "apply";
+export type ConfigAgentOperation = "inspect" | "inspect-path" | "check" | "preview" | "apply";
 
 export type ConfigAgentLayerName = "extension" | "global" | "workspace" | "project";
 
@@ -381,6 +383,7 @@ export interface ConfigAgentApplyResult {
 
 export type ConfigAgentToolResult =
   | ConfigAgentInspectResult
+  | ConfigPathInspection
   | ConfigAgentCheckResult
   | ConfigAgentPreviewResult
   | ConfigAgentApplyResult;
@@ -2182,13 +2185,17 @@ export function inspectConfigAgent(input: ConfigAgentInspectInput): ConfigAgentI
   if (offset > 0) {
     notes.push(`Inventory continues from offset ${offset} of the sorted display list; models before it were listed by the previous page.`);
   }
+  const redactedEffective = redactConfigValueDetailed(loaded.config);
+  if (redactedEffective.truncated) {
+    notes.push("effectiveConfig was bounded; some entries were omitted or truncated in this structured copy.");
+  }
   return {
     operation: "inspect",
     status: "ok",
     ...(input.dimoutObservation ? { dimoutObservation: input.dimoutObservation } : {}),
     ...(input.loadedEconomics ? { loadedEconomics: input.loadedEconomics } : {}),
     layers,
-    effectiveConfig: loaded.config as unknown as Record<string, unknown>,
+    effectiveConfig: redactedEffective.value as Record<string, unknown>,
     issues: issuesOf(loaded.config, loaded.diagnostics, loaded.warnings, input.classifierRuntime?.(loaded.config)),
     diagnostics: loaded.diagnostics,
     routing: routingSummary(loaded.config, cwd, input.classifierRuntime?.(loaded.config)),
@@ -2214,6 +2221,8 @@ export interface ConfigAgentToolDeps {
   readonly reload: (ctx: ExtensionToolContext) => boolean;
   readonly dimoutObservation?: (ctx: ExtensionToolContext) => DimoutObservationReport;
   readonly loadedEconomics?: () => ConfigAgentRoutingSummary["economics"];
+  /** Active loaded configuration for passive path inspection; absent means runtime unavailable. */
+  readonly loadedConfig?: () => BifrostConfig;
   readonly cwd?: () => string;
   readonly now?: () => number;
   readonly write?: (path: string, text: string) => void;
@@ -2257,12 +2266,14 @@ const CONFIG_PATCH_SCHEMA = Type.Record(Type.String(), Type.Unknown(), {
 const ConfigAgentParameters = Type.Object({
   operation: Type.Union([
     Type.Literal("inspect"),
+    Type.Literal("inspect-path"),
     Type.Literal("check"),
     Type.Literal("preview"),
     Type.Literal("apply"),
   ], {
-    description: "inspect: read models, layers, and effective policy. check: validate a candidate without writing. preview: evaluate representative routing cases offline. apply: write the checked candidate to one source when explicitly requested by the user.",
+    description: "inspect: read models, layers, and effective policy. inspect-path: passively inspect one configuration path's effective value, origin, overrides, issues, and loaded runtime value without provider auth or reload. check: validate a candidate without writing. preview: evaluate representative routing cases offline. apply: write the checked candidate to one source when explicitly requested by the user.",
   }),
+  path: Type.Optional(Type.String({ description: "Configuration path for inspect-path: dotted path (debug.enabled, models.general.0) or RFC 6901 JSON Pointer (/models/tier.with.dot). Supported paths only; secrets and classifier prompt content are redacted. Never writes or resolves provider auth." })),
   source: Type.Optional(Type.Union([
     Type.Literal("project"),
     Type.Literal("workspace"),
@@ -2367,12 +2378,28 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
     /** Live-probe warnings the check showed; apply cannot rebuild them offline. */
     probeIssues: readonly ConfigAgentIssueSummary[];
   }>();
-  return {
+  async function inspectPathToolResult(params: Record<string, unknown>): Promise<{ content: { type: "text"; text: string }[]; details: ConfigAgentToolResult; isError: boolean }> {
+    const result = inspectConfigPath({
+      path: params.path,
+      loaded: () => loadConfigForReload(cwdOf(), deps.extensionDir),
+      runtime: () => deps.loadedConfig
+        ? { available: true, config: deps.loadedConfig() }
+        : { available: false, reason: "loaded runtime configuration is unavailable from this host" },
+    });
+    return {
+      content: [{ type: "text", text: deps.render(result) }],
+      details: result,
+      isError: result.status !== "ok",
+    };
+  }
+
+  const tool: ToolDefinition<typeof ConfigAgentParameters, ConfigAgentToolResult, unknown> = {
     name: BIFROST_CONFIG_TOOL_NAME,
     label: "Bifrost config",
     description: [
       "Inspect and safely change Bifrost's routing configuration.",
       "Use inspect to read the real model inventory, config layers, and effective policy;",
+      "inspect-path to passively read one supported configuration path's effective value, source, overrides, issues, and loaded runtime value;",
       "check to validate a proposed candidate without writing;",
       "preview to see offline routing outcomes for a candidate;",
       "apply to write a checked candidate to one config source when the user explicitly requests a change; inspect, explain, and recommend requests do not authorize writes.",
@@ -2383,13 +2410,24 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
     executionMode: "sequential",
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const operation = params.operation as ConfigAgentOperation;
-      let request = readRequest(params);
+      if (operation === "inspect-path") return inspectPathToolResult(params as Record<string, unknown>);
+      return executeOperation(operation, params as Record<string, unknown>, signal, ctx as unknown as ExtensionToolContext);
+    },
+  };
+
+  async function executeOperation(
+    operation: ConfigAgentOperation,
+    params: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+    ctx: ExtensionToolContext,
+  ): Promise<{ content: { type: "text"; text: string }[]; details: ConfigAgentToolResult; isError: boolean }> {
+      let request = readRequest(params as unknown as Parameters<typeof readRequest>[0]);
       const sessionManager = ctx.sessionManager;
       const sessionId = typeof sessionManager?.getSessionId === "function" ? sessionManager.getSessionId() : undefined;
       const saved = sessionId === undefined ? undefined : proposals.get(sessionManager);
       const handleOnly = Object.keys(params).every((key) => key === "operation" || key === "proposalHandle");
       const handleMatch = !!saved && saved.sessionId === sessionId
-        && operation === "apply" && !!params.proposalHandle && saved.handle === params.proposalHandle && handleOnly;
+        && operation === "apply" && !!(params as { proposalHandle?: unknown }).proposalHandle && saved.handle === (params as { proposalHandle?: unknown }).proposalHandle && handleOnly;
       if (handleMatch) request = saved!.request;
       // The caller may also apply the checked candidate by copying its digests
       // instead of the handle; that request names the same candidate, so the
@@ -2486,8 +2524,8 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
             cwd,
             extensionDir: deps.extensionDir,
             providerAuth,
-            ...(params.provider !== undefined ? { provider: params.provider } : {}),
-            ...(params.offset !== undefined ? { offset: params.offset } : {}),
+            ...(typeof params.provider === "string" ? { provider: params.provider } : {}),
+            ...(typeof params.offset === "number" ? { offset: params.offset } : {}),
             ...(classifierRuntime ? { classifierRuntime } : {}),
           });
           break;
@@ -2545,7 +2583,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
         default:
           result = emptyCheckResult(
             "usage",
-            `unknown operation ${String(operation)}; use inspect, check, preview, or apply`,
+            `unknown operation ${String(operation)}; use inspect, inspect-path, check, preview, or apply`,
             "project",
             "",
           );
@@ -2578,6 +2616,7 @@ export function createBifrostConfigTool(deps: ConfigAgentToolDeps): ToolDefiniti
         details: result,
         isError: result.status !== "ok",
       };
-    },
-  };
+  }
+
+  return tool;
 }

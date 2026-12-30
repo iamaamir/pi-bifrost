@@ -74,6 +74,14 @@ You can annotate any object-valued section with an optional `description` string
 }
 ```
 
+### Inspect one configuration path
+
+The `bifrost_config` tool's `inspect-path` operation reports the effective saved value of one schema-supported configuration path without writing, reloading, resolving provider sign-in, probing models, or reading credentials. It also reports the source layer or defaults, lower values that the effective value overrides, relevant validation issues, and the loaded runtime value when the host provides it. If the host does not provide loaded runtime configuration, the report says runtime is unavailable.
+
+Use a dotted path such as `debug.enabled` or `models.general.0`, or an RFC 6901 JSON Pointer such as `/models/tier.with.dot` for keys that contain dots or slashes. Paths must match the shipped schema; unsupported paths are rejected before configuration sources are read. Reports distinguish defaults, explicit layer values, mixed origins, supported paths that are unset, invalid saved values, unknown paths, and usage errors.
+
+Credential-like keys and classifier prompt content are redacted in path reports and in the `inspect` operation's `effectiveConfig`. Path input, values, overridden values, and issue lists are bounded, and omissions are reported. See [config-agent patch safety](../config-agent-patch-safety.md).
+
 ### Provider routing scope (schema versions 2 and 3)
 
 `routingScope` is a hard provider allowlist for Bifrost-controlled routing. It is an eligibility filter, not a preference: no strategy, affinity anchor, fallback, or recovery path may select a provider outside the effective scope. It requires `schemaVersion: 2` or `3` and removes candidates that other routing rules would otherwise consider; it adds no candidates.

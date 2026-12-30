@@ -41,6 +41,7 @@ const MAX_SCHEMA_ISSUES = 12;
 interface CompiledConfigSchema {
   readonly text: string;
   readonly digest: string;
+  readonly schema: Record<string, unknown>;
   /** Merged/effective documents: every root conditional applies. */
   readonly validateEffective: ValidateFunction;
   /** Single source layers: root conditionals marked x-bifrost-effective-only are
@@ -74,6 +75,7 @@ export function compiledConfigSchema(): CompiledConfigSchema {
   compiled = Object.freeze({
     text,
     digest: createHash("sha256").update(text, "utf-8").digest("hex"),
+    schema: schema as Record<string, unknown>,
     validateEffective,
     validateSourceLayer,
   });
@@ -83,6 +85,213 @@ export function compiledConfigSchema(): CompiledConfigSchema {
 /** Stable content digest of the installed schema, for identity and drift checks. */
 export function configSchemaDigest(): string {
   return compiledConfigSchema().digest;
+}
+
+export type ConfigSchemaPathResolution =
+  | { readonly supported: true }
+  | { readonly supported: false; readonly reason: string };
+
+const MAX_SCHEMA_PATH_SEGMENTS = 64;
+const MAX_SCHEMA_PATH_STEPS = 512;
+const SCHEMA_COMPOSITION_KEYS = ["allOf", "anyOf", "oneOf"] as const;
+
+function isSchemaObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function decodedSchemaRefSegment(raw: string): string | undefined {
+  try {
+    return decodeURIComponent(raw).replaceAll("~1", "/").replaceAll("~0", "~");
+  } catch {
+    return undefined;
+  }
+}
+
+function schemaRef(root: Record<string, unknown>, ref: string): unknown {
+  if (!ref.startsWith("#/")) return undefined;
+  let current: unknown = root;
+  for (const raw of ref.slice(2).split("/")) {
+    const segment = decodedSchemaRefSegment(raw);
+    if (segment === undefined) return undefined;
+    if (!isSchemaObject(current) || !Object.hasOwn(current, segment)) return undefined;
+    current = current[segment];
+  }
+  return current;
+}
+
+function arrayIndexSegment(segment: string): boolean {
+  return /^(0|[1-9]\d*)$/u.test(segment) && Number.isSafeInteger(Number(segment));
+}
+
+interface SchemaPathContext {
+  readonly root: Record<string, unknown>;
+  readonly segments: readonly string[];
+  steps: number;
+  readonly active: WeakMap<object, Set<number>>;
+}
+
+interface SchemaVisitOutcome {
+  readonly resolution?: ConfigSchemaPathResolution;
+  readonly failure?: ConfigSchemaPathResolution;
+}
+
+function unsupportedSchemaPath(reason: string): ConfigSchemaPathResolution {
+  return { supported: false, reason };
+}
+
+function enterSchemaNode(ctx: SchemaPathContext, node: object, index: number): boolean {
+  const activeAt = ctx.active.get(node);
+  if (activeAt?.has(index)) return false;
+  if (activeAt) activeAt.add(index);
+  else ctx.active.set(node, new Set([index]));
+  return true;
+}
+
+function leaveSchemaNode(ctx: SchemaPathContext, node: object, index: number): void {
+  ctx.active.get(node)?.delete(index);
+}
+
+function resolveSchemaRefNode(
+  ctx: SchemaPathContext,
+  node: Record<string, unknown>,
+  index: number,
+): ConfigSchemaPathResolution | undefined {
+  if (typeof node.$ref !== "string") return undefined;
+  const target = schemaRef(ctx.root, node.$ref);
+  if (target === undefined) {
+    return unsupportedSchemaPath(`The installed schema reference "${node.$ref}" could not be resolved.`);
+  }
+  return visitSchemaNode(ctx, target, index);
+}
+
+function schemaCompositionCandidates(node: Record<string, unknown>): unknown[] {
+  const candidates: unknown[] = [];
+  for (const key of SCHEMA_COMPOSITION_KEYS) {
+    const branches = node[key];
+    if (Array.isArray(branches)) candidates.push(...branches);
+  }
+  if (node.then && typeof node.then === "object") candidates.push(node.then);
+  if (node.else && typeof node.else === "object") candidates.push(node.else);
+  return candidates;
+}
+
+function visitSchemaCandidates(
+  ctx: SchemaPathContext,
+  candidates: readonly unknown[],
+  index: number,
+): SchemaVisitOutcome {
+  let failure: ConfigSchemaPathResolution | undefined;
+  for (const candidate of candidates) {
+    const result = visitSchemaNode(ctx, candidate, index);
+    if (result.supported) return { resolution: result };
+    failure ??= result;
+  }
+  return failure ? { failure } : {};
+}
+
+function resolveSchemaComposition(
+  ctx: SchemaPathContext,
+  node: Record<string, unknown>,
+  index: number,
+): SchemaVisitOutcome {
+  const candidates = schemaCompositionCandidates(node);
+  if (candidates.length === 0) return {};
+  return visitSchemaCandidates(ctx, candidates, index);
+}
+
+function resolveSchemaArrayChild(
+  ctx: SchemaPathContext,
+  node: Record<string, unknown>,
+  segment: string,
+  index: number,
+): ConfigSchemaPathResolution {
+  if (!arrayIndexSegment(segment)) {
+    return unsupportedSchemaPath(`Configuration path segment "${segment}" is not a valid array index.`);
+  }
+  if (node.items === true) return { supported: true };
+  if (isSchemaObject(node.items)) return visitSchemaNode(ctx, node.items, index + 1);
+  return unsupportedSchemaPath(`Array path segment "${segment}" has no supported item schema.`);
+}
+
+function resolveSchemaChild(
+  ctx: SchemaPathContext,
+  node: Record<string, unknown>,
+  segment: string,
+  index: number,
+): ConfigSchemaPathResolution | undefined {
+  if (node.type === "array" || node.items !== undefined) {
+    return resolveSchemaArrayChild(ctx, node, segment, index);
+  }
+  const properties = node.properties;
+  if (isSchemaObject(properties) && Object.hasOwn(properties, segment)) {
+    return visitSchemaNode(ctx, properties[segment], index + 1);
+  }
+  const additional = node.additionalProperties;
+  if (additional === true) return { supported: true };
+  if (isSchemaObject(additional)) return visitSchemaNode(ctx, additional, index + 1);
+  return undefined;
+}
+
+function unsupportedSchemaReason(
+  failure: ConfigSchemaPathResolution | undefined,
+  node: Record<string, unknown>,
+  segments: readonly string[],
+  index: number,
+): string {
+  if (failure && !failure.supported && !Object.hasOwn(node, "properties")) return failure.reason;
+  return `Unsupported configuration path segment "${segments[index]}" at "${segments.slice(0, index + 1).join(".")}".`;
+}
+
+function resolveSchemaNode(
+  ctx: SchemaPathContext,
+  node: Record<string, unknown>,
+  index: number,
+): ConfigSchemaPathResolution {
+  const ref = resolveSchemaRefNode(ctx, node, index);
+  if (ref) return ref;
+  const composition = resolveSchemaComposition(ctx, node, index);
+  if (composition.resolution) return composition.resolution;
+  const segment = ctx.segments[index]!;
+  const direct = resolveSchemaChild(ctx, node, segment, index);
+  if (direct) return direct;
+  return unsupportedSchemaPath(unsupportedSchemaReason(composition.failure, node, ctx.segments, index));
+}
+
+function visitSchemaNode(
+  ctx: SchemaPathContext,
+  raw: unknown,
+  index: number,
+): ConfigSchemaPathResolution {
+  if (++ctx.steps > MAX_SCHEMA_PATH_STEPS) {
+    return unsupportedSchemaPath("The schema path could not be resolved within its bounded traversal limit.");
+  }
+  if (index >= ctx.segments.length) return { supported: true };
+  if (!isSchemaObject(raw)) {
+    return unsupportedSchemaPath(`Configuration path segment "${ctx.segments[index]}" is not supported by the installed schema.`);
+  }
+  if (!enterSchemaNode(ctx, raw, index)) {
+    return unsupportedSchemaPath("The configuration schema path is cyclic.");
+  }
+  try {
+    return resolveSchemaNode(ctx, raw, index);
+  } finally {
+    leaveSchemaNode(ctx, raw, index);
+  }
+}
+
+/**
+ * Decide whether schema.json supports a static or dynamically keyed path.
+ * This answers structural support only; whether a value is present, valid, or
+ * inherited is decided by the loader and validators that own those facts.
+ */
+export function resolveConfigSchemaPath(segments: readonly string[]): ConfigSchemaPathResolution {
+  if (segments.length === 0) return { supported: false, reason: "A configuration path must contain at least one segment." };
+  if (segments.length > MAX_SCHEMA_PATH_SEGMENTS) {
+    return { supported: false, reason: `A configuration path may contain at most ${MAX_SCHEMA_PATH_SEGMENTS} segments.` };
+  }
+  const root = compiledConfigSchema().schema;
+  const ctx: SchemaPathContext = { root, segments, steps: 0, active: new WeakMap() };
+  return visitSchemaNode(ctx, root, 0);
 }
 
 function dottedPath(instancePath: string): string {
@@ -127,16 +336,62 @@ function issueFor(error: ErrorObject): ConfigIssue {
   }
 }
 
-function issuesOf(validate: ValidateFunction, document: unknown): ConfigIssue[] {
-  if (validate(document)) return [];
-  const issues = (validate.errors ?? []).filter((error) => error.keyword !== "if")
-    .map(issueFor)
-    .slice(0, MAX_SCHEMA_ISSUES);
-  return issues.length > 0 ? issues : [{
-    severity: "error",
-    code: "config.schema_invalid",
-    message: "The configuration does not match the installed Bifrost schema.",
-  }];
+export interface ConfigSchemaIssueReport {
+  readonly issues: readonly ConfigIssue[];
+  readonly total: number;
+}
+
+function fallbackSchemaIssue(): ConfigSchemaIssueReport {
+  return {
+    issues: [{
+      severity: "error",
+      code: "config.schema_invalid",
+      message: "The configuration does not match the installed Bifrost schema.",
+    }],
+    total: 1,
+  };
+}
+
+function collectSchemaIssues(
+  validate: ValidateFunction,
+  include?: (issue: ConfigIssue) => boolean,
+): ConfigSchemaIssueReport {
+  const issues: ConfigIssue[] = [];
+  let total = 0;
+  for (const error of validate.errors ?? []) {
+    if (error.keyword === "if") continue;
+    const issue = issueFor(error);
+    if (include && !include(issue)) continue;
+    total++;
+    if (issues.length < MAX_SCHEMA_ISSUES) issues.push(issue);
+  }
+  return { issues, total };
+}
+
+function issuesReportOf(
+  validate: ValidateFunction,
+  document: unknown,
+  include?: (issue: ConfigIssue) => boolean,
+): ConfigSchemaIssueReport {
+  if (validate(document)) return { issues: [], total: 0 };
+  const report = collectSchemaIssues(validate, include);
+  if (report.total > 0) return report;
+  return include ? { issues: [], total: 0 } : fallbackSchemaIssue();
+}
+
+function issuesOf(
+  validate: ValidateFunction,
+  document: unknown,
+  include?: (issue: ConfigIssue) => boolean,
+): ConfigIssue[] {
+  return [...issuesReportOf(validate, document, include).issues];
+}
+
+export function validateConfigSourceStructureReport(
+  source: unknown,
+  options?: { readonly include?: (issue: ConfigIssue) => boolean },
+): ConfigSchemaIssueReport {
+  return issuesReportOf(compiledConfigSchema().validateSourceLayer, source, options?.include);
 }
 
 /**
@@ -145,16 +400,22 @@ function issuesOf(validate: ValidateFunction, document: unknown): ConfigIssue[] 
  * tierPolicies layer that relies on a schemaVersion declared elsewhere) are
  * not enforced here; they are enforced on the merged configuration.
  */
-export function validateConfigSourceStructure(source: unknown): ConfigIssue[] {
-  return issuesOf(compiledConfigSchema().validateSourceLayer, source);
+export function validateConfigSourceStructure(
+  source: unknown,
+  options?: { readonly include?: (issue: ConfigIssue) => boolean },
+): ConfigIssue[] {
+  return issuesOf(compiledConfigSchema().validateSourceLayer, source, options?.include);
 }
 
 /**
  * Structural validation for a merged/effective configuration, where every
  * root conditional (including version requirements) applies.
  */
-export function validateEffectiveConfigStructure(config: unknown): ConfigIssue[] {
-  return issuesOf(compiledConfigSchema().validateEffective, config);
+export function validateEffectiveConfigStructure(
+  config: unknown,
+  options?: { readonly include?: (issue: ConfigIssue) => boolean },
+): ConfigIssue[] {
+  return issuesOf(compiledConfigSchema().validateEffective, config, options?.include);
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

@@ -784,13 +784,13 @@ export function validateConfig(
   } else if (criterionObject(criteriaValue)) {
     for (const [tier, criterion] of Object.entries(criteriaValue)) {
       if (typeof criterion === "string") {
-        if (!criterion.trim()) issues.push({ severity: "error", message: `Classifier criterion for tier "${tier}" must not be empty.` });
+        if (!criterion.trim()) issues.push({ severity: "error", path: `classifier.criteria.${tier}`, message: `Classifier criterion for tier "${tier}" must not be empty.` });
       } else if (!criterionObject(criterion) || typeof criterion.what !== "string" || !criterion.what.trim()) {
-        issues.push({ severity: "error", message: `Classifier criterion for tier "${tier}" requires a non-empty "what" string.` });
+        issues.push({ severity: "error", path: `classifier.criteria.${tier}.what`, message: `Classifier criterion for tier "${tier}" requires a non-empty "what" string.` });
       } else if (criterion.notFor !== undefined && typeof criterion.notFor !== "string") {
-        issues.push({ severity: "error", message: `Classifier criterion notFor for tier "${tier}" must be a string.` });
+        issues.push({ severity: "error", path: `classifier.criteria.${tier}.notFor`, message: `Classifier criterion notFor for tier "${tier}" must be a string.` });
       } else if (criterion.examples !== undefined && (!Array.isArray(criterion.examples) || criterion.examples.some((example) => typeof example !== "string"))) {
-        issues.push({ severity: "error", message: `Classifier criterion examples for tier "${tier}" must be strings.` });
+        issues.push({ severity: "error", path: `classifier.criteria.${tier}.examples`, message: `Classifier criterion examples for tier "${tier}" must be strings.` });
       }
     }
   }
@@ -798,6 +798,7 @@ export function validateConfig(
   if (modelKeys.length === 0) {
     issues.push({
       severity: "error",
+      path: "models",
       message:
         'No tiers configured in "models". Add at least one tier to .pi/bifrost.json.',
     });
@@ -806,6 +807,7 @@ export function validateConfig(
   if (config.default && !modelKeys.includes(config.default)) {
     issues.push({
       severity: "error",
+      path: "default",
       message: `Default tier "${config.default}" not found in models [${modelKeys.join(", ")}].`,
     });
   }
