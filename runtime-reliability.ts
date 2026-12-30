@@ -98,6 +98,19 @@ export function createDispatchOwnership(deps: DispatchOwnershipDeps) {
   };
 }
 
+function lastAssistantOutcome(
+  messages: readonly AssistantOutcome[],
+  model: string,
+): AssistantOutcome | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message !== undefined && message.role === "assistant" && outcomeModelKey(message) === model) {
+      return message;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Ledger of models dispatched within one agent run. One run can dispatch
  * several models (queued user turns drain before one agent_settled), so a
@@ -124,14 +137,7 @@ export class RuntimeReliabilityTracker {
     classifyFailure?: (model: string, message: AssistantOutcome) => FailureObservation | undefined,
   ): void {
     for (const model of this.pending.keys()) {
-      let last: AssistantOutcome | undefined;
-      for (let index = messages.length - 1; index >= 0; index -= 1) {
-        const message = messages[index];
-        if (message.role === "assistant" && outcomeModelKey(message) === model) {
-          last = message;
-          break;
-        }
-      }
+      const last = lastAssistantOutcome(messages, model);
       if (!last) continue;
       if (last.stopReason === "error") {
         this.pending.set(model, runtimeFailureOutcome(model, last, classifyFailure));

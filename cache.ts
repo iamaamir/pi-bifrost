@@ -222,14 +222,9 @@ export function updateCache(
   const idx = entries.findIndex((e) => e.normalized === normalized && (semanticKey === undefined || e.semanticKey === semanticKey));
 
   if (idx !== -1) {
-    const updated = [...entries];
-    updated[idx] = {
-      ...updated[idx],
-      category,
-      semanticKey,
-      lastUsed: Date.now(),
-      hits: updated[idx].hits + 1,
-    };
+    const updated = entries.map((entry, position) => position === idx
+      ? { ...entry, category, semanticKey, lastUsed: Date.now(), hits: entry.hits + 1 }
+      : entry);
     return evictIfNeeded(updated, maxEntries);
   }
 
