@@ -180,16 +180,19 @@ export function decodePiNativeJudgment(result: ClassifierResult, tiers: readonly
   const keys = Object.keys(raw);
   if (keys.length !== tiers.length || tiers.some((tier) => !Object.prototype.hasOwnProperty.call(raw, tier)) || keys.some((key) => !tiers.includes(key))) return undefined;
   const probabilities: Record<string, number> = {};
+  const values: number[] = [];
   let sum = 0;
   for (const tier of tiers) {
     const probability = raw[tier];
     if (!finite(probability) || probability < 0 || probability > 1) return undefined;
     probabilities[tier] = probability;
+    values.push(probability);
     sum += probability;
   }
   if (Math.abs(sum - 1) > 0.001) return undefined;
-  const max = Math.max(...tiers.map((tier) => probabilities[tier]));
-  if (Math.abs(probabilities[answer.choice] - max) > 1e-9) return undefined;
+  const max = Math.max(...values);
+  const chosenProbability = probabilities[answer.choice] ?? Number.NaN;
+  if (Math.abs(chosenProbability - max) > 1e-9) return undefined;
   return {
     tier: answer.choice,
     confidence: answer.confidence,
