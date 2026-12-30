@@ -9,6 +9,7 @@ import { fixtureGitEnv } from "./fixtures/git-env.mjs";
 import { changedReason, checkPolicy, hasDirective, protectedPath } from "../scripts/check-verification-policy.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../scripts/check-verification-policy.mjs", import.meta.url));
+const VERSION_POLICY = fileURLToPath(new URL("../scripts/verification-version-policy.mjs", import.meta.url));
 const REQUIRED = [
   "package.json", "package-lock.json", "tsconfig.json", "tsconfig.router-build.json",
   ".oxlintrc.json", "sgconfig.yml", ".dependency-cruiser.cjs", "knip.jsonc",
@@ -39,7 +40,11 @@ function fixture(run) {
   };
   try {
     git("init", "-q");
-    for (const path of REQUIRED) put(path, path === "package.json" ? '{"name":"fixture","private":true}\n' : "fixture\n");
+    for (const path of REQUIRED) {
+      if (path === "package.json") put(path, '{"name":"fixture","version":"1.2.3","private":true}\n');
+      else if (path === "package-lock.json") put(path, '{"name":"fixture","version":"1.2.3","lockfileVersion":3,"packages":{"":{"name":"fixture","version":"1.2.3"}}}\n');
+      else put(path, "fixture\n");
+    }
     put("router.ts", "export const x = 1;\n");
     put("tests/negative.test.ts", NEGATIVE);
     put("tests/lint-scope.test.ts", "/* eslint-disable */\nconst x=1;\n/* eslint-enable */\nconst y=2;\n");
@@ -60,6 +65,18 @@ function fixture(run) {
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
+function checkVersionChange(change, expected) {
+  fixture(({ root, git, put, commit, proposed }) => {
+    change({ root, git, put });
+    const report = checkPolicy(root, proposed(commit()));
+    assert.equal(report.status, expected.length ? "failed" : "passed");
+    for (const result of [report.delta, report.proposedMerge]) {
+      assert.equal(result.status, expected.length ? "failed" : "passed");
+      assert.deepEqual(result.findings.map(({ path }) => path), expected);
+    }
+  });
+}
+
 function checkChange(change, expected) {
   fixture(({ root, git, put, commit, proposed }) => {
     change({ root, git, put });
@@ -74,9 +91,78 @@ function checkChange(change, expected) {
   });
 }
 
+test("durable version-only manifest and lock update is admitted", () => {
+  checkVersionChange(({ put }) => {
+    put("package.json", '{"name":"fixture","version":"1.2.4","private":true}\n');
+    put("package-lock.json", '{"name":"fixture","version":"1.2.4","lockfileVersion":3,"packages":{"":{"name":"fixture","version":"1.2.4"}}}\n');
+  }, []);
+});
+
+test("version-only admission rejects ambiguous JSON, syntax, token, whitespace and extra-field edits", () => {
+  const nextPackage = '{"name":"fixture","version":"1.2.4","private":true}\n';
+  const nextLock = '{"name":"fixture","version":"1.2.4","lockfileVersion":3,"packages":{"":{"name":"fixture","version":"1.2.4"}}}\n';
+  for (const [name, change] of [
+    ["duplicate root key", ({ put }) => put("package.json", '{"name":"fixture","version":"1.2.4","version":"1.2.4","private":true}\n')],
+    ["duplicate nested key", ({ put }) => put("package-lock.json", nextLock.replace('"packages":{"":{"name":"fixture",', '"packages":{"":{"name":"fixture","version":"1.2.4",'))],
+    ["comment", ({ put }) => put("package.json", nextPackage.replace("{", "{/*x*/"))],
+    ["trailing comma", ({ put }) => put("package.json", nextPackage.replace("true}", "true,}"))],
+    ["escaped version", ({ put }) => put("package.json", nextPackage.replace("1.2.4", "1\\u002e2.4"))],
+    ["escaped version key", ({ put }) => put("package.json", nextPackage.replace('"version"', '"vers\\u0069on"'))],
+    ["whitespace change", ({ put }) => put("package.json", nextPackage.replace(",", ", "))],
+    ["extra field", ({ put }) => put("package.json", nextPackage.replace("true}", 'true,"extra":1}'))],
+  ]) test(`version-only admission rejects ${name}`, () => checkVersionChange(({ put }) => {
+    put("package.json", nextPackage); put("package-lock.json", nextLock); change({ put });
+  }, ["package-lock.json", "package.json"]));
+});
+
+test("version comparison uses unbounded decimal-safe ordering and requires matching old values", () => {
+  checkVersionChange(({ put }) => {
+    const next = "1000000000000000000000000000000.0.0";
+    put("package.json", `{"name":"fixture","version":"${next}","private":true}\n`);
+    put("package-lock.json", `{"name":"fixture","version":"${next}","lockfileVersion":3,"packages":{"":{"name":"fixture","version":"${next}"}}}\n`);
+  }, []);
+});
+
+test("version-only delta cannot hide stale or partial proposed-merge state", () => {
+  fixture(({ root, put, commit, proposed, reset, git }) => {
+    put("package.json", '{"name":"fixture","version":"1.2.4","private":true}\n');
+    put("package-lock.json", '{"name":"fixture","version":"1.2.4","lockfileVersion":3,"packages":{"":{"name":"fixture","version":"1.2.4"}}}\n');
+    const head = commit();
+    put("package.json", '{"name":"fixture","version":"1.2.5","private":true}\n');
+    const partialTree = git("rev-parse", `${commit()}^{tree}`);
+    reset();
+    const report = checkPolicy(root, proposed(head, partialTree));
+    assert.equal(report.delta.status, "passed");
+    assert.equal(report.proposedMerge.status, "failed");
+    assert.deepEqual(report.proposedMerge.findings.map(({ path }) => path), ["package-lock.json", "package.json"]);
+  });
+});
+
+test("version-only admission requires both files regular and unchanged modes", () => {
+  fixture(({ root, put, commit, proposed }) => {
+    put("package.json", '{"name":"fixture","version":"1.2.4","private":true}\n');
+    put("package-lock.json", '{"name":"fixture","version":"1.2.4","lockfileVersion":3,"packages":{"":{"name":"fixture","version":"1.2.4"}}}\n');
+    chmodSync(join(root, "package.json"), 0o755);
+    const report = checkPolicy(root, proposed(commit()));
+    assert.equal(report.status, "failed");
+    assert.deepEqual(report.delta.findings.map(({ path }) => path), ["package-lock.json", "package.json"]);
+  });
+});
+
+test("manifest/lock version predicate rejects partial, mismatched, descending and metadata changes", () => {
+  const validPackage = '{"name":"fixture","version":"1.2.4","private":true}\n';
+  const validLock = '{"name":"fixture","version":"1.2.4","lockfileVersion":3,"packages":{"":{"name":"fixture","version":"1.2.4"}}}\n';
+  for (const [name, change, expected] of [
+    ["partial", ({ put }) => put("package.json", validPackage), ["package.json"]],
+    ["mismatch", ({ put }) => { put("package.json", validPackage); put("package-lock.json", validLock.replaceAll("1.2.4", "1.2.5")); }, ["package-lock.json", "package.json"]],
+    ["descending", ({ put }) => { put("package.json", validPackage.replace("1.2.4", "1.2.2")); put("package-lock.json", validLock.replaceAll("1.2.4", "1.2.2")); }, ["package-lock.json", "package.json"]],
+    ["metadata", ({ put }) => { put("package.json", validPackage.replace('"private":true', '"private":false')); put("package-lock.json", validLock); }, ["package-lock.json", "package.json"]],
+  ]) test(`version update rejects ${name}`, () => checkVersionChange(change, expected));
+});
+
 for (const path of [".oxlintrc.json", "nested/.oxlintrc.jsonc", "sub/oxlint.config.ts",
   "sub/tsconfig.alt.json", "sub/.npmrc", "package-lock.json", "scripts/verification-worker.mjs",
-  "scripts/verification-verdict.mjs", "scripts/acceptance/core.mjs",
+  "scripts/verification-verdict.mjs", "scripts/verification-version-policy.mjs", "scripts/acceptance/core.mjs",
   "scripts/module-tests.mjs", "scripts/test-outbound-guard.cjs", "scripts/outbound-guard-lookup.cjs",
   "scripts/scan-gitleaks-pr-history.sh", "scripts/run-ui-tests.py",
   "scripts/ui-smoke.py", "scripts/tui_server_process.py", "scripts/ui-tests/01-smoke.test.py",
@@ -410,6 +496,7 @@ function workflowRealComparator(negative) {
     else put("router.ts", "export const x = 2;\n");
     const { base, head, mergeBase, merge } = proposed(commit());
     put("scripts/check-verification-policy.mjs", readFileSync(SCRIPT, "utf8"));
+    put("scripts/verification-version-policy.mjs", readFileSync(VERSION_POLICY, "utf8"));
     symlinkSync(fileURLToPath(new URL("../node_modules", import.meta.url)), join(root, "node_modules"));
     put("scripts/check-complexity.mjs", complexityStub());
     const result = spawnSync("bash", ["-e"], { cwd: root, encoding: "utf8", timeout: 30_000,
