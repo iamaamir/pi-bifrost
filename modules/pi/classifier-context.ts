@@ -9,14 +9,32 @@ import type { NativeContextObservation, TypeSafeContext } from "../../typesafe-c
 import type { Evidence, Fact } from "../diagnostics/contracts.ts";
 import type { ClassificationResult } from "../../classification-pipeline.ts";
 import { identifier } from "../diagnostics/report.ts";
-import { inspectClassifierHistory } from "../conversation-context/capture.ts";
+import { inspectClassifierHistory, inspectSettledClassifierHistory, type ContextMessage } from "../conversation-context/capture.ts";
+import { collectPhysicalMessages, selectSettledPhysicalWitnesses, verifyPhysicalMessages, type PhysicalMessage } from "./physical-context-proof.ts";
 
 type Manager = ExtensionContext["sessionManager"];
 type Epochs = { readonly branchEpoch: number; readonly manualGeneration: number };
 type Authority = Epochs & { readonly sessionId: string; readonly configGeneration: number };
 type Boundary = Authority & { readonly entryId: string; readonly message: object };
 type PriorProof = Authority & { readonly userMessage: WeakRef<object> };
+type PhysicalWitness = { readonly authority: Authority; readonly classifierGeneration: number; readonly leaf: string; readonly messages: readonly PhysicalMessage[]; readonly inputProvenance: "interactive"; settled: boolean };
+
 type Witness = { readonly proof: PriorProof; readonly assistant: WeakRef<object>; readonly leaf: string; readonly classifierGeneration: number; settled: boolean };
+
+function publishPhysicalHistory(selected: readonly { readonly messages: readonly PhysicalMessage[] }[],
+  messages: ContextMessage[], decision: DecisionObservation) {
+  const exchanges: { user: object; assistant: object }[] = [];
+  for (const witness of selected) {
+    const user = witness.messages[0]?.message.deref();
+    const assistant = witness.messages.at(-1)?.message.deref();
+    if (!user || !assistant) return undefined;
+    exchanges.push({ user, assistant });
+  }
+  const result = inspectSettledClassifierHistory(messages, exchanges);
+  decision.history = "history" in result ? "captured" : "omitted";
+  decision.reason = "history" in result ? "bounded_exchanges" : result.reason;
+  return "history" in result ? result.history : undefined;
+}
 
 // Store one transport observation, not parallel mutable backend records.
 type TransportEvidence = {
@@ -141,7 +159,7 @@ type HistoryScope = Pick<BifrostState, "config" | "enabled" | "pinned">;
 function inactiveScope(state: HistoryScope, ctx: ExtensionContext, classifierEnabled: boolean): string | undefined {
   if (!classifierContextEnabled(state.config)) return state.config.classifier?.context?.enabled === true ? "recipient_inactive" : "opt_in_off";
   if (!state.enabled || state.pinned) return "routing_inactive";
-  if (!isBifrostAuto(ctx.model)) return "physical_model";
+  if (!ctx.model) return "physical_model";
   if (process.env.PI_SUBAGENT_CHILD === "1") return "child_agent";
   return classifierEnabled ? undefined : "classifier_inactive";
 }
@@ -154,6 +172,9 @@ function completed(event: AgentBeforeSettleEvent, ctx: ExtensionContext): boolea
 /** One content-free settlement witness per host session. Epochs belong to the existing dispatch owner. */
 export function createPiClassifierContext(deps: Dependencies) {
   const witnesses = new WeakMap<object, Witness[]>();
+  const physicalWitnesses = new WeakMap<object, PhysicalWitness[]>();
+  const physicalInputs = new WeakMap<object, { token: symbol; interactive: boolean; pendingLeaf?: string | null; controller?: AbortController; ambiguous: boolean }>();
+  const taintedPhysicalInputs = new WeakSet<object>();
   const decisions = new WeakMap<object, DecisionObservation>();
   const activeRoutes = new WeakMap<object, AbortController>();
 
@@ -182,6 +203,9 @@ export function createPiClassifierContext(deps: Dependencies) {
     invalidateObservation(manager, reason);
     revokeRoute(manager);
     if (reason === "next_settlement") return;
+    physicalWitnesses.delete(manager);
+    physicalInputs.get(manager)?.controller?.abort(new Error("Classifier context authority changed"));
+    physicalInputs.delete(manager);
     const prior = witnesses.get(manager);
     witnesses.delete(manager);
     for (const witness of prior ?? []) deps.trace(manager, witness.proof.userMessage.deref(), "witness_invalidated", reason);
@@ -248,6 +272,10 @@ export function createPiClassifierContext(deps: Dependencies) {
 
   function remember(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
     invalidate(ctx.sessionManager, "next_settlement");
+    if (!isBifrostAuto(ctx.model)) {
+      rememberPhysical(ctx, event);
+      return;
+    }
     const witness = completionWitness(ctx, event);
     if (!witness) return;
     const sessionWitnesses = witnesses.get(ctx.sessionManager) ?? [];
@@ -257,6 +285,10 @@ export function createPiClassifierContext(deps: Dependencies) {
   }
 
   function settle(ctx: ExtensionContext, aborted: boolean): void {
+    if (!isBifrostAuto(ctx.model)) {
+      settlePhysical(ctx, aborted);
+      return;
+    }
     const sessionWitnesses = witnesses.get(ctx.sessionManager);
     const witness = sessionWitnesses?.at(-1);
     if (!witness) return;
@@ -266,6 +298,154 @@ export function createPiClassifierContext(deps: Dependencies) {
     }
     witness.settled = true;
     deps.trace(ctx.sessionManager, witness.proof.userMessage.deref(), "witness_settled", "completion_confirmed");
+  }
+
+  function physicalEnabled(ctx: ExtensionContext): boolean {
+    const state = deps.getState();
+    return !isBifrostAuto(ctx.model) && !!ctx.model && state.enabled && !state.pinned
+      && classifierContextEnabled(state.config) && process.env.PI_SUBAGENT_CHILD !== "1"
+      && deps.classifierEnabled(ctx);
+  }
+
+  function rememberPhysical(ctx: ExtensionContext, event: AgentBeforeSettleEvent): void {
+    const input = physicalInputs.get(ctx.sessionManager);
+    const pendingLeaf = input?.pendingLeaf;
+    const ambiguous = input?.ambiguous ?? true;
+    if (input) delete input.pendingLeaf;
+    if (pendingLeaf === undefined || ambiguous || !physicalEnabled(ctx) || !completed(event, ctx)) return;
+    const witness = physicalSettlement(ctx, event, pendingLeaf);
+    if (!witness) return;
+    const all = physicalWitnesses.get(ctx.sessionManager) ?? [];
+    physicalWitnesses.set(ctx.sessionManager, [...all, witness].slice(-10));
+  }
+
+  function physicalSettlementMessages(ctx: ExtensionContext, event: AgentBeforeSettleEvent, pendingLeaf: string | null) {
+    const { contextEntries, contextMessages, llmMessages } = event.context;
+    const leaf = ctx.sessionManager.getLeafId();
+    const sessionId = ctx.sessionManager.getHeader()?.id;
+    const last = llmMessages.at(-1);
+    if (!leaf || !sessionId || last?.role !== "assistant" || last.stopReason !== "stop") return undefined;
+    const messages = collectPhysicalMessages(contextEntries, contextMessages, llmMessages, leaf, id => ctx.sessionManager.getEntry(id));
+    if (!messages || messages[0]?.role !== "user" || messages[0].parentId !== pendingLeaf || messages.at(-1)?.message.deref() !== last) return undefined;
+    return { leaf, sessionId, messages };
+  }
+
+  function physicalSettlement(ctx: ExtensionContext, event: AgentBeforeSettleEvent, pendingLeaf: string | null): PhysicalWitness | undefined {
+    const result = physicalSettlementMessages(ctx, event, pendingLeaf);
+    if (!result) return undefined;
+    return { authority: { ...deps.getEpochs(ctx.sessionManager), sessionId: result.sessionId,
+      configGeneration: deps.getState().configGeneration ?? 0 }, classifierGeneration: deps.classifierGeneration(ctx.sessionManager),
+      leaf: result.leaf, messages: result.messages, inputProvenance: "interactive", settled: false };
+  }
+
+  function physicalWitnessCurrent(ctx: ExtensionContext, witness: PhysicalWitness): boolean {
+    const epochs = deps.getEpochs(ctx.sessionManager);
+    return physicalEnabled(ctx) && ctx.sessionManager.getHeader()?.id === witness.authority.sessionId
+      && epochs.branchEpoch === witness.authority.branchEpoch && epochs.manualGeneration === witness.authority.manualGeneration
+      && (deps.getState().configGeneration ?? 0) === witness.authority.configGeneration
+      && deps.classifierGeneration(ctx.sessionManager) === witness.classifierGeneration;
+  }
+
+  function settlePhysical(ctx: ExtensionContext, aborted: boolean): void {
+    const witness = physicalWitnesses.get(ctx.sessionManager)?.at(-1);
+    if (!witness) return;
+    if (aborted || ctx.signal?.aborted || ctx.sessionManager.getLeafId() !== witness.leaf || !physicalWitnessCurrent(ctx, witness)) {
+      physicalWitnesses.delete(ctx.sessionManager);
+      return;
+    }
+    witness.settled = true;
+  }
+
+  function startPhysicalInput(manager: Manager, interactive: boolean): symbol {
+    const previous = physicalInputs.get(manager);
+    previous?.controller?.abort(new Error("Classifier input superseded"));
+    const token = Symbol("physical-input");
+    const ambiguous = taintedPhysicalInputs.has(manager) || !interactive || previous?.pendingLeaf !== undefined || previous?.ambiguous === true;
+    if (ambiguous) taintedPhysicalInputs.add(manager);
+    physicalInputs.set(manager, { token, interactive, ambiguous });
+    return token;
+  }
+
+  function cancelPhysicalInput(manager: Manager, token: symbol): void {
+    const input = physicalInputs.get(manager);
+    if (input?.token === token) input.controller?.abort(new Error("Physical classifier preflight cancelled"));
+  }
+
+  function markPhysicalInputAmbiguous(manager: Manager): void {
+    taintedPhysicalInputs.add(manager);
+    const input = physicalInputs.get(manager);
+    if (input) input.ambiguous = true;
+  }
+
+  function acceptPhysicalInput(ctx: ExtensionContext, token: symbol, context: TypeSafeContext): void {
+    const input = physicalInputs.get(ctx.sessionManager);
+    if (input?.token === token && input.interactive && !input.ambiguous && context.isCurrent()) input.pendingLeaf = ctx.sessionManager.getLeafId();
+  }
+
+  function physicalInputIdentity(ctx: ExtensionContext, manager: Manager, token: symbol, model: ExtensionContext["model"], leaf: string | null,
+    sessionId: string | undefined, config: ReturnType<Dependencies["getState"]>["config"], owner: Dependencies,
+    isEnabled: (ctx: ExtensionContext) => boolean): boolean {
+    return physicalInputs.get(manager)?.token === token && isEnabled(ctx) && ctx.model === model
+      && manager.getLeafId() === leaf && manager.getHeader()?.id === sessionId && !!sessionId && owner.getState().config === config;
+  }
+
+  function physicalRouteEpochs(manager: Manager, owner: Dependencies, epochs: Epochs, configGeneration: number, generation: number): boolean {
+    const current = owner.getEpochs(manager);
+    return (owner.getState().configGeneration ?? 0) === configGeneration && current.branchEpoch === epochs.branchEpoch
+      && current.manualGeneration === epochs.manualGeneration && owner.classifierGeneration(manager) === generation;
+  }
+
+  function forPhysical(ctx: ExtensionContext, token: symbol): TypeSafeContext | undefined {
+    if (!physicalEnabled(ctx) || physicalInputs.get(ctx.sessionManager)?.token !== token) return undefined;
+    revokeRoute(ctx.sessionManager);
+    const decision = beginObservation(ctx);
+    const manager = ctx.sessionManager;
+    const config = deps.getState().config;
+    const model = ctx.model;
+    const leaf = manager.getLeafId();
+    const sessionId = manager.getHeader()?.id;
+    const epochs = { ...deps.getEpochs(manager) };
+    const generation = deps.classifierGeneration(manager);
+    const configGeneration = deps.getState().configGeneration ?? 0;
+    const controller = new AbortController();
+    activeRoutes.set(manager, controller);
+    const input = physicalInputs.get(manager);
+    if (!input || input.token !== token) return undefined;
+    input.controller = controller;
+    let captured: readonly PhysicalMessage[] | undefined;
+    const historyBoundaryIdle = () => ctx.isIdle() && !ctx.hasPendingMessages();
+    const verifiedMessages = (proofs: readonly PhysicalMessage[]) => verifyPhysicalMessages(proofs, id => manager.getEntry(id));
+    const current = () => physicalInputIdentity(ctx, manager, token, model, leaf, sessionId, config, deps, physicalEnabled)
+      && physicalRouteEpochs(manager, deps, epochs, configGeneration, generation)
+      && !ctx.signal?.aborted && !controller.signal.aborted
+      && (!captured || (historyBoundaryIdle() && !taintedPhysicalInputs.has(manager) && !!verifiedMessages(captured)));
+    const isCurrent = () => {
+      if (!current() && !controller.signal.aborted) controller.abort(new Error("Classifier context authority changed"));
+      return !controller.signal.aborted;
+    };
+    const capture = () => {
+      if (!isCurrent() || !historyBoundaryIdle()) return undefined;
+      if (taintedPhysicalInputs.has(manager)) {
+        decision.history = "omitted";
+        decision.reason = "input_provenance_ambiguous";
+        return undefined;
+      }
+      const selected = selectSettledPhysicalWitnesses(physicalWitnesses.get(manager) ?? [], historyLimit(deps.getState()), leaf,
+        witness => physicalWitnessCurrent(ctx, witness));
+      if (!selected.length) return undefined;
+      const proofs = selected.flatMap(witness => witness.messages);
+      const messages = verifiedMessages(proofs);
+      if (!messages) return undefined;
+      const history = publishPhysicalHistory(selected, messages, decision);
+      if (history) captured = proofs;
+      return history;
+    };
+    return { signal: controller.signal, isCurrent, capture,
+      observeNative: observation => recordNativeObservation(decision, observation),
+      observeDirect: (sends, history, outcome) => {
+        decision.transport = { delegatedSends: sends, delegatedHistory: sends === 0 ? "not_observed" : history ? "included" : "prompt-only", outcome };
+        decision.at = Date.now();
+      } };
   }
 
   function eligibleWitness(ctx: ExtensionContext, witness: Witness | undefined): witness is Witness {
@@ -390,11 +570,21 @@ export function createPiClassifierContext(deps: Dependencies) {
   }
 
   function witnessState(ctx: ExtensionContext): string {
+    return isBifrostAuto(ctx.model) ? autoWitnessState(ctx) : physicalWitnessState(ctx);
+  }
+
+  function physicalWitnessState(ctx: ExtensionContext): string {
+    const witness = physicalWitnesses.get(ctx.sessionManager)?.at(-1);
+    if (!witness) return "missing";
+    if (!witness.settled || !physicalWitnessCurrent(ctx, witness)) return "stale_or_unsettled";
+    return witness.messages.every(message => message.message.deref()) ? "settled" : "collected";
+  }
+
+  function autoWitnessState(ctx: ExtensionContext): string {
     const witness = witnesses.get(ctx.sessionManager)?.at(-1);
     if (!witness) return "missing";
     if (!eligibleWitness(ctx, witness)) return "stale_or_unsettled";
-    if (!witness.proof.userMessage.deref() || !witness.assistant.deref()) return "collected";
-    return "settled";
+    return witness.proof.userMessage.deref() && witness.assistant.deref() ? "settled" : "collected";
   }
 
   /** Passive read. The adapter admits only an existing current classifier session. */
@@ -431,17 +621,27 @@ export function createPiClassifierContext(deps: Dependencies) {
     const configured = classifier?.context?.enabled === true;
     const native = classifier?.backend === CLASSIFIER_BACKEND_IDS.piNative;
     const model = classifier?.piNative?.model;
-    // Effective availability is diagnostic-only: keep routing/cache eligibility unchanged.
-    const inactive = inactiveScope(state, ctx, deps.classifierEnabled(ctx)) ?? effectiveInactiveReason(state);
-    const availability = inactive ? { status: "disabled" as const, reason: inactive }
-      : native ? nativeAvailability(last, model, state.configGeneration ?? 0, generation)
-        : { status: "available" as const };
+    const inactive = evidenceInactiveReason(ctx, state);
+    const availability = evidenceAvailability(inactive, native, last, model, state.configGeneration ?? 0, generation);
     return {
       source: "classifier_context", ...availability,
       facts: { configured, availability: availabilityLabel(availability.status, configured),
-        scope: inactive ?? "eligible_auto", witness: witnessState(ctx), maxExchanges: historyLimit(state),
+        scope: inactive ?? (isBifrostAuto(ctx.model) ? "eligible_auto" : "eligible_physical"), witness: witnessState(ctx), maxExchanges: historyLimit(state),
         ...(native && identifier(model) ? { configuredModel: model } : {}) },
     };
+  }
+
+  function evidenceInactiveReason(ctx: ExtensionContext, state: HistoryScope): string | undefined {
+    const hostInactive = !isBifrostAuto(ctx.model) && (ctx.mode !== "tui" || !ctx.hasUI || typeof ctx.ui.onTerminalInput !== "function");
+    return inactiveScope(state, ctx, deps.classifierEnabled(ctx)) ?? (hostInactive ? "physical_model" : undefined)
+      ?? effectiveInactiveReason(state)
+      ?? (taintedPhysicalInputs.has(ctx.sessionManager) && !isBifrostAuto(ctx.model) ? "input_provenance_ambiguous" : undefined);
+  }
+
+  function evidenceAvailability(inactive: string | undefined, native: boolean, last: DecisionObservation | undefined,
+    model: string | undefined, configGeneration: number, generation: number): Pick<Evidence, "status" | "reason"> {
+    if (inactive) return { status: "disabled", reason: inactive };
+    return native ? nativeAvailability(last, model, configGeneration, generation) : { status: "available" };
   }
 
   function resultObserver(ctx: ExtensionContext): (result: ClassificationResult) => void {
@@ -456,5 +656,6 @@ export function createPiClassifierContext(deps: Dependencies) {
     };
   }
 
-  return { invalidate, remember, settle, forRoute, releaseRoute, eligibleForDecision, evidence, resultObserver, diagnosticAuthority };
+  return { invalidate, remember, settle, forRoute, startPhysicalInput, cancelPhysicalInput, markPhysicalInputAmbiguous, acceptPhysicalInput, forPhysical, physicalEnabled,
+    physicalInputCurrent: (manager: Manager, token: symbol) => physicalInputs.get(manager)?.token === token, releaseRoute, eligibleForDecision, evidence, resultObserver, diagnosticAuthority };
 }

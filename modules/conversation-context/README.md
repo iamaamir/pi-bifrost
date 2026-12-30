@@ -58,7 +58,7 @@ flowchart TD
 
 Conversation history is off by default. When enabled, the direct TypeSafe
 backend and Pi's supported built-in classifier APIs can receive up to three
-previous settled exchanges by default on Auto user turns. Global configuration
+previous settled exchanges by default on eligible Auto and interactive TUI physical-model user turns. Global configuration
 can set the count from 1 to 10; workspace and project layers may disable but
 cannot expand it. See [supported APIs](../../docs/guide/classifiers.md#conversation-context-opt-in).
 Other classifier APIs receive only the current prompt. Pi selects the native

@@ -12,6 +12,7 @@ import { assertNativeTraceContract } from "./classifier-trace-contract.mjs";
 const scratch = process.env.BIFROST_NATIVE_CLASSIFIER_SCRATCH;
 const violations = process.env.BIFROST_TEST_NETWORK_VIOLATIONS;
 const enabled = process.env.BIFROST_CONTEXT_ENABLED === "1";
+const physicalScenario = process.env.BIFROST_CONTEXT_PHYSICAL === "1";
 const historyCountScenario = process.env.BIFROST_CONTEXT_HISTORY_COUNT;
 const configuredHistoryCount = process.env.BIFROST_CONTEXT_MAX_EXCHANGES;
 const branchScenario = process.env.BIFROST_CONTEXT_BRANCH === "1";
@@ -63,14 +64,14 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
       scratch,
       providers: fixtureProviders(),
       extensionFactories: privacyScenario ? [omitFromGeneration] : [],
-      startModel: "faux/fast",
+      startModel: physicalScenario ? "faux/capable" : "faux/fast",
       noTools: receiverOrigin ? "builtin" : "all",
       configureRuntime: nativeSystemOne ? configureNativeSystemOne : undefined,
     });
     process.env.TYPESAFE_API_KEY = "fixture-only";
     const auto = harness.getModel("bifrost/auto");
     assert.ok(auto);
-    await harness.session.setModel(auto);
+    if (!physicalScenario) await harness.session.setModel(auto);
     const faux = harness.providers.get("faux");
     const answers = timingScenario ? Array(timingSamples + 1).fill("synthetic timing response")
       : ["first assistant canary", "second response", "restored response", "new witness response", "sibling response", "original response",
@@ -87,17 +88,7 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
         generation.push({ model: model.id, messages: JSON.stringify(context.messages) });
         return fauxAssistantMessage(fauxText(answer));
       }));
-    if (timingScenario) {
-      await measureNativeTurns(harness, requests, generation);
-      if (debugTiming) await recordDebugTiming(debugPath, requests);
-      assert.equal(readFileSync(violations, "utf8"), "");
-      return;
-    }
-    if (historyCountScenario !== undefined) {
-      await verifyHistoryCount(harness, requests, answers, cachePath, seed);
-      assert.equal(readFileSync(violations, "utf8"), "");
-      return;
-    }
+    if (await runSpecialScenario({ harness, requests, generation, cachePath, seed, answers, debugPath })) return;
     const prompts = ["prior native user canary", "continue native request"];
     if (receiverOrigin) {
       await verifyPinnedRecovery(harness, requests);
@@ -124,6 +115,26 @@ it("preserves the prompt-only TypeSafe request on native Auto turns", async () =
     globalThis.fetch = originalFetch;
   }
 });
+
+async function runSpecialScenario({ harness, requests, generation, cachePath, seed, answers, debugPath }) {
+  if (physicalScenario) {
+    await verifyPhysical(harness, requests, generation, cachePath, seed);
+    assert.equal(readFileSync(violations, "utf8"), "");
+    return true;
+  }
+  if (timingScenario) {
+    await measureNativeTurns(harness, requests, generation);
+    if (debugTiming) await recordDebugTiming(debugPath, requests);
+    assert.equal(readFileSync(violations, "utf8"), "");
+    return true;
+  }
+  if (historyCountScenario !== undefined) {
+    await verifyHistoryCount(harness, requests, answers, cachePath, seed);
+    assert.equal(readFileSync(violations, "utf8"), "");
+    return true;
+  }
+  return false;
+}
 
 async function verifyAdditionalScenarios({ harness, requests, generation, cachePath, seed, fallbackInputs, firstLeaf, secondLeaf }) {
   if (branchScenario) await verifyBranchRestoration(harness, requests, generation, firstLeaf, secondLeaf);
@@ -154,6 +165,19 @@ function fixtureClassifierFetch(originalFetch, requests) {
     }
     return Response.json(fixtureNativeAnswer());
   };
+}
+
+async function verifyPhysical(harness, requests, generation, cachePath, seed) {
+  const prompts = ["physical prompt-only one", "physical prompt-only two"];
+  for (const prompt of prompts) await harness.session.prompt(prompt);
+  assert.deepEqual(requests.map(requestState), prompts, "print mode must not send history");
+  assert.equal(generation.length, 2);
+  assert.notEqual(readFileSync(cachePath, "utf8"), seed, "print mode keeps prompt-only cache writes");
+  await harness.session.setModel(harness.getModel("faux/fast"));
+  await harness.session.prompt("/bifrost unpin");
+  await harness.session.prompt("physical prompt-only switch");
+  assert.equal(generation.at(-1).model, "capable", "print mode keeps physical model activation");
+  console.log("physical prompt-only receipt");
 }
 
 async function verifyHistoryCount(harness, requests, answers, cachePath, seed) {
@@ -331,7 +355,7 @@ async function verifyPinnedRecovery(harness, requests) {
   const records = await inspectContext(session);
   assert.equal(records[0].reason, "routing_inactive", "mode on must not clear pin");
   const status = await captureCommand(session, "/bifrost classifier status");
-  assert.match(status, /History\s+Configured on; inactive: run \/bifrost on, \/bifrost unpin, then select Auto/);
+  assert.match(status, /History\s+Configured on; inactive: run \/bifrost on and \/bifrost unpin, then select Auto or use interactive physical TUI/);
   await session.prompt("/bifrost unpin");
   await session.setModel(harness.getModel("bifrost/auto"));
   assert.equal((await inspectContext(session))[0].facts.availability, "unknown");
@@ -396,7 +420,7 @@ async function verifyUnknownRecipient(session, requests) {
   assert.equal(current.facts.availability, "unknown");
   assert.equal(current.reason, "native_api_not_observed");
   const status = await captureCommand(session, "/bifrost classifier status");
-  assert.match(status, /History\s+Configured on; unknown: complete an Auto user turn/);
+  assert.match(status, /History\s+Configured on; unknown: complete an Auto user turn; interactive physical TUI also eligible/);
   assert.equal(requests.length, before);
 }
 
@@ -453,6 +477,10 @@ async function verifyFallbackAndPhysical(harness, { requests, generation, cacheP
   const status = await captureCommand(session, "/bifrost classifier status");
   assert.match(status, /Last classification\s+classifier · prompt/);
 
+  const configPath = join(harness.paths.agentDir, "bifrost.json");
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  writeFileSync(configPath, JSON.stringify({ ...config, classifier: { ...config.classifier, context: { enabled: false } } }));
+  await session.prompt("/bifrost reload");
   await session.setModel(harness.getModel("faux/fast"));
   await session.prompt("/bifrost unpin");
   const prompt = "physical cache persistence witness";
@@ -469,6 +497,8 @@ async function verifyFallbackAndPhysical(harness, { requests, generation, cacheP
   await session.prompt(prompt);
   assert.equal(requests.length, 9, "physical persisted cache hit must not classify");
   assert.equal(generation[9].model, "capable");
+  writeFileSync(configPath, JSON.stringify(config));
+  await session.prompt("/bifrost reload");
   console.log("D04 host receipt " + JSON.stringify({ contextualSends: 8, physicalSends: 1, physicalCacheHit: true, fallbackCalls: 1, dispatches: generation.map(item => item.model) }));
 }
 

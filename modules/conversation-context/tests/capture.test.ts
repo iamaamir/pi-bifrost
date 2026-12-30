@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { captureClassifierHistory, inspectClassifierHistory, type ContextMessage } from "../capture.ts";
+import { captureClassifierHistory, inspectClassifierHistory, inspectSettledClassifierHistory, type ContextMessage } from "../capture.ts";
 
 const message = (role: string, content: unknown): ContextMessage => ({ role, content });
 const user = message("user", "prior user");
@@ -15,6 +15,31 @@ it("extracts only the exact witnessed prior exchange", () => {
   assert.equal(captureClassifierHistory([user, assistant, { ...current }], current, settled), undefined);
   assert.equal(captureClassifierHistory([assistant, current], current, settled), undefined);
   assert.equal(captureClassifierHistory([user, message("user", "other"), assistant, current], current, settled), undefined);
+});
+
+it("captures prior-only settled exchanges without inventing a current message", () => {
+  assert.deepEqual(inspectSettledClassifierHistory([user, assistant], [settled]), {
+    history: { user: "prior user", assistant: "prior answer" },
+  });
+  assert.deepEqual(inspectSettledClassifierHistory([user, message("assistant", "changed")], [settled]), {
+    reason: "assistant_mismatch",
+  });
+});
+
+it("applies shared limits and identity checks to prior-only exchanges", () => {
+  const olderUser = message("user", "older");
+  const olderAssistant = message("assistant", "answer");
+  const proofs = [{ user: olderUser, assistant: olderAssistant }, settled];
+  assert.deepEqual(inspectSettledClassifierHistory([olderUser, olderAssistant, user, assistant], proofs), {
+    history: { user: "prior user", assistant: "prior answer", exchanges: [
+      { user: "older", assistant: "answer" }, { user: "prior user", assistant: "prior answer" },
+    ] },
+  });
+  assert.deepEqual(inspectSettledClassifierHistory([olderUser, { ...olderAssistant }, user, assistant], proofs), { reason: "assistant_mismatch" });
+  assert.deepEqual(inspectSettledClassifierHistory([user, assistant], []), { reason: "user_missing" });
+  assert.deepEqual(inspectSettledClassifierHistory([user, assistant], Array(11).fill(settled)), { reason: "user_missing" });
+  const large = message("user", "x".repeat(16_001));
+  assert.deepEqual(inspectSettledClassifierHistory([large, assistant], [{ user: large, assistant }]), { reason: "text_unavailable_or_limit" });
 });
 
 it("captures exact settled exchanges oldest-to-newest and rejects any identity gap", () => {
@@ -80,6 +105,21 @@ it("excludes intermediate tool payloads and assistant reasoning", () => {
   const messages = [user, message("assistant", [{ type: "toolCall", arguments: { secret: "private args" } }]),
     message("toolResult", [{ type: "text", text: "private result" }]), final, current];
   assert.deepEqual(captureClassifierHistory(messages, current, { user, assistant: final }), { user: "prior user", assistant: "done" });
+});
+
+it("counts tool-result blocks without accessing their elements and rejects overflow", () => {
+  const content = new Proxy([{ type: "text", text: "private" }], {
+    get(target, property, receiver) {
+      if (property !== "length") throw new Error("tool-result element read");
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  const tool = message("toolResult", content);
+  assert.deepEqual(inspectSettledClassifierHistory([user, tool, assistant], [settled]), {
+    history: { user: "prior user", assistant: "prior answer" },
+  });
+  const oversized = message("toolResult", Array.from({ length: 31 }));
+  assert.deepEqual(inspectSettledClassifierHistory([user, oversized, assistant], [settled]), { reason: "block_limit" });
 });
 
 it("rejects a missing witness outside the 32-message tail", () => {

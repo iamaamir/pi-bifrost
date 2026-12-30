@@ -46,8 +46,17 @@ function seedHalfOpen(cwd: string, model: string | undefined, config: typeof rel
   assert.equal(seed.getCircuitState(model).halfOpen, true);
 }
 
+function configuredModels(options: { configuredModels?: Model<Api>[]; models?: Model<Api>[] }): Model<Api>[] {
+  return options.configuredModels ?? options.models ?? [makeModel("provider-a", "model-a")];
+}
+
+function writePhysicalContextConfig(agentDir: string, enabled: boolean): void {
+  if (enabled) writeFileSync(join(agentDir, "bifrost.json"), JSON.stringify({ classifier: { backend: "typesafe", context: { enabled: true } } }));
+}
+
 function fixture(options: {
   models?: Model<Api>[];
+  configuredModels?: Model<Api>[];
   defaultTier?: string;
   stateVersion2?: boolean;
   activeModel?: Model<Api>;
@@ -56,6 +65,7 @@ function fixture(options: {
   appendModelChangeOnSetModel?: boolean;
   appendThinkingChangeOnSetModel?: boolean;
   classifierEnabled?: boolean;
+  physicalContext?: boolean;
   noReliability?: boolean;
   initialRuntimeState?: string;
   classifierModel?: Model<Api>;
@@ -81,10 +91,11 @@ function fixture(options: {
       enabled: options.classifierEnabled ?? false,
       ...(options.classifierModel ? { backend: "prompt", model: `${options.classifierModel.provider}/${options.classifierModel.id}` } : {}),
     },
-    models: { quick: (options.models ?? [makeModel("provider-a", "model-a")]).map((model) => `${model.provider}/${model.id}`) },
+    models: { quick: configuredModels(options).map((model) => `${model.provider}/${model.id}`) },
     reliability: options.noReliability ? { enabled: false } : configuredReliability,
   };
   writeFileSync(join(cwd, "bifrost.json"), JSON.stringify(config));
+  writePhysicalContextConfig(agentDir, options.physicalContext ?? false);
   if (options.initialRuntimeState !== undefined) writeFileSync(join(cwd, ".pi", "bifrost-state.json"), options.initialRuntimeState);
   process.chdir(cwd);
   process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -190,10 +201,11 @@ async function routeAuto(
   message: object,
   reason: "user" | "continuation" = "user",
   signal?: AbortSignal,
+  previous?: { model: Model<Api> },
 ) {
   const route = h.routeDefinition()?.route as ((request: ModelRouteRequest, ctx: ExtensionContext) => Promise<{ model: Model<Api> }> ) | undefined;
   assert.ok(route, "the extension must register the Auto route");
-  return route({ model: ctx.ctx.model, reason, thinkingLevel: "low", messages: [message], signal } as unknown as ModelRouteRequest, ctx.ctx);
+  return route({ model: ctx.ctx.model, reason, thinkingLevel: "low", messages: [message], signal, ...(previous ? { previous } : {}) } as unknown as ModelRouteRequest, ctx.ctx);
 }
 
 function addUser(ctx: ReturnType<typeof fixture>["primary"], id: string, text: string) {
@@ -722,6 +734,34 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
     } finally { h.cleanup(); }
   });
 
+  it("releases a pinned provider claim exactly once when admission is cancelled after acquisition", async () => {
+    const modelA = makeModel("provider-a", "model-a");
+    const h = fixture({ models: [modelA], defaultTier: "quick" });
+    const originalRelease = ProviderCooldownStore.prototype.releaseTrial;
+    let releaseCalls = 0;
+    let signalReads = 0;
+    try {
+      await seedExpiredUsagePause(h.cwd, "provider-a");
+      await h.handlers.get("model_select")!({ model: modelA, source: "set" }, h.primary.ctx);
+      Object.defineProperty(h.primary.ctx, "signal", {
+        configurable: true,
+        get: () => ({ get aborted() { return ++signalReads > 1; } }),
+      });
+      ProviderCooldownStore.prototype.releaseTrial = async function (...args) {
+        releaseCalls += 1;
+        return originalRelease.apply(this, args);
+      };
+      const result = await input(h, h.primary, "pinned-rejected-user", "pinned request cancelled at admission");
+      assert.equal((result as { action: string }).action, "handled");
+      assert.equal(releaseCalls, 1, "rejected pinned admission must release its acquired claim once");
+      assert.equal(scopeFromSidecar(h.cwd, "trial", "provider-a")?.lease, undefined,
+        "rejected pinned admission must not leave a pending provider lease");
+    } finally {
+      ProviderCooldownStore.prototype.releaseTrial = originalRelease;
+      h.cleanup();
+    }
+  });
+
   it("reload cleanup does not consume a trial acquired by a new session while cleanup is suspended", async () => {
     const modelA = makeModel("provider-a", "model-a");
     const modelB = makeModel("provider-b", "model-b");
@@ -929,6 +969,172 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
     }
   });
 
+  for (const cancellation of ["escape", "classifier off"] as const) it(`keeps the active same-model lease when borrowed admission is cancelled by ${cancellation}`, async () => {
+    const modelA = makeModel("provider-a", "model-a");
+    const h = fixture({ models: [modelA], defaultTier: "", classifierEnabled: true, physicalContext: true });
+    const originalRead = ProviderCooldownStore.prototype.read;
+    const originalClaim = ProviderCooldownStore.prototype.claimTrial;
+    const originalRelease = ProviderCooldownStore.prototype.releaseTrial;
+    const originalFetch = globalThis.fetch;
+    const previousApiKey = process.env.TYPESAFE_API_KEY;
+    const terminalListeners = new Set<(data: string) => void>();
+    let ownerClaim: object | undefined;
+    let claimCalls = 0;
+    let releaseCalls = 0;
+    let reads = 0;
+    let revoke: (() => void) | undefined;
+    let revocation: Promise<void> | undefined;
+    let revocationQueued = false;
+    ProviderCooldownStore.prototype.claimTrial = async function (...args) {
+      claimCalls++;
+      const result = await originalClaim.apply(this, args);
+      if (result.allowed && result.claim) ownerClaim = result.claim;
+      return result;
+    };
+    ProviderCooldownStore.prototype.releaseTrial = async function (...args) {
+      releaseCalls++;
+      assert.equal(args[0], ownerClaim, "rejection must not release borrowed pending claim");
+      return originalRelease.apply(this, args);
+    };
+    ProviderCooldownStore.prototype.read = function (...args) {
+      const result = originalRead.apply(this, args);
+      if (revoke && result.trialActive && terminalListeners.size && !revocationQueued) {
+        revocationQueued = true;
+        queueMicrotask(revoke);
+      }
+      reads++;
+      return result;
+    };
+    process.env.TYPESAFE_API_KEY = "fixture-only";
+    globalThis.fetch = async () => Response.json({
+      model: "fixture-classifier",
+      answers: { tier: { type: "choice", choice: "quick", confidence: 0, probabilities: { quick: 0 } } },
+    });
+    Object.assign(h.primary.ctx, { mode: "tui", hasUI: true, isIdle: () => false, hasPendingMessages: () => false });
+    Object.assign(h.primary.ctx.ui, {
+      setWidget: () => {},
+      setEditorText: () => {},
+      theme: { fg: (_color: string, text: string) => text },
+      onTerminalInput: (listener: (data: string) => void) => {
+        terminalListeners.add(listener);
+        return () => terminalListeners.delete(listener);
+      },
+    });
+    Object.assign(h.primary.sessionManager, { getLeafId: () => null, getEntry: () => undefined });
+    try {
+      await seedExpiredUsagePause(h.cwd, "provider-a");
+      const ownerResult = await input(h, h.primary, "lease-owner-user", "quick active model request");
+      assert.ok(["continue", "transform"].includes((ownerResult as { action: string }).action));
+      const ownerLease = scopeFromSidecar(h.cwd, "trial", "provider-a")?.lease;
+      assert.ok(ownerLease && ownerClaim, "inline A must retain its acquired half-open provider claim");
+
+      // Escape runs the outer context check; a generation change rejects the same borrowed claim inside fallback.
+      revoke = cancellation === "escape"
+        ? () => terminalListeners.forEach((listener) => listener("\x1b"))
+        : () => { revocation = h.commandHandler()!("classifier off", h.primary.ctx); };
+      const result = await input(h, h.primary, "borrowed-user", "no matching tier text");
+      await revocation;
+      assert.equal(revocationQueued, true, "revocation must occur during admission with A's pending claim");
+      if (cancellation === "classifier off") {
+        assert.ok(h.notices.some(notice => notice.includes("Classifier settings changed during routing")),
+          "B must reject at the inner classifier-generation check after borrowing A's claim");
+      }
+      assert.ok(reads >= 3, "B must reach provider admission while A's pending claim exists");
+      assert.equal((result as { action: string }).action, "handled", "cancelled B must reject before dispatch");
+      assert.equal(claimCalls, 1, "B must return A's exact pending claim instead of acquiring another");
+      assert.equal(releaseCalls, 0, "cancelled B must not release A's borrowed claim");
+      assert.deepEqual(scopeFromSidecar(h.cwd, "trial", "provider-a")?.lease, ownerLease,
+        "rejecting B must preserve A's exact persisted lease");
+    } finally {
+      ProviderCooldownStore.prototype.read = originalRead;
+      ProviderCooldownStore.prototype.claimTrial = originalClaim;
+      ProviderCooldownStore.prototype.releaseTrial = originalRelease;
+      globalThis.fetch = originalFetch;
+      if (previousApiKey === undefined) delete process.env.TYPESAFE_API_KEY;
+      else process.env.TYPESAFE_API_KEY = previousApiKey;
+      h.cleanup();
+    }
+  });
+
+  it("rejects physical admission borrowed before another turn starts release", async () => {
+    const modelA = makeModel("provider-a", "model-a");
+    const h = fixture({ models: [modelA], defaultTier: "", classifierEnabled: true, physicalContext: true });
+    const originalRead = ProviderCooldownStore.prototype.read;
+    const originalClaim = ProviderCooldownStore.prototype.claimTrial;
+    const originalRelease = ProviderCooldownStore.prototype.releaseTrial;
+    const originalFetch = globalThis.fetch;
+    const previousApiKey = process.env.TYPESAFE_API_KEY;
+    let ownerClaim: object | undefined;
+    let claimCalls = 0;
+    let releaseCalls = 0;
+    let armRelease = false;
+    let releaseQueued = false;
+    let providerAdmissionReads = 0;
+    let settling: Promise<unknown> | undefined;
+    let signalReleaseHeld!: () => void;
+    let resumeRelease!: () => void;
+    const releaseHeld = new Promise<void>((resolve) => { signalReleaseHeld = resolve; });
+    const releaseGate = new Promise<void>((resolve) => { resumeRelease = resolve; });
+    ProviderCooldownStore.prototype.claimTrial = async function (...args) {
+      const result = await originalClaim.apply(this, args);
+      claimCalls++;
+      if (result.allowed && result.claim && !ownerClaim) ownerClaim = result.claim;
+      return result;
+    };
+    ProviderCooldownStore.prototype.read = function (...args) {
+      const result = originalRead.apply(this, args);
+      if (armRelease && new Error().stack?.includes("claimProviderDispatch") && ++providerAdmissionReads === 2) {
+        releaseQueued = true;
+        queueMicrotask(() => { settling = h.handlers.get("agent_settled")!({ aborted: true }, h.primary.ctx); });
+      }
+      return result;
+    };
+    ProviderCooldownStore.prototype.releaseTrial = async function (...args) {
+      releaseCalls++;
+      assert.equal(args[0], ownerClaim, "settlement must release exact owner claim");
+      signalReleaseHeld();
+      await releaseGate;
+      return originalRelease.apply(this, args);
+    };
+    process.env.TYPESAFE_API_KEY = "fixture-only";
+    globalThis.fetch = async () => Response.json({
+      model: "fixture-classifier",
+      answers: { tier: { type: "choice", choice: "quick", confidence: 0, probabilities: { quick: 0 } } },
+    });
+    Object.assign(h.primary.ctx, { mode: "tui", hasUI: true, isIdle: () => false, hasPendingMessages: () => false });
+    Object.assign(h.primary.ctx.ui, { setWidget: () => {}, setEditorText: () => {}, theme: { fg: (_color: string, text: string) => text } });
+    Object.assign(h.primary.sessionManager, { getLeafId: () => null, getEntry: () => undefined });
+    try {
+      await seedExpiredUsagePause(h.cwd, modelA.provider);
+      const first = await input(h, h.primary, "physical-owner", "first physical input");
+      assert.ok(["continue", "transform"].includes((first as { action: string }).action));
+      assert.ok(ownerClaim, "first input owns half-open claim");
+      armRelease = true;
+      const borrowed = input(h, h.primary, "physical-borrower", "second physical input");
+      await releaseHeld;
+      assert.equal(releaseQueued, true, "settlement starts after borrower received claim but before input resumes");
+      assert.equal((await borrowed as { action: string }).action, "handled", "borrower must reject before provider dispatch");
+      assert.ok(h.notices.some((notice) => notice.includes("releasing") || notice.includes("became stale")), `physical admission reports stale claim: ${JSON.stringify(h.notices)}`);
+      assert.equal(releaseCalls, 1, "only owner settlement releases claim");
+      resumeRelease();
+      assert.ok(settling);
+      await settling;
+      assert.equal(scopeFromSidecar(h.cwd, "trial", modelA.provider)?.lease, undefined);
+      const recovered = await input(h, h.primary, "physical-after-release", "new admission after cleanup");
+      assert.ok(["continue", "transform"].includes((recovered as { action: string }).action));
+      assert.equal(claimCalls, 2, "recovery obtains fresh claim");
+    } finally {
+      resumeRelease();
+      ProviderCooldownStore.prototype.read = originalRead;
+      ProviderCooldownStore.prototype.claimTrial = originalClaim;
+      ProviderCooldownStore.prototype.releaseTrial = originalRelease;
+      globalThis.fetch = originalFetch;
+      if (previousApiKey === undefined) delete process.env.TYPESAFE_API_KEY;
+      else process.env.TYPESAFE_API_KEY = previousApiKey;
+      h.cleanup();
+    }
+  });
+
   it("blocks an unclassified physical prompt when its active provider is paused", async () => {
     const modelA = makeModel("provider-a", "model-a");
     const h = fixture({ models: [modelA] });
@@ -939,6 +1145,250 @@ describe("provider cooldowns through registered Pi runtime hooks", { concurrency
       assert.equal((result as { action: string }).action, "handled");
       assert.equal((h.primary.ctx.model as Model<Api>).id, "model-a");
     } finally { h.cleanup(); }
+  });
+
+  it("releases a cancelled no-route provider claim once after Escape during fallback admission", async () => {
+    const activeModel = makeModel("provider-a", "model-a");
+    const changedModel = makeModel("provider-b", "model-b");
+    const h = fixture({ models: [], configuredModels: [activeModel], defaultTier: "quick", activeModel, classifierEnabled: true, physicalContext: true });
+    const originalClaim = ProviderCooldownStore.prototype.claimTrial;
+    const originalRelease = ProviderCooldownStore.prototype.releaseTrial;
+    let signalClaimHeld!: () => void;
+    let resumeClaim!: () => void;
+    const claimHeld = new Promise<void>((resolve) => { signalClaimHeld = resolve; });
+    const claimGate = new Promise<void>((resolve) => { resumeClaim = resolve; });
+    let signalReleaseHeld!: () => void;
+    let resumeRelease!: () => void;
+    const releaseHeld = new Promise<void>((resolve) => { signalReleaseHeld = resolve; });
+    const releaseGate = new Promise<void>((resolve) => { resumeRelease = resolve; });
+    let claimCalls = 0;
+    let releaseCalls = 0;
+    const terminalListeners = new Set<(data: string) => void>();
+    const installTui = (ctx: ExtensionContext): void => {
+      Object.assign(ctx, { mode: "tui", hasUI: true, isIdle: () => true, hasPendingMessages: () => false });
+      Object.assign(ctx.sessionManager, {
+        getLeafId: () => ctx.sessionManager.getBranch().at(-1)?.id,
+        getEntry: (id: string) => ctx.sessionManager.getBranch().find(entry => entry.id === id),
+      });
+      Object.assign(ctx.ui, {
+        setWidget: () => {},
+        theme: { fg: (_color: string, text: string) => text },
+        onTerminalInput: (listener: (data: string) => void) => {
+        terminalListeners.add(listener);
+        return () => terminalListeners.delete(listener);
+      } });
+    };
+    ProviderCooldownStore.prototype.claimTrial = async function (...args) {
+      const result = await originalClaim.apply(this, args);
+      if (++claimCalls === 1) {
+        signalClaimHeld();
+        await claimGate;
+      }
+      return result;
+    };
+    ProviderCooldownStore.prototype.releaseTrial = async function (...args) {
+      if (++releaseCalls === 1) {
+        signalReleaseHeld();
+        await releaseGate;
+      }
+      return originalRelease.apply(this, args);
+    };
+    try {
+      installTui(h.primary.ctx);
+      await seedExpiredUsagePause(h.cwd, "provider-a");
+      const cancelledInput = input(h, h.primary, "no-route-escape-user", "request with no configured candidate");
+      await claimHeld;
+      assert.ok(scopeFromSidecar(h.cwd, "trial", "provider-a")?.lease,
+        "legacy no-route fallback must hold provider trial during admission");
+      assert.ok(terminalListeners.size > 0, "physical context must subscribe to terminal Escape");
+
+      // Pi's ExtensionContext.model is mutable host state; emulate model change while hook is suspended.
+      (h.primary.ctx as { model: Model<Api> }).model = changedModel;
+      terminalListeners.forEach(listener => listener("\u001b"));
+      resumeClaim();
+      const releaseStarted = await Promise.race([
+        releaseHeld.then(() => true),
+        cancelledInput.then(() => false),
+      ]);
+      assert.equal(releaseStarted, true, "stale outer admission must find and release claim under original model key");
+
+      await seedExpiredUsagePause(h.cwd, "provider-b");
+      const next = h.createContext("no-route-escape-next-session", changedModel);
+      installTui(next.ctx);
+      const nextResult = await input(h, next, "no-route-next-user", "retry after Escape released claim");
+      assert.equal((nextResult as { action: string }).action, "continue");
+      assert.ok(scopeFromSidecar(h.cwd, "trial", "provider-b")?.lease,
+        "next eligible attempt must acquire changed model provider trial");
+      resumeRelease();
+
+      const cancelled = await cancelledInput;
+      assert.equal((cancelled as { action: string }).action, "handled", "Escape must reject before generation");
+      assert.equal(releaseCalls, 1, "outer stale-input rejection must release exact inner claim once");
+      assert.equal(scopeFromSidecar(h.cwd, "trial", "provider-a")?.lease, undefined,
+        "cancelled fallback must not leave original provider lease or renewal owner behind");
+      assert.ok(scopeFromSidecar(h.cwd, "trial", "provider-b")?.lease,
+        "completion of old claim release must not release newer provider trial");
+      assert.equal(claimCalls, 2, "next attempt should perform a fresh provider trial acquisition");
+    } finally {
+      resumeClaim();
+      ProviderCooldownStore.prototype.claimTrial = originalClaim;
+      ProviderCooldownStore.prototype.releaseTrial = originalRelease;
+      h.cleanup();
+    }
+  });
+
+  it("revalidates borrowed Auto claim after settlement begins release", async () => {
+    const activeModel = makeModel("provider-a", "model-a");
+    const auto = { ...makeModel(BIFROST_AUTO_PROVIDER, BIFROST_AUTO_ID), api: "pi-virtual" } as Model<Api>;
+    const h = fixture({ models: [activeModel], defaultTier: "quick", activeModel: auto });
+    const originalClaim = ProviderCooldownStore.prototype.claimTrial;
+    const originalRead = ProviderCooldownStore.prototype.read;
+    const originalRelease = ProviderCooldownStore.prototype.releaseTrial;
+    let signalReleaseHeld!: () => void;
+    let resumeRelease!: () => void;
+    const releaseHeld = new Promise<void>((resolve) => { signalReleaseHeld = resolve; });
+    const releaseGate = new Promise<void>((resolve) => { resumeRelease = resolve; });
+    let claimCalls = 0;
+    let releaseCalls = 0;
+    let releaseQueued = false;
+    let settling: Promise<void> | undefined;
+    let firstEntryId: string | undefined;
+    let armRelease = false;
+    ProviderCooldownStore.prototype.claimTrial = async function (...args) {
+      claimCalls++;
+      return originalClaim.apply(this, args);
+    };
+    ProviderCooldownStore.prototype.read = function (...args) {
+      const result = originalRead.apply(this, args);
+      if (armRelease && !releaseQueued && new Error().stack?.includes("claimProviderDispatch")) {
+        releaseQueued = true;
+        queueMicrotask(() => { settling = turnEnd(h, h.primary, firstEntryId!, activeModel, "error", "controlled failure"); });
+      }
+      return result;
+    };
+    ProviderCooldownStore.prototype.releaseTrial = async function (...args) {
+      if (++releaseCalls === 1) {
+        signalReleaseHeld();
+        await releaseGate;
+      }
+      return originalRelease.apply(this, args);
+    };
+    try {
+      await seedExpiredUsagePause(h.cwd, "provider-a");
+      const first = addUser(h.primary, "auto-first", "first route");
+      firstEntryId = first.entry.id;
+      assert.equal((await routeAuto(h, h.primary, first.message)).model, activeModel);
+      assert.ok(scopeFromSidecar(h.cwd, "trial", "provider-a")?.lease, "first dispatch owns provider trial");
+      armRelease = true;
+      const next = addUser(h.primary, "auto-next", "same-session route borrows before release");
+      const nextDispatch = routeAuto(h, h.primary, next.message, "continuation", undefined, { model: activeModel });
+      await releaseHeld;
+      assert.equal(releaseQueued, true, "settlement begins after borrowed admission returns but before dispatch resumes");
+      await assert.rejects(nextDispatch, /became stale/,
+        "same-session dispatch must reject after its borrowed claim starts releasing");
+      resumeRelease();
+      assert.ok(settling);
+      await settling;
+      assert.equal(scopeFromSidecar(h.cwd, "trial", "provider-a")?.lease, undefined, "failed settlement releases first lease");
+      const recovered = addUser(h.primary, "auto-recovered", "route after release completed");
+      assert.equal((await routeAuto(h, h.primary, recovered.message)).model, activeModel,
+        "fresh admission succeeds after release completes");
+      assert.equal(claimCalls, 2, "recovery performs a new provider claim");
+      assert.ok(scopeFromSidecar(h.cwd, "trial", "provider-a")?.lease, "recovery owns a new provider lease");
+    } finally {
+      resumeRelease();
+      ProviderCooldownStore.prototype.claimTrial = originalClaim;
+      ProviderCooldownStore.prototype.read = originalRead;
+      ProviderCooldownStore.prototype.releaseTrial = originalRelease;
+      h.cleanup();
+    }
+  });
+
+  it("preserves another input's provider lease during different-model admission", async () => {
+    const modelA = makeModel("provider-a", "model-a");
+    const modelB = makeModel("provider-b", "model-b");
+    const h = fixture({ models: [], configuredModels: [modelA], defaultTier: "quick", activeModel: modelB });
+    const originalRelease = ProviderCooldownStore.prototype.releaseTrial;
+    let providerAReleases = 0;
+    let providerBReleases = 0;
+    ProviderCooldownStore.prototype.releaseTrial = async function (claim) {
+      if (claim.providerId === modelB.provider) {
+        providerBReleases++;
+        throw new Error("injected unused-provider release failure");
+      }
+      if (claim.providerId === modelA.provider) providerAReleases++;
+      return originalRelease.call(this, claim);
+    };
+    try {
+      await seedExpiredUsagePause(h.cwd, modelA.provider);
+      await seedExpiredUsagePause(h.cwd, modelB.provider);
+      const first = await input(h, h.primary, "keep-provider-b-claim", "no configured route for provider B");
+      assert.equal((first as { action: string }).action, "continue");
+      assert.ok(scopeFromSidecar(h.cwd, "trial", modelB.provider)?.lease);
+
+      (h.primary.ctx as { model: Model<Api> }).model = modelA;
+      const next = await input(h, h.primary, "next-provider-a-claim", "no configured route for provider A");
+      assert.equal((next as { action: string }).action, "continue");
+      assert.equal(providerBReleases, 0, "different-model admission must not release the prior input's claim");
+      assert.equal(providerAReleases, 0, "the active model's accepted claim remains held for turn settlement");
+      assert.ok(scopeFromSidecar(h.cwd, "trial", modelA.provider)?.lease,
+        "accepted input retains the active model's trial");
+      assert.ok(scopeFromSidecar(h.cwd, "trial", modelB.provider)?.lease,
+        "admission of provider A must preserve provider B's unrelated owner lease");
+    } finally {
+      ProviderCooldownStore.prototype.releaseTrial = originalRelease;
+      h.cleanup();
+    }
+  });
+
+  it("preserves another model owner's lease when different-model admission later goes stale", async () => {
+    const modelA = makeModel("provider-a", "model-a");
+    const modelB = makeModel("provider-b", "model-b");
+    const h = fixture({ models: [modelB, modelA], defaultTier: "quick", activeModel: modelB });
+    const originalRead = ProviderCooldownStore.prototype.read;
+    const originalRelease = ProviderCooldownStore.prototype.releaseTrial;
+    let reads = 0;
+    let releaseBoundaryReached!: () => void;
+    const boundaryReached = new Promise<void>((resolve) => { releaseBoundaryReached = resolve; });
+    const releasedProviders: string[] = [];
+    ProviderCooldownStore.prototype.read = function (...args) {
+      const result = originalRead.apply(this, args);
+      if (++reads === 4) {
+        releaseBoundaryReached();
+        queueMicrotask(() => addUser(h.primary, "intervening-owner-boundary", "new work superseded B"));
+      }
+      return result;
+    };
+    ProviderCooldownStore.prototype.releaseTrial = async function (claim) {
+      releasedProviders.push(claim.providerId);
+      return originalRelease.call(this, claim);
+    };
+    try {
+      await seedExpiredUsagePause(h.cwd, modelB.provider);
+      await seedExpiredUsagePause(h.cwd, modelA.provider);
+      const configPath = join(h.cwd, "bifrost.json");
+      const config = JSON.parse(readFileSync(configPath, "utf8"));
+      config.rules = [{ pattern: "switch-to-provider-a", model: `${modelA.provider}/${modelA.id}` }];
+      writeFileSync(configPath, JSON.stringify(config));
+      await h.commandHandler()!("reload", h.primary.ctx);
+      const ownerAction = await input(h, h.primary, "owner-provider-b", "quick keep provider B active");
+      assert.ok(["continue", "transform"].includes((ownerAction as { action: string }).action));
+      const ownerLease = scopeFromSidecar(h.cwd, "trial", modelB.provider)?.lease;
+      assert.ok(ownerLease, "input A must retain its provider B lease");
+      releasedProviders.length = 0;
+
+      const stale = input(h, h.primary, "different-model-stale", "switch-to-provider-a");
+      await boundaryReached;
+      const result = await stale;
+      assert.equal((result as { action: string }).action, "handled", "stale B must reject before dispatch");
+      assert.equal(releasedProviders.includes(modelB.provider), false, "cleanup must not release A's unrelated model lease");
+      assert.deepEqual(scopeFromSidecar(h.cwd, "trial", modelB.provider)?.lease, ownerLease,
+        "B's unrelated provider B lease must survive stale provider A admission cleanup");
+    } finally {
+      ProviderCooldownStore.prototype.read = originalRead;
+      ProviderCooldownStore.prototype.releaseTrial = originalRelease;
+      h.cleanup();
+    }
   });
 
   it("blocks a selected candidate with a contended trial when the active fallback provider is paused", async () => {

@@ -255,3 +255,31 @@ it("summarizes context without repeating machine states", () => {
     assert.ok(summaryPanel(theme, panel).render(width).every(line => visibleWidth(line) <= width));
   }
 });
+
+it("offers physical TUI recovery when routing is inactive", () => {
+  const panel = classifierStatusPanel(facts({ contextEvidence: [{
+    source: "classifier_context", status: "disabled", reason: "routing_inactive",
+    facts: { configured: true, availability: "inactive", scope: "eligible_physical" },
+  }] }));
+  assert.match(summaryText(panel).join("\\n"), /run \/bifrost on and \/bifrost unpin, then select Auto or use interactive physical TUI/);
+});
+
+it("reports ambiguous physical input provenance with a restart remedy", () => {
+  const panel = classifierStatusPanel(facts({ contextEvidence: [{
+    source: "classifier_context", status: "disabled", reason: "input_provenance_ambiguous",
+    facts: { configured: true, availability: "inactive", scope: "eligible_physical" },
+  }] }));
+  assert.match(summaryText(panel).join("\n"), /History\s+Configured on; inactive: prompt-only for this Pi session; restart Pi to restore physical history/);
+});
+
+it("reports physical history scope without claiming Auto", () => {
+  const panel = classifierStatusPanel(facts({ contextEvidence: [{
+    source: "classifier_context", status: "available",
+    facts: { configured: true, availability: "eligible", scope: "eligible_physical", witness: "settled", maxExchanges: 3 },
+  }] }));
+  const text = summaryText(panel).join("\n");
+  assert.match(text, /History\s+Eligible on physical routing \(up to 3 settled exchanges\)/);
+  for (const width of [120, 60, 40]) {
+    assert.ok(summaryPanel(theme, panel).render(width).every(line => visibleWidth(line) <= width));
+  }
+});
