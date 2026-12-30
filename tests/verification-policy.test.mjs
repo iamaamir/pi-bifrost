@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -19,6 +21,31 @@ const REQUIRED = [
   "scripts/verify-release.mjs", "scripts/toolbox.mjs",
 ];
 const NEGATIVE = "// @ts-expect-error intentional negative fixture\nconst x: number = 'x';\n";
+
+function releaseVersionBlobs() {
+  const historical = JSON.parse(gunzipSync(readFileSync(new URL(
+    "./fixtures/verification-policy-release-625.json.gz", import.meta.url))).toString("utf8"));
+  const manifest = historical.packageJson;
+  const lock = historical.packageLock;
+  const oldVersion = "0.5.0";
+  const newVersion = "0.6.0";
+  let newLock = lock;
+  for (let index = 0; index < 2; index++) {
+    newLock = newLock.replace(`"version": "${oldVersion}"`, `"version": "${newVersion}"`);
+  }
+  const old = [manifest, lock];
+  const next = [manifest.replace(`"version": "${oldVersion}"`, `"version": "${newVersion}"`), newLock];
+  const id = (content) => createHash("sha1").update(`blob ${Buffer.byteLength(content)}\0`).update(content).digest("hex");
+  const expected = [
+    ["c5d9173f91aab60f3f267b34e8f280b489656279", "e993be31e6a78dc5b5394e4233e12bccbda0d882"],
+    ["5ba2c7723c9010debcfb68e9e88a09cb7af780f2", "4dbcc78dfbcce14703ddc7d048a4ee87a44dfdd2"],
+  ];
+  const oldBlobs = ["package.json", "package-lock.json"].map((path, index) => [path, id(old[index]), old[index]]);
+  const newBlobs = ["package.json", "package-lock.json"].map((path, index) => [path, id(next[index]), next[index]]);
+  assert.deepEqual(oldBlobs.map(([, blobId]) => blobId), expected.map(([blobId]) => blobId));
+  assert.deepEqual(newBlobs.map(([, blobId]) => blobId), expected.map(([, blobId]) => blobId));
+  return { oldBlobs, newBlobs };
+}
 
 function fixture(run) {
   const root = mkdtempSync(join(tmpdir(), "verification-policy-"));
@@ -103,6 +130,62 @@ test("existing ordinary fixture and development scripts can change", () => {
     put("scripts/bench.mjs", "export const iterations = 2;\n");
     put("scripts/test-init-cancel-tui.py", "assert 1 == 1\n");
   }, []);
+});
+
+test("release version migration admits exact manifest and lock pair in both comparisons", () => {
+  const { oldBlobs, newBlobs } = releaseVersionBlobs();
+  fixture(({ root, git, put, commit }) => {
+    const writeBlobs = (blobs) => {
+      for (const [path, , content] of blobs) put(path, content);
+    };
+    writeBlobs(oldBlobs);
+    const baseline = commit();
+    writeBlobs(newBlobs);
+    const head = commit();
+    const mergeTree = git("rev-parse", `${head}^{tree}`);
+    const merge = git("commit-tree", mergeTree, "-p", baseline, "-p", head, "-m", "merge fixture");
+    git("checkout", "-q", "--detach", baseline);
+    const report = checkPolicy(root, { base: baseline, head, mergeBase: baseline, merge });
+    assert.equal(report.status, "passed");
+    assert.equal(report.delta.status, "passed");
+    assert.equal(report.proposedMerge.status, "passed");
+  });
+});
+
+test("release version migration requires exact paired blobs and regular modes", () => {
+  const { oldBlobs, newBlobs } = releaseVersionBlobs();
+  const rejected = (mutate, baselineBlobs = oldBlobs) => fixture(({ root, git, put, commit }) => {
+    const writeBlobs = (blobs) => {
+      for (const [path, , content] of blobs) put(path, content);
+    };
+    writeBlobs(baselineBlobs);
+    const base = commit();
+    mutate({ root, put, writeBlobs });
+    const head = commit();
+    const mergeTree = git("rev-parse", `${head}^{tree}`);
+    const merge = git("commit-tree", mergeTree, "-p", base, "-p", head, "-m", "merge fixture");
+    git("checkout", "-q", "--detach", base);
+    const report = checkPolicy(root, { base, head, mergeBase: base, merge });
+    assert.equal(report.status, "failed");
+    assert.ok(report.delta.findings.length > 0);
+    assert.ok(report.proposedMerge.findings.length > 0);
+  });
+  rejected(({ writeBlobs }) => writeBlobs([newBlobs[0]]));
+  rejected(({ writeBlobs }) => writeBlobs([newBlobs[1]]));
+  rejected(({ writeBlobs }) => writeBlobs(oldBlobs), newBlobs);
+  rejected(({ put, writeBlobs }) => {
+    writeBlobs([newBlobs[1]]);
+    put("package.json", newBlobs[0][2].replace('"version": "0.6.0"', '"version": "0.6.1"'));
+  });
+  rejected(({ root, writeBlobs }) => {
+    writeBlobs(newBlobs);
+    chmodSync(join(root, "package.json"), 0o755);
+  });
+  rejected(({ root, writeBlobs }) => {
+    writeBlobs(newBlobs);
+    rmSync(join(root, "package.json"));
+    symlinkSync("package-lock.json", join(root, "package.json"));
+  });
 });
 
 test("changing or removing verification authority remains prohibited", () => {

@@ -347,6 +347,17 @@ function policyChangeReason(path, previous, next, hasSuppression) {
   return null;
 }
 
+// Temporary exact #625 release transition; retire under #605 after migration.
+function releaseVersionPair(before, after) {
+  const pair = [
+    ["package.json", "c5d9173f91aab60f3f267b34e8f280b489656279", "e993be31e6a78dc5b5394e4233e12bccbda0d882"],
+    ["package-lock.json", "5ba2c7723c9010debcfb68e9e88a09cb7af780f2", "4dbcc78dfbcce14703ddc7d048a4ee87a44dfdd2"],
+  ];
+  return pair.every(([path, oldId, newId]) => before.get(path)?.mode === "100644"
+    && before.get(path)?.id === oldId && after.get(path)?.mode === "100644"
+    && after.get(path)?.id === newId);
+}
+
 function compare(git, target, candidate, deadline, now) {
   const before = inventory(git, target);
   const after = inventory(git, candidate);
@@ -357,10 +368,12 @@ function compare(git, target, candidate, deadline, now) {
   }
   const hasSuppression = sourceReader(git, deadline, now);
   const findings = [];
+  const admittedReleaseVersionPair = releaseVersionPair(before, after);
   for (const path of [...new Set([...before.keys(), ...after.keys()])].sort()) {
     const previous = before.get(path);
     const next = after.get(path);
     if (equalEntry(previous, next)) continue;
+    if (admittedReleaseVersionPair && (path === "package.json" || path === "package-lock.json")) continue;
     const reason = changedReason(path, previous, next, hasSuppression);
     if (reason) findings.push({ path, reason });
   }
