@@ -33,8 +33,16 @@ const wait = async (check, label, timeout = 15_000) => {
   while (Date.now() < end) { if (await check()) return; await delay(25); }
   throw new Error(`${label}: ${JSON.stringify(await lines("generation"))}`);
 };
-const screen = async () => (JSON.parse((await run(["--session", sessionId, "screenshot"])).stdout).rendered ?? "").replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "");
+const screen = async () => (JSON.parse((await run(["--session", sessionId, "screenshot"])).stdout).rendered ?? "").replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\s+/g, " ");
 const waitScreen = async (pattern, label) => wait(async () => pattern.test(await screen()), `${label}: ${(await screen()).slice(-1800)}`);
+const assertNoticeOrder = (text, action) => {
+  const noticeStart = text.lastIndexOf("Error: Bifrost");
+  const notice = noticeStart >= 0 ? text.slice(noticeStart) : text;
+  const generation = notice.indexOf("Generation did not start");
+  const disclosure = notice.indexOf("Prior conversation context may have been sent to the classifier");
+  const nextAction = action ? notice.indexOf(action) : disclosure;
+  assert.ok(generation >= 0 && disclosure > generation && nextAction >= disclosure, `notice order invalid: ${notice}`);
+};
 const typeSubmit = async text => { await run(["--session", sessionId, "type", text]); await run(["--session", sessionId, "press", "Enter"]); };
 let executionError;
 const cleanupErrors = [];
@@ -59,12 +67,15 @@ try {
     assert.equal((await lines("generation")).length, 3, "held admission reached generation");
     await writeFile(join(scratch, "release-admission"), "release");
     await waitScreen(/prior conversation\s+context may have been sent to the classifier/i, "provider admission rejection omitted contextual disclosure");
-    assert.match(await screen(), /provider faux recovery admission was denied/i, "provider rejection reason missing");
+    const rejectionNotice = await screen();
+    assertNoticeOrder(rejectionNotice, "Run /bifrost inspect");
+    assert.match(rejectionNotice, /provider faux recovery admission was denied/i, "provider rejection reason missing");
     assert.equal((await lines("generation")).length, 3, "rejected provider admission reached generation");
     console.log("PASS: held provider-admission rejection discloses classifier context; generation did not start");
   } else if (scenario === "strict-no-route") {
     await typeSubmit("strict no route");
     await waitScreen(/prior conversation\s+context may have been sent to the classifier/i, "strict no-route omitted contextual disclosure");
+    assertNoticeOrder(await screen(), "Resubmit after repair");
     assert.equal((await lines("classifier")).length, 4, "strict route request did not reach classifier");
     assert.equal((await lines("generation")).length, 3, "strict no-route request reached generation");
     console.log("PASS: strict no-route discloses classifier context; generation did not start");
@@ -97,6 +108,7 @@ try {
     } else {
       await wait(async () => (await lines("escape")).length === 1, "Escape not observed");
       await waitScreen(/prior conversation\s+context may have been sent to the classifier/i, "Escape cancellation omitted contextual disclosure");
+      assertNoticeOrder(await screen(), "Resubmit");
       assert.equal((await lines("classifier")).length, 4, "classifier did not receive contextual request");
       assert.equal((await lines("generation")).length, 3, "cancelled user turn reached generation");
       await writeFile(join(scratch, "release"), "release"); await delay(400);
@@ -110,6 +122,7 @@ try {
         await press("Escape"); await wait(async () => (await lines("escape")).length === 2, "admission Escape not observed");
         await writeFile(join(scratch, "release-admission"), "release");
         await waitScreen(/routing became stale|contextual routing became stale/, "admission cancellation not handled");
+        assertNoticeOrder(await screen());
         assert.equal((await lines("generation")).length, 3); assert.deepEqual(await lines("switch"), []);
         if (scenario === "draft") { await press("Enter"); await wait(async () => (await lines("generation")).length === 4, "new editor draft was overwritten"); assert.equal((await lines("classifier")).at(-1), "newer draft"); console.log("PASS: Escape preserves newer editor draft"); }
         else {

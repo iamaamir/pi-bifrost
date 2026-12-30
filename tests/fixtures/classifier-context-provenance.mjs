@@ -6,11 +6,14 @@ import { fauxProvider, fauxAssistantMessage, fauxText } from "@earendil-works/pi
 import bifrost from "../../index.ts";
 
 const dir = process.env.BIFROST_PROVENANCE_SCRATCH;
+const scenario = process.env.BIFROST_PROVENANCE_SCENARIO;
+assert.ok(["extension-tree", "inline-overlap", "slash-overlap", "busy-retry"].includes(scenario), "known provenance scenario required");
 const cwd = join(dir, "work"), agentDir = join(dir, "agent");
 process.chdir(cwd);
 writeFileSync(join(agentDir, "bifrost.json"), JSON.stringify({ schemaVersion: 2, enabled: true,
   default: "general", models: { general: ["faux/one"], extra: ["faux/two"] }, affinity: { mode: "off" },
-  classifier: { enabled: true, backend: "typesafe", fallback: "regex", criteria: { general: "ordinary", extra: "other" }, context: { enabled: true } },
+  classifier: { enabled: true, backend: "typesafe", fallback: "regex", criteria: { general: "ordinary", extra: "other" }, context: { enabled: true },
+    ...(scenario === "busy-retry" ? { typesafe: { maxAttempts: 2, timeoutMs: 4000 } } : {}) },
   reliability: { enabled: false }, cache: { enabled: false } }));
 const runtime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: null, refreshOnCreate: false });
 const faux = fauxProvider({ provider: "faux", models: [{ id: "one", reasoning: false }, { id: "two", reasoning: false }] });
@@ -19,20 +22,37 @@ runtime.registerNativeProvider(faux.provider);
 await runtime.setRuntimeApiKey("faux", "fixture-only");
 await runtime.refresh({ allowNetwork: false });
 const states = [];
+const retryPrompt = "physical receiver while other work starts";
+const firstSend = Promise.withResolvers(), firstResponse = Promise.withResolvers();
+const customStarted = Promise.withResolvers(), releaseCustom = Promise.withResolvers();
+function waitFor(promise, message) {
+  return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(Error(message)), 3000).unref())]);
+}
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   if (String(input) !== "https://api.typesafe.ai/v1/systemone") return originalFetch(input, init);
-  states.push(JSON.parse(init.body).state);
+  const state = JSON.parse(init.body).state;
+  states.push(state);
+  if (scenario === "busy-retry" && (state?.prompt ?? state) === retryPrompt && states.length === 3) {
+    firstSend.resolve();
+    await firstResponse.promise;
+    return new Response("busy", { status: 429, headers: { "retry-after": "0" } });
+  }
   return Response.json({ model: "jev-1.13.0", answers: { tier: { type: "choice", choice: "general", confidence: 1, probabilities: { general: 1, extra: 0 } } } });
 };
-const scenario = process.env.BIFROST_PROVENANCE_SCENARIO;
-assert.ok(scenario === "extension-tree" || scenario === "inline-overlap", "known provenance scenario required");
 const held = Promise.withResolvers(), waiting = Promise.withResolvers();
-const downstream = pi => pi.on("input", async event => {
-  if (scenario === "extension-tree" && event.text === "provenance extension A held") { assert.equal(event.source, "extension"); waiting.resolve(); await held.promise; }
-  if (scenario === "inline-overlap" && event.text.includes("provenance interactive A held")) { assert.equal(event.source, "interactive"); waiting.resolve(); await held.promise; }
-  if (event.text === "provenance interactive C consumed") { assert.equal(event.source, "interactive"); return { action: "handled" }; }
-});
+const downstream = pi => {
+  if (scenario === "busy-retry") return pi.on("before_agent_start", async event => {
+    if (event.messageType !== "custom") return;
+    customStarted.resolve();
+    await releaseCustom.promise;
+  });
+  return pi.on("input", async event => {
+    if (scenario === "extension-tree" && event.text === "provenance extension A held") { assert.equal(event.source, "extension"); waiting.resolve(); await held.promise; }
+    if (scenario !== "extension-tree" && event.text.includes("provenance interactive A held")) { assert.equal(event.source, "interactive"); waiting.resolve(); await held.promise; }
+    if (event.text === "provenance interactive C consumed") { assert.equal(event.source, "interactive"); return { action: "handled" }; }
+  });
+};
 const resources = new DefaultResourceLoader({ cwd, agentDir, extensionFactories: [bifrost, downstream] });
 await resources.reload();
 const { session } = await createAgentSession({ cwd, agentDir, modelRuntime: runtime, model: faux.models[0], noTools: "all", resourceLoader: resources });
@@ -46,10 +66,43 @@ console.error = (...args) => { diagnostics.push(args.join(" ")); originalConsole
 try {
   await session.bindExtensions({ mode: "tui", uiContext, onError: err => hostErrors.push(err.error) });
   await session.prompt("provenance warmup");
+  if (scenario === "busy-retry") await verifyBusyRetry();
+  else await verifyAmbiguousHistory();
+  assert.deepEqual(hostErrors, []);
+  assert.equal(readFileSync(join(dir, "violations"), "utf8"), "");
+} finally {
+  console.error = originalConsoleError;
+  held.resolve();
+  firstResponse.resolve();
+  releaseCustom.resolve();
+  session.dispose();
+}
+
+async function verifyBusyRetry() {
+  await session.prompt("second warmup");
+  const leaf = session.sessionManager.getLeafId();
+  const pending = session.prompt(retryPrompt, { streamingBehavior: "followUp" });
+  await waitFor(firstSend.promise, "first classifier send missing");
+  assert.equal(states.at(-1)?.previous_exchange?.user, "second warmup");
+  const other = session.sendCustomMessage({ customType: "fixture", content: "independent extension message", display: false }, { triggerTurn: true });
+  await waitFor(customStarted.promise, "custom run did not reach its host boundary");
+  assert.equal(session.isIdle, false);
+  assert.equal(session.sessionManager.getLeafId(), leaf, "the new run must not have changed the leaf yet");
+  firstResponse.resolve();
+  await pending;
+  releaseCustom.resolve();
+  await other;
+  assert.equal(states.filter(state => (state?.prompt ?? state) === retryPrompt).length, 1,
+    "must not retry-send captured history after Pi starts unrelated work at the same leaf");
+  assert.equal(faux.state.callCount, 3, "only the two warmups and the independent custom turn may generate");
+  console.log("PASS: busy same-leaf host revoked physical classifier retry");
+}
+
+async function verifyAmbiguousHistory() {
   const earlierInput = scenario === "extension-tree"
     ? session.sendUserMessage("provenance extension A held")
-    : session.prompt("general provenance interactive A held");
-  await Promise.race([waiting.promise, new Promise((_, reject) => setTimeout(() => reject(Error("downstream not reached")), 3000).unref())]);
+    : session.prompt(scenario === "slash-overlap" ? "/unregistered provenance interactive A held" : "general provenance interactive A held");
+  await waitFor(waiting.promise, "downstream not reached");
   if (scenario === "extension-tree") {
     await session.sendUserMessage("provenance extension B settles");
     await session.extensionRunner.emit({ type: "session_before_tree" });
@@ -79,8 +132,4 @@ try {
   const receiverState = states.find(state => state === "provenance classifier receiver" || state?.prompt === "provenance classifier receiver");
   assert.equal(receiverState?.previous_exchange, undefined, "bypassed interactive A must not reach classifier as history after consumed C");
   assert.equal(receiverState?.previous_exchanges, undefined, "bypassed interactive A must not reach classifier in multi-exchange history");
-} finally {
-  console.error = originalConsoleError;
-  held.resolve();
-  session.dispose();
 }
