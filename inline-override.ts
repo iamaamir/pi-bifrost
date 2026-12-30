@@ -25,10 +25,10 @@ export function parseInlineOverride(
 ): InlineOverrideResult {
   if (!models) return { forcedTier: undefined, promptText: text };
 
-  const firstWord = text.match(/^([a-zA-Z]+)\s+/);
+  const firstWord = text.match(/^[a-zA-Z]+\s+/);
   if (!firstWord) return { forcedTier: undefined, promptText: text };
 
-  const candidate = firstWord[1].toLowerCase();
+  const candidate = firstWord[0].trim().toLowerCase();
   if (Object.hasOwn(models, candidate) && models[candidate]) {
     return {
       forcedTier: candidate,

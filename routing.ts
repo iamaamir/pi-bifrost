@@ -95,8 +95,9 @@ export function findOneModel<M extends RoutingModelBase>(
   if (!pattern) return undefined;
 
   if (pattern.includes("/")) {
-    const [provider, ...idParts] = pattern.split("/");
-    const id = idParts.join("/");
+    const slash = pattern.indexOf("/");
+    const provider = pattern.slice(0, slash);
+    const id = pattern.slice(slash + 1);
     const model = ctx.modelRegistry.find(provider, id);
     return isGenerativeModel(model) ? model : undefined;
   }
@@ -783,6 +784,7 @@ function explicitBoundaryReason<M extends RoutingModelBase>(
 ): RoutedModelResolution["fallbackReason"] {
   const pools = attempted.map(attempt => attempt.resolution);
   const primary = pools[0];
+  if (primary === undefined) return "requested_tier_unavailable";
   const reserveExcluded = (pool: HealthyModelResolution<M>): boolean =>
     pool.economic?.some(({ evaluation }) => evaluation.mode === "policy" && evaluation.disposition === "rejected") === true;
   const primaryReason = tierExclusionReason(primary, reserveExcluded(primary));
@@ -831,7 +833,9 @@ function resolveWithExplicitTierBoundary<M extends RoutingModelBase>(
     if (resolution.selected) break;
   }
   const selectedAttempt = attemptedTiers.find(({ resolution }) => resolution.selected);
-  const primary = attemptedTiers[0].resolution;
+  const primaryAttempt = attemptedTiers[0];
+  if (primaryAttempt === undefined) throw new Error("Bifrost: explicit tier resolution produced no attempt");
+  const primary = primaryAttempt.resolution;
   const fallbackReason = explicitBoundaryReason(options.requestedTier, attemptedTiers, selectedAttempt);
   return {
     requestedTier: options.requestedTier,
