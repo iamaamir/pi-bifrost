@@ -15,24 +15,29 @@ export function prepareFiles(manifests, target) {
       writeExclusive(item.update, next, item, () => { item.updateCreated = true; });
       writeExclusive(item.backup, old, item, () => { item.backupCreated = true; });
     }
-    let replaced = 0;
-    try {
-      for (const item of staged) { renameSync(item.update, item.path); item.updateCreated = false; replaced++; }
-    } catch (error) {
-      let recoveryPath;
-      try {
-        for (let i = replaced - 1; i >= 0; i--) {
-          const item = staged[i]; recoveryPath = item.backup;
-          renameSync(item.backup, item.path); item.backupCreated = false;
-        }
-      } catch (rollbackError) {
-        retainedRecovery = recoveryPath;
-        throw new Error(`manifest replacement failed and rollback uncertain; inspect both manifests manually; complete recovery copy ${recoveryPath}; rollback error: ${rollbackError.message}; original error: ${error.message}`);
-      }
-      throw new Error(`manifest replacement failed; prior files restored: ${error.message}`);
-    }
+    replaceStagedFiles(staged, (path) => { retainedRecovery = path; });
   } finally {
     for (const item of staged) for (const [path, created] of [[item.update, item.updateCreated], [item.backup, item.backupCreated]]) if (created && path !== retainedRecovery && existsSync(path)) rmSync(path, { force: true });
+  }
+}
+
+function replaceStagedFiles(staged, retainRecovery) {
+  let replaced = 0;
+  try {
+    for (const item of staged) { renameSync(item.update, item.path); item.updateCreated = false; replaced++; }
+    return undefined;
+  } catch (error) {
+    let recoveryPath;
+    try {
+      for (let i = replaced - 1; i >= 0; i--) {
+        const item = staged[i]; recoveryPath = item.backup;
+        renameSync(item.backup, item.path); item.backupCreated = false;
+      }
+    } catch (rollbackError) {
+      retainRecovery(recoveryPath);
+      throw new Error(`manifest replacement failed and rollback uncertain; inspect both manifests manually; complete recovery copy ${recoveryPath}; rollback error: ${rollbackError.message}; original error: ${error.message}`);
+    }
+    throw new Error(`manifest replacement failed; prior files restored: ${error.message}`);
   }
 }
 

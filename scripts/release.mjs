@@ -126,44 +126,79 @@ function pack(version, name) {
 }
 
 
-async function main(argv = process.argv.slice(2)) {
-  let phase; let bump; let version; let dryRun = false; let publish = false;
+function readArgument(options, arg, value) {
+  switch (arg) {
+    case "--prepare": case "--finalize":
+      if (options.phase) throw new Error("choose exactly one phase");
+      options.phase = arg.slice(2); return;
+    case "--patch": case "--minor": case "--major":
+      if (options.bump) throw new Error("choose one version bump");
+      options.bump = arg.slice(2); return;
+    case "--version":
+      if (!value || !VERSION_PATTERN.test(value)) throw new Error("--version requires X.Y.Z");
+      options.version = value; return;
+    case "--dry-run": options.dryRun = true; return;
+    case "--publish": options.publish = true; return;
+    case "--help": case "-h": options.help = true; return;
+    default: throw new Error(`unknown argument: ${arg}`);
+  }
+}
+
+function parseArgs(argv) {
+  const options = { dryRun: false, publish: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--prepare" || arg === "--finalize") { if (phase) throw new Error("choose exactly one phase"); phase = arg.slice(2); }
-    else if (["--patch", "--minor", "--major"].includes(arg)) { if (bump) throw new Error("choose one version bump"); bump = arg.slice(2); }
-    else if (arg === "--version") { version = argv[++i]; if (!version || !VERSION_PATTERN.test(version)) throw new Error("--version requires X.Y.Z"); }
-    else if (arg === "--dry-run") dryRun = true;
-    else if (arg === "--publish") publish = true;
-    else if (arg === "--help" || arg === "-h") { console.log("Usage: release.mjs --prepare (--patch|--minor|--major|--version X.Y.Z) [--dry-run] | --finalize --version X.Y.Z [--publish] [--dry-run]"); return; }
-    else throw new Error(`unknown argument: ${arg}`);
+    if (arg === "--version") readArgument(options, arg, argv[++i]);
+    else readArgument(options, arg);
   }
-  if (!phase || (phase === "prepare" && (publish || (!!bump === !!version))) || (phase === "finalize" && (!version || bump)) || (phase === "prepare" && !bump && !version)) throw new Error("invalid release phase options");
-  if (version) parseVersion(version);
-  if (phase === "prepare") {
-    ensureClean(); const manifests = readManifests(ROOT, parseVersion); const target = version ?? bumpVersion(manifests.pkg.version, bump);
-    if (compareVersions(target, manifests.pkg.version) <= 0) throw new Error("prepared version must be greater than current version");
-    if (dryRun) { console.log(`[release] dry-run: would update package.json and package-lock.json to ${target}; no files changed`); return; }
-    prepareFiles(manifests, target); console.log(`[release] prepared ${target}; review and commit versions/changelog explicitly`); return;
-  }
-  const initialHead = verifyMain(version); const { pkg } = readManifests(ROOT, parseVersion);
-  if (tagExists(`v${version}`)) throw new Error(`tag v${version} already exists`);
-  if (publish) ensureVersionNotPublished(pkg.name, version);
-  if (dryRun) { console.log(`[release] dry-run: live origin/main=${initialHead}; checks passed; no pack, files, tags, pushes, or publishes; main movement after final check remains an unavoidable non-atomic race`); return; }
-  const artifact = pack(version, pkg.name);
+  if (options.help) return options;
+  if (!options.phase || (options.phase === "prepare" && (options.publish || (!!options.bump === !!options.version))) || (options.phase === "finalize" && (!options.version || options.bump))) throw new Error("invalid release phase options");
+  if (options.version) parseVersion(options.version);
+  return options;
+}
+
+function prepareRelease({ bump, version, dryRun }) {
+  ensureClean(); const manifests = readManifests(ROOT, parseVersion); const target = version ?? bumpVersion(manifests.pkg.version, bump);
+  if (compareVersions(target, manifests.pkg.version) <= 0) throw new Error("prepared version must be greater than current version");
+  if (dryRun) { console.log(`[release] dry-run: would update package.json and package-lock.json to ${target}; no files changed`); return; }
+  prepareFiles(manifests, target); console.log(`[release] prepared ${target}; review and commit versions/changelog explicitly`);
+}
+
+function pushReleaseTag(version, initialHead, artifact) {
   if (verifyMain(version) !== initialHead) { rmSync(artifact.directory, { recursive: true, force: true }); throw new Error("origin/main changed before tag creation"); }
   try { command("git", ["tag", "-a", `v${version}`, "-m", `Release v${version}`]); }
   catch { rmSync(artifact.directory, { recursive: true, force: true }); throw new Error(`local tag creation outcome uncertain; inspect local v${version} before retry; no push or publish attempted; private artifact removed`); }
   if (verifyMain(version) !== initialHead) throw new Error("origin/main changed before tag push; local tag exists, reconcile manually; main movement interval is non-atomic");
   try { command("git", ["-c", "http.followRedirects=false", "push", "origin", `refs/tags/v${version}`]); }
   catch { throw new Error(`tag push outcome uncertain; inspect origin tag v${version} and reconcile manually; no retry attempted; artifact retained at ${artifact.path}; main movement interval is non-atomic`); }
-  if (publish) {
-    if (verifyMain(version) !== initialHead) throw new Error(`tag pushed; origin/main changed before publish; publish ${artifact.path} manually only after reconciliation; main movement interval is non-atomic`);
-    try { command("npm", ["publish", artifact.path, "--registry", REGISTRY], { timeout: 120_000 }); }
-    catch { throw new Error(`tag pushed; publish outcome uncertain; inspect registry ${pkg.name}@${version} before any retry; artifact retained at ${artifact.path}; main movement interval is non-atomic`); }
-    rmSync(artifact.directory, { recursive: true, force: true });
-    console.log(`[release] tagged and published ${pkg.name}@${version}; exact-main checks cannot eliminate concurrent main movement between check and effect`);
-  } else { rmSync(artifact.directory, { recursive: true, force: true }); console.log(`[release] tagged v${version}; publish not authorized (no --publish); exact-main checks cannot eliminate concurrent main movement between check and effect`); }
+}
+
+function publishArtifact(version, pkg, artifact, initialHead) {
+  if (verifyMain(version) !== initialHead) throw new Error(`tag pushed; origin/main changed before publish; publish ${artifact.path} manually only after reconciliation; main movement interval is non-atomic`);
+  try { command("npm", ["publish", artifact.path, "--registry", REGISTRY], { timeout: 120_000 }); }
+  catch { throw new Error(`tag pushed; publish outcome uncertain; inspect registry ${pkg.name}@${version} before any retry; artifact retained at ${artifact.path}; main movement interval is non-atomic`); }
+}
+
+function finalizeRelease({ version, dryRun, publish }) {
+  const initialHead = verifyMain(version); const { pkg } = readManifests(ROOT, parseVersion);
+  if (tagExists(`v${version}`)) throw new Error(`tag v${version} already exists`);
+  if (publish) ensureVersionNotPublished(pkg.name, version);
+  if (dryRun) { console.log(`[release] dry-run: live origin/main=${initialHead}; checks passed; no pack, files, tags, pushes, or publishes; main movement after final check remains an unavoidable non-atomic race`); return; }
+  const artifact = pack(version, pkg.name);
+  pushReleaseTag(version, initialHead, artifact);
+  if (publish) publishArtifact(version, pkg, artifact, initialHead);
+  rmSync(artifact.directory, { recursive: true, force: true });
+  console.log(publish
+    ? `[release] tagged and published ${pkg.name}@${version}; exact-main checks cannot eliminate concurrent main movement between check and effect`
+    : `[release] tagged v${version}; publish not authorized (no --publish); exact-main checks cannot eliminate concurrent main movement between check and effect`);
+}
+
+async function main(argv = process.argv.slice(2)) {
+  const options = parseArgs(argv);
+  if (options.help) {
+    console.log("Usage: release.mjs --prepare (--patch|--minor|--major|--version X.Y.Z) [--dry-run] | --finalize --version X.Y.Z [--publish] [--dry-run]");
+  } else if (options.phase === "prepare") prepareRelease(options);
+  else finalizeRelease(options);
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
