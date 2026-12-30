@@ -146,7 +146,7 @@ describe("legacy physical routing regression", { timeout: 240_000, concurrency: 
 
       assert.equal(code, 0);
       assert.match(stderr, /tier "restricted" matched but no healthy model available/);
-      assert.match(stderr, /the turn was not sent/);
+      assert.match(stderr, /The turn was not sent/);
       assert.equal((after.attempts.fast ?? 0) - (before.attempts.fast ?? 0), 0,
         "an exhausted strict physical route must not fall through to Pi's active model");
     } finally {
@@ -186,7 +186,7 @@ describe("legacy physical routing regression", { timeout: 240_000, concurrency: 
 
         assert.match(output, /config reload rejected: workspace config must contain an object/);
         assert.match(output, /strict route for tier "restricted" has no healthy model/);
-        assert.match(output, /the turn was not sent/);
+        assert.match(output, /The turn was not sent/);
         assert.equal((after.attempts.fast ?? 0) - (before.attempts.fast ?? 0), 0,
           "a malformed project layer must not erase the last-good strict boundary and continue on Pi's active model");
       } finally {
