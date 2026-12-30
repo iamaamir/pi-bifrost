@@ -14,31 +14,6 @@ Pi-Bifrost chooses a model for each task in Pi, using your existing providers an
 
 ---
 
-## Features at a glance
-
-| Feature | Benefit |
-| --- | --- |
-| **[Agent-driven configuration](#speak-your-policy-into-existence)** | Describe a policy and preview it. |
-| **[Intelligent routing](#classification)** | [Context](#context-aware-routing), [custom tiers](#build-your-own-tiers) and [strategies](#per-tier-selection-strategies). |
-| **[Dimout](#dimout--save-your-allowance-for-work-that-needs-it)** | Preserve allowance with listed alternatives when low. |
-| **[Sticky routing (model affinity)](#sticky-routing-model-affinity)** | Keep a successful Auto model while eligible. |
-| **[Automatic failover](#automatic-failover)** | Recover Auto failures with no output during Pi retries. |
-| **[Subscription-aware routing](#subscription-aware-routing-and-reserves)** | Prefer subscriptions and reserve capacity. |
-
-**More control**
-
-| Feature | Benefit |
-| --- | --- |
-| **Routing controls** | [Override a tier](#inline-tier-override), [set rules](#deterministic-routing-rules) or [pin](#inspect-and-control-routes). |
-| **Provider protection** | [Pause failing models and providers](#circuit-breakers) and [set provider boundaries](#provider-boundaries). |
-| **Classification cache** | [Reuse decisions and bound classifier calls](#cache-and-bounded-fallback). |
-| **Policy and model management** | [Policy layers](#configure-your-policy), [setup](#install) and [discovery](#model-discovery). |
-| **Visibility** | [Preview, inspect and estimate costs](#inspect-and-control-routes). |
-
-Explore the [experimental Router SDK](#router-sdk).
-
----
-
 ## Install
 
 
@@ -94,6 +69,31 @@ quick reply with OK
 ```
 
 Bifrost removes the prefix and routes according to your selected tier and fallback policy. Both send real requests;
+
+---
+
+## Features at a glance
+
+| Feature | Benefit |
+| --- | --- |
+| **[Agent-driven configuration](#speak-your-policy-into-existence)** | Describe a policy and preview it. |
+| **[Intelligent routing](#classification)** | [Context](#context-aware-routing), [custom tiers](#build-your-own-tiers) and [strategies](#per-tier-selection-strategies). |
+| **[Dimout](#dimout--save-your-allowance-for-work-that-needs-it)** | Preserve allowance with listed alternatives when low. |
+| **[Sticky routing (model affinity)](#sticky-routing-model-affinity)** | Keep a successful Auto model while eligible. |
+| **[Automatic failover](#automatic-failover)** | Recover Auto failures with no output during Pi retries. |
+| **[Subscription-aware routing](#subscription-aware-routing-and-reserves)** | Prefer subscriptions and reserve capacity. |
+
+**More control**
+
+| Feature | Benefit |
+| --- | --- |
+| **Routing controls** | [Override a tier](#inline-tier-override), [set rules](#deterministic-routing-rules) or [pin](#inspect-and-control-routes). |
+| **Provider protection** | [Pause failing models and providers](#circuit-breakers) and [set provider boundaries](#provider-boundaries). |
+| **Classification cache** | [Reuse decisions and bound classifier calls](#cache-and-bounded-fallback). |
+| **Policy and model management** | [Policy layers](#configure-your-policy), [setup](#install) and [discovery](#model-discovery). |
+| **Visibility** | [Preview, inspect and estimate costs](#inspect-and-control-routes). |
+
+Explore the [experimental Router SDK](#router-sdk).
 
 ---
 
