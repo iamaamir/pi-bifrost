@@ -132,8 +132,8 @@ export function decodeTypeSafeJudgment(payload: unknown, tiers: readonly string[
   }
   if (Math.abs(sum - 1) > 0.001) return undefined;
   const max = Math.max(...values);
-  const chosenProbability = probabilities[value.choice] ?? Number.NaN;
-  if (Math.abs(chosenProbability - max) > 1e-9) return undefined;
+  const chosenProbability = probabilities[value.choice];
+  if (chosenProbability === undefined || Math.abs(chosenProbability - max) > 1e-9) return undefined;
   return { tier: value.choice, confidence: value.confidence, probabilities, backend: CLASSIFIER_BACKEND_IDS.typesafe, model: TYPESAFE_MODEL };
 }
 
