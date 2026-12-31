@@ -21,7 +21,13 @@ const REQUIRED = [
 ];
 const NEGATIVE = "// @ts-expect-error intentional negative fixture\nconst x: number = 'x';\n";
 
-function fixture(run) {
+function copyReleaseTools(put) {
+  for (const file of ["release.mjs", "release-manifests.mjs", "release-prepare.mjs", "release-tarball.mjs", "verification-version-policy.mjs"]) {
+    put(`scripts/${file}`, readFileSync(new URL(`../scripts/${file}`, import.meta.url)));
+  }
+}
+
+function fixture(run, seed = () => {}) {
   const root = mkdtempSync(join(tmpdir(), "verification-policy-"));
   const env = { ...fixtureGitEnv(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
@@ -54,6 +60,7 @@ function fixture(run) {
     put("scripts/test-init-cancel-tui.py", "assert True\n");
     put("scripts/verification-worker.mjs", "export const worker = 1;\n");
     put("modules/affinity/mutation.json", '{"targets":[{"file":"mode.ts"}]}\n');
+    seed(put);
     const base = commit();
     const reset = () => { git("checkout", "-q", "--detach", base); git("clean", "-fdq"); };
     const proposed = (head, tree = git("rev-parse", `${head}^{tree}`)) => {
@@ -96,6 +103,24 @@ test("durable version-only manifest and lock update is admitted", () => {
     put("package.json", '{"name":"fixture","version":"1.2.4","private":true}\n');
     put("package-lock.json", '{"name":"fixture","version":"1.2.4","lockfileVersion":3,"packages":{"":{"name":"fixture","version":"1.2.4"}}}\n');
   }, []);
+});
+
+test("CLI-prepared versions pass both comparisons against a diverged base", () => {
+  fixture(({ root, git, put, commit, reset, base: mergeBase, env }) => {
+    const release = spawnSync(process.execPath, ["scripts/release.mjs", "--prepare", "--patch"], { cwd: root, env, encoding: "utf8", timeout: 10_000 });
+    assert.equal(release.status, 0, release.stderr);
+    const head = commit();
+    reset();
+    put("README.md", "parallel documentation change\n");
+    const base = commit();
+    const tree = git("merge-tree", "--write-tree", base, head);
+    const merge = git("commit-tree", tree, "-p", base, "-p", head, "-m", "merge fixture");
+    const result = checkPolicy(root, { base, head, mergeBase, merge });
+    assert.equal(result.delta.status, "passed", JSON.stringify(result.delta));
+    assert.equal(result.proposedMerge.status, "passed", JSON.stringify(result.proposedMerge));
+    assert.deepEqual(result.delta.findings, []);
+    assert.deepEqual(result.proposedMerge.findings, []);
+  }, copyReleaseTools);
 });
 
 test("version-only admission rejects ambiguous JSON, syntax, token, whitespace and extra-field edits", () => {
@@ -162,7 +187,7 @@ test("manifest/lock version predicate rejects partial, mismatched, descending an
 
 for (const path of [".oxlintrc.json", "nested/.oxlintrc.jsonc", "sub/oxlint.config.ts",
   "sub/tsconfig.alt.json", "sub/.npmrc", "package-lock.json", "scripts/verification-worker.mjs",
-  "scripts/release-manifests.mjs", "scripts/release-prepare.mjs",
+  "scripts/release-manifests.mjs", "scripts/release-prepare.mjs", "scripts/release-tarball.mjs",
   "scripts/verification-verdict.mjs", "scripts/verification-version-policy.mjs", "scripts/acceptance/core.mjs",
   "scripts/module-tests.mjs", "scripts/test-outbound-guard.cjs", "scripts/outbound-guard-lookup.cjs",
   "scripts/scan-gitleaks-pr-history.sh", "scripts/run-ui-tests.py",

@@ -43,7 +43,7 @@ const SCRIPT_AUTHORITIES = [
   "campaign-run.mjs", "ci-report-attach-crap.mjs", "ci-report-publish.mjs",
   "ci-report.mjs", "crap-history.mjs", "crap-report.mjs", "lint-summary.mjs",
   "merge-controller.mjs", "merge-eligibility.mjs", "release.mjs",
-  "release-manifests.mjs", "release-prepare.mjs",
+  "release-manifests.mjs", "release-prepare.mjs", "release-tarball.mjs",
   "routing-release-benchmark.ts", "verification-artifact-id.mjs",
   "verification-collect.mjs", "verification-fault-controls.mjs",
   "verification-plan.mjs", "verification-verdict.mjs", "verification-worker.mjs",

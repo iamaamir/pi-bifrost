@@ -2,11 +2,12 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readManifests, regularFile } from "./release-manifests.mjs";
+import { readManifests, readRegularFileSnapshot } from "./release-manifests.mjs";
 import { prepareFiles } from "./release-prepare.mjs";
+import { validateTarball } from "./release-tarball.mjs";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(fileURLToPath(import.meta.url), "..", "..");
@@ -16,9 +17,12 @@ const MAX_OUTPUT_BYTES = 1024 * 1024;
 const EXPECTED_REPOSITORY = "iamaamir/pi-bifrost";
 const REGISTRY = "https://registry.npmjs.org/";
 
+class UnsettledCommandError extends Error {}
+
 function command(bin, argv, { quiet = false, allowFailure = false, cwd = ROOT, timeout = 30_000 } = {}) {
-  const result = spawnSync(bin, argv, { cwd, encoding: "utf8", timeout, maxBuffer: MAX_OUTPUT_BYTES, stdio: quiet ? ["ignore", "pipe", "pipe"] : "inherit" });
-  if (result.error?.code === "ETIMEDOUT") throw new Error(`${bin} command timed out after ${timeout}ms; outcome may be uncertain`);
+  const result = spawnSync(bin, argv, { cwd, encoding: "utf8", timeout, killSignal: "SIGKILL", maxBuffer: MAX_OUTPUT_BYTES, stdio: quiet ? ["ignore", "pipe", "pipe"] : "inherit" });
+  if (result.error?.code === "ETIMEDOUT") throw new UnsettledCommandError(`${bin} command timed out after ${timeout}ms; outcome may be uncertain`);
+  if (result.error?.code === "ENOBUFS" || result.signal) throw new UnsettledCommandError(`${bin} exceeded a command bound or was interrupted; outcome may be uncertain`);
   if (result.error) throw new Error(`${bin} command could not run`);
   if (!allowFailure && result.status !== 0) throw new Error(`${bin} command failed${result.signal ? ` (${result.signal})` : ""}`);
   return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
@@ -73,7 +77,7 @@ function canonicalRemote(value) {
   const ssh = /^(?:ssh:\/\/git@github\.com\/|git@github\.com:)([^?#]+?)(?:\.git)?$/.exec(value);
   const https = /^https:\/\/github\.com\/([^?#]+?)(?:\.git)?\/?$/.exec(value);
   const path = ssh?.[1] ?? https?.[1];
-  if (!path || path.toLowerCase() !== EXPECTED_REPOSITORY) throw new Error(`origin URL ${value} must resolve to canonical GitHub repository iamaamir/pi-bifrost`);
+  if (!path || path.toLowerCase() !== EXPECTED_REPOSITORY) throw new Error("origin URL must resolve to canonical GitHub repository iamaamir/pi-bifrost");
   return EXPECTED_REPOSITORY;
 }
 
@@ -109,20 +113,34 @@ function tagExists(tag) {
   return Boolean(remote.stdout.trim());
 }
 
+function packMetadata(stdout, name, version) {
+  let data;
+  try { data = JSON.parse(stdout); } catch { throw new Error("npm pack returned invalid metadata"); }
+  const keys = Object.keys(data ?? {});
+  const entry = keys.length === 1 && (Array.isArray(data) ? data[0] : keys[0] === name ? data[name] : undefined);
+  if (!entry || entry.name !== name || entry.version !== version || typeof entry.filename !== "string" || !/^[^/\\]+\.tgz$/u.test(entry.filename)) throw new Error("packed artifact identity does not match selected package/version");
+  return entry;
+}
+
+function artifactDigest(bytes) {
+  return `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+}
+
 function pack(version, name) {
   const directory = mkdtempSync(join(tmpdir(), "bifrost-release-"));
   try {
-    const result = command("npm", ["pack", "--json", "--pack-destination", directory, "--registry", REGISTRY], { quiet: true, timeout: 120_000 });
-    let entries;
-    try { entries = JSON.parse(result.stdout); } catch { throw new Error("npm pack returned invalid metadata"); }
-    if (!Array.isArray(entries) || entries.length !== 1 || entries[0].name !== name || entries[0].version !== version || typeof entries[0].filename !== "string" || /[/\\]/.test(entries[0].filename)) throw new Error("packed artifact identity does not match selected package/version");
-    const path = join(directory, entries[0].filename); const info = regularFile(path);
-    if (info.size <= 0 || info.size > MAX_TARBALL_BYTES) throw new Error("packed artifact missing or outside size limit");
-    const integrity = entries[0].integrity;
-    const digest = createHash("sha512").update(readFileSync(path)).digest("base64");
-    if (integrity !== `sha512-${digest}`) throw new Error("packed artifact digest does not match npm metadata");
-    return { path, directory };
-  } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error; }
+    const result = command("npm", ["pack", "--json", "--pack-destination", directory, "--registry", REGISTRY, "--foreground-scripts=false"], { quiet: true, timeout: 120_000 });
+    const { filename, integrity } = packMetadata(result.stdout, name, version);
+    const path = join(directory, filename);
+    const { bytes, identity } = readRegularFileSnapshot(path, { maxBytes: MAX_TARBALL_BYTES });
+    if (integrity !== artifactDigest(bytes)) throw new Error("packed artifact digest does not match npm metadata");
+    validateTarball(bytes, name, version);
+    return { path, directory, identity, integrity };
+  } catch (error) {
+    if (error instanceof UnsettledCommandError) throw new Error(`${error.message}; no tag or publish attempted; inspect pack directory ${directory} after children settle`);
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 
@@ -164,17 +182,35 @@ function prepareRelease({ bump, version, dryRun }) {
   prepareFiles(manifests, target); console.log(`[release] prepared ${target}; review and commit versions/changelog explicitly`);
 }
 
+function assertReleaseHead(version, initialHead) {
+  if (verifyMain(version) !== initialHead) throw new Error("verified main revision changed");
+}
+
 function pushReleaseTag(version, initialHead, artifact) {
-  if (verifyMain(version) !== initialHead) { rmSync(artifact.directory, { recursive: true, force: true }); throw new Error("origin/main changed before tag creation"); }
-  try { command("git", ["tag", "-a", `v${version}`, "-m", `Release v${version}`]); }
+  try { assertReleaseHead(version, initialHead); }
+  catch (error) {
+    rmSync(artifact.directory, { recursive: true, force: true });
+    throw new Error(`stopped before tag creation; private artifact removed: ${error.message}`);
+  }
+  const ref = `refs/tags/v${version}`;
+  try { command("git", ["tag", "-a", `v${version}`, initialHead, "-m", `Release v${version}`]); }
   catch { rmSync(artifact.directory, { recursive: true, force: true }); throw new Error(`local tag creation outcome uncertain; inspect local v${version} before retry; no push or publish attempted; private artifact removed`); }
-  if (verifyMain(version) !== initialHead) throw new Error("origin/main changed before tag push; local tag exists, reconcile manually; main movement interval is non-atomic");
-  try { command("git", ["-c", "http.followRedirects=false", "push", "origin", `refs/tags/v${version}`]); }
+  let object;
+  try {
+    object = git("rev-parse", "--verify", `${ref}^{tag}`);
+    if (git("rev-parse", "--verify", `${object}^{commit}`) !== initialHead) throw new Error("local tag does not identify verified revision");
+    assertReleaseHead(version, initialHead);
+  } catch (error) { throw new Error(`local tag created; no push or publish attempted; artifact retained at ${artifact.path}; reconcile manually: ${error.message}`); }
+  try { command("git", ["-c", "http.followRedirects=false", "push", "origin", `${object}:${ref}`]); }
   catch { throw new Error(`tag push outcome uncertain; inspect origin tag v${version} and reconcile manually; no retry attempted; artifact retained at ${artifact.path}; main movement interval is non-atomic`); }
 }
 
 function publishArtifact(version, pkg, artifact, initialHead) {
-  if (verifyMain(version) !== initialHead) throw new Error(`tag pushed; origin/main changed before publish; publish ${artifact.path} manually only after reconciliation; main movement interval is non-atomic`);
+  try {
+    assertReleaseHead(version, initialHead);
+    const { bytes } = readRegularFileSnapshot(artifact.path, { identity: artifact.identity, maxBytes: MAX_TARBALL_BYTES });
+    if (artifactDigest(bytes) !== artifact.integrity) throw new Error("packed artifact changed since validation");
+  } catch (error) { throw new Error(`tag pushed; no publish attempted; inspect retained artifact at ${artifact.path} and reconcile manually: ${error.message}`); }
   try { command("npm", ["publish", artifact.path, "--registry", REGISTRY], { timeout: 120_000 }); }
   catch { throw new Error(`tag pushed; publish outcome uncertain; inspect registry ${pkg.name}@${version} before any retry; artifact retained at ${artifact.path}; main movement interval is non-atomic`); }
 }
