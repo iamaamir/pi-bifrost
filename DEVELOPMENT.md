@@ -16,6 +16,11 @@ python3 -m pip install Pillow==12.3.0
 
 Use a Python virtual environment if your system Python requires one. Put its executables on `PATH` before running the checks. The committed npm lock file fixes the Node dependency versions.
 
+## Release
+
+Maintainers can follow the [release runbook](docs/releasing.md) to prepare,
+qualify, tag, and optionally publish a version.
+
 ## Complete verification
 
 When the coverage contract requires full local qualification, run all release checks with one command:
