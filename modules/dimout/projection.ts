@@ -186,6 +186,8 @@ function projectSupportedScope(input: PressureInput, rule: Rule, scope: Economic
   if (!modelKeys.length) return neutral("no_eligible_alternative");
   if (input.policy.mode === "policy" && input.dimout.mode === "policy") return { status: "preferred", reason: "pressure_reached", modelKeys };
   const pressure = assessment.pressured[0];
+  // reason "pressure_reached" guarantees a non-empty pressured list; guard only narrows the indexed access.
+  if (!pressure) return neutral("invalid_projection");
   const evidence = observationEvidence(input, rule, pressure);
   return { status: "would_prefer", reason: "pressure_reached", modelKeys, evidence: rule.windowId === undefined
     ? { ...evidence, triggeringWindowIds: assessment.pressured.map(({ fact }) => fact.window.id), validUntil: assessment.validUntil } : evidence };
