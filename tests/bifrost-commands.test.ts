@@ -3823,12 +3823,8 @@ describe("preview source values", () => {
     // tsconfig include set). `@ts-expect-error` becomes an error of its own the
     // moment `source` widens back to `string`, which is how this pin detects
     // the regression it exists to prevent.
-    // Compile-time pin: if `source` ever widens back to `string`, this
-    // assignment fails typecheck without a suppression directive.
-    type _SourceIsNotArbitraryString = "guessed" extends BifrostPreviewSuccess["source"] ? false : true;
-    const _pin: _SourceIsNotArbitraryString = true;
-    void _pin;
-    const bogus = "guessed" as BifrostPreviewSuccess["source"];
+    // @ts-expect-error `source` is the pipeline union, not an arbitrary string.
+    const bogus: BifrostPreviewSuccess["source"] = "guessed";
     assert.equal(bogus, "guessed");
   });
 
@@ -4497,7 +4493,7 @@ describe("route dispatch", () => {
     };
     await createCommandRouter(state)("classifier on", ctx as never);
     const output = calls.filter((call) => call.kind === "notify").map((call) => String(call.value)).join("\n");
-    assert.match(output, /error:Classifier remains disabled because its configuration is invalid: TypeSafe classifier model must be one of:/);
+    assert.match(output, /error:Classifier remains disabled because its configuration is invalid: TypeSafe classifier model must be exactly "jev-1\.13\.0"\./);
     assert.deepEqual(state.getClassifierEnablementForSession(sessionManager), { enabled: true, source: "configuration" });
   });
 

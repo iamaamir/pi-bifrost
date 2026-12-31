@@ -7,7 +7,7 @@ import { findCandidates, modelKey, type RoutingStrategy } from "./routing.ts";
 import type { CacheOptions } from "./cache.ts";
 import type { DebugConfig } from "./debug.ts";
 import type { ReliabilityConfig } from "./reliability.ts";
-import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODELS, isTypeSafeModel, type ClassifierBackend, type TierCriterion } from "./classifier-backends.ts";
+import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, isTypeSafeModel, type ClassifierBackend, type TierCriterion } from "./classifier-backends.ts";
 import { emptyEconomicSnapshot, publishEconomicObservation, type EconomicSignal, type ReservePolicy } from "./economic-signals.ts";
 import { inspectEconomicComposition, type ComposedEconomicConfig } from "./economic-composition.ts";
 import { publishEconomicEvidence } from "./modules/economics/publication.ts";
@@ -741,7 +741,7 @@ export function validateConfig(
     }
     if (classifier?.backend === CLASSIFIER_BACKEND_IDS.typesafe) {
       if (classifier.typesafe?.model !== undefined && !isTypeSafeModel(classifier.typesafe.model)) {
-        issues.push({ severity: "error", message: `TypeSafe classifier model must be one of: ${TYPE_SAFE_MODELS.map((m) => `"${m}"`).join(", ")}.` });
+        issues.push({ severity: "error", message: `TypeSafe classifier model must be exactly "${TYPE_SAFE_MODEL}".` });
       }
       if (classifier.typesafe?.endpoint !== undefined && classifier.typesafe.endpoint !== TYPE_SAFE_ENDPOINT) {
         issues.push({ severity: "error", message: `TypeSafe classifier endpoint must be "${TYPE_SAFE_ENDPOINT}".` });
