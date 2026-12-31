@@ -270,6 +270,12 @@ describe("release CLI safety boundaries", () => {
     const result = f.exec("--finalize", "--version", "1.2.4");
     assert.equal(result.status, 0, result.stderr);
     assert.equal(run(f.root, "git", ["--git-dir", f.bare, "rev-parse", "refs/tags/v1.2.4^{commit}"]), head);
+    assert.match(result.stdout, /Created and pushed tag v1\.2\.4\. No package was published\./);
+    assert.match(result.stdout, /ask the repository owner .* Do not rerun --finalize/);
+    const retry = f.exec("--finalize", "--version", "1.2.4", "--publish");
+    assert.notEqual(retry.status, 0);
+    assert.match(retry.stderr, /tag v1\.2\.4 already exists/);
+    assert.equal(f.commands().some((line) => line.startsWith("publish ")), false);
   });
   it("uses real offline npm pack with prepack stdout and publishes the built file to a stub", () => {
     const f = fixture({ env: { REAL_PACK: "1" } });
