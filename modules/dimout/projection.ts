@@ -2,7 +2,7 @@ import { allowanceRatio, allowanceWindowInventory, selectWindowFact, windowEvide
 import { effectiveWindowStamp } from "../economics/immutability.ts";
 import { AUTHORITY_RANK } from "../economics/authority.ts";
 import type { EconomicSnapshot, ReservePolicy } from "../economics/contracts.ts";
-import { matchScope, type DispatchScope, type EconomicScope } from "../economics/scope.ts";
+import { matchScope, type DispatchScope, type EconomicHostCapabilities, type EconomicScope } from "../economics/scope.ts";
 import type { DimoutPolicy } from "./configuration.ts";
 
 export type DimoutIntent = "automatic_classified_tier" | "bypass";
@@ -47,7 +47,7 @@ type PressureInput = {
 };
 
 type Rule = DimoutPolicy["tiers"][string];
-const host = { accountDispatch: false };
+const host: EconomicHostCapabilities = { accountDispatch: false };
 
 function neutral(reason: NeutralReason): DimoutProjection {
   return { status: "neutral", reason };
@@ -79,9 +79,11 @@ export interface DimoutFactAssessment {
 /** Rule facts, independent of route permission, pool membership and alternatives. */
 export function assessDimoutRule(input: Pick<PressureInput, "policy" | "snapshot" | "now">, rule: Rule): DimoutFactAssessment {
   const scope = input.policy.scopes[rule.scopeRef];
+  if (rule.windowId !== undefined) {
+    return assessWindows(input, rule, scope, [rule.windowId], true);
+  }
   const inventory = allowanceWindowInventory(input.snapshot, input.policy, rule.scopeRef);
-  const windowIds = rule.windowId !== undefined ? [rule.windowId] : inventory.windowIds;
-  return assessWindows(input, rule, scope, windowIds, inventory.known);
+  return assessWindows(input, rule, scope, inventory.windowIds, inventory.known);
 }
 
 function assessmentState(pressure: number, available: number, incomplete: boolean): DimoutFactAssessment["state"] {
@@ -91,11 +93,11 @@ function assessmentState(pressure: number, available: number, incomplete: boolea
 }
 
 function assessWindows(input: Pick<PressureInput, "policy" | "snapshot" | "now">, rule: Rule, scope: EconomicScope | undefined, windowIds: readonly string[], known: boolean): DimoutFactAssessment {
-  const { facts, reasons } = assessedWindowFacts(input, rule, scope, windowIds);
+  const { facts, firstReason } = assessedWindowFacts(input, rule, scope, windowIds);
   const available = facts.length;
   const pressured = facts.filter((result) => result.ratio <= rule.remainingRatioAtOrBelow);
   const validUntil = Math.min(8.64e15, ...facts.map((result) => result.validUntil));
-  const incomplete = reasons.length > 0 || (rule.windowId === undefined && !known);
+  const incomplete = firstReason !== undefined || (rule.windowId === undefined && !known);
   const state = assessmentState(pressured.length, available, incomplete);
   const windowFacts = facts.map(({ fact, ratio, validUntil }) => ({
     windowId: fact.window.id,
@@ -104,19 +106,29 @@ function assessWindows(input: Pick<PressureInput, "policy" | "snapshot" | "now">
     validUntil,
     ...(fact.window.resetsAt === undefined ? {} : { resetsAt: fact.window.resetsAt }),
   }));
-  return { state, reason: pressured.length ? "pressure_reached" : reasons[0] ?? (state === "healthy" ? "above_threshold" : "missing_fact"),
+  return { state, reason: assessmentReason(pressured.length, firstReason, state),
     pressured, available, windowIds, windowFacts, validUntil: available ? validUntil : input.now };
 }
 
 function assessedWindowFacts(input: Pick<PressureInput, "policy" | "snapshot" | "now">, rule: Rule, scope: EconomicScope | undefined, windowIds: readonly string[]) {
   const facts: PressureFact[] = [];
-  const reasons: NeutralReason[] = [];
+  let firstReason: NeutralReason | undefined;
   for (const windowId of windowIds) {
     const result = assessWindow(input, rule, scope, windowId);
-    if (typeof result === "string") reasons.push(result);
-    else facts.push(result);
+    if (typeof result === "string") {
+      if (firstReason === undefined) firstReason = result;
+    } else {
+      facts.push(result);
+    }
   }
-  return { facts, reasons };
+  return { facts, firstReason };
+}
+
+
+function assessmentReason(pressuredCount: number, firstReason: NeutralReason | undefined, state: DimoutFactAssessment["state"]): NeutralReason | "pressure_reached" {
+  if (pressuredCount > 0) return "pressure_reached";
+  if (firstReason !== undefined) return firstReason;
+  return state === "healthy" ? "above_threshold" : "missing_fact";
 }
 
 function factRejection(fact: PressureFact["fact"], rule: Rule, now: number): NeutralReason | undefined {
@@ -149,7 +161,8 @@ function scanPool(candidates: readonly DispatchScope[], rule: Rule, scope: Econo
   for (const candidate of candidates) {
     const match = matchScope(scope, candidate, host);
     if (match === true) pressured = true;
-    if (allowsAlternativeScope(match, rule.allowSameScope) && allowed.delete(candidate.model)) modelKeys.push(candidate.model);
+    if (!allowsAlternativeScope(match, rule.allowSameScope)) continue;
+    if (allowed.delete(candidate.model)) modelKeys.push(candidate.model);
   }
   return { pressured, modelKeys };
 }
@@ -169,10 +182,11 @@ function projectSupportedScope(input: PressureInput, rule: Rule, scope: Economic
   const { pressured, modelKeys } = scanPool(input.candidates, rule, scope);
   if (!pressured) return neutral("no_pressured_candidate");
   const assessment = assessDimoutRule(input, rule);
-  if (!assessment.pressured.length) return neutral(assessment.reason as NeutralReason);
+  if (assessment.reason !== "pressure_reached") return neutral(assessment.reason);
   if (!modelKeys.length) return neutral("no_eligible_alternative");
   if (input.policy.mode === "policy" && input.dimout.mode === "policy") return { status: "preferred", reason: "pressure_reached", modelKeys };
-  const evidence = observationEvidence(input, rule, assessment.pressured[0]!);
+  const pressure = assessment.pressured[0];
+  const evidence = observationEvidence(input, rule, pressure);
   return { status: "would_prefer", reason: "pressure_reached", modelKeys, evidence: rule.windowId === undefined
     ? { ...evidence, triggeringWindowIds: assessment.pressured.map(({ fact }) => fact.window.id), validUntil: assessment.validUntil } : evidence };
 }
