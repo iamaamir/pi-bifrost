@@ -170,7 +170,7 @@ function parseArgs(argv) {
     else readArgument(options, arg);
   }
   if (options.help) return options;
-  if (!options.phase || (options.phase === "prepare" && (options.publish || (!!options.bump === !!options.version))) || (options.phase === "finalize" && (!options.version || options.bump))) throw new Error("invalid release phase options");
+  if (!options.phase || (options.phase === "prepare" && (options.publish || (!!options.bump === !!options.version))) || (options.phase === "finalize" && (!options.version || options.bump))) throw new Error("Invalid release phase options. Run with --help for usage.");
   if (options.version) parseVersion(options.version);
   return options;
 }
@@ -226,13 +226,22 @@ function finalizeRelease({ version, dryRun, publish }) {
   rmSync(artifact.directory, { recursive: true, force: true });
   console.log(publish
     ? `[release] tagged and published ${pkg.name}@${version}; exact-main checks cannot eliminate concurrent main movement between check and effect`
-    : `[release] tagged v${version}; publish not authorized (no --publish); exact-main checks cannot eliminate concurrent main movement between check and effect`);
+    : `[release] Created and pushed tag v${version}. No package was published.\n[release] To publish after tagging, ask the repository owner for instructions. Do not rerun --finalize.\n[release] Remote main can still change after the final check.`);
 }
 
 async function main(argv = process.argv.slice(2)) {
   const options = parseArgs(argv);
   if (options.help) {
-    console.log("Usage: release.mjs --prepare (--patch|--minor|--major|--version X.Y.Z) [--dry-run] | --finalize --version X.Y.Z [--publish] [--dry-run]");
+    console.log([
+      "Usage:",
+      "  npm run release -- --prepare (--patch|--minor|--major|--version X.Y.Z) [--dry-run]",
+      "  npm run release -- --finalize --version X.Y.Z [--publish] [--dry-run]",
+      "",
+      "Prepare updates package.json and package-lock.json locally. Commit and merge the version into main before finalizing.",
+      "Finalize requires local main to match remote main at that version. It creates and pushes the tag even without --publish.",
+      "If you want to publish, add --publish to the same finalize command. A later finalize refuses an existing tag.",
+      "Dry run shows or verifies the plan. It does not write manifests, pack, tag, push, or publish.",
+    ].join("\n"));
   } else if (options.phase === "prepare") prepareRelease(options);
   else finalizeRelease(options);
 }

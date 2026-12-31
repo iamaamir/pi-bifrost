@@ -14,6 +14,16 @@ test("release help describes both phases", () => {
   assert.equal(result.status, 0);
   assert.match(result.stdout, /--prepare/);
   assert.match(result.stdout, /--finalize/);
+  assert.match(result.stdout, /Commit and merge the version into main before finalizing/);
+  assert.match(result.stdout, /creates and pushes the tag even without --publish/);
+  assert.match(result.stdout, /add --publish to the same finalize command/);
+  assert.match(result.stdout, /does not write manifests, pack, tag, push, or publish/);
+});
+
+test("release points to help when finalize options are incomplete", () => {
+  const result = run("--finalize");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Run with --help for usage/);
 });
 
 test("release rejects unknown and incomplete arguments before acting", () => {
