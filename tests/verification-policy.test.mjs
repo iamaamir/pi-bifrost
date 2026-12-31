@@ -104,7 +104,7 @@ test("version-only admission rejects ambiguous JSON, syntax, token, whitespace a
   for (const [name, change] of [
     ["duplicate root key", ({ put }) => put("package.json", '{"name":"fixture","version":"1.2.4","version":"1.2.4","private":true}\n')],
     ["duplicate nested key", ({ put }) => put("package-lock.json", nextLock.replace('"packages":{"":{"name":"fixture",', '"packages":{"":{"name":"fixture","version":"1.2.4",'))],
-    ["comment", ({ put }) => put("package.json", nextPackage.replace("{", "{/*x*/"))],
+    ["comment", ({ put }) => put("package.json", '{/*x*/"name":"fixture","version":"1.2.4","private":true}\n')],
     ["trailing comma", ({ put }) => put("package.json", nextPackage.replace("true}", "true,}"))],
     ["escaped version", ({ put }) => put("package.json", nextPackage.replace("1.2.4", "1\\u002e2.4"))],
     ["escaped version key", ({ put }) => put("package.json", nextPackage.replace('"version"', '"vers\\u0069on"'))],
