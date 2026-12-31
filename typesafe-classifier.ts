@@ -42,7 +42,7 @@ export interface TypeSafeOptions {
   readonly reliability?: ReliabilityStore;
   readonly debug?: boolean;
   readonly minConfidence?: number;
-  readonly model?: TypeSafeModel;
+  readonly model?: string;
   readonly observe?: (observation: TypeSafeObservation) => void;
 }
 
@@ -113,7 +113,7 @@ export function decodeTypeSafeJudgment(
   payload: unknown,
   tiers: readonly string[],
   minConfidence = TYPESAFE_MIN_CONFIDENCE,
-  model: TypeSafeModel | string = TYPESAFE_MODEL,
+  model: unknown = TYPESAFE_MODEL,
 ): TypeSafeJudgment | undefined {
   if (!isTypeSafeModel(model)) return undefined;
   const requestedModel = model;

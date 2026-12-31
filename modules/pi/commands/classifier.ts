@@ -316,11 +316,10 @@ function shouldSuppressActivity(backend: ClassifierBackend, configuredModel: str
 
 export function classifierActivityFact(state: BifrostState, backend: ClassifierBackend): Pick<ClassifierStatusFacts, "activity"> | Record<string, never> {
   const metrics = state.classifierMetricsStore.snapshot();
-  const configuredModel = {
-    [CLASSIFIER_BACKEND_IDS.typesafe]: state.config.classifier?.typesafe?.model ?? TYPE_SAFE_MODEL,
-    [CLASSIFIER_BACKEND_IDS.piNative]: state.config.classifier?.piNative?.model,
-    [CLASSIFIER_BACKEND_IDS.prompt]: undefined,
-  }[backend];
+  let configuredModel: string | undefined;
+  if (backend === CLASSIFIER_BACKEND_IDS.typesafe) configuredModel = state.config.classifier?.typesafe?.model ?? TYPE_SAFE_MODEL;
+  else if (backend === CLASSIFIER_BACKEND_IDS.piNative) configuredModel = state.config.classifier?.piNative?.model;
+  else configuredModel = undefined;
   if (shouldSuppressActivity(backend, configuredModel, metrics.model)) return {};
   const activity: ClassifierActivityFacts = {
     observations: metrics.total,

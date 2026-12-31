@@ -56,7 +56,7 @@ export type TypeSafeModel = typeof TYPE_SAFE_MODELS[number];
 export const TYPE_SAFE_MODEL: TypeSafeModel = "jev-1.13.0";
 
 export function isTypeSafeModel(value: unknown): value is TypeSafeModel {
-  return typeof value === "string" && (TYPE_SAFE_MODELS as readonly string[]).includes(value);
+  return typeof value === "string" && TYPE_SAFE_MODELS.some((model) => model === value);
 }
 export const TYPE_SAFE_CREDENTIAL_KEY = CLASSIFIER_BACKEND_IDS.typesafe;
 export const TYPE_SAFE_API_KEY_ENV = "TYPESAFE_API_KEY";
