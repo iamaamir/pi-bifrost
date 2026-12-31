@@ -5,6 +5,14 @@ Prefer obvious code over clever code. Choose the simplest sufficient system,
 not the smallest diff. Justify departures from these preferences with actual
 constraints. Follow mandatory contracts in [AGENTS.md](../AGENTS.md).
 
+Execution-Oriented Engineering (EOE v1.3.1) complements these principles:
+minimize the work to execute, understand, maintain and extend a program.
+Correctness, security and behavioral contracts are hard constraints. Meet
+workload and resource budgets; among designs that meet them, prefer the
+clearer, more maintainable and extensible design over marginal or uncertain
+speed gains. See the optional [pattern catalogue](engineering-patterns.md)
+when choosing an implementation technique.
+
 ## 1. Local reasoning
 
 - Read the owner, callers and tests before changing a contract.
@@ -12,6 +20,9 @@ constraints. Follow mandatory contracts in [AGENTS.md](../AGENTS.md).
   and explicit units. Declare variables near their first use.
 - Make each function understandable from its inputs and local code. Avoid
   hidden dependencies, temporal coupling and distant mutations.
+- Prefer a few named steps with visible outcomes and effect boundaries.
+  A reviewer should be able to trace decisions and transitions without
+  reconstructing a framework.
 
 ## 2. Explicit data flow
 
@@ -27,6 +38,8 @@ type Selection =
 Prefer mutually exclusive states to combinations of optional fields and flags.
 Validate external values before constructing trusted types. Preserve wire
 contracts; do not make external data conform by casting it.
+Narrow on the actual semantic outcome. Preserve exposed nested fields,
+including absence versus explicit values, ordering and failure reasons.
 
 ## 3. Minimal mutable state
 
@@ -41,6 +54,8 @@ function isCurrent(observedAtMs: number, expiresAtMs: number, nowMs: number): bo
 
 Use validated timestamps. Do not store a second freshness flag that can become
 stale. Keep historical snapshots when the contract needs them.
+Retain only the information a downstream decision or observable output needs.
+Consolidate state by ownership, not by adding a container around unrelated facts.
 
 ## 4. Single source of truth (DRY)
 
@@ -201,7 +216,10 @@ for (const candidate of candidates) {
 A private accumulator avoids copying a growing array on each iteration.
 The input must be bounded. Do not mutate caller-owned values or remove
 copies required for isolation. Prefer suitable data structures over clever
-micro-optimizations.
+micro-optimizations. Eliminate unused work only when skipping it preserves
+observable evaluation, failures and effects. Prefer an algorithmic improvement
+or a small independent simplification over a wholesale style rewrite. Keep
+measured hot paths direct and allocation-conscious.
 
 ## 12. Observable behavior and evidence
 

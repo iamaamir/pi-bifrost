@@ -488,6 +488,22 @@ Chrome DevTools. The workload is deterministic and checks its own selection, so
 a timing difference is not a fixture difference. Hyperfine and Node profiling
 are on-demand only; no CI job enforces a timing threshold.
 
+For material performance claims, declare the workload, success and failure
+paths, resource budgets and practical improvement threshold before measuring.
+Compare equivalent behavior at pinned revisions, with setup separated from
+measurement. Warm up as appropriate, repeat paired batches in independent
+runs, alternate order to reduce drift, and retain raw samples, environment
+and commands. Separate CPU, allocation/retention and I/O evidence when their
+measurement interferes. Include realistic input distributions and sizes.
+
+Report the size and consistency of the effect, not just the fastest run or
+one aggregate. Distinguish repeatable material improvements or regressions
+from differences within noise and inconclusive results. Check the actual
+owning boundary before attributing a production win. If both designs meet
+their budgets, a marginal or uncertain difference is not a reason to prefer
+harder-to-review code. Benchmark only when the claim or risk merits it; this
+guidance does not add a local or CI gate.
+
 `scripts/routing-release-benchmark.ts` remains the pinned release comparison for
 routing quality. It needs the pinned baseline worktree and is not a default
 benchmark target.

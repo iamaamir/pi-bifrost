@@ -43,6 +43,22 @@ responsible owner, proof limits and acceptance impact. Resolve material
 conflicts before work. Keep cross-issue findings in the existing consolidated
 record. Escalate scope or authority changes to the human owner.
 
+### Design exploration (proportional guidance)
+
+For work with genuinely competing designs, prepare a concise comparison before
+implementation, as input to the existing challenge and adjudication. Include
+the baseline (no change), local improvements and larger alternatives or
+combinations only when justified. Compare behavior, cost, local reasoning,
+change locality, failure and lifecycle ownership, and testability. State
+assumptions, unknowns and evidence that could disprove the preferred design.
+Challenge whether any change is needed; retain independent improvements and
+reject pattern demonstrations without concrete benefit.
+
+Use the accepted comparison to brief implementation: scope, constraints,
+affected contracts, verification and stopping conditions. Keep instructions
+proportional; do not prescribe code prematurely. This is guidance for the
+existing lifecycle, not a separate review, required artifact or acceptance gate.
+
 ## Bounded reviewer corrections
 
 Axiom and Prism correct clear violations within accepted scope and expertise.
