@@ -597,8 +597,10 @@ function createClassifier(
       const response = port.classify({
         prompt: prompt.slice(0, MAX_PROMPT_CHARS),
         tiers,
-        criteria: Object.freeze(Object.fromEntries(tiers.flatMap((tier) =>
-          Object.hasOwn(criteriaByTier, tier) ? [[tier, criteriaByTier[tier]]] : []))),
+        criteria: Object.freeze(Object.fromEntries(tiers.flatMap((tier) => {
+          const criterion = criteriaByTier[tier];
+          return criterion === undefined ? [] : [[tier, criterion]];
+        }))),
       }, controller.signal);
       const judgment = await Promise.race([response, timedOut, cancelled]);
       if (callerSignal?.aborted || controller.signal.aborted || !isValidJudgment(judgment, tiers)) return undefined;

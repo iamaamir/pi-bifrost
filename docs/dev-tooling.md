@@ -90,8 +90,11 @@ and a bad configuration stop CI.
 GitHub shows ten annotations for one step. The step summary lists all warnings
 and errors by rule. An annotation is not a review comment. You cannot reply to it.
 
-`npm run typecheck` runs `tsc --noEmit`. It reports type errors only.
-`verification.yml` runs it. Lint and typecheck do not depend on each other.
+`npm run typecheck` runs `tsc --noEmit` for the main project and then
+`tsc --noEmit -p tsconfig.strict.json`, which adds
+`noUncheckedIndexedAccess` for shipped TypeScript (`*.ts`, `ui/`, `modules/`,
+excluding module tests). It reports type errors only. `verification.yml` runs
+it. Lint and typecheck do not depend on each other.
 
 `npm run check:package` builds `dist/router` first. Then publint packs the
 package and reads each `exports` and `types` target. Publint reports missing

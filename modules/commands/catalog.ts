@@ -206,10 +206,11 @@ interface CommandRoute {
 
 function uniqueRoute(routes: readonly CommandRoute[], value: string): CommandRoute {
   const matches = routes.filter((route) => route.match(value));
-  if (matches.length !== 1) {
+  const [match] = matches;
+  if (matches.length !== 1 || match === undefined) {
     throw new Error("Bifrost: expected one route for command " + JSON.stringify(value));
   }
-  return matches[0];
+  return match;
 }
 
 function recordName(names: Set<string>, value: string): void {

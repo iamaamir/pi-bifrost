@@ -38,6 +38,12 @@ function fixtureTree(rootCount = 90) {
     compilerOptions: { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", noEmit: true, skipLibCheck: true, types: ["node"], allowImportingTsExtensions: true },
     include: ["*.ts", "tests/**/*.ts", "modules/**/*.ts"],
   }));
+  writeFileSync(join(dir, "tsconfig.strict.json"), JSON.stringify({
+    extends: "./tsconfig.json",
+    compilerOptions: { noUncheckedIndexedAccess: true },
+    include: ["*.ts", "tests/**/*.ts", "modules/**/*.ts"],
+    exclude: ["node_modules", "modules/*/tests/**"],
+  }));
   mkdirSync(join(dir, "tests"), { recursive: true });
   // The quick canary requires at least 90 root test files; keep them trivial.
   for (let i = 0; i < rootCount; i += 1) {

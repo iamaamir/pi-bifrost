@@ -95,7 +95,7 @@
     "check:issue-refs": "node scripts/check-issue-refs.mjs",
     "check:pr-evidence": "node scripts/check-pr-evidence.mjs",
     "check:docs-style": "vale --config=.vale.ini docs/guide",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.strict.json",
     "lint": "oxlint",
     "benchmark:jev": "node --experimental-strip-types scripts/jev-benchmark.ts",
     "release": "node --experimental-strip-types scripts/release.mjs",

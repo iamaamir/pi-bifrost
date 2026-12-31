@@ -2928,8 +2928,9 @@ export default function bifrostExtension(pi: ExtensionAPI) {
       if (typeof rule?.model !== "string" || !rule.model.includes("/")) continue;
       // A rule naming a tier is an alias, not a direct model.
       if (tierNames.has(rule.model)) continue;
-      const [provider, ...idParts] = rule.model.split("/");
-      const model = ctx.modelRegistry.find(provider, idParts.join("/"));
+      const slash = rule.model.indexOf("/");
+      const provider = rule.model.slice(0, slash);
+      const model = ctx.modelRegistry.find(provider, rule.model.slice(slash + 1));
       if (!model) continue;
       // A direct model has no owning tier, so only the global scope governs.
       if (!checkProviderScope(scope, model.provider, {}).allowed) continue;

@@ -264,7 +264,7 @@ export async function runProbe(
     inputPricedModels,
     outputPricedModels,
   });
-  let cursor = 0;
+  const pendingModels = available.entries();
   let completed = 0;
 
   const { onProgress, promptWithSession = promptWithMinimalSession, sessionFallback = true, persist = true, timeoutMs = PROBE_TIMEOUT_MS, concurrency = DEFAULT_PROBE_CONCURRENCY, signal, shouldProbe } = options;
@@ -275,9 +275,10 @@ export async function runProbe(
     : failureController.signal;
 
   async function worker() {
-    while (cursor < total && !workerSignal.aborted) {
-      const i = cursor++;
-      const model = available[i];
+    while (!workerSignal.aborted) {
+      const next = pendingModels.next();
+      if (next.done) return;
+      const [i, model] = next.value;
       let eligible = true;
       try { eligible = shouldProbe?.(model) ?? true; }
       catch { eligible = false; }
