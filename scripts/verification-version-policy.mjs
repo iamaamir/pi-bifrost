@@ -1,3 +1,4 @@
+export const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
 const PARSER_NODES = 1_000_000;
 const MAX_MANIFEST_BYTES = 8 * 1024 * 1024;
 
@@ -121,20 +122,20 @@ export function parseVersionJson(input, kind) {
   return { text: state.text, versions: state.versions };
 }
 
-function versionTuple(value) {
-  if (typeof value !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u.test(value)) return null;
-  return value.split(".");
+export function parseVersion(raw) {
+  const match = typeof raw === "string" && raw.match(VERSION_PATTERN);
+  if (!match) throw new Error(`Invalid version "${raw}", expected X.Y.Z`);
+  // The release CLI must be able to represent each admitted component exactly.
+  const components = match.slice(1).map(Number);
+  if (components.some((component) => !Number.isSafeInteger(component))) throw new Error(`Invalid version "${raw}", components must be safe integers`);
+  return { major: components[0], minor: components[1], patch: components[2] };
 }
 
-function greaterVersion(next, previous) {
-  const a = versionTuple(next);
-  const b = versionTuple(previous);
-  if (!a || !b) return false;
-  for (let index = 0; index < a.length; index++) {
-    if (a[index].length !== b[index].length) return a[index].length > b[index].length;
-    if (a[index] !== b[index]) return a[index] > b[index];
-  }
-  return false;
+export function compareVersions(a, b) {
+  const left = parseVersion(a);
+  const right = parseVersion(b);
+  for (const key of ["major", "minor", "patch"]) if (left[key] !== right[key]) return left[key] < right[key] ? -1 : 1;
+  return 0;
 }
 
 function sameOutsideVersion(before, after) {
@@ -163,7 +164,7 @@ export function trustedVersionUpdate(before, after, readBlob) {
     const newVersions = [newPackage.versions[0].value, ...newLock.versions.map(({ value }) => value)];
     return oldVersions.every((version) => version === oldVersions[0])
       && newVersions.every((version) => version === newVersions[0])
-      && greaterVersion(newVersions[0], oldVersions[0])
+      && compareVersions(newVersions[0], oldVersions[0]) > 0
       && sameOutsideVersion(oldPackage, newPackage) && sameOutsideVersion(oldLock, newLock);
   } catch {
     return false;

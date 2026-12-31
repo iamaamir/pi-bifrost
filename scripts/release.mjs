@@ -8,10 +8,12 @@ import { join } from "node:path";
 import { readManifests, readRegularFileSnapshot } from "./release-manifests.mjs";
 import { prepareFiles } from "./release-prepare.mjs";
 import { validateTarball } from "./release-tarball.mjs";
+import { compareVersions, parseVersion, VERSION_PATTERN } from "./verification-version-policy.mjs";
 import { fileURLToPath } from "node:url";
 
+export { parseVersion };
+
 const ROOT = join(fileURLToPath(import.meta.url), "..", "..");
-const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const MAX_TARBALL_BYTES = 100 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const EXPECTED_REPOSITORY = "iamaamir/pi-bifrost";
@@ -30,15 +32,6 @@ function command(bin, argv, { quiet = false, allowFailure = false, cwd = ROOT, t
 
 function git(...args) { return command("git", args, { quiet: true }).stdout.trim(); }
 
-export function parseVersion(raw) {
-  const match = typeof raw === "string" && raw.match(VERSION_PATTERN);
-  if (!match) throw new Error(`Invalid version "${raw}", expected X.Y.Z`);
-  // Version arithmetic and ordering use Number; reject components that cannot be represented exactly.
-  const components = match.slice(1).map(Number);
-  if (components.some((component) => !Number.isSafeInteger(component))) throw new Error(`Invalid version "${raw}", components must be safe integers`);
-  return { major: components[0], minor: components[1], patch: components[2] };
-}
-
 export function bumpVersion(current, bumpType) {
   const { major, minor, patch } = parseVersion(current);
   switch (bumpType) {
@@ -53,13 +46,6 @@ function checkedVersion(major, minor, patch) {
   const version = `${major}.${minor}.${patch}`;
   parseVersion(version);
   return version;
-}
-
-function compareVersions(a, b) {
-  const left = parseVersion(a);
-  const right = parseVersion(b);
-  for (const key of ["major", "minor", "patch"]) if (left[key] !== right[key]) return left[key] < right[key] ? -1 : 1;
-  return 0;
 }
 
 // Parse structure separately: JSON.parse alone accepts duplicate keys and loses version-token positions.
