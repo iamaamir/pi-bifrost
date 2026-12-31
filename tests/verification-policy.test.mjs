@@ -566,6 +566,23 @@ test("#202 admits only the exact bounded-history UI transition", () => {
   assert.equal(changedReason("scripts/run-ui-tests.py", previous, next, suppressed), "protected-input-changed");
 });
 
+test("admits classifier history smoke wording transition", () => {
+  const path = "scripts/ui-smoke.py";
+  const previous = { mode: "100644", id: "50fcae7e6c4cc056ca4a5edd334398b867e0da39" };
+  const next = { mode: "100644", id: "d5927dcdddf09ea225819cda8214e43d5a869816" };
+  const suppressed = () => true;
+  assert.equal(changedReason(path, previous, next, suppressed), null);
+  for (const [a, b] of [
+    [next, previous],
+    [{ ...previous, id: "0".repeat(40) }, next],
+    [previous, { ...next, id: "0".repeat(40) }],
+    [undefined, next], [previous, undefined],
+    [{ ...previous, mode: "100755" }, next],
+    [previous, { ...next, mode: "100755" }],
+  ]) assert.equal(changedReason(path, a, b, suppressed), "protected-input-changed");
+  assert.equal(changedReason("scripts/run-ui-tests.py", previous, next, suppressed), "protected-input-changed");
+});
+
 // #609 tooling admission (POSIX mkfifo host utility), admitted under #566.
 for (const [path, before, after] of [
   ["knip.jsonc",

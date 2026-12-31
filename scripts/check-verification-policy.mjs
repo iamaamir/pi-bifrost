@@ -330,9 +330,13 @@ const ADMITTED_TRANSITIONS = new Map([
 const HISTORY_UI_TRANSITION = new Map([
   ["scripts/ui-smoke.py", ["5a980c49a2228a78baf38e0cd0d333471bef3915", "50fcae7e6c4cc056ca4a5edd334398b867e0da39"]],
 ]);
+// Admit the classifier history wording transition: "unknown" -> "not yet observed".
+const CLASSIFIER_HISTORY_UI_TRANSITION = new Map([
+  ["scripts/ui-smoke.py", ["50fcae7e6c4cc056ca4a5edd334398b867e0da39", "d5927dcdddf09ea225819cda8214e43d5a869816"]],
+]);
 
 export function changedReason(path, previous, next, hasSuppression) {
-  const transitions = [ADMITTED_TRANSITIONS.get(path), HISTORY_UI_TRANSITION.get(path)];
+  const transitions = [ADMITTED_TRANSITIONS.get(path), HISTORY_UI_TRANSITION.get(path), CLASSIFIER_HISTORY_UI_TRANSITION.get(path)];
   if (previous?.mode === "100644" && next?.mode === "100644"
     && transitions.some(transition => transition && previous.id === transition[0] && next.id === transition[1])) return null;
   return policyChangeReason(path, previous, next, hasSuppression);
