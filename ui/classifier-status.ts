@@ -97,6 +97,9 @@ const historyReasons: Readonly<Record<string, string>> = {
 
 function unavailableHistory(current: Evidence | undefined): string {
   const reason = historyReasons[current?.reason ?? "session_not_observed"] ?? "check classifier settings";
+  if (current?.reason === "native_recipient_floating") {
+    return (current?.facts?.configured === true ? "Configured on; floating recipient: " : "Floating recipient: ") + reason;
+  }
   if (current?.facts?.availability === "inactive") return "Configured on; inactive: " + reason;
   return (current?.facts?.configured === true ? "Configured on; not yet observed: " : "Unknown: ") + reason;
 }
