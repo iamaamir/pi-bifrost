@@ -1498,7 +1498,7 @@ def qualify_context_ui(master: int, log_path: Path, workspace: Path, agent_dir: 
     wait_stable(log_path, cancel=cancel)
     send(master, "/model bifrost/auto\r", cancel=cancel)
     wait_stable(log_path, cancel=cancel)
-    context_status(master, log_path, size, prefix + "-unknown", ("not yet observed:", "complete an Auto user turn"), cancel)
+    context_status(master, log_path, size, prefix + "-unknown", ("unknown:", "complete an Auto user turn"), cancel)
     context_turn(master, log_path, port, "d04 first", cancel)
     context_turn(master, log_path, port, "d04 follow-up", cancel)
     context_status(master, log_path, size, prefix + "-eligible", ("Eligible on Auto", "History delegated; classifier success"), cancel)
