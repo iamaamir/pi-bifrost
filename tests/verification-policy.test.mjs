@@ -140,12 +140,30 @@ test("version-only admission rejects ambiguous JSON, syntax, token, whitespace a
   }, ["package-lock.json", "package.json"]));
 });
 
-test("version comparison uses unbounded decimal-safe ordering and requires matching old values", () => {
-  checkVersionChange(({ put }) => {
-    const next = "1000000000000000000000000000000.0.0";
-    put("package.json", `{"name":"fixture","version":"${next}","private":true}\n`);
-    put("package-lock.json", `{"name":"fixture","version":"${next}","lockfileVersion":3,"packages":{"":{"name":"fixture","version":"${next}"}}}\n`);
-  }, []);
+function putVersions(put, version) {
+  put("package.json", `{"name":"fixture","version":"${version}","private":true}\n`);
+  put("package-lock.json", `{"name":"fixture","version":"${version}","lockfileVersion":3,"packages":{"":{"name":"fixture","version":"${version}"}}}\n`);
+}
+
+test("version-only admission accepts the largest safe component in each position", () => {
+  checkVersionChange(({ put }) => putVersions(put, "9007199254740991.9007199254740991.9007199254740991"), []);
+});
+
+for (const version of ["9007199254740992.0.0", "2.9007199254740992.0", "2.0.9007199254740992"]) {
+  test(`version-only admission rejects the unsafe component in ${version}`, () => {
+    checkVersionChange(({ put }) => putVersions(put, version), ["package-lock.json", "package.json"]);
+  });
+}
+
+test("version-only admission rejects an unsafe previous version", () => {
+  fixture(({ root, put, commit, proposed }) => {
+    putVersions(put, "2.0.0");
+    const report = checkPolicy(root, proposed(commit()));
+    for (const result of [report.delta, report.proposedMerge]) {
+      assert.equal(result.status, "failed");
+      assert.deepEqual(result.findings.map(({ path }) => path), ["package-lock.json", "package.json"]);
+    }
+  }, (put) => putVersions(put, "1.2.9007199254740992"));
 });
 
 test("version-only delta cannot hide stale or partial proposed-merge state", () => {
