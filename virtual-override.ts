@@ -35,14 +35,17 @@ export class VirtualOverride {
   take(prompt: string): string | undefined {
     const text = prompt.trim();
     let match = -1;
-    for (let i = 0; i < this.pending.length; i += 1) {
-      if (this.pending[i].prompt !== text) continue;
-      if (match === -1 || priorityRank(this.pending[i].delivery) < priorityRank(this.pending[match].delivery)) {
+    let best: { tier?: string; prompt: string; delivery: Delivery } | undefined;
+    for (const [i, entry] of this.pending.entries()) {
+      if (entry.prompt !== text) continue;
+      if (best === undefined || priorityRank(entry.delivery) < priorityRank(best.delivery)) {
         match = i;
+        best = entry;
       }
     }
     if (match === -1) return undefined;
-    return this.pending.splice(match, 1)[0].tier;
+    this.pending.splice(match, 1);
+    return best?.tier;
   }
 
   clear(): void {
