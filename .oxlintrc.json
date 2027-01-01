@@ -12,6 +12,7 @@
   // default unicorn/typescript/oxc plugins are listed explicitly because this
   // field replaces, rather than extends, oxlint's defaults.
   "plugins": ["unicorn", "typescript", "oxc", "import"],
+  "options": { "typeAware": true },
   "overrides": [
     {
       "files": ["**/*.js", "**/*.mjs", "**/*.cjs"],
@@ -21,6 +22,15 @@
     {
       "files": ["docs/site.js", "docs/terminal-demo.js"],
       "env": { "node": false, "browser": true },
+    },
+    {
+      "files": ["tests/**", "modules/*/tests/**", "scripts/**", "docs/**"],
+      "rules": {
+        "typescript/no-floating-promises": "off",
+        "typescript/no-misused-promises": "off",
+        "typescript/no-explicit-any": "off",
+        "typescript/switch-exhaustiveness-check": "off",
+      },
     },
   ],
   "rules": {
@@ -47,5 +57,23 @@
     "eslint/no-useless-escape": "error",
     "eslint/no-unused-vars": "error",
     "typescript/no-this-alias": "error",
+    // Type-aware rules for shipped TypeScript; tests, scripts and docs opt out
+    // through the override above.
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/switch-exhaustiveness-check": ["error", { "considerDefaultExhaustiveForUnions": true }],
+    // Type-aware mode turns these on by default; their findings are deliberate
+    // or outside the contracts this gate enforces.
+    "typescript/unbound-method": "off",
+    "typescript/no-base-to-string": "off",
+    "typescript/restrict-template-expressions": "off",
+    "typescript/require-array-sort-compare": "off",
+    "typescript/await-thenable": "off",
+    "typescript/no-unsafe-unary-minus": "off",
+    "typescript/no-misused-spread": "off",
+    "typescript/no-duplicate-type-constituents": "off",
+    "typescript/no-implied-eval": "off",
+    "typescript/no-redundant-type-constituents": "off",
   },
 }
