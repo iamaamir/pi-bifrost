@@ -107,7 +107,7 @@ function account(entries: readonly SessionEntry[], assignGroups: boolean) {
   let malformed = 0;
   const identities = new Map<string, string>();
   const labelCounts = new Map<string, number>();
-  const modelFor = (message: Record<string, any>) => {
+  const modelFor = (message: Record<string, unknown>) => {
     const provider = typeof message.provider === "string" ? message.provider : "";
     const model = typeof message.responseModel === "string" && message.responseModel
       ? message.responseModel : typeof message.model === "string" ? message.model : "";
@@ -131,7 +131,7 @@ function account(entries: readonly SessionEntry[], assignGroups: boolean) {
       malformed++;
       continue;
     }
-    const entry = raw as Record<string, any>;
+    const entry = raw as Record<string, unknown> & { message?: Record<string, unknown> };
     if (typeof entry.type !== "string" || !entry.type ||
         (entry.type === "message" && (!entry.message || typeof entry.message !== "object" ||
           Array.isArray(entry.message) || typeof entry.message.role !== "string" || !entry.message.role))) {
