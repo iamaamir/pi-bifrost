@@ -217,7 +217,7 @@
           "additionalProperties": false,
           "properties": {
             "description": { "type": "string", "description": "Optional inline note. Metadata only." },
-            "model": { "type": "string", "const": "jev-1.13.0" },
+            "model": { "type": "string", "enum": ["jev-1.13.0", "jev-1.16.0"] },
             "endpoint": { "type": "string", "const": "https://api.typesafe.ai/v1/systemone" },
             "timeoutMs": { "type": "integer", "minimum": 100, "maximum": 60000 },
             "maxAttempts": { "type": "integer", "minimum": 1, "maximum": 3 },

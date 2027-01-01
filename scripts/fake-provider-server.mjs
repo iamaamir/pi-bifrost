@@ -264,7 +264,7 @@ function parseSystemOneRequest(body, path) {
     return undefined;
   }
   if (typeof payload?.model !== "string" || payload.model.length === 0) return undefined;
-  if (payload.model === "jev-1.13.0" && typeof payload.state === "string") payload.state = { prompt: payload.state };
+  if ((payload.model === "jev-1.13.0" || payload.model === "jev-1.16.0") && typeof payload.state === "string") payload.state = { prompt: payload.state };
   const state = payload.state;
   if (!state || typeof state !== "object" || Array.isArray(state)) return undefined;
   if (typeof state.prompt !== "string") return undefined;
@@ -294,7 +294,7 @@ function systemOneFixture(request, response) {
     response.on("finish", () => { stat.completed = true; });
     response.on("close", () => { if (!response.writableFinished) stat.clientClosed = true; });
     if (payload.state.prompt === "d04 hold") return;
-    if (model === "jev-1.13.0") return json(response, 200, { model, answers: { tier: {
+    if (model === "jev-1.13.0" || model === "jev-1.16.0") return json(response, 200, { model, answers: { tier: {
       type: "choice", choice: "general", confidence: 1, probabilities: { general: 1 },
     } } });
     return nativeFixtureResponse(request, response, payload.state.prompt);

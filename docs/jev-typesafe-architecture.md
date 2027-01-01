@@ -69,7 +69,7 @@ For a cache miss, Bifrost sends the current prompt and configured tier criteria 
 
 ```text
 POST https://api.typesafe.ai/v1/systemone
-model: jev-1.13.0
+model: jev-1.13.0 (default; jev-1.16.0 also supported)
 ```
 
 Conceptual payload:
@@ -98,7 +98,7 @@ The criteria are contrastive. Tier names alone are insufficient because names su
 
 Bifrost accepts only a strict Choice response:
 
-- pinned model is exactly `jev-1.13.0`;
+- pinned model is one of the supported pinned models (`jev-1.13.0` or `jev-1.16.0`) and exactly matches the configured `classifier.typesafe.model`;
 - selected tier exists in current configured tiers;
 - probabilities contain exactly current tiers;
 - all probabilities are finite and in `[0, 1]`;

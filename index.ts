@@ -140,6 +140,7 @@ function classifierOutcomeLabel(outcome: TypeSafeObservation["outcome"]): string
     case "rate_limited": return "was rate limited";
     case "http": return "returned an HTTP error";
     case "invalid_response": return "returned an invalid response";
+    case "invalid_model": return "used an invalid model";
     case "low_confidence": return "did not meet its confidence threshold";
     case "missing_key": return "has no configured credential";
     case "missing_catalog": return "has no available classifier model";
@@ -603,6 +604,7 @@ function buildPipeline(
   if (plan.useDirect && effective.backend === CLASSIFIER_BACKEND_IDS.typesafe) {
     const classifierConfig = config.classifier!;
     const classify = createTypeSafeClassifier({
+      model: classifierConfig.typesafe?.model,
       timeoutMs: classifierConfig.typesafe?.timeoutMs,
       maxAttempts: classifierConfig.typesafe?.maxAttempts,
       debug: Boolean(config.debug?.enabled && classifierConfig.typesafe?.debug),

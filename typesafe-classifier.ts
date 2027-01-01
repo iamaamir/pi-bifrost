@@ -3,13 +3,13 @@ import { readStoredCredential } from "@earendil-works/pi-coding-agent";
 import type { ReliabilityStore } from "./reliability-store.ts";
 import { debug as bifrostDebug } from "./debug.ts";
 import type { TypeSafeObservation, TypeSafeOutcome } from "./classifier-metrics.ts";
-import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_API_KEY_ENV, TYPE_SAFE_CREDENTIAL_KEY, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, type ClassificationJudgment, type ClassifierRequest } from "./classifier-backends.ts";
+import { CLASSIFIER_BACKEND_IDS, TYPE_SAFE_API_KEY_ENV, TYPE_SAFE_CREDENTIAL_KEY, TYPE_SAFE_ENDPOINT, TYPE_SAFE_MODEL, isTypeSafeModel, type TypeSafeModel, type ClassificationJudgment, type ClassifierRequest } from "./classifier-backends.ts";
 import { abortableDelay, criterionText, CONTEXT_CLASSIFIER_INSTRUCTIONS, DIRECT_CLASSIFIER_INSTRUCTIONS, finite, sleep } from "./classifier-semantics.ts";
 import type { ClassifierHistory } from "./modules/conversation-context/capture.ts";
 
 /** Compatibility exports for the TypeSafe provider seam and benchmark. */
 export const TYPESAFE_SYSTEMONE_URL = TYPE_SAFE_ENDPOINT;
-export const TYPESAFE_MODEL = TYPE_SAFE_MODEL;
+export const TYPESAFE_MODEL: TypeSafeModel = TYPE_SAFE_MODEL;
 export const DEFAULT_TYPESAFE_TIMEOUT_MS = 3_000;
 export const DEFAULT_TYPESAFE_MAX_ATTEMPTS = 2;
 const MAX_TYPESAFE_TIMEOUT_MS = 60_000;
@@ -25,7 +25,7 @@ export interface TypeSafeJudgment extends ClassificationJudgment {
   readonly confidence: number;
   readonly probabilities: Readonly<Record<string, number>>;
   readonly backend: typeof CLASSIFIER_BACKEND_IDS.typesafe;
-  readonly model: typeof TYPESAFE_MODEL;
+  readonly model: TypeSafeModel;
 }
 
 export interface TypeSafeFetch {
@@ -42,6 +42,7 @@ export interface TypeSafeOptions {
   readonly reliability?: ReliabilityStore;
   readonly debug?: boolean;
   readonly minConfidence?: number;
+  readonly model?: string;
   readonly observe?: (observation: TypeSafeObservation) => void;
 }
 
@@ -66,14 +67,14 @@ export interface TypeSafeContext {
   readonly observeDirect?: (sends: number, history: boolean, outcome: TypeSafeOutcome) => void;
 }
 
-export function buildTypeSafeRequest(input: TypeSafeInput, history?: ClassifierHistory): Record<string, unknown> {
+export function buildTypeSafeRequest(input: TypeSafeInput, history?: ClassifierHistory, model: TypeSafeModel = TYPESAFE_MODEL): Record<string, unknown> {
   const criteria: Record<string, string> = {};
   for (const tier of input.tiers) criteria[tier] = criterionText(input.criteria[tier] ?? tier);
   return {
     state: history ? { prompt: input.prompt, ...(history.exchanges && history.exchanges.length > 1
       ? { previous_exchanges: history.exchanges.map(exchange => ({ ...exchange })) }
       : { previous_exchange: { user: history.user, assistant: history.assistant } }) } : input.prompt,
-    model: TYPESAFE_MODEL,
+    model,
     questions: {
       tier: {
         type: "choice",
@@ -108,9 +109,16 @@ function strictRecord(value: unknown, required: readonly string[], optional: rea
 }
 
 /** Decode only provider data needed for routing. Invalid data is a classifier miss. */
-export function decodeTypeSafeJudgment(payload: unknown, tiers: readonly string[], minConfidence = TYPESAFE_MIN_CONFIDENCE): TypeSafeJudgment | undefined {
+export function decodeTypeSafeJudgment(
+  payload: unknown,
+  tiers: readonly string[],
+  minConfidence = TYPESAFE_MIN_CONFIDENCE,
+  model: unknown = TYPESAFE_MODEL,
+): TypeSafeJudgment | undefined {
+  if (!isTypeSafeModel(model)) return undefined;
+  const requestedModel = model;
   const body = strictRecord(payload, ["model", "answers"], ["usage"]);
-  if (!body || body.model !== TYPESAFE_MODEL) return undefined;
+  if (!body || body.model !== requestedModel) return undefined;
   const answers = strictRecord(body.answers, ["tier"]);
   if (!answers) return undefined;
   const value = strictRecord(answers.tier, ["type", "choice", "confidence", "probabilities"]);
@@ -131,7 +139,7 @@ export function decodeTypeSafeJudgment(payload: unknown, tiers: readonly string[
   if (Math.abs(sum - 1) > 0.001) return undefined;
   const max = Math.max(...tiers.map((tier) => probabilities[tier]));
   if (Math.abs(probabilities[value.choice] - max) > 1e-9) return undefined;
-  return { tier: value.choice, confidence: value.confidence, probabilities, backend: CLASSIFIER_BACKEND_IDS.typesafe, model: TYPESAFE_MODEL };
+  return { tier: value.choice, confidence: value.confidence, probabilities, backend: CLASSIFIER_BACKEND_IDS.typesafe, model: requestedModel };
 }
 
 function retryable(status: number | undefined): boolean {
@@ -227,7 +235,7 @@ export function resolveTypeSafeApiKey(): { apiKey?: string; source: TypeSafeCred
   return apiKey ? { apiKey, source: "environment" } : { source: "missing" };
 }
 
-function circuitKey(): string { return `classifier/${CLASSIFIER_BACKEND_IDS.typesafe}/${TYPESAFE_MODEL}`; }
+
 
 /** Strict diagnostic admission reclassifies pre-admission failures as denials. */
 function strictOutcome(strict: boolean, outcome: TypeSafeOutcome): TypeSafeOutcome {
@@ -270,6 +278,9 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
   const sleepImpl = options.sleepImpl ?? sleep;
   const timeoutMs = Math.min(MAX_TYPESAFE_TIMEOUT_MS, Math.max(100, Math.floor(options.timeoutMs ?? DEFAULT_TYPESAFE_TIMEOUT_MS)));
   const maxAttempts = Math.min(MAX_TYPESAFE_ATTEMPTS, Math.max(1, Math.floor(options.maxAttempts ?? DEFAULT_TYPESAFE_MAX_ATTEMPTS)));
+  const resolvedModel: TypeSafeModel | undefined =
+    options.model === undefined ? TYPE_SAFE_MODEL : isTypeSafeModel(options.model) ? options.model : undefined;
+  const circuitKey = () => `classifier/${CLASSIFIER_BACKEND_IDS.typesafe}/${resolvedModel ?? "invalid"}`;
   let warnedMissingKey = false;
 
   return async function classify(
@@ -285,7 +296,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
     const traceId = `ts-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const trace = (event: string, meta: Record<string, unknown> = {}) => {
       if (options.debug) bifrostDebug(CLASSIFIER_BACKEND_IDS.typesafe, event, {
-        trace_id: traceId, model: TYPESAFE_MODEL, ...(input.requestId ? { parent_request_id: input.requestId } : {}), ...meta,
+        trace_id: traceId, model: resolvedModel, ...(input.requestId ? { parent_request_id: input.requestId } : {}), ...meta,
       });
     };
     trace("start", { tiers: input.tiers, prompt_length: input.prompt.length, timeout_ms: timeoutMs, max_attempts: maxAttempts });
@@ -313,7 +324,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
           outcome,
           latencyMs: performance.now() - startedAt,
           attempts,
-          model: TYPESAFE_MODEL,
+          model: resolvedModel,
           tier: judgment?.tier,
           confidence: judgment?.confidence,
           ...(diagnostic ? {
@@ -345,6 +356,10 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       return judgment;
     };
     const strict = input.purpose === "diagnostic-context";
+    if (resolvedModel === undefined) {
+      trace("invalid_model");
+      return finish("invalid_model");
+    }
     if (!apiKey) {
       trace("credential_missing");
       if (!warnedMissingKey) { warnedMissingKey = true; console.error(`[bifrost] TypeSafe classifier disabled: configure ~/.pi/agent/auth.json or ${TYPE_SAFE_API_KEY_ENV}`); }
@@ -379,7 +394,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
       if (contextStale()) return finish("aborted");
       const history = historyForAttempt(strict, admitted.history, context);
       historyIncluded = history !== undefined;
-      const prepared = buildTypeSafeRequest(input, history);
+      const prepared = buildTypeSafeRequest(input, history, resolvedModel);
       body = JSON.stringify(prepared);
       bifrostDebug("classifier", "request_content", { backend: "typesafe", trace_id: traceId, request: prepared });
     } catch {
@@ -420,7 +435,7 @@ export function createTypeSafeClassifier(options: TypeSafeOptions = {}) {
           phase = "body";
           const payload = await readResponseJson(response, controller.signal);
           if (contextStale()) return done("aborted");
-          const judgment = decodeTypeSafeJudgment(payload, input.tiers, 0);
+          const judgment = decodeTypeSafeJudgment(payload, input.tiers, 0, resolvedModel);
           trace("decoded", { attempt, tier: judgment?.tier, confidence: judgment?.confidence, valid: Boolean(judgment) });
           if (!judgment) {
             recordFailure("decoder");

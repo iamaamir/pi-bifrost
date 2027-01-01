@@ -309,9 +309,19 @@ function classifierErrorsFact(errors: readonly string[]): Pick<ClassifierStatusF
   return errors.length ? { errors } : {};
 }
 
-function classifierActivityFact(state: BifrostState, backend: ClassifierBackend): Pick<ClassifierStatusFacts, "activity"> | Record<string, never> {
-  const metrics = state.classifierMetricsStore.snapshot();
+function suppressClassifierActivity(state: BifrostState, backend: ClassifierBackend, metricsModel: string | undefined): boolean {
+  let configuredModel: string | undefined;
+  if (backend === CLASSIFIER_BACKEND_IDS.typesafe) configuredModel = state.config.classifier?.typesafe?.model;
+  if (backend === CLASSIFIER_BACKEND_IDS.piNative) configuredModel = state.config.classifier?.piNative?.model;
+  if (configuredModel === undefined) return false;
+  if (metricsModel === undefined) return false;
+  return configuredModel !== metricsModel;
+}
+
+export function classifierActivityFact(state: BifrostState, backend: ClassifierBackend): Pick<ClassifierStatusFacts, "activity"> | Record<string, never> {
   if (backend === CLASSIFIER_BACKEND_IDS.prompt) return {};
+  const metrics = state.classifierMetricsStore.snapshot();
+  if (suppressClassifierActivity(state, backend, metrics.model)) return {};
   const activity: ClassifierActivityFacts = {
     observations: metrics.total,
     outcomes: metrics.outcomes,
