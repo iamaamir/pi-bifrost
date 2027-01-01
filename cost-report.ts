@@ -68,12 +68,18 @@ function add(target: Counts, usage: unknown): void {
     target[key] += value[key];
   }
   const cost = value.cost;
-  if (!cost || typeof cost !== "object" || !number((cost as Record<string, unknown>).total)) {
+  if (!cost || typeof cost !== "object") {
     target.costValid = false;
     target.unknownCost++;
-  } else {
-    target.cost += (cost as Record<string, number>).total;
+    return;
   }
+  const costTotal = (cost as Record<string, unknown>).total;
+  if (!number(costTotal)) {
+    target.costValid = false;
+    target.unknownCost++;
+    return;
+  }
+  target.cost += costTotal;
 }
 
 function safeLabel(value: unknown): string {

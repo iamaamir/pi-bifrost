@@ -1130,9 +1130,15 @@ function findShadowedTiers(
   ownedTiers: Readonly<Record<string, unknown>>,
   inherited: ReadonlyMap<string, InheritedTierPool>,
 ): string[] {
-  return Object.keys(proposed)
-    .filter((tier) => !Object.hasOwn(ownedTiers, tier) && inherited.has(tier))
-    .filter((tier) => isShadowedTier(proposed[tier], inherited.get(tier)!));
+  const shadowed: string[] = [];
+  for (const [tier, members] of Object.entries(proposed)) {
+    const inheritedPool = inherited.get(tier);
+    if (!Object.hasOwn(ownedTiers, tier) && inheritedPool !== undefined
+      && isShadowedTier(members, inheritedPool)) {
+      shadowed.push(tier);
+    }
+  }
+  return shadowed;
 }
 
 function selectInitSource(): ReconciliationSourceSnapshot {
@@ -1630,8 +1636,8 @@ async function handleInitInner(
   // Sort each tier by probe response time (fastest first) so "first"
   // strategy picks the fastest model.
   const speedMap = new Map(workingModels.map((w) => [`${w.provider}/${w.model}`, w.duration_ms]));
-  for (const tier of Object.keys(models)) {
-    models[tier].sort((a, b) => (speedMap.get(a) ?? Infinity) - (speedMap.get(b) ?? Infinity));
+  for (const pool of Object.values(models)) {
+    pool.sort((a, b) => (speedMap.get(a) ?? Infinity) - (speedMap.get(b) ?? Infinity));
   }
 
   let source: ReconciliationSourceSnapshot;
