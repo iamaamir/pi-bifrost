@@ -1,5 +1,7 @@
 # Release execution ledger
 
+For the current release procedure, see [the maintainer release runbook](docs/releasing.md).
+
 Each entry describes the revision that it names, not the current `main`.
 
 ## V2 regression status (13 November 2026)
