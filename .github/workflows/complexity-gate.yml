@@ -215,6 +215,55 @@ jobs:
           NODE
           exit "$status"
 
+      # The strict TypeScript ratchet judge (scripts/check-ts-ratchet.mjs)
+      # collects diagnostics inside an isolated container built from this
+      # pinned image: no network, read-only mounts, unprivileged user.
+      # The digest must match WORKER_IMAGE in scripts/check-ts-ratchet.mjs.
+      - name: Pull pinned TS ratchet worker image
+        run: |
+          set -euo pipefail
+          docker pull "node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8"
+
+      - name: Measure strict TypeScript ratchet delta and proposed merge
+        env:
+          HEAD_SHA: ${{ env.HEAD_SHA }}
+          BASE_SHA: ${{ env.BASE_SHA }}
+          MERGE_SHA: ${{ env.MERGE_SHA }}
+          MERGE_BASE: ${{ env.MERGE_BASE }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/complexity-evidence"
+          status=0
+          node scripts/check-ts-ratchet.mjs --target "$MERGE_BASE" --candidate "$HEAD_SHA" \
+            --repo . > "$RUNNER_TEMP/complexity-evidence/ts-delta.json" 2>/dev/null || status=$?
+          node scripts/check-ts-ratchet.mjs --target "$BASE_SHA" --candidate "$MERGE_SHA" \
+            --repo . > "$RUNNER_TEMP/complexity-evidence/ts-merge.json" 2>/dev/null || status=$?
+          node --input-type=module <<'NODE'
+          import { readFileSync } from "node:fs";
+          const evidence = process.env.RUNNER_TEMP + "/complexity-evidence";
+          const expected = {
+            delta: [process.env.MERGE_BASE, process.env.HEAD_SHA],
+            merge: [process.env.BASE_SHA, process.env.MERGE_SHA],
+          };
+          for (const [name, [target, candidate]] of Object.entries(expected)) {
+            let data;
+            try { data = JSON.parse(readFileSync(`${evidence}/ts-${name}.json`, "utf8")); }
+            catch { console.log(JSON.stringify({ scope: `ts-${name}`, status: "missing" })); process.exitCode = 1; continue; }
+            const pair = data.pair ?? {};
+            const ok = data.check === "ts-ratchet"
+              && data.target?.revision === target
+              && data.candidate?.revision === candidate
+              && /^[a-f0-9]{64}$/u.test(data.profile?.digest ?? "")
+              && pair.identity?.baselineIsMatchedPlusRemoved === true
+              && pair.identity?.candidateIsMatchedPlusNew === true
+              && pair.new === 0
+              && data.status === "passed" && data.exitCode === 0;
+            console.log(JSON.stringify({ scope: `ts-${name}`, status: data.status, pair }));
+            if (!ok) process.exitCode = 1;
+          }
+          NODE
+          exit "$status"
+
       - name: Upload complexity evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

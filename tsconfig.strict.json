@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noPropertyAccessFromIndexSignature": true
+  },
+  "include": [
+    "*.ts",
+    "tests/**/*.ts",
+    "modules/**/*.ts",
+    "ui/**/*.ts",
+    "scripts/**/*.ts",
+    "examples/**/*.ts"
+  ],
+  "exclude": ["node_modules"]
+}
